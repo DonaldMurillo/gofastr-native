@@ -16,6 +16,8 @@ func TestReleaseValidationMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GOFASTR_TEST_STORE_PASS", "unused-password")
+	// "aab without bundletool" must not pick up a developer's own setting.
+	t.Setenv(bundletoolEnv, "")
 	android := []string{"build", "--platform", "android", "--pkg", nativePkg, "--renderer", "native", "--dry-run"}
 	signing := []string{"--profile", "release", "--build-number", "3", "--keystore", keystore, "--key-alias", "upload", "--keystore-pass-env", "GOFASTR_TEST_STORE_PASS"}
 	ios := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run"}
