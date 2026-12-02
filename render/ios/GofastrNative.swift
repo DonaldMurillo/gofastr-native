@@ -254,6 +254,7 @@ final class MobileHost {
         ].merging(GofastrServiceRunner.capabilities()) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
+            .merging(MobileServiceExtensions.capabilities()) { _, service in service }
         command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]]) { result in
             if case .success(let reply) = result { self.connection = reply.connection ?? "" }
             completion(result)
@@ -359,6 +360,7 @@ public final class GofastrNativeRenderer {
         }
         let extensionCapabilities = MobileFileExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
             + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
+            + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
         let target = host.queue.sync { () -> MobileScreen? in
             guard let encoded = try? self.host.backend.render(route, "{}"),
                   let response = try? JSONDecoder().decode(MobileResponse.self, from: Data(encoded.utf8)),

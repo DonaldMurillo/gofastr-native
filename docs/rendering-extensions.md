@@ -83,8 +83,9 @@ custom component write events and service result types are not silently implied.
   import/discovery packages code; it does not grant runtime permission.
 - Publish bundled WebView metadata at library package init with
   `webassets.Register(Definition())`, before GoFastr seals its host manifest.
-- Compile ordinary Swift sources unchanged; the CLI generates only a factory
-  catalog. File and component adapters have separate registries.
+- Compile ordinary Swift and Java sources unchanged; the CLI generates only a
+  factory catalog. File, component and service adapters have separate
+  registries on UIKit; on Android one registry holds every factory.
 
 Go app rendering validates each component against its selected library and checks
 every declared destination with the existing router. It automatically requires
@@ -112,7 +113,7 @@ slots. Those slots remain supported for existing applications.
 
 ## Verification and honest limits
 
-Use `go test ./extension/... ./nativeui ./extensions/media` for schema/policy
+Use `go test ./extension/... ./nativeui` for schema/policy
 and JSON command-boundary checks; `go test ./examples/notes/...` exercises actual
 Notes persistence, owner scope and attachment navigation through the component
 wire. Browser acceptance lives in the existing `sim` photo/file/audio workflows,
@@ -124,26 +125,10 @@ including large text and attachment details. Photo-detail capture awaits decode
 and compositor frames, then checks the fixture's painted pixels; a nonzero
 `naturalWidth` alone is not visual acceptance.
 
-### Local validation — November 5, 2026
-
-- `go test ./...` and `go vet ./...` pass, including executable Swift lifecycle
-  regressions, core-only/media-enabled optimized UIKit checks, and Chromium
-  photo/file/device-service acceptance. All 143 WebView Node regressions pass.
-- Race checks pass for extension/nativeui/media/Notes and the WebView renderer.
-  Those Go application packages also pass against the public GoFastr pin with
-  `GOWORK=off`; this is not a claim of physical-device testing.
-- A fresh gomobile/framework/optimized UIKit product build of
-  `dev.gofastr.designqa` installs over the existing iPhone 17 Pro simulator app
-  and launches with both compiled catalogs. A startup screenshot confirms the
-  retained Notes collection; no simulator data was erased.
-- Interactive native workflow verification remains **NOT RUN** for this slice:
-  the UI automation tool could not attach to the simulator.
-  The launch capture does not prove attachment navigation, audio, IME or provider
-  interactions. Physical-iPhone readiness remains **BLOCKED**: no usable device
-  or signed physical build was available.
-
-Native Android remains deferred. Source-level factories are trusted compiled
-library code, not a sandbox or a stable binary ABI. Browser-style Chromium checks
+Native Android components implement `Extensions.ComponentFactory` with
+`ExtensionHost` (see [the extension API reference](extension-api.md)).
+Source-level factories are trusted compiled library code, not a sandbox or a
+stable binary ABI; the manifest's `"api"` names the contract they target. Browser-style Chromium checks
 do not prove WKWebView or native Android behavior; UIKit compilation/launch does
 not prove real camera, microphone, provider, VoiceOver or IME acceptance. See the
 [device acceptance gate](ios-device-acceptance.md) and

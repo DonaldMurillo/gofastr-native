@@ -30,7 +30,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Native Android controls for the versioned Go screen and behavior protocol. */
-public abstract class GofastrActivity extends Activity {
+public abstract class GofastrActivity extends Activity implements ExtensionHost {
     public interface Backend {
         void start(String directory) throws Exception;
         void stop() throws Exception;
@@ -844,12 +844,23 @@ public abstract class GofastrActivity extends Activity {
     public boolean canUseCamera(){return cameraEnabled();}
     public boolean canUseMicrophone(){return microphoneEnabled();}
     public Services deviceServices(){return services;}
+    @Override public Activity activity(){return this;}
+    @Override public void execute(Runnable work){workers.execute(work);}
+    @Override public void post(Runnable work){main.post(work);}
+    @Override public void postDelayed(Runnable work,long delayMillis){main.postDelayed(work,delayMillis);}
+    @Override public void removeCallbacks(Runnable work){main.removeCallbacks(work);}
+    @Override public void choose(Intent intent,Consumer<android.net.Uri> picked){services.choose(intent,picked);}
+    @Override public void capturePhoto(Consumer<android.net.Uri> captured){services.capture(captured);}
+    @Override public void releaseCapture(){services.releaseCapture();}
+    @Override public byte[] readBounded(java.io.InputStream input,int maxBytes) throws java.io.IOException{return Services.read(input,maxBytes);}
+    @Override public JSONObject document(String name,String mediaType,byte[] bytes){return Services.document(name,mediaType,bytes);}
+    @Override public void identifyView(View view,String id){identify(view,id);}
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){super.onActivityResult(requestCode,resultCode,data);services.activityResult(requestCode,resultCode,data);}
     /** Static, because Android gives the answer to the activity that replaced the one that asked. Main thread only. */
     private static final Map<Integer,Consumer<Map<String,Boolean>>> extensionPermissions=new HashMap<>();
     private static int nextExtensionPermission=0x4700;
     /** Asks for runtime permissions for a compiled extension, after an explicit user action. Grants arrive on main. */
-    public void requestExtensionPermissions(String[] names,Consumer<Map<String,Boolean>> done){
+    @Override public void requestExtensionPermissions(String[] names,Consumer<Map<String,Boolean>> done){
         Map<String,Boolean> granted=new LinkedHashMap<>();List<String> missing=new ArrayList<>();
         for(String name:names){boolean has=android.os.Build.VERSION.SDK_INT<23 || checkSelfPermission(name)==android.content.pm.PackageManager.PERMISSION_GRANTED;granted.put(name,has);if(!has)missing.add(name);}
         if(missing.isEmpty() || destroyed){done.accept(granted);return;}

@@ -1,56 +1,68 @@
-# Compiled text component
+# {{.Identity}}: component extension
 
-Identity: `{{.Name}}`. Package: `adapter`. Factory: `{{.Factory}}`.
-This working read-only text library is not an app template. No dependencies
-were installed; use the consuming module's pinned matching gofastr-native version.
+Go package `{{.Package}}`. A working read-only text block: replace the
+payload and views with your own.
+
+## Use it in an app
 
 ```go
 import (
     "github.com/DonaldMurillo/gofastr-native/extension"
     "github.com/DonaldMurillo/gofastr-native/nativeui"
-    textblock "your/module/path/to/this/package"
+    "your/module/path/{{.Package}}"
 )
 
-screens, err := nativeui.NewWithExtensions("/", []extension.Definition{
-    textblock.Definition(),
+app, err := nativeui.NewWithExtensions("/", []extension.Definition{
+    {{.Package}}.Definition(),
 }, routes...)
-block, err := textblock.Block("summary", textblock.Content{Text: "Hello from Go"})
-screen := nativeui.Screen{Title: "Example", Components: []extension.Component{block}}
+
+// In a screen:
+block, err := {{.Package}}.Block("summary", {{.Package}}.Content{Text: "Hello from Go"})
+return nativeui.Screen{Title: "Example", Components: []extension.Component{block}}, nil
 ```
 
-Check both errors; `routes` are your app's ordinary Go routes. Return `screen`
-from a route and use `screens` as the consuming app. Keep the block ID stable
-while content updates. Text is not interpreted as HTML or Markdown. Payloads
-contain no source, filesystem paths or remote URLs. There are no write events.
+Keep the block ID stable while its content changes: renderers update the
+mounted view in place. Text is shown as plain text. Components are read-only;
+to navigate, emit an opaque event key that `Destinations` maps to a Go route.
 
-Package `init` publishes compiled metadata with `webassets.Register` before
-GoFastr seals its behavior manifest. This does not select the library for every
-app, activate a host, request permission, or bypass Go authorization. Select
-`Definition()` explicitly using `nativeui.NewWithExtensions`.
+## Files
 
-The manifest has `kind: component` and exactly its own name as a capability.
-The Go definition supplies `ValidateComponent`, not file `Validate`/`Accept`.
-UIKit implements `MobileComponentExtensionFactory.make(payload:compact:emit:)`
-and returns a `MobileComponentExtensionView` with `view`,
-`update(payload:emit:)` and `dispose()`.
-WebView `mount(container, component, host)` returns `update(next)` and `dispose()`.
-If adding navigation, emit only opaque event keys mapped to Go-owned destinations;
-never navigate arbitrary URLs or invent a second mutation/service channel.
+| File | Renderer | Contract |
+|---|---|---|
+| `adapter.go` | Go | Typed API, `Definition()` and the authoritative policy. |
+| `gofastr-native.extension.json` | all | Identity, kind, capabilities, adapter API {{.API}} and asset paths. |
+| `Adapter.swift` | UIKit | `{{.Factory}}`, conforming to `MobileComponentExtensionFactory`. |
+| `{{.JavaFile}}` | native Android | `{{.JavaClass}}`, implementing `Extensions.ComponentFactory`. It uses only `dev.gofastr.nativeui.ExtensionHost`. |
+| `adapter.js` | WebView | Registers in `window.__gofastr_component_extension_definitions`. |
+
+The contracts for every renderer are in
+[the extension API reference](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/extension-api.md).
+
+## Check and test
 
 From the module root:
 
 ```sh
 go test ./path/to/this/package
 gofastr-native extension check --pkg ./path/to/this/package
-gofastr-native extension check --pkg ./path/to/consuming/bind/package
+gofastr-native extension check --pkg ./path/to/your/app/bind/package
 ```
 
-Build/test both consuming renderers. Static check does not compile Swift/JS,
-exercise disposal/reconciliation or establish physical accessibility acceptance.
+`go test` runs `extensiontest.Check`, which validates the manifest, the
+adapter API version, core capability use, the Swift and Java factory
+declarations and, when Node is installed, the WebView registration.
+`extension check --java` also compiles the Java against your Android SDK.
+None of these run the adapters on a device. Build the app for each renderer
+(`gofastr-native build --renderer native`) and preview the WebView adapter with
+the app's `preview` command.
 
-## Maintainer notes
+## Publishing
 
-Keep the Go validator, manifest identity/capability, Swift factory and JS adapter
-in sync. Next time, test update/dispose, large text, stable IDs and accessibility
-before broadening content or adding event keys. Never store draft/editor state
-in this presentation snapshot.
+Tag this module with semantic versions. Keep `"api": {{.API}}` until you port
+the adapters to a newer adapter API; apps whose gofastr-native cannot compile
+that API get a clear error naming this library. See
+[publishing an extension](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/extension-publishing.md).
+
+`init` calls `webassets.Register(Definition())` to publish the WebView asset
+before GoFastr seals its behaviour manifest. Do not move it to app startup.
+Importing the package does not select it for any app: each app selects it.

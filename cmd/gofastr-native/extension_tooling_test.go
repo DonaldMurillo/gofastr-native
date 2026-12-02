@@ -19,7 +19,7 @@ import (
 )
 
 func toolingManifest(name string, kind extension.Kind, factory string) extension.Manifest {
-	return extension.Manifest{Name: name, Kind: kind, Capabilities: []string{name}, IOS: extension.IOS{Factory: factory, Sources: []string{"Adapter.swift"}}, WebView: extension.WebView{Script: "adapter.js"}}
+	return extension.Manifest{Name: name, API: extension.APIVersion, Kind: kind, Capabilities: []string{name}, IOS: extension.IOS{Factory: factory, Sources: []string{"Adapter.swift"}}, WebView: extension.WebView{Script: "adapter.js"}}
 }
 
 func toolingPackage(t *testing.T, manifest extension.Manifest) string {
@@ -29,7 +29,13 @@ func toolingPackage(t *testing.T, manifest extension.Manifest) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range map[string][]byte{extension.ManifestName: content, "Adapter.swift": []byte("import UIKit"), "adapter.js": []byte("void 0;")} {
+	protocol, collection, method := "MobileFileExtensionFactory", "__gofastr_file_extension_definitions", "prepare"
+	if manifest.Kind == extension.ComponentKind {
+		protocol, collection, method = "MobileComponentExtensionFactory", "__gofastr_component_extension_definitions", "mount"
+	}
+	swift := fmt.Sprintf("import UIKit\nenum %s: %s { static let name = %q }\n", manifest.IOS.Factory, protocol, manifest.Name)
+	script := fmt.Sprintf("(window.%s ||= []).push({ name: %q, capabilities: () => ({ %q: 'available' }), %s() {} });", collection, manifest.Name, manifest.Name, method)
+	for name, value := range map[string][]byte{extension.ManifestName: content, "Adapter.swift": []byte(swift), "adapter.js": []byte(script)} {
 		if err := os.WriteFile(filepath.Join(directory, name), value, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -187,7 +193,13 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"file", "component"} {
+	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example.file/v1", "file", filepath.Join(module, "unrequired"), ""); err == nil || !strings.Contains(err.Error(), "go get "+nativeModulePath) {
+		t.Fatalf("module without gofastr-native accepted: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"file", "component", "service"} {
 		directory := filepath.Join(module, kind)
 		var stdout, stderr bytes.Buffer
 		args := []string{"extension", "init", "--name", "example." + kind + "/v1", "--kind", kind, "--out", directory}
@@ -215,12 +227,15 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 		if err != nil || len(definitions) != 1 {
 			t.Fatal(definitions, err)
 		}
+		if content, _ := os.ReadFile(filepath.Join(directory, "adapter.go")); !bytes.Contains(content, []byte("package "+kind+"\n")) {
+			t.Fatalf("package not derived from --out: %.80s", content)
+		}
 		command := exec.Command("go", "test", filepath.Join(directory, "adapter.go"), filepath.Join(directory, "adapter_test.go"))
 		if content, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("generated Go library: %v\n%s", err, content)
 		}
 	}
-	files, err := scaffoldFiles("example.rollback/v1", "file")
+	files, err := scaffoldFiles("example.rollback/v1", "file", "rollback")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,21 +255,21 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 		t.Fatal("partial scaffold was not rolled back", err)
 	}
 	for _, name := range []string{"../escape/v1", "safe/v1\nattack", `bad"/v1`, "safe;exec/v1", "Bad/v1", "no-version", strings.Repeat("a", 81) + "/v1"} {
-		if _, err := scaffoldFiles(name, "file"); err == nil {
+		if _, err := scaffoldFiles(name, "file", "adapter"); err == nil {
 			t.Fatalf("unsafe name accepted %q", name)
 		}
 	}
-	if _, err := scaffoldFiles("example/v1", "remote"); err == nil {
+	if _, err := scaffoldFiles("example/v1", "remote", "adapter"); err == nil {
 		t.Fatal("invalid kind accepted")
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", filepath.Join(t.TempDir(), "no-module")); err == nil {
+	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", filepath.Join(t.TempDir(), "no-module"), ""); err == nil {
 		t.Fatal("scaffold outside module accepted")
 	}
 	symlink := filepath.Join(module, "link")
 	if err := os.Symlink(t.TempDir(), symlink); err != nil {
 		t.Fatal(err)
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", symlink); err == nil {
+	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", symlink, ""); err == nil {
 		t.Fatal("existing symlink accepted")
 	}
 }
@@ -274,8 +289,8 @@ func TestExtensionScaffoldUIKitAdaptersTypecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	var definitions []compiledExtension
-	for _, kind := range []string{"file", "component"} {
-		files, err := scaffoldFiles("example."+kind+"/v1", kind)
+	for _, kind := range []string{"file", "component", "service"} {
+		files, err := scaffoldFiles("example."+kind+"/v1", kind, "adapter")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,8 +321,8 @@ func TestExtensionScaffoldJavaScriptAdapters(t *testing.T) {
 		t.Skip("Node is needed to exercise ordinary JavaScript adapters")
 	}
 	directory := t.TempDir()
-	for _, kind := range []string{"file", "component"} {
-		files, err := scaffoldFiles("example."+kind+"/v1", kind)
+	for _, kind := range []string{"file", "component", "service"} {
+		files, err := scaffoldFiles("example."+kind+"/v1", kind, "adapter")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,8 +347,8 @@ const path = require('node:path');
 const directory = process.argv[2];
 const window = {};
 const element = () => ({ style: {}, textContent: '', children: [], replaceChildren(...children) { this.children = children; } });
-const context = vm.createContext({ window, File, Blob, btoa, TextEncoder, Uint8Array, document: { createElement: element } });
-for (const kind of ['file', 'component']) vm.runInContext(fs.readFileSync(path.join(directory, kind + '.js'), 'utf8'), context);
+const context = vm.createContext({ window, File, Blob, btoa, TextEncoder, Uint8Array, Intl, document: { createElement: element } });
+for (const kind of ['file', 'component', 'service']) vm.runInContext(fs.readFileSync(path.join(directory, kind + '.js'), 'utf8'), context);
 (async () => {
   const file = window.__gofastr_file_extension_definitions[0];
   assert.equal(file.capabilities()['example.file/v1'], 'fallback');
@@ -356,5 +371,19 @@ for (const kind of ['file', 'component']) vm.runInContext(fs.readFileSync(path.j
   instance.dispose(); instance.dispose();
   assert.equal(container.children.length, 0);
   instance.update(snapshot); assert.equal(container.children.length, 0);
+  const service = window.__gofastr_service_extension_definitions[0];
+  assert.equal(service.capabilities()['example.service/v1'], 'available');
+  const reading = await service.perform({ fields: ['timeZone', 'locale'] });
+  assert.equal(reading.status, 'completed');
+  assert.equal(typeof reading.result.timeZone, 'string');
+  assert.equal((await service.perform({})).status, 'failed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
+
+func TestBuildNamesTheRendererABindPackageServes(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"build", "--platform", "android-emu", "--pkg", "../../examples/starter/starter", "--dry-run"}, &stdout, &stderr)
+	if code == 0 || !strings.Contains(stdout.String()+stderr.String(), "pass --renderer native") {
+		t.Fatalf("exit %d\n%s\n%s", code, &stdout, &stderr)
+	}
+}

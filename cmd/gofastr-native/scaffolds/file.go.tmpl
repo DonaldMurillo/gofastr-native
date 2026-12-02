@@ -1,5 +1,5 @@
-// Package adapter provides a compiled, bounded single-document acquisition library.
-package adapter
+// Package {{.Package}} provides a compiled, bounded single-document acquisition library.
+package {{.Package}}
 
 import (
 	"embed"
@@ -11,7 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
 )
 
-//go:embed gofastr-native.extension.json Adapter.swift *.java adapter.js
+//go:embed gofastr-native.extension.json Adapter.swift {{.JavaFile}} adapter.js
 var assets embed.FS
 
 const Name = {{.Name}}
@@ -28,7 +28,7 @@ func Acquire(request files.Pick) (*extension.FileOperation, error) {
 
 func policy(operation extension.FileOperation) (files.Pick, error) {
 	var request files.Pick
-	if operation.Name != Name { return request, errors.New("adapter: unexpected extension identity") }
+	if operation.Name != Name { return request, errors.New("{{.Package}}: unexpected extension identity") }
 	if err := extension.Decode(operation.Payload, &request); err != nil { return request, err }
 	return request, request.Validate()
 }

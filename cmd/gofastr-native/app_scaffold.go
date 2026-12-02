@@ -236,6 +236,7 @@ func appScaffoldSources(s appScaffold) (map[string][]byte, error) {
 		"screens_test.go.tmpl": "screens/screens_test.go",
 		"bind.go.tmpl":         s.Package + "/" + s.Package + ".go",
 		"bind_test.go.tmpl":    s.Package + "/" + s.Package + "_test.go",
+		"preview.go.tmpl":      "cmd/preview/main.go",
 	} {
 		rendered, err := renderAppScaffold(source, data)
 		if err != nil {

@@ -1,0 +1,113 @@
+// Package {{.Package}} provides a compiled device service that reads the
+// device's time zone and locale.
+package {{.Package}}
+
+import (
+	"embed"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
+)
+
+//go:embed gofastr-native.extension.json Adapter.swift {{.JavaFile}} adapter.js
+var assets embed.FS
+
+const Name = {{.Name}}
+
+func init() { webassets.Register(Definition()) }
+
+// Request selects what to read. It is the operation's JSON payload.
+type Request struct {
+	Fields []string `json:"fields"`
+}
+
+// Reading is the adapter's JSON result.
+type Reading struct {
+	TimeZone string `json:"timeZone,omitempty"`
+	Locale   string `json:"locale,omitempty"`
+}
+
+var fields = []string{"timeZone", "locale"}
+
+var (
+	timeZonePattern = regexp.MustCompile(`^[A-Za-z0-9_+\-/]{1,64}$`)
+	localePattern   = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,6}$`)
+)
+
+// Read builds the operation for nativeui.ServiceRequest.Extension.
+func Read() (*extension.ServiceOperation, error) {
+	payload, err := json.Marshal(Request{Fields: fields})
+	if err != nil {
+		return nil, err
+	}
+	return &extension.ServiceOperation{Name: Name, Payload: string(payload)}, nil
+}
+
+// ParseResult decodes nativeui.ServiceResult.Extension from a completed result.
+func ParseResult(result string) (Reading, error) {
+	var reading Reading
+	if err := extension.DecodeResult(result, &reading); err != nil {
+		return reading, err
+	}
+	return reading, check(reading)
+}
+
+func check(reading Reading) error {
+	if reading.TimeZone != "" && !timeZonePattern.MatchString(reading.TimeZone) {
+		return errors.New("{{.Package}}: invalid time zone")
+	}
+	if reading.Locale != "" && !localePattern.MatchString(reading.Locale) {
+		return errors.New("{{.Package}}: invalid locale")
+	}
+	if reading.TimeZone == "" && reading.Locale == "" {
+		return errors.New("{{.Package}}: empty reading")
+	}
+	return nil
+}
+
+func policy(operation extension.ServiceOperation) error {
+	if operation.Name != Name {
+		return errors.New("{{.Package}}: unexpected extension identity")
+	}
+	var request Request
+	if err := extension.Decode(operation.Payload, &request); err != nil {
+		return err
+	}
+	if len(request.Fields) == 0 || len(request.Fields) > len(fields) {
+		return errors.New("{{.Package}}: choose timeZone and/or locale")
+	}
+	for _, field := range request.Fields {
+		if !slices.Contains(fields, field) {
+			return errors.New("{{.Package}}: unknown field")
+		}
+	}
+	return nil
+}
+
+// Definition supplies the embedded adapters and the authoritative request and
+// result policy. Importing publishes static assets; each app must also
+// explicitly select this definition with nativeui.NewWithExtensions.
+func Definition() extension.Definition {
+	content, err := assets.ReadFile(extension.ManifestName)
+	if err != nil {
+		panic(err)
+	}
+	manifest, err := extension.ParseManifest(content)
+	if err != nil {
+		panic(err)
+	}
+	return extension.Definition{Manifest: manifest, Assets: assets,
+		ValidateService: policy,
+		AcceptService: func(operation extension.ServiceOperation, result string) error {
+			if err := policy(operation); err != nil {
+				return err
+			}
+			_, err := ParseResult(result)
+			return err
+		},
+	}
+}

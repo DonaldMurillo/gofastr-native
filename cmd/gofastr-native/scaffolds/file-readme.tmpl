@@ -1,56 +1,71 @@
-# Compiled document extension
+# {{.Identity}}: file extension
 
-Identity: `{{.Name}}`. Package: `adapter`. Factory: `{{.Factory}}`.
-This is a library, not an application template. No dependencies were installed.
-Use the consuming module's pinned matching gofastr-native version.
+Go package `{{.Package}}`. A working single-document picker: replace the
+policy and adapters with your own.
+
+## Use it in an app
 
 ```go
 import (
     "github.com/DonaldMurillo/gofastr-native/device/files"
     "github.com/DonaldMurillo/gofastr-native/extension"
     "github.com/DonaldMurillo/gofastr-native/nativeui"
-    documents "your/module/path/to/this/package"
+    "your/module/path/{{.Package}}"
 )
 
-screens, err := nativeui.NewWithExtensions("/", []extension.Definition{
-    documents.Definition(),
+app, err := nativeui.NewWithExtensions("/", []extension.Definition{
+    {{.Package}}.Definition(),
 }, routes...)
-operation, err := documents.Acquire(files.Pick{
-    Title: "Import text", Extensions: []string{".txt"}, MaxBytes: 1024,
+
+// In an action:
+operation, err := {{.Package}}.Acquire(files.Pick{
+    Title: "Import text", Extensions: []string{".txt"}, MaxBytes: 64 << 10,
 })
+return nativeui.Result{Files: &nativeui.FileRequest{ID: "import", Commit: true, Extension: operation}}, nil
 ```
 
-Check both errors. `routes` are the consuming app's ordinary Go routes.
-Put `operation` in `nativeui.FileRequest.Extension` and use `screens` as its app.
-Handle the file result in Go, checking application authorization and accepting
-only the validated document. Consult the consuming app for its route/action setup.
+Register the route's `Files["import"]` continuation. It runs only for a
+completed pick whose document passed `Definition().Accept`; cancellation,
+denial and failure reach it with no file.
 
-`init` calls `extension/webassets.Register(Definition())` to publish static
-compiled assets before GoFastr seals the behavior manifest. Do not move it to
-app startup. Publication does NOT select the definition for every app, activate
-a host, request permission, or authorize a result; selection remains explicit.
+## Files
 
-UIKit delegates to the shared single-document foreground task. WebView uses
-an explicit browser chooser (`fallback`, not native acquisition). Both enforce
-the requested byte bound; Go's `files.Pick.Accept` is authoritative. The scaffold
-does not claim camera access or media normalization. Adapt policies and adapters
-together; never accept paths, arbitrary URLs, HTML or executable app scripts.
+| File | Renderer | Contract |
+|---|---|---|
+| `adapter.go` | Go | Typed API, `Definition()` and the authoritative policy. |
+| `gofastr-native.extension.json` | all | Identity, kind, capabilities, adapter API {{.API}} and asset paths. |
+| `Adapter.swift` | UIKit | `{{.Factory}}`, conforming to `MobileFileExtensionFactory`. |
+| `{{.JavaFile}}` | native Android | `{{.JavaClass}}`, implementing `Extensions.FileFactory`. It uses only `dev.gofastr.nativeui.ExtensionHost`. |
+| `adapter.js` | WebView | Registers in `window.__gofastr_file_extension_definitions`. |
+
+The contracts for every renderer are in
+[the extension API reference](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/extension-api.md).
+
+## Check and test
 
 From the module root:
 
 ```sh
 go test ./path/to/this/package
 gofastr-native extension check --pkg ./path/to/this/package
-gofastr-native extension check --pkg ./path/to/consuming/bind/package
+gofastr-native extension check --pkg ./path/to/your/app/bind/package
 ```
 
-Then build/test the consuming UIKit and WebView apps. Static check validates
-manifests/assets/collisions, not Swift/JS behavior or hardware permission UX.
-If combining libraries, retain unique names, capability owners and Swift factories.
+`go test` runs `extensiontest.Check`, which validates the manifest, the
+adapter API version, core capability use, the Swift and Java factory
+declarations and, when Node is installed, the WebView registration.
+`extension check --java` also compiles the Java against your Android SDK.
+None of these run the adapters on a device. Build the app for each renderer
+(`gofastr-native build --renderer native`) and preview the WebView adapter with
+the app's `preview` command.
 
-## Maintainer notes
+## Publishing
 
-Keep the JSON manifest, embedded sources, static factory identity/capabilities
-and authoritative Go validators in sync. Never replace bounded result validation
-with a filename filter. Next time, test cancellation and rejected/oversized
-provider results through both renderers before broadening the policy.
+Tag this module with semantic versions. Keep `"api": {{.API}}` until you port
+the adapters to a newer adapter API; apps whose gofastr-native cannot compile
+that API get a clear error naming this library. See
+[publishing an extension](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/extension-publishing.md).
+
+`init` calls `webassets.Register(Definition())` to publish the WebView asset
+before GoFastr seals its behaviour manifest. Do not move it to app startup.
+Importing the package does not select it for any app: each app selects it.

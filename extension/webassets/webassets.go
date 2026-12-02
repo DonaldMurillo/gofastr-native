@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"sync"
 
@@ -16,11 +17,27 @@ import (
 
 var modules sync.Map
 
+// collections names the window array and required method for each kind.
+var collections = map[extension.Kind][2]string{
+	extension.FileKind:      {"__gofastr_file_extension_definitions", "prepare"},
+	extension.ComponentKind: {"__gofastr_component_extension_definitions", "mount"},
+	extension.ServiceKind:   {"__gofastr_service_extension_definitions", "perform"},
+}
+
+// RegistrationError is the prefix of every error the wrapped module throws
+// when an adapter registers itself incorrectly.
+const RegistrationError = "gofastr extension "
+
 func source(definition extension.Definition) (string, string, error) {
 	if _, err := extension.New(definition); err != nil {
 		return "", "", err
 	}
-	content, err := definition.Assets.ReadFile(definition.Manifest.WebView.Script)
+	return wrap(definition.Manifest, definition.Assets)
+}
+
+func wrap(manifestValue extension.Manifest, assets fs.ReadFileFS) (string, string, error) {
+	definition := extension.Definition{Manifest: manifestValue}
+	content, err := assets.ReadFile(definition.Manifest.WebView.Script)
 	if err != nil {
 		return "", "", err
 	}
@@ -28,36 +45,53 @@ func source(definition extension.Definition) (string, string, error) {
 	digest := sha256.Sum256(append(manifest, content...))
 	name := fmt.Sprintf("gfn-extension-%x", digest[:16])
 	capabilities, _ := json.Marshal(definition.Manifest.Capabilities)
-	collection, methods := "__gofastr_file_extension_definitions", "typeof adapter.prepare !== 'function'"
-	if definition.Manifest.Kind == extension.ComponentKind {
-		collection, methods = "__gofastr_component_extension_definitions", "typeof adapter.mount !== 'function'"
-	}
+	collection := collections[definition.Manifest.EffectiveKind()]
 	wrapped := fmt.Sprintf(`(() => {
-  const definitions = window[%s] ||= [];
+  const library = %[1]s, collection = %[2]s, method = %[3]s, declared = %[4]s;
+  const fail = reason => { throw new Error(%[6]s + library + ' (' + %[7]s + '): ' + reason); };
+  const definitions = window[collection] ||= [];
   const before = definitions.length;
-  (() => {
-%s
-  })();
-  const adapter = definitions[before];
-  const declared = %s;
-  if (definitions.length !== before + 1 || adapter?.name !== %s ||
-      %s || typeof adapter.capabilities !== 'function' ||
-      definitions.slice(0, before).some(item => item.name === adapter.name)) {
-    throw new Error('Invalid compiled extension registration');
+  try {
+    (() => {
+%[5]s
+    })();
+  } catch (error) {
+    fail('the adapter script threw while loading: ' + (error && error.message || error));
   }
+  if (definitions.length !== before + 1) fail('the script must push exactly one definition into window.' + collection + '; it pushed ' + (definitions.length - before));
+  const adapter = definitions[before];
+  if (adapter?.name !== library) fail('the adapter registered the name ' + JSON.stringify(adapter?.name) + ', but the manifest name is ' + JSON.stringify(library));
+  if (typeof adapter[method] !== 'function') fail('the adapter has no ' + method + '() method, which this kind of extension needs');
+  if (typeof adapter.capabilities !== 'function') fail('the adapter has no capabilities() method');
+  if (definitions.slice(0, before).some(item => item.name === library)) fail('another adapter already registered this name');
   const capabilities = adapter.capabilities.bind(adapter);
   adapter.capabilities = () => {
     const facts = capabilities();
-    if (!facts || Object.keys(facts).length !== declared.length ||
-        declared.some(key => !['available','fallback','unavailable'].includes(facts[key]))) {
-      throw new Error('Invalid extension capabilities');
-    }
+    const keys = facts && typeof facts === 'object' ? Object.keys(facts) : [];
+    const missing = declared.filter(key => !keys.includes(key)), extra = keys.filter(key => !declared.includes(key));
+    if (missing.length || extra.length) fail('capabilities() must report exactly ' + declared.join(', ') + (missing.length ? '; missing ' + missing.join(', ') : '') + (extra.length ? '; not in the manifest: ' + extra.join(', ') : ''));
+    const bad = declared.find(key => !['available', 'fallback', 'unavailable'].includes(facts[key]));
+    if (bad !== undefined) fail('capabilities() reports ' + JSON.stringify(facts[bad]) + ' for ' + bad + '; use "available", "fallback" or "unavailable"');
     return facts;
   };
   adapter.capabilities();
-  (window.__gofastr.loadedModules ||= {})[%s] = true;
-})();`, strconv.Quote(collection), content, capabilities, strconv.Quote(definition.Manifest.Name), methods, strconv.Quote(name))
+  ((window.__gofastr ||= {}).loadedModules ||= {})[%[8]s] = true;
+})();`, strconv.Quote(definition.Manifest.Name), strconv.Quote(collection[0]), strconv.Quote(collection[1]), capabilities, content,
+		strconv.Quote(RegistrationError), strconv.Quote(definition.Manifest.WebView.Script), strconv.Quote(name))
 	return name, wrapped, nil
+}
+
+// Script returns the content-addressed module name and the wrapped script the
+// WebView loads for a library, without registering it. Tools use it to run
+// the registration checks outside a browser.
+func Script(manifest extension.Manifest, assets fs.ReadFileFS) (string, string, error) {
+	if err := manifest.Validate(); err != nil {
+		return "", "", err
+	}
+	if !manifest.HasWebView() {
+		return "", "", errors.New("extension: no WebView adapter")
+	}
+	return wrap(manifest, assets)
 }
 
 // Register belongs in the extension library's package init, never app startup

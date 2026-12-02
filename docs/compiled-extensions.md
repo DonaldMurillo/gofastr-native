@@ -4,16 +4,17 @@ Applications still author Go screens, actions, and typed services. Extension
 **library authors**, not application authors, own platform adapter source. Nothing
 is downloaded as executable presentation code, and GoFastr core is unchanged.
 
-There are now two explicit contracts: **bounded file acquisition** and **keyed
-rendering components**. The photo library exercises acquisition; the media
+There are three contracts: **bounded file acquisition**, **keyed rendering
+components** and **device services** with a typed request and result (see
+[the extension API reference](extension-api.md)). The photo library exercises acquisition; the media
 library owns Notes attachment rendering on UIKit and WebView. The
 [capture library](capture.md) omits `ios`. Its `android` adapter adds bound Go
 packages, permissions and a foreground service (see [Android](android.md)),
 and its `webview` adapter declares the browser permissions it needs. See
 [rendering extensions](rendering-extensions.md) for the component API and
-[extension tooling](extension-tooling.md) for authoring and checks. Arbitrary
-service results, desktop/TUI rendering, a marketplace and a stable binary ABI
-are not implemented.
+[extension tooling](extension-tooling.md) for authoring and checks. Desktop/TUI
+rendering, a marketplace and a stable binary ABI are not implemented; the
+source-level adapter contract is versioned by the manifest's `"api"`.
 
 ## Application API
 
@@ -159,7 +160,7 @@ those responsibilities and the existing `file-result -> complete` settlement.
 | UIKit photo library | PHPicker selection, background normalization, private note attachment |
 | UIKit camera | Permission-gated capture when hardware and purpose text exist; unavailable in simulator |
 | Mobile WebView | Explicit file chooser; browser may offer camera, never guarantees it |
-| Native Android | Deferred; no native support claimed |
+| Native Android | System chooser or system camera through `ExtensionHost`, then the same bounded JPEG normalization on a worker. Builds and compiles; device acceptance NOT RUN |
 
 Output remains one real JPEG, maximum 1 MiB and 2048 pixels per dimension, without
 source EXIF/GPS metadata. Browser source decoding supports bounded JPEG/PNG
@@ -174,7 +175,7 @@ Ordinary file pick/export and existing service requests are unchanged.
 
 ## Verification
 
-- `go test ./extension ./nativeui`: registration/schema/immutability and an
+- `go test ./extension/... ./nativeui/...`: registration/schema/immutability and an
   independently named document operation through the actual JSON command API,
   including invalid results, completion recovery, unknown outcomes, and no replay.
 - `node --test render/webview/*.test.cjs`: existing adapter regressions plus an
@@ -183,9 +184,10 @@ Ordinary file pick/export and existing service requests are unchanged.
   normalization, persistence, inline preview, export, cancellation and errors in
   both iOS/Android **WebView styles**, not Android native execution.
 - `go test ./cmd/gofastr-native ./render/ios`: real import-graph discovery,
-  unchanged source packaging, Foundation image checks, core-only and
-  photo-enabled UIKit compilation. The Notes simulator app also builds/links.
+  unchanged source packaging and, with an Android SDK, `javac` of the photo
+  adapter against the renderer. Foundation image checks and UIKit compilation
+  run only on macOS with Xcode.
 
 Physical camera/provider permission behavior, VoiceOver/IME acceptance, and
 device performance remain separate gates. Compilation and simulator launch are
-not evidence of physical camera capture. Keep Android native deferred.
+not evidence of physical camera capture.

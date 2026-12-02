@@ -1,0 +1,74 @@
+# {{.Identity}}: service extension
+
+Go package `{{.Package}}`. A working device service that reads the time zone
+and locale: replace the request, result and adapters with your own.
+
+## Use it in an app
+
+```go
+import (
+    "github.com/DonaldMurillo/gofastr-native/extension"
+    "github.com/DonaldMurillo/gofastr-native/nativeui"
+    "your/module/path/{{.Package}}"
+)
+
+app, err := nativeui.NewWithExtensions("/", []extension.Definition{
+    {{.Package}}.Definition(),
+}, routes...)
+
+// In an action:
+operation, err := {{.Package}}.Read()
+return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "locale", Extension: operation}}, nil
+
+// In the route's Services["locale"] continuation:
+if result.Status == nativeui.EffectCompleted {
+    reading, err := {{.Package}}.ParseResult(result.Extension)
+}
+```
+
+Every outcome reaches the continuation. Only a completed result carries
+`Extension`, and the runtime has already checked it with
+`Definition().AcceptService`. A renderer without the adapter settles the
+request as `unsupported`.
+
+## Files
+
+| File | Renderer | Contract |
+|---|---|---|
+| `adapter.go` | Go | Typed API, `Definition()` and the authoritative policy. |
+| `gofastr-native.extension.json` | all | Identity, kind, capabilities, adapter API {{.API}} and asset paths. |
+| `Adapter.swift` | UIKit | `{{.Factory}}`, conforming to `MobileServiceExtensionFactory`. |
+| `{{.JavaFile}}` | native Android | `{{.JavaClass}}`, implementing `Extensions.ServiceFactory`. It uses only `dev.gofastr.nativeui.ExtensionHost`. |
+| `adapter.js` | WebView | Registers in `window.__gofastr_service_extension_definitions`. |
+
+The contracts for every renderer are in
+[the extension API reference](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/extension-api.md).
+
+## Check and test
+
+From the module root:
+
+```sh
+go test ./path/to/this/package
+gofastr-native extension check --pkg ./path/to/this/package
+gofastr-native extension check --pkg ./path/to/your/app/bind/package
+```
+
+`go test` runs `extensiontest.Check`, which validates the manifest, the
+adapter API version, core capability use, the Swift and Java factory
+declarations and, when Node is installed, the WebView registration.
+`extension check --java` also compiles the Java against your Android SDK.
+None of these run the adapters on a device. Build the app for each renderer
+(`gofastr-native build --renderer native`) and preview the WebView adapter with
+the app's `preview` command.
+
+## Publishing
+
+Tag this module with semantic versions. Keep `"api": {{.API}}` until you port
+the adapters to a newer adapter API; apps whose gofastr-native cannot compile
+that API get a clear error naming this library. See
+[publishing an extension](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/extension-publishing.md).
+
+`init` calls `webassets.Register(Definition())` to publish the WebView asset
+before GoFastr seals its behaviour manifest. Do not move it to app startup.
+Importing the package does not select it for any app: each app selects it.

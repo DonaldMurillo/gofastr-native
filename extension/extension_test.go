@@ -92,7 +92,7 @@ func TestManifestCannotDisagreeWithEmbeddedRegistration(t *testing.T) {
 }
 
 func TestAndroidOnlyManifestFields(t *testing.T) {
-	const base = `{"name":"example.camera/v1","kind":"component","capabilities":["example.camera/v1"],"android":{"factory":"Camera","sources":["Camera.java"]%s}}`
+	const base = `{"name":"example.camera/v1","api":2,"kind":"component","capabilities":["example.camera/v1"],"android":{"factory":"Camera","sources":["Camera.java"]%s}}`
 	cases := []struct {
 		name, extra string
 		ok          bool
@@ -104,7 +104,10 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 		{"bind with a path separator style", `,"bind":["Camera/Bind"]`, false},
 		{"permission outside android", `,"permissions":["com.example.SECRET"]`, false},
 		{"duplicate permission", `,"permissions":["android.permission.CAMERA","android.permission.CAMERA"]`, false},
-		{"service class with a package", `,"services":[{"class":"com.example.Service"}]`, false},
+		{"service class in the library's package", `,"services":[{"class":"com.example.camera.CameraService"}]`, true},
+		{"factory class in the library's package", `,"services":[{"class":"com.example.Service"}]`, true},
+		{"service class in a platform package", `,"services":[{"class":"android.app.Service"}]`, false},
+		{"service class with an uppercase package", `,"services":[{"class":"Com.example.Service"}]`, false},
 		{"unknown service type", `,"services":[{"class":"CameraService","foregroundServiceType":"camera|phoneCall"}]`, false},
 	}
 	for _, c := range cases {
