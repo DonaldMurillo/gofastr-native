@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 /// UIKit adapter for {{.Name}} (adapter API {{.API}}).
 enum {{.Factory}}: MobileServiceExtensionFactory {
@@ -6,8 +6,9 @@ enum {{.Factory}}: MobileServiceExtensionFactory {
 
     static func capabilities() -> [String: String] { [name: "available"] }
 
-    /// Runs on main. Call respond exactly once, on main.
-    static func perform(payload: String, respond: @escaping (MobileServiceExtensionResult) -> Void) {
+    /// Runs on main. Call respond exactly once, from any thread. presenter is
+    /// unused here; an adapter with UI presents on it and dismisses in cancel().
+    static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {
         struct Request: Decodable { let fields: [String] }
         guard let request = try? JSONDecoder().decode(Request.self, from: Data(payload.utf8)) else {
             respond(.failed("The request was not understood."))
