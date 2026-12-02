@@ -181,6 +181,15 @@ func TestExtensionCheckCommandBoundary(t *testing.T) {
 	if code := run(context.Background(), []string{"extension", "check", "--pkg", "./consumer"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "example.test/v1 kind=file") {
 		t.Fatalf("%d %s %s", code, &stdout, &stderr)
 	}
+	empty := filepath.Join(bin, "empty.json")
+	if err := os.WriteFile(empty, toolingGraph(t.TempDir()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXTENSION_GRAPH", empty)
+	stdout.Reset()
+	if code := run(context.Background(), []string{"extension", "check", "--pkg", "./consumer"}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "no compiled extensions") {
+		t.Fatalf("empty graph: %d %s", code, &stdout)
+	}
 	for _, args := range [][]string{{"extension", "check"}, {"extension", "check", "--pkg=-exec=oops"}, {"extension", "wrong"}, {"extension", "check", "--pkg", "./consumer", "extra"}} {
 		if code := run(context.Background(), args, io.Discard, io.Discard); code != 2 {
 			t.Fatalf("%v: %d", args, code)
@@ -385,5 +394,51 @@ func TestBuildNamesTheRendererABindPackageServes(t *testing.T) {
 	code := run(context.Background(), []string{"build", "--platform", "android-emu", "--pkg", "../../examples/starter/starter", "--dry-run"}, &stdout, &stderr)
 	if code == 0 || !strings.Contains(stdout.String()+stderr.String(), "pass --renderer native") {
 		t.Fatalf("exit %d\n%s\n%s", code, &stdout, &stderr)
+	}
+}
+
+func TestCheckBindExportsReadsPlatformAndCgoFiles(t *testing.T) {
+	module := t.TempDir()
+	files := map[string]string{
+		"go.mod":             "module example.test/bind\n\ngo 1.27.3\n",
+		"b/stop.go":          "package b\n\nfunc Stop() error { return nil }\nfunc Root() string { return \"/\" }\n",
+		"b/start_android.go": "package b\n\nfunc Start(string) error { return nil }\n",
+		"b/start_ios.go":     "package b\n\nfunc Start(string) error { return nil }\n",
+		"b/render.go":        "package b\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc Render(string, string) (string, error) { return \"\", nil }\nfunc Dispatch(string, string, string) (string, error) { return \"\", nil }\n",
+	}
+	for name, content := range files {
+		path := filepath.Join(module, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(module)
+	runner := &runner{ctx: context.Background(), out: io.Discard}
+	for _, goos := range []string{"android", "ios"} {
+		if err := checkBindExports(runner, "./b", "native", "", goos); err != nil {
+			t.Errorf("%s: %v", goos, err)
+		}
+	}
+	if err := checkBindExports(runner, "./b", "webview", "", "android"); err == nil || !strings.Contains(err.Error(), "pass --renderer native") {
+		t.Errorf("webview: %v", err)
+	}
+}
+
+func TestScaffoldAcceptsReplaceOnlyModulesAndRejectsSkippedDirectories(t *testing.T) {
+	module := t.TempDir()
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nreplace "+nativeModulePath+" => ../gofastr-native\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &runner{ctx: context.Background(), out: io.Discard, dryRun: true}
+	if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, "ok"), ""); err != nil {
+		t.Errorf("replace-only module: %v", err)
+	}
+	for _, out := range []string{"_hidden", ".dot", "testdata"} {
+		if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, out), ""); err == nil {
+			t.Errorf("--out %s accepted", out)
+		}
 	}
 }

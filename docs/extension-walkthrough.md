@@ -21,7 +21,10 @@ go run github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native@<version> \
 go mod tidy
 ```
 
-Use the same `<version>` for the library and the CLI. `extension init`
+Use the same `<version>` for the library and the CLI. The steps below write
+`gofastr-native` for the CLI: install it with
+`go install github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native@<version>`,
+or repeat the `go run ...@<version>` form. `extension init`
 refuses a module that does not require gofastr-native and tells you the
 `go get` to run. To build against a local checkout instead, require
 `v0.0.0-00010101000000-000000000000` and add
@@ -75,41 +78,71 @@ go mod edit -require example.com/acme-locale@v0.0.0 -replace example.com/acme-lo
 ```
 
 Use a real version instead of the `replace` once the extension is
-published. Select the definition and call it from an action:
+published. Then, in `screens/screens.go`, select the definition with
+`nativeui.NewWithExtensions` instead of `nativeui.New`, and add a `where`
+action and its service continuation to the existing `/items` route:
 
 ```go
-app, err := nativeui.NewWithExtensions(Root, []extension.Definition{locale.Definition()},
+return nativeui.NewWithExtensions(Root, []extension.Definition{locale.Definition()},
 	nativeui.Route{Path: Root, Screen: list(store),
-		Actions: map[string]nativeui.Handle{"where": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-			operation, err := locale.Read()
-			if err != nil {
-				return nativeui.Result{}, err
-			}
-			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "where", Extension: operation}}, nil
-		}},
-		Services: map[string]nativeui.ServiceRespond{"where": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
-			if result.Status != nativeui.EffectCompleted {
-				return nativeui.Result{Announcement: "Locale unavailable"}, nil
-			}
-			reading, err := locale.ParseResult(result.Extension)
-			if err != nil {
-				return nativeui.Result{}, err
-			}
-			return nativeui.Result{Announcement: reading.Locale + " · " + reading.TimeZone}, nil
-		}},
-	},
-	// ...the other routes
+		Actions: map[string]nativeui.Handle{"new": push("/items/new"), "about": push("/about"), "where": where},
+		Services: map[string]nativeui.ServiceRespond{"where": located}},
+	// ...the other routes, unchanged
 )
 ```
 
-Test the flow through the real runtime with `nativeuitest`:
+Show the action on the list screen by adding it to the `Actions` that
+`list()` returns:
 
 ```go
-session := nativeuitest.Open(t, app, screens.Root, "android", "acme.locale/v1")
-issued := session.Action("where", nil)
-done := session.ServiceResult(issued, nativeui.ServiceResult{
-	Status: nativeui.EffectCompleted, Extension: `{"timeZone":"Europe/Paris","locale":"fr-FR"}`,
-})
+{ID: "where", Label: "Where am I"},
+```
+
+and add the two functions:
+
+```go
+func where(context.Context, nativeui.Request) (nativeui.Result, error) {
+	operation, err := locale.Read()
+	if err != nil {
+		return nativeui.Result{}, err
+	}
+	return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "where", Extension: operation}}, nil
+}
+
+func located(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+	if result.Status != nativeui.EffectCompleted {
+		return nativeui.Result{Announcement: "Locale unavailable"}, nil
+	}
+	reading, err := locale.ParseResult(result.Extension)
+	if err != nil {
+		return nativeui.Result{}, err
+	}
+	return nativeui.Result{Announcement: reading.Locale + " " + reading.TimeZone}, nil
+}
+```
+
+Test the flow through the real runtime with `nativeuitest`, in a test file in
+the `screens` package:
+
+```go
+func TestWhere(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := nativeuitest.Open(t, app, Root, "android", "acme.locale/v1")
+	issued := session.Action("where", nil)
+	done := session.ServiceResult(issued, nativeui.ServiceResult{
+		Status: nativeui.EffectCompleted, Extension: `{"timeZone":"Europe/Paris","locale":"fr-FR"}`,
+	})
+	if done.Error != nil || done.Response.Announcement != "fr-FR Europe/Paris" {
+		t.Fatalf("%+v", done)
+	}
+}
 ```
 
 Then check everything the app imports:

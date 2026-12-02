@@ -20,7 +20,7 @@ import (
 )
 
 const extensionUsage = `Usage:
-  gofastr-native extension check --pkg <Go package> [--dry-run]
+  gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
 
@@ -90,6 +90,10 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *dry {
 		fmt.Fprintln(stdout, "NOT RUN: manifest, asset, identity, capability and factory checks (dry run; no commands or writes)")
 		return 0
+	}
+	if len(definitions) == 0 {
+		fmt.Fprintf(stdout, "FAIL: no compiled extensions in the dependency graph of %s; check --pkg\n", pkg)
+		return 1
 	}
 	printExtensionReport(stdout, definitions)
 	failures := lintExtensions(ctx, stdout, definitions)
@@ -235,5 +239,5 @@ func printExtensionReport(output io.Writer, definitions []compiledExtension) {
 			fmt.Fprintf(output, "  webview %s\n", manifest.WebView.Script)
 		}
 	}
-	fmt.Fprintf(output, "%d compiled extension(s); manifests and assets valid, no identity/capability/factory collisions\n", len(definitions))
+	fmt.Fprintf(output, "%d compiled extension(s); manifests and assets read, no identity/capability/factory collisions\n", len(definitions))
 }

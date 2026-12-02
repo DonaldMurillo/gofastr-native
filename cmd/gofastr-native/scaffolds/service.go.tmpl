@@ -34,7 +34,7 @@ type Reading struct {
 var fields = []string{"timeZone", "locale"}
 
 var (
-	timeZonePattern = regexp.MustCompile(`^[A-Za-z0-9_+\-/]{1,64}$`)
+	timeZonePattern = regexp.MustCompile(`^[A-Za-z0-9_+\-/:]{1,64}$`)
 	localePattern   = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,6}$`)
 )
 
@@ -80,9 +80,9 @@ func policy(operation extension.ServiceOperation) error {
 	if len(request.Fields) == 0 || len(request.Fields) > len(fields) {
 		return errors.New("{{.Package}}: choose timeZone and/or locale")
 	}
-	for _, field := range request.Fields {
-		if !slices.Contains(fields, field) {
-			return errors.New("{{.Package}}: unknown field")
+	for index, field := range request.Fields {
+		if !slices.Contains(fields, field) || slices.Contains(request.Fields[:index], field) {
+			return errors.New("{{.Package}}: unknown or repeated field")
 		}
 	}
 	return nil

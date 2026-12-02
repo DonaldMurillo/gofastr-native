@@ -23,7 +23,7 @@ gofastr-native extension init --kind service   --name example.locale/v1    --out
 | `--name` | The versioned identity, `namespace/vN`. |
 | `--kind` | `file` (default), `component` or `service`. |
 | `--out` | A new directory whose parent exists inside a Go module. |
-| `--package` | The Go package name. Default: the `--out` directory name, lowercased. |
+| `--package` | The Go package name. Default: the `--out` directory name, lowercased, letters and digits only. |
 | `--dry-run` | List the files without writing anything. |
 
 The module must already require `github.com/DonaldMurillo/gofastr-native`;
@@ -67,13 +67,17 @@ replaced core capabilities and assets, and fails on:
 - duplicate identities, capability owners or Swift factories across
   libraries, and more than 16 libraries;
 - a core capability claimed without `replaces`, or one its kind cannot serve;
-- no Swift type named by `ios.factory` that conforms to the kind's protocol;
+- no Swift type named by `ios.factory` declared as conforming to the kind's
+  protocol (the check reads declarations, not method signatures; only a macOS
+  build compiles Swift);
 - no public Java class named by `android.factory` that implements the kind's
   interface in the declared package, or a factory still written for
   `GofastrActivity` (adapter API 1);
 - with Node on `PATH`, a WebView script that does not register exactly one
   definition with the manifest name, the kind's method and exactly the
-  declared capabilities. Without Node this is reported as NOT CHECKED.
+  declared capabilities. Without Node, or when the script needs a browser API
+  the Node check does not stub, this is reported as NOT CHECKED. The check
+  runs the library's JavaScript with your privileges; it is not a sandbox.
 
 `--java` also compiles each library's Java with `javac` against the Android
 SDK and the bundled renderer, and prints the compiler's errors against the

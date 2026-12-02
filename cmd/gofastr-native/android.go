@@ -131,7 +131,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		// passes redaction; r.out is restored when the build returns.
 		defer redactOutput(r, secretValues(o.android.storePassEnv, o.android.keyPassEnv))(&err)
 	}
-	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate); err != nil {
+	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate, "android"); err != nil {
 		return "", err
 	}
 	traceFlags, err := debugTraceBindFlags(a.DebugTrace, o.release(), a.Renderer)
@@ -279,7 +279,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 			}
 		}
 		if len(origins) > 0 {
-			return "", fmt.Errorf("%w\nJava under work/android/extension-N/ is copied from these libraries; fix the original file:\n%s\nRun gofastr-native extension check --java --pkg %s to compile them on their own.", err, strings.Join(origins, "\n"), a.PkgPath)
+			return "", fmt.Errorf("%w\nIf an error is in a file under work/android/extension-N/, that file is a copy from one of these libraries; fix the original:\n%s\nRun gofastr-native extension check --java --pkg %s to compile them on their own.", err, strings.Join(origins, "\n"), a.PkgPath)
 		}
 		return "", err
 	}

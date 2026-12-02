@@ -40,8 +40,19 @@
     'live/v1': 'available',
   });
   const serviceDefinitions = () => window.__gofastr_service_extension_definitions || [];
-  const extensionCapabilities = () => Object.assign({}, ...serviceDefinitions().map(adapter => adapter.capabilities()));
-  const capabilities = async () => ({ ...(await coreCapabilities()), ...extensionCapabilities() });
+  // One adapter's failure must not break discovery, and an adapter can never
+  // override a core capability the renderer reports.
+  const extensionCapabilities = () => {
+    const facts = {};
+    for (const adapter of Array.isArray(serviceDefinitions()) ? serviceDefinitions() : []) {
+      try {
+        const reported = adapter.capabilities();
+        if (reported && typeof reported === 'object' && !Array.isArray(reported)) Object.assign(facts, reported);
+      } catch (_) {}
+    }
+    return facts;
+  };
+  const capabilities = async () => ({ ...extensionCapabilities(), ...(await coreCapabilities()) });
   const coreCapabilities = () => discovered ||= (async () => {
     const host = bridge();
     if (!host) return fallbackCapabilities();
@@ -172,19 +183,22 @@
   const performExtension = async view => {
     if (current !== view || view.started || view.sent) return;
     view.started = true;
+    // Like a host service, a running adapter cannot be cancelled: its outcome is reported.
+    view.hostPending = true;
     lock(view, true);
     const operation = view.request.extension;
-    const adapter = serviceDefinitions().find(item => item.name === operation.name);
     let outcome;
     try {
+      const adapter = serviceDefinitions().find(item => item.name === operation.name);
       const support = adapter?.capabilities()[operation.name];
       if (support !== 'available' && support !== 'fallback') outcome = { status: 'unsupported', message: 'This service is not available in this renderer.' };
       else {
         const result = await adapter.perform(JSON.parse(operation.payload));
         if (!result || typeof result !== 'object' || !statuses.includes(result.status)) throw new Error('invalid outcome');
         outcome = { status: result.status };
-        if (typeof result.message === 'string') outcome.message = result.message;
+        if (typeof result.message === 'string' && new TextEncoder().encode(result.message).length <= 512 && !/[\u0000-\u001f\u007f-\u009f]/.test(result.message)) outcome.message = result.message;
         if (result.status === 'completed') {
+          if (!result.result || typeof result.result !== 'object' || Array.isArray(result.result)) throw new Error('the result must be a JSON object');
           const text = JSON.stringify(result.result);
           if (typeof text !== 'string' || new TextEncoder().encode(text).length > 65536) throw new Error('invalid result');
           outcome.extension = text;
@@ -193,6 +207,7 @@
     } catch (error) {
       outcome = { status: 'failed', message: 'The ' + operation.name + ' adapter failed (' + (error?.message || error) + '). It was not retried.' };
     }
+    view.hostPending = false;
     await settle(view, outcome);
   };
   const button = (view, label, selector, handler) => {
@@ -367,8 +382,8 @@
         const adapter = serviceDefinitions().find(item => item.name === request.extension.name);
         if (adapter?.activation === true) {
           feedback(view, typeof adapter.prompt === 'string' ? adapter.prompt : 'Continue to use this device feature.');
-          button(view, 'Continue', 'data-gfw-service-perform', () => void performExtension(view));
-        } else Promise.resolve().then(() => performExtension(view));
+          button(view, 'Continue', 'data-gfw-service-perform', () => { performExtension(view).catch(() => {}); });
+        } else Promise.resolve().then(() => performExtension(view)).catch(() => {});
       } else if (kind === 'deviceInfo') {
         feedback(view, 'Device snapshots are unavailable on this renderer.');
         button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'Device snapshots are unavailable on this renderer.' }));

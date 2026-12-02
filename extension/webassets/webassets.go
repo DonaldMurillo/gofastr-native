@@ -28,6 +28,10 @@ var collections = map[extension.Kind][2]string{
 // when an adapter registers itself incorrectly.
 const RegistrationError = "gofastr extension "
 
+// ScriptThrew starts the reason when the adapter script itself threw while
+// loading, rather than registering itself incorrectly.
+const ScriptThrew = "the adapter script threw while loading: "
+
 func source(definition extension.Definition) (string, string, error) {
 	if _, err := extension.New(definition); err != nil {
 		return "", "", err
@@ -46,38 +50,40 @@ func wrap(manifestValue extension.Manifest, assets fs.ReadFileFS) (string, strin
 	name := fmt.Sprintf("gfn-extension-%x", digest[:16])
 	capabilities, _ := json.Marshal(definition.Manifest.Capabilities)
 	collection := collections[definition.Manifest.EffectiveKind()]
+	// The adapter script runs inside the inner function, so every wrapper
+	// name it could see is prefixed to stay out of its way.
 	wrapped := fmt.Sprintf(`(() => {
-  const library = %[1]s, collection = %[2]s, method = %[3]s, declared = %[4]s;
-  const fail = reason => { throw new Error(%[6]s + library + ' (' + %[7]s + '): ' + reason); };
-  const definitions = window[collection] ||= [];
-  const before = definitions.length;
+  const __gfn_library = %[1]s, __gfn_collection = %[2]s, __gfn_method = %[3]s, __gfn_declared = %[4]s;
+  const __gfn_fail = reason => { throw new Error(%[6]s + __gfn_library + ' (' + %[7]s + '): ' + reason); };
+  const __gfn_definitions = window[__gfn_collection] ||= [];
+  const __gfn_before = __gfn_definitions.length;
   try {
     (() => {
 %[5]s
     })();
   } catch (error) {
-    fail('the adapter script threw while loading: ' + (error && error.message || error));
+    __gfn_fail(%[9]s + (error && error.message || error));
   }
-  if (definitions.length !== before + 1) fail('the script must push exactly one definition into window.' + collection + '; it pushed ' + (definitions.length - before));
-  const adapter = definitions[before];
-  if (adapter?.name !== library) fail('the adapter registered the name ' + JSON.stringify(adapter?.name) + ', but the manifest name is ' + JSON.stringify(library));
-  if (typeof adapter[method] !== 'function') fail('the adapter has no ' + method + '() method, which this kind of extension needs');
-  if (typeof adapter.capabilities !== 'function') fail('the adapter has no capabilities() method');
-  if (definitions.slice(0, before).some(item => item.name === library)) fail('another adapter already registered this name');
-  const capabilities = adapter.capabilities.bind(adapter);
-  adapter.capabilities = () => {
-    const facts = capabilities();
+  if (__gfn_definitions.length !== __gfn_before + 1) __gfn_fail('the script must push exactly one definition into window.' + __gfn_collection + '; it pushed ' + (__gfn_definitions.length - __gfn_before));
+  const __gfn_adapter = __gfn_definitions[__gfn_before];
+  if (__gfn_adapter?.name !== __gfn_library) __gfn_fail('the adapter registered the name ' + JSON.stringify(__gfn_adapter?.name) + ', but the manifest name is ' + JSON.stringify(__gfn_library));
+  if (typeof __gfn_adapter[__gfn_method] !== 'function') __gfn_fail('the adapter has no ' + __gfn_method + '() method, which this kind of extension needs');
+  if (typeof __gfn_adapter.capabilities !== 'function') __gfn_fail('the adapter has no capabilities() method');
+  if (__gfn_definitions.slice(0, __gfn_before).some(item => item.name === __gfn_library)) __gfn_fail('another adapter already registered this name');
+  const __gfn_capabilities = __gfn_adapter.capabilities.bind(__gfn_adapter);
+  __gfn_adapter.capabilities = () => {
+    const facts = __gfn_capabilities();
     const keys = facts && typeof facts === 'object' ? Object.keys(facts) : [];
-    const missing = declared.filter(key => !keys.includes(key)), extra = keys.filter(key => !declared.includes(key));
-    if (missing.length || extra.length) fail('capabilities() must report exactly ' + declared.join(', ') + (missing.length ? '; missing ' + missing.join(', ') : '') + (extra.length ? '; not in the manifest: ' + extra.join(', ') : ''));
-    const bad = declared.find(key => !['available', 'fallback', 'unavailable'].includes(facts[key]));
-    if (bad !== undefined) fail('capabilities() reports ' + JSON.stringify(facts[bad]) + ' for ' + bad + '; use "available", "fallback" or "unavailable"');
+    const missing = __gfn_declared.filter(key => !keys.includes(key)), extra = keys.filter(key => !__gfn_declared.includes(key));
+    if (missing.length || extra.length) __gfn_fail('capabilities() must report exactly ' + __gfn_declared.join(', ') + (missing.length ? '; missing ' + missing.join(', ') : '') + (extra.length ? '; not in the manifest: ' + extra.join(', ') : ''));
+    const bad = __gfn_declared.find(key => !['available', 'fallback', 'unavailable'].includes(facts[key]));
+    if (bad !== undefined) __gfn_fail('capabilities() reports ' + JSON.stringify(facts[bad]) + ' for ' + bad + '; use "available", "fallback" or "unavailable"');
     return facts;
   };
-  adapter.capabilities();
+  __gfn_adapter.capabilities();
   ((window.__gofastr ||= {}).loadedModules ||= {})[%[8]s] = true;
 })();`, strconv.Quote(definition.Manifest.Name), strconv.Quote(collection[0]), strconv.Quote(collection[1]), capabilities, content,
-		strconv.Quote(RegistrationError), strconv.Quote(definition.Manifest.WebView.Script), strconv.Quote(name))
+		strconv.Quote(RegistrationError), strconv.Quote(definition.Manifest.WebView.Script), strconv.Quote(name), strconv.Quote(ScriptThrew))
 	return name, wrapped, nil
 }
 

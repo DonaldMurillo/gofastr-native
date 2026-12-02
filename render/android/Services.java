@@ -50,6 +50,19 @@ public final class Services {
         fileTask=false;
         if(callback!=null)callback.accept(outcome);
     }
+    /** Binds a library callback to the current task: it settles that task once, on main, and is ignored after the task ends. */
+    private Consumer<JSONObject> taskCallback(Consumer<JSONObject> settle){
+        Consumer<JSONObject> task=result;boolean[] fired={false};
+        return value->{
+            Runnable run=()->{if(fired[0] || result!=task || disposed)return;fired[0]=true;settle.accept(value);};
+            if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())run.run();else host.main.post(run);
+        };
+    }
+    /** Keeps a library's message only when Go will accept it: plain text up to 512 bytes. */
+    private static String plainMessage(String message){
+        if(message==null || message.isEmpty() || message.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>512 || message.matches("(?s).*[\\p{Cntrl}].*"))return "";
+        return message;
+    }
     public static JSONObject outcome(String status,String message){return JSON.object("status",status,"message",message);}
     private void failed(Exception e){Log.e("gofastr-native","device operation failed",e);releaseCapture();finish(outcome(e instanceof SecurityException?"denied":"failed",e instanceof SecurityException?"Access was denied.":"The device operation failed."));}
     public static byte[] read(InputStream input,int maximum) throws IOException {
@@ -69,7 +82,7 @@ public final class Services {
         fileTask=true;
         try {
             JSONObject extension=request.optJSONObject("extension");
-            if(extension!=null){Extensions.Factory factory=Extensions.get(extension.optString("name"));if(!(factory instanceof Extensions.FileFactory)){finish(JSON.object("status","unsupported"));return;}((Extensions.FileFactory)factory).acquire(host,new JSONObject(extension.optString("payload")),this::finish);return;}
+            if(extension!=null){Extensions.Factory factory=Extensions.get(extension.optString("name"));if(!(factory instanceof Extensions.FileFactory)){finish(JSON.object("status","unsupported"));return;}((Extensions.FileFactory)factory).acquire(host,new JSONObject(extension.optString("payload")),taskCallback(this::finish));return;}
             JSONObject pick=request.optJSONObject("pick"),export=request.optJSONObject("export");
             if(pick!=null) {
                 Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");intent.putExtra(Intent.EXTRA_TITLE,pick.optString("title"));
@@ -88,12 +101,15 @@ public final class Services {
         }catch(Exception e){failed(e);}
     }
     public void choose(Intent intent,Consumer<Uri> callback) {
+        if(result==null || picked!=null)throw new IllegalStateException("choose needs a running file or service task with no other picker open");
         picked=callback;activityCode=PICK;
         try{host.startActivityForResult(intent,PICK);}catch(Exception e){failed(e);}
     }
     public void capture(Consumer<Uri> callback) {
+        if(result==null || picked!=null)throw new IllegalStateException("capturePhoto needs a running file or service task with no other picker open");
         try {
             if(!host.canUseCamera()){finish(JSON.object("status","unsupported"));return;}
+            releaseCapture();
             cameraFile=TransferProvider.create(host,"capture.jpg");Uri uri=TransferProvider.uri(host,cameraFile);
             Intent intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             intent.setClipData(ClipData.newRawUri("Photo",uri));picked=callback;activityCode=CAMERA;host.startActivityForResult(intent,CAMERA);
@@ -208,18 +224,18 @@ public final class Services {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
                 if(!(factory instanceof Extensions.ServiceFactory) || !"available".equals(factory.capabilities(host).get(name))){finish(outcome("unsupported","This service is not compiled into this app."));return;}
-                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),value->{
+                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),taskCallback(value->{
                     String status=value==null?"failed":value.optString("status","failed");JSONObject settled=JSON.object("status",status);
-                    String message=value==null?"":value.optString("message","");if(!message.isEmpty())GofastrActivity.put(settled,"message",message);
+                    String message=plainMessage(value==null?"":value.optString("message",""));if(!message.isEmpty())GofastrActivity.put(settled,"message",message);
                     JSONObject result=value==null?null:value.optJSONObject("result");
                     if("completed".equals(status)){if(result==null){failed(new IllegalStateException("A completed service extension must return a result"));return;}GofastrActivity.put(settled,"extension",result.toString());}
                     finish(settled);
-                });
+                }));
             }
             else if(request.has("scan")) {
                 Extensions.ServiceFactory scanner=Extensions.service(host,"scanner/v1");
                 if(scanner==null){finish(outcome("unsupported","Barcode scanning is not compiled into this app."));return;}
-                scanner.perform(host,request.getJSONObject("scan"),this::finish);
+                scanner.perform(host,request.getJSONObject("scan"),taskCallback(this::finish));
             }
             else finish(outcome("unsupported","This service is unavailable."));
         }catch(Exception e){failed(e);}

@@ -16,7 +16,7 @@ enum {{.Factory}}: MobileServiceExtensionFactory {
         }
         var reading: [String: String] = [:]
         if request.fields.contains("timeZone") { reading["timeZone"] = TimeZone.current.identifier }
-        if request.fields.contains("locale") { reading["locale"] = Locale.current.identifier.replacingOccurrences(of: "_", with: "-") }
+        if request.fields.contains("locale") { reading["locale"] = Locale.current.identifier(.bcp47) }
         guard let data = try? JSONEncoder().encode(reading), let json = String(data: data, encoding: .utf8) else {
             respond(.failed("The reading could not be encoded."))
             return

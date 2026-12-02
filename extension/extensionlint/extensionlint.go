@@ -6,6 +6,10 @@
 //
 // It reads source text; it does not compile Swift or Java. A clean result is
 // not evidence that an adapter works on a device.
+//
+// Registration runs the library's JavaScript in Node with your privileges. A
+// minimal window is not a sandbox: check only libraries you would build into
+// an app anyway, since their adapters run with the app's privileges too.
 package extensionlint
 
 import (
@@ -83,7 +87,7 @@ func Static(manifest extension.Manifest, assets fs.ReadFileFS) []Problem {
 	kind := manifest.EffectiveKind()
 	if manifest.HasIOS() {
 		protocol := swiftProtocols[kind]
-		declaration := regexp.MustCompile(`\b(enum|struct|class)\s+` + regexp.QuoteMeta(manifest.IOS.Factory) + `\s*:[^{]*\b` + protocol + `\b`)
+		declaration := regexp.MustCompile(`\b(enum|struct|class|actor|extension)\s+` + regexp.QuoteMeta(manifest.IOS.Factory) + `\s*:[^{]*\b` + protocol + `\b`)
 		found, named := false, false
 		for _, source := range manifest.IOS.Sources {
 			content, err := assets.ReadFile(source)
@@ -91,8 +95,9 @@ func Static(manifest extension.Manifest, assets fs.ReadFileFS) []Problem {
 				problems = append(problems, Problem{Asset: source, Message: "missing: " + err.Error()})
 				continue
 			}
-			found = found || declaration.Match(content)
-			named = named || bytes.Contains(content, []byte(`"`+manifest.Name+`"`))
+			code := stripComments(content)
+			found = found || declaration.Match(code)
+			named = named || bytes.Contains(code, []byte(`"`+manifest.Name+`"`))
 		}
 		if !found {
 			problems = append(problems, Problem{Asset: strings.Join(manifest.IOS.Sources, ", "), Message: fmt.Sprintf("no Swift type %s conforming to %s; the manifest's ios.factory must name it", manifest.IOS.Factory, protocol)})
@@ -114,6 +119,7 @@ func Static(manifest extension.Manifest, assets fs.ReadFileFS) []Problem {
 				problems = append(problems, Problem{Asset: source, Message: "missing: " + err.Error()})
 				continue
 			}
+			content = stripComments(content)
 			if declaration.Match(content) {
 				found = true
 				if !packageLine.Match(content) {
@@ -167,13 +173,40 @@ func Registration(ctx context.Context, manifest extension.Manifest, assets fs.Re
 	}
 	message := strings.TrimSpace(string(output))
 	if match := thrown.FindStringSubmatch(message); match != nil {
+		if strings.Contains(match[1], webassets.ScriptThrew) {
+			// Node's window is a stub: a browser API it lacks is not the library's mistake.
+			return []Problem{{Asset: manifest.WebView.Script, Message: "registration NOT CHECKED: the script needs a browser API that the Node check does not provide: " + match[1], Warning: true}}, nil
+		}
 		return []Problem{{Asset: manifest.WebView.Script, Message: match[1]}}, nil
+	}
+	if strings.Contains(message, "SyntaxError") {
+		return []Problem{{Asset: manifest.WebView.Script, Message: "the script does not parse: " + syntaxError(message)}}, nil
 	}
 	return []Problem{{Asset: manifest.WebView.Script, Message: "could not load the script in Node's minimal window, so its registration is NOT CHECKED: " + firstLine(message), Warning: true}}, nil
 }
 
+// comments matches // line and /* block */ comments in Swift and Java. It
+// ignores comment markers inside string literals, which is close enough for
+// finding declarations.
+var comments = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
+
+// stripComments blanks comments so commented-out declarations do not count.
+func stripComments(source []byte) []byte {
+	return comments.ReplaceAllFunc(source, func(match []byte) []byte { return bytes.Repeat([]byte(" "), len(match)) })
+}
+
 // thrown matches the registration error Node prints for an uncaught throw.
 var thrown = regexp.MustCompile(`(?m)^Error: (` + regexp.QuoteMeta(webassets.RegistrationError) + `.*)$`)
+
+// syntaxError returns Node's SyntaxError line.
+func syntaxError(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "SyntaxError") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return firstLine(text)
+}
 
 func firstLine(text string) string {
 	if index := strings.IndexByte(text, '\n'); index >= 0 {
@@ -187,9 +220,11 @@ func firstLine(text string) string {
 const registrationHarness = `'use strict';
 const fs = require('node:fs');
 const vm = require('node:vm');
-const element = () => ({ style: {}, dataset: {}, children: [], setAttribute() {}, append() {}, appendChild() {}, replaceChildren() {}, addEventListener() {} });
-const window = { __gofastr: {} };
-const context = vm.createContext({ window, document: { createElement: element, createElementNS: element, documentElement: element(), body: element() }, navigator: { userAgent: 'node', mediaDevices: undefined }, File, Blob, TextEncoder, TextDecoder, Uint8Array, Intl, btoa, atob, URL, console, setTimeout, clearTimeout, Promise, queueMicrotask });
+const element = () => ({ style: {}, dataset: {}, children: [], classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, append() {}, appendChild() {}, replaceChildren() {}, addEventListener() {}, removeEventListener() {} });
+class HTMLElement {}
+const listeners = { addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } };
+const window = { __gofastr: {}, ...listeners, matchMedia: () => ({ matches: false, ...listeners }), customElements: { define() {}, get() {} }, HTMLElement, requestAnimationFrame: () => 0, cancelAnimationFrame() {} };
+const context = vm.createContext({ window, HTMLElement, customElements: window.customElements, document: { createElement: element, createElementNS: element, documentElement: element(), body: element(), ...listeners }, navigator: { userAgent: 'node', mediaDevices: undefined }, File, Blob, TextEncoder, TextDecoder, Uint8Array, Intl, btoa, atob, URL, console, setTimeout, clearTimeout, Promise, queueMicrotask });
 window.window = window;
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context, { filename: 'module.js' });
 `

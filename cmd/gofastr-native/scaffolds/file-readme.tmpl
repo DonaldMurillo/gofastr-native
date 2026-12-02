@@ -56,7 +56,8 @@ adapter API version, core capability use, the Swift and Java factory
 declarations and, when Node is installed, the WebView registration.
 `extension check --java` also compiles the Java against your Android SDK.
 None of these run the adapters on a device. Build the app for each renderer
-(`gofastr-native build --renderer native`) and preview the WebView adapter with
+(`go tool gofastr-native build --platform android-emu --renderer native --pkg ./yourapp`
+in an app made by `init`) and preview the WebView adapter with
 the app's `preview` command.
 
 ## Publishing

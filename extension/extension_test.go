@@ -124,3 +124,24 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 		t.Error("a manifest without any adapter was accepted")
 	}
 }
+
+func TestReviewRegressions(t *testing.T) {
+	for _, name := range []string{"javax.crypto.Bad", "androidx.core.Bad", "kotlin.io.Bad", "dev.gofastr.nativeui.Bad"} {
+		if extension.ValidJavaClass(name) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if !extension.ValidJavaClass("com.example.Good") || !extension.ValidJavaClass("Good") {
+		t.Error("valid Java class rejected")
+	}
+	registry, err := extension.New(photos.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := registry.Definitions()
+	first[0].Manifest.Android.Sources[0] = "evil.java"
+	first[0].Manifest.WebView.Permissions = append(first[0].Manifest.WebView.Permissions, "camera")
+	if again := registry.Definitions(); again[0].Manifest.Android.Sources[0] == "evil.java" || len(again[0].Manifest.WebView.Permissions) != 0 {
+		t.Error("Definitions exposes mutable Android or WebView metadata")
+	}
+}

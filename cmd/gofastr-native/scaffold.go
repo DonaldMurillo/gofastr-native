@@ -35,10 +35,13 @@ func scaffoldExtension(r *runner, name, kind, directory, pkg string) error {
 	if err != nil {
 		return err
 	}
+	if base := filepath.Base(directory); strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") || base == "testdata" || strings.Contains(filepath.ToSlash(directory), "/testdata/") {
+		return fmt.Errorf("--out %s would be ignored by go test ./... (names starting with _ or . and testdata directories are skipped); choose another directory", directory)
+	}
 	if pkg == "" {
 		pkg = defaultScaffoldPackage(filepath.Base(directory))
 		if pkg == "" {
-			return fmt.Errorf("cannot derive a Go package name from %q; pass --package <name>", filepath.Base(directory))
+			return fmt.Errorf("cannot derive a Go package name from %q (it needs a letter first, at most 40 letters and digits, and not a Go keyword or main); pass --package <name>", filepath.Base(directory))
 		}
 	}
 	files, err := scaffoldFiles(name, kind, pkg)
@@ -98,9 +101,11 @@ func requireNative(goMod string) error {
 	if err != nil {
 		return err
 	}
-	parsed, err := modfile.ParseLax(goMod, content, nil)
+	parsed, err := modfile.Parse(goMod, content, nil) // ParseLax would drop replace directives
 	if err != nil {
-		return fmt.Errorf("%s: %w", goMod, err)
+		if parsed, err = modfile.ParseLax(goMod, content, nil); err != nil {
+			return fmt.Errorf("%s: %w", goMod, err)
+		}
 	}
 	if parsed.Module != nil && parsed.Module.Mod.Path == nativeModulePath {
 		return nil
@@ -108,6 +113,11 @@ func requireNative(goMod string) error {
 	for _, requirement := range parsed.Require {
 		if requirement.Mod.Path == nativeModulePath {
 			return nil
+		}
+	}
+	for _, replacement := range parsed.Replace {
+		if replacement.Old.Path == nativeModulePath {
+			return nil // go mod tidy, the next step, adds the requirement
 		}
 	}
 	version := "latest"

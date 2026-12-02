@@ -221,3 +221,24 @@ func TestCoreCapabilitiesNeedReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestServicePayloadsAndReplacesAreStrict(t *testing.T) {
+	definition := testServiceExtension()
+	definition.Manifest.Capabilities = append(definition.Manifest.Capabilities, "other.lib/v1")
+	definition.Manifest.Replaces = []string{"other.lib/v1"}
+	if err := CheckCoreCapabilities(definition.Manifest); err == nil || !strings.Contains(err.Error(), "not a core capability") {
+		t.Fatalf("replaces of a non-core capability: %v", err)
+	}
+	registry, err := extension.New(testServiceExtension())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{`[1,2]`, `1`, `null`} {
+		if err := registry.ValidateService(extension.ServiceOperation{Name: "example.steps/v1", Payload: payload}); err == nil {
+			t.Errorf("payload %s accepted", payload)
+		}
+	}
+	if err := registry.AcceptService(extension.ServiceOperation{Name: "example.steps/v1", Payload: `{"days":1}`}, `[1]`); err == nil {
+		t.Error("array result accepted")
+	}
+}
