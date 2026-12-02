@@ -325,7 +325,9 @@ var bindExports = map[string][]string{
 // the functions the selected renderer's host calls, instead of letting javac
 // or swiftc fail on the generated host. A custom host template is the
 // caller's contract and is not checked.
-func checkBindExports(r *runner, pkg, renderer, hostTemplate string) error {
+// It lists the package for the target platform with cgo, as the bind does, and
+// fails open: anything it cannot read lets the build continue.
+func checkBindExports(r *runner, pkg, renderer, hostTemplate, goos string) error {
 	if hostTemplate != "" || bindExports[renderer] == nil {
 		return nil
 	}
@@ -334,7 +336,8 @@ func checkBindExports(r *runner, pkg, renderer, hostTemplate string) error {
 	defer func() { r.dryRun = dry }()
 	quiet := *r
 	quiet.out = io.Discard
-	out, err := quiet.output("list the bind package's files", "", "go", "list", "-f", "{{.Dir}}\t{{join .GoFiles \"\\t\"}}", pkg)
+	quiet.env = append(append([]string(nil), r.env...), "GOOS="+goos, "GOARCH=arm64", "CGO_ENABLED=1")
+	out, err := quiet.output("list the bind package's files", "", "go", "list", "-f", "{{.Dir}}\t{{join .GoFiles \"\\t\"}}\t{{join .CgoFiles \"\\t\"}}", pkg)
 	r.step = quiet.step
 	if err != nil {
 		return nil // resolvePkg already reported a broken package
@@ -342,6 +345,9 @@ func checkBindExports(r *runner, pkg, renderer, hostTemplate string) error {
 	fields := strings.Split(out, "\t")
 	exported := map[string]bool{}
 	for _, name := range fields[1:] {
+		if name == "" {
+			continue
+		}
 		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(fields[0], name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil

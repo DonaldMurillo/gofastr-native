@@ -94,7 +94,7 @@ filesystem access, external capability registration, or remote UI loading.
 Future file/media services should return typed outcomes and opaque resource
 handles, not arbitrary device paths or large JSON media payloads.
 
-Android native remains deferred. Chromium tests of Android appearance are not
+The native Android renderer is covered in [Android](android.md). Chromium tests of Android appearance are not
 device/TalkBack evidence. Full browser/OS Back durability, broader IME/VoiceOver
 verification, and keyed list updates remain existing roadmap gaps.
 

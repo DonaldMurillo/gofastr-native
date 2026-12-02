@@ -69,8 +69,8 @@ type FileOperation struct {
 }
 
 // ServiceOperation asks a service extension to do one bounded piece of
-// device work. Payload is at most MaxPayload bytes of JSON; the adapter's
-// result is at most MaxServiceResult bytes of JSON.
+// device work. Payload is a JSON object of at most MaxPayload bytes; the
+// adapter's result is a JSON object of at most MaxServiceResult bytes.
 type ServiceOperation struct {
 	Name    string `json:"name"`
 	Payload string `json:"payload"`
@@ -120,8 +120,9 @@ type Android struct {
 	Services    []AndroidService `json:"services,omitempty"`
 }
 
-// AndroidService declares a library-owned android.app.Service in package
-// dev.gofastr.nativeui. ForegroundServiceType uses the manifest's
+// AndroidService declares a library-owned android.app.Service. Class is a
+// simple name in package dev.gofastr.nativeui or a qualified class in the
+// library's own package. ForegroundServiceType uses the manifest's
 // "camera|location" syntax and may be empty for a background-only service.
 type AndroidService struct {
 	Class                 string `json:"class"`
@@ -324,7 +325,18 @@ var javaClassPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}(\.[a-z][a-z0-9_
 // ValidJavaClass reports whether name is a simple class name (package
 // dev.gofastr.nativeui) or a qualified class name in another package.
 func ValidJavaClass(name string) bool {
-	return factoryPattern.MatchString(name) || javaClassPattern.MatchString(name) && !strings.HasPrefix(name, "java.") && !strings.HasPrefix(name, "android.")
+	if factoryPattern.MatchString(name) {
+		return true
+	}
+	if !javaClassPattern.MatchString(name) {
+		return false
+	}
+	for _, reserved := range []string{"java.", "javax.", "android.", "androidx.", "kotlin.", "dalvik.", "dev.gofastr.nativeui."} {
+		if strings.HasPrefix(name, reserved) {
+			return false
+		}
+	}
+	return true
 }
 
 // JavaClass returns the fully qualified name of a factory or service class.
@@ -511,6 +523,15 @@ func (registry *Registry) Definitions() []Definition {
 	for index := range result {
 		result[index].Manifest.Capabilities = append([]string(nil), result[index].Manifest.Capabilities...)
 		result[index].Manifest.Replaces = append([]string(nil), result[index].Manifest.Replaces...)
+		result[index].Manifest.WebView.Permissions = append([]string(nil), result[index].Manifest.WebView.Permissions...)
+		if android := result[index].Manifest.Android; android != nil {
+			copied := *android
+			copied.Sources = append([]string(nil), android.Sources...)
+			copied.Bind = append([]string(nil), android.Bind...)
+			copied.Permissions = append([]string(nil), android.Permissions...)
+			copied.Services = append([]AndroidService(nil), android.Services...)
+			result[index].Manifest.Android = &copied
+		}
 		result[index].Manifest.IOS.Sources = append([]string(nil), result[index].Manifest.IOS.Sources...)
 	}
 	return result
@@ -571,8 +592,8 @@ func (registry *Registry) ValidateService(operation ServiceOperation) error {
 	if !exists || !definition.Manifest.OffersService() {
 		return fmt.Errorf("extension: no registered service extension %q", operation.Name)
 	}
-	if len(operation.Payload) == 0 || len(operation.Payload) > MaxPayload || !json.Valid([]byte(operation.Payload)) {
-		return fmt.Errorf("extension: invalid service payload for %q", operation.Name)
+	if len(operation.Payload) == 0 || len(operation.Payload) > MaxPayload || !jsonObject(operation.Payload) {
+		return fmt.Errorf("extension: service payload for %q must be a JSON object of at most %d bytes", operation.Name, MaxPayload)
 	}
 	return definition.ValidateService(operation)
 }
@@ -582,10 +603,17 @@ func (registry *Registry) AcceptService(operation ServiceOperation, result strin
 	if err := registry.ValidateService(operation); err != nil {
 		return err
 	}
-	if len(result) == 0 || len(result) > MaxServiceResult || !json.Valid([]byte(result)) {
-		return fmt.Errorf("extension: invalid service result for %q", operation.Name)
+	if len(result) == 0 || len(result) > MaxServiceResult || !jsonObject(result) {
+		return fmt.Errorf("extension: service result for %q must be a JSON object of at most %d bytes", operation.Name, MaxServiceResult)
 	}
 	return registry.definitions[operation.Name].AcceptService(operation, result)
+}
+
+// jsonObject reports whether text is one valid JSON object, which every
+// renderer can decode.
+func jsonObject(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(text))
 }
 
 // DecodeResult strictly decodes a bounded service result.

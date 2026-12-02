@@ -541,6 +541,11 @@ func IsCoreCapability(capability string) bool { return knownCapability(Capabilit
 // CheckCoreCapabilities rejects a manifest that claims a core capability
 // without listing it in "replaces", or that replaces one its kind cannot serve.
 func CheckCoreCapabilities(manifest extension.Manifest) error {
+	for _, replaced := range manifest.Replaces {
+		if !knownCapability(Capability(replaced)) {
+			return fmt.Errorf("nativeui: extension %s lists %q in replaces, which is not a core capability; replaces is only for core capabilities such as scanner/v1", manifest.Name, replaced)
+		}
+	}
 	for _, capability := range manifest.Capabilities {
 		if !knownCapability(Capability(capability)) {
 			continue

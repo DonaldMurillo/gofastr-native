@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
@@ -143,8 +144,8 @@ func (request ServiceRequest) Validate() error {
 	case request.Speech != nil:
 		return request.Speech.Validate()
 	case request.Extension != nil:
-		if len(request.Extension.Payload) == 0 || len(request.Extension.Payload) > extension.MaxPayload || !json.Valid([]byte(request.Extension.Payload)) {
-			return errors.New("nativeui: invalid service extension payload")
+		if len(request.Extension.Payload) == 0 || len(request.Extension.Payload) > extension.MaxPayload || !json.Valid([]byte(request.Extension.Payload)) || !strings.HasPrefix(strings.TrimSpace(request.Extension.Payload), "{") {
+			return errors.New("nativeui: a service extension payload must be a JSON object of at most 8 KiB")
 		}
 		return nil
 	default:

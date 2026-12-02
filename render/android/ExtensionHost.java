@@ -44,7 +44,8 @@ public interface ExtensionHost {
 
     /**
      * Starts an activity for a result inside the current file or service task.
-     * Call only from FileFactory.acquire or ServiceFactory.perform. The
+     * Call only from FileFactory.acquire or ServiceFactory.perform, once per
+     * task; anywhere else it throws IllegalStateException. The
      * callback runs on main with the returned Uri; if the user cancels or the
      * activity fails, the renderer settles the task as cancelled or failed and
      * the callback does not run.

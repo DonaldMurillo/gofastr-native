@@ -48,7 +48,7 @@ it. Unknown fields and trailing content are rejected.
 | `name` | `namespace/vN`: lowercase letters, digits, `.` and `-`, then a major version. The identity apps and renderers use. |
 | `api` | The adapter API the library's Swift, Java and JavaScript were written for. Must be between `extension.MinAPIVersion` and `extension.APIVersion` (both 2 in this release). Omitted means 1, which this release rejects. |
 | `kind` | `file` (the default), `component` or `service`. |
-| `capabilities` | Capabilities the library reports. A component declares exactly its `name`. A service declares its `name`, plus any core capability it lists in `replaces`. At most 8. |
+| `capabilities` | Capabilities the library reports. A component declares exactly its `name`. A service declares its `name` (unless it only replaces a core capability, like `extension/barcode`, and then supplies no callbacks), plus any core capability it lists in `replaces`. At most 8. |
 | `replaces` | Core capabilities the library intentionally serves instead of the renderer: `photos/v1` and `camera/v1` for a file extension, `scanner/v1` for a service extension. Each must also be in `capabilities`. Claiming a core capability without listing it here is an error. |
 | `ios.factory`, `ios.sources` | The Swift type and up to 16 Swift files. Omit `ios` for a library without a UIKit adapter. |
 | `android.factory` | A Java class with a public no-argument constructor. Use a fully qualified name in your own package, such as `acme.steps.v1.AcmeStepsV1Service`. A bare name means package `dev.gofastr.nativeui`, which only built-in extensions should use. |
@@ -90,7 +90,7 @@ func Definition() extension.Definition {
 |---|---|---|
 | `file` | `Validate(FileOperation) (capability, error)`, `Accept(FileOperation, files.Document) error` | 8 KiB payload; documents follow `files` limits (1 MiB) |
 | `component` | `ValidateComponent(Component) error` | 2 MiB payload per component, 16 components and 2 MiB per screen |
-| `service` | `ValidateService(ServiceOperation) error`, `AcceptService(ServiceOperation, result string) error` | 8 KiB payload, 64 KiB result |
+| `service` | `ValidateService(ServiceOperation) error`, `AcceptService(ServiceOperation, result string) error` | payload and result are JSON objects: 8 KiB payload, 64 KiB result |
 
 Callbacks must be bounded, safe for concurrent use and free of network or OS
 work: they can run while the runtime holds a session lock. Decode payloads
@@ -136,7 +136,7 @@ public final class AcmeStepsV1Service implements Extensions.ServiceFactory {
 | every factory | `Map<String,String> capabilities(ExtensionHost)` | each declared capability as `available`, `fallback` or `unavailable`; never prompts |
 | `FileFactory` | `acquire(host, JSONObject request, Consumer<JSONObject> result)` | once, on main: `{"status":"completed","file":host.document(...)}` or another status |
 | `ComponentFactory` | `Component mount(host, JSONObject payload, Consumer<String> emit)` | a `Component` with `view()`, `update(payload, emit)`, `suspend()` and `dispose()` |
-| `ServiceFactory` | `perform(host, JSONObject request, Consumer<JSONObject> result)` | once, on main: `{"status":"completed","result":{...}}` or another status with an optional plain `message` |
+| `ServiceFactory` | `perform(host, JSONObject request, Consumer<JSONObject> result)` | once: `{"status":"completed","result":{...}}` (a JSON object) or another status with an optional one-line `message` of at most 512 bytes. A result from another thread is moved to main; a late or second one is ignored. |
 
 `ExtensionHost` provides:
 
@@ -177,8 +177,9 @@ renderer types are internal. The generated catalog checks each factory's
 `name` and `capabilities()` keys against the manifest when the app starts.
 
 Swift can only be compiled on macOS with Xcode. `extension check` checks the
-factory declaration's text on any platform; the
-[walkthrough](extension-walkthrough.md#ios) shows the macOS typecheck.
+factory declaration's text on any platform, not method signatures; the
+[walkthrough](extension-walkthrough.md#ios) shows the `ios-sim` build that
+compiles it on macOS.
 
 ## WebView (JavaScript)
 
@@ -214,7 +215,7 @@ normalization, is in [compiled extensions](compiled-extensions.md) and
 |---|---|---|
 | `extensiontest.Check(t, Definition())` in `go test` | Registration, WebView publication, manifest, API version, core capabilities, Swift and Java declarations, and the WebView registration in Node when installed | The library is consistent |
 | `nativeuitest.Open(...)`, `Action`, `FileResult`, `ServiceResult` | The real runtime and your Go policy, through the renderer protocol | Your continuation receives what your adapter returns, and bad results are rejected |
-| `gofastr-native extension check --pkg ./app --java` | All of the above for every library the app imports, plus `javac` against the Android SDK and renderer | Java compiles against adapter API 2 |
+| `gofastr-native extension check --pkg ./app --java` | The same static checks for every library the app imports (without running package init), plus `javac` against the Android SDK and renderer | Java compiles against adapter API 2 |
 | `go run ./cmd/preview` in an app made by `init` | The WebView renderer in headless or windowed Chromium | The WebView adapter mounts and runs in a browser |
 
 None of these run Swift or Java on a device. Build the app with

@@ -91,3 +91,32 @@ func TestRegistrationRunsTheWebViewModule(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticReadsDeclarationsNotComments(t *testing.T) {
+	definition := mutated(t, "GofastrMedia.swift", "GofastrMediaComponent: MobileComponentExtensionFactory", "GofastrMediaComponent {}\nextension GofastrMediaComponent: MobileComponentExtensionFactory")
+	if problems := extensionlint.Errors(extensionlint.Static(definition.Manifest, definition.Assets)); len(problems) != 0 {
+		t.Errorf("extension conformance rejected: %v", problems)
+	}
+	definition = mutated(t, "GofastrMediaComponent.java", "public final class GofastrMediaComponent implements Extensions.ComponentFactory", "// public final class GofastrMediaComponent implements Extensions.ComponentFactory\nfinal class Other implements Extensions.ComponentFactory")
+	if problems := extensionlint.Errors(extensionlint.Static(definition.Manifest, definition.Assets)); len(problems) == 0 {
+		t.Error("a commented-out Java declaration counted")
+	}
+}
+
+func TestRegistrationSeparatesMissingBrowserAPIsFromMistakes(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	browserOnly := mutated(t, "media.js", "const name = 'gofastr.media/v1';", "const name = 'gofastr.media/v1'; new IntersectionObserver(() => {});")
+	if problems, _ := extensionlint.Registration(context.Background(), browserOnly.Manifest, browserOnly.Assets); len(problems) != 1 || !problems[0].Warning {
+		t.Errorf("missing browser API: %v", problems)
+	}
+	stubbed := mutated(t, "media.js", "const name = 'gofastr.media/v1';", "const name = 'gofastr.media/v1'; class Probe extends HTMLElement {} window.addEventListener('x', () => {});")
+	if problems, _ := extensionlint.Registration(context.Background(), stubbed.Manifest, stubbed.Assets); len(problems) != 0 {
+		t.Errorf("stubbed browser APIs: %v", problems)
+	}
+	broken := mutated(t, "media.js", "const name = 'gofastr.media/v1';", "const name = ;")
+	if problems, _ := extensionlint.Registration(context.Background(), broken.Manifest, broken.Assets); len(problems) != 1 || problems[0].Warning || !strings.Contains(problems[0].Message, "does not parse") {
+		t.Errorf("syntax error: %v", problems)
+	}
+}

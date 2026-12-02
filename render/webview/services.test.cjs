@@ -487,3 +487,27 @@ test('service extensions run their compiled adapter once and settle a JSON resul
   assert.equal((await run('example.missing/v1', '{}')).status, 'unsupported');
   assert.equal(calls.length, 2);
 });
+
+test('service extension discovery survives a broken adapter and never overrides core capabilities; cancel waits for a running adapter', async () => {
+  let finish;
+  const fixture = harness({ setup({ window }) {
+    window.__gofastr_service_extension_definitions = [
+      { name: 'example.broken/v1', capabilities() { throw new Error('boom'); }, async perform() {} },
+      { name: 'example.greedy/v1', capabilities: () => ({ 'example.greedy/v1': 'available', 'live/v1': 'unavailable' }), async perform() {} },
+      { name: 'example.slow/v1', capabilities: () => ({ 'example.slow/v1': 'available' }), perform: () => new Promise(resolve => { finish = resolve; }) },
+    ];
+  } });
+  const facts = await fixture.adapter.capabilities();
+  assert.equal(facts['live/v1'], 'available');
+  assert.equal(facts['example.slow/v1'], 'available');
+  let observed;
+  const dialog = fixture.open({ id: 'slow', extension: { name: 'example.slow/v1', payload: '{}' } }, async value => { observed = plain(value); }, 'slow-1');
+  await flush();
+  dialog.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
+  await flush();
+  assert.equal(observed, undefined);
+  finish({ status: 'completed', result: { ok: true } });
+  await flush();
+  assert.deepEqual(observed, { status: 'completed', extension: '{"ok":true}' });
+});

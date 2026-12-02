@@ -43,7 +43,9 @@ public final class Extensions {
      * A "service" extension. request is the library's own payload. Deliver
      * exactly one result on main: {"status":"completed","result":{...}} with
      * the library's JSON result, or a status of "cancelled", "denied",
-     * "unsupported" or "failed" with an optional plain "message". A library
+     * "unsupported" or "failed" with an optional plain "message" (one line, at
+     * most 512 bytes; anything else is dropped). Results delivered off main are
+     * moved to main, and a late or second result is ignored. A library
      * that replaces a core capability, such as scanner/v1, receives that core
      * request and answers in its core result shape instead.
      */
