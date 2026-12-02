@@ -10,7 +10,7 @@ import (
 )
 
 func componentDefinition() extension.Definition {
-	manifest := extension.Manifest{Name: "example.text/v1", Kind: extension.ComponentKind, Capabilities: []string{"example.text/v1"}, IOS: extension.IOS{Factory: "ExampleTextComponent", Sources: []string{"Text.swift"}}, WebView: extension.WebView{Script: "text.js"}}
+	manifest := extension.Manifest{Name: "example.text/v1", API: extension.APIVersion, Kind: extension.ComponentKind, Capabilities: []string{"example.text/v1"}, IOS: extension.IOS{Factory: "ExampleTextComponent", Sources: []string{"Text.swift"}}, WebView: extension.WebView{Script: "text.js"}}
 	encoded, _ := json.Marshal(manifest)
 	return extension.Definition{Manifest: manifest, Assets: fstest.MapFS{
 		extension.ManifestName: {Data: encoded}, "Text.swift": {Data: []byte("import UIKit")}, "text.js": {Data: []byte("/* compiled test fixture */")},

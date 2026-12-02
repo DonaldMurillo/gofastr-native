@@ -204,6 +204,18 @@ public final class Services {
             }
             else if(request.has("iap")) finish(outcome("unsupported","In-app purchases require the native iOS renderer."));
             else if(request.has("contacts")) contacts(request.getJSONObject("contacts"));
+            else if(request.has("extension")) {
+                JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
+                Extensions.Factory factory=Extensions.get(name);
+                if(!(factory instanceof Extensions.ServiceFactory) || !"available".equals(factory.capabilities(host).get(name))){finish(outcome("unsupported","This service is not compiled into this app."));return;}
+                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),value->{
+                    String status=value==null?"failed":value.optString("status","failed");JSONObject settled=JSON.object("status",status);
+                    String message=value==null?"":value.optString("message","");if(!message.isEmpty())GofastrActivity.put(settled,"message",message);
+                    JSONObject result=value==null?null:value.optJSONObject("result");
+                    if("completed".equals(status)){if(result==null){failed(new IllegalStateException("A completed service extension must return a result"));return;}GofastrActivity.put(settled,"extension",result.toString());}
+                    finish(settled);
+                });
+            }
             else if(request.has("scan")) {
                 Extensions.ServiceFactory scanner=Extensions.service(host,"scanner/v1");
                 if(scanner==null){finish(outcome("unsupported","Barcode scanning is not compiled into this app."));return;}

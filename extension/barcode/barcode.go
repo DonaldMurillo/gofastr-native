@@ -8,25 +8,18 @@ package barcode
 
 import (
 	"embed"
-	"errors"
 
-	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
 //go:embed gofastr-native.extension.json GofastrBarcode.java
 var assets embed.FS
 
-var errService = errors.New("barcode: request scans with nativeui.ServiceRequest.Scan")
-
-// Definition registers the Android scanner/v1 adapter. It serves service
-// requests only, so it rejects every file operation.
+// Definition registers the Android scanner/v1 adapter. It is a service
+// extension that replaces the core scanner/v1 capability, so it takes no
+// requests of its own: apps request scans with nativeui.ServiceRequest.Scan.
 func Definition() extension.Definition {
 	content, _ := assets.ReadFile(extension.ManifestName)
 	manifest, _ := extension.ParseManifest(content)
-	return extension.Definition{
-		Manifest: manifest, Assets: assets,
-		Validate: func(extension.FileOperation) (string, error) { return "", errService },
-		Accept:   func(extension.FileOperation, files.Document) error { return errService },
-	}
+	return extension.Definition{Manifest: manifest, Assets: assets}
 }

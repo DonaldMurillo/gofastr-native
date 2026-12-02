@@ -131,6 +131,9 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		// passes redaction; r.out is restored when the build returns.
 		defer redactOutput(r, secretValues(o.android.storePassEnv, o.android.keyPassEnv))(&err)
 	}
+	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate); err != nil {
+		return "", err
+	}
 	traceFlags, err := debugTraceBindFlags(a.DebugTrace, o.release(), a.Renderer)
 	if err != nil {
 		return "", err
@@ -269,6 +272,15 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	javaArgs := []string{"--release", "11", "-encoding", "UTF-8", "-nowarn", "-classpath", strings.Join(classpath, string(os.PathListSeparator)), "-d", classes}
 	if err := r.run("compile the Java host", sdk.javac, append(javaArgs, sources...)...); err != nil {
+		var origins []string
+		for index, definition := range a.Extensions {
+			if definition.manifest.Android != nil {
+				origins = append(origins, fmt.Sprintf("  extension-%d/ holds %s from %s", index, definition.manifest.Name, definition.directory))
+			}
+		}
+		if len(origins) > 0 {
+			return "", fmt.Errorf("%w\nJava under work/android/extension-N/ is copied from these libraries; fix the original file:\n%s\nRun gofastr-native extension check --java --pkg %s to compile them on their own.", err, strings.Join(origins, "\n"), a.PkgPath)
+		}
 		return "", err
 	}
 	classFiles := []string{filepath.Join(classes, "<class files>")}

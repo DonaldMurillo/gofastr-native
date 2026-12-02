@@ -8,7 +8,58 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+### Changed (breaking for extension libraries)
+
+- Extension adapters target **adapter API 2**, declared as `"api": 2` in
+  `gofastr-native.extension.json`. A manifest without `"api"` (API 1, what
+  v0.0.1 generated) is rejected with a message naming the library and the
+  supported range, by registration, `extension check` and `build`. See
+  "Migrating from API 1" in [the extension API reference](docs/extension-api.md).
+- Android extension factories receive `dev.gofastr.nativeui.ExtensionHost`
+  instead of `GofastrActivity`. `ExtensionHost` is the supported renderer
+  surface: threads, `choose`, `capturePhoto`, permissions, bounded reads,
+  documents and appearance. Library Java may live in its own package; name the
+  factory (and any Android service) with a qualified class.
+- A library that serves a core capability (`photos/v1`, `camera/v1`,
+  `scanner/v1`) must list it in the manifest's new `replaces` field.
+  `extension/barcode` is now a `service` extension that replaces `scanner/v1`.
+- `extension init` derives the Go package from `--out` (or `--package`) and
+  the Swift type and Java class from `--name` (`acme.badge/v1` becomes
+  `AcmeBadgeV1Component` in Java package `acme.badge.v1`), and refuses a
+  module that does not require gofastr-native.
+- `internal/browsersim` is now the public `browsersim` package.
+
 ### Added
+
+- `service` extensions: a library adds a device service with a typed, bounded
+  JSON request and result, sent with `nativeui.ServiceRequest.Extension` and
+  read from `ServiceResult.Extension` after the library's `AcceptService`
+  checks it. Adapters for native Android, the WebView and UIKit;
+  `extension init --kind service` scaffolds a working time zone and locale
+  reader. The UIKit side has not been compiled yet (no macOS run).
+- `extension check` checks both the iOS and Android dependency graphs, the
+  adapter API version, core capability use, the Swift and Java factory
+  declarations and, with Node, the WebView registration. `--java` compiles a
+  library's Java against the Android SDK and renderer and reports errors
+  against the library's own files.
+- `extension/extensiontest.Check`, `extension/extensionlint` and
+  `nativeui/nativeuitest` let a library test its contract and its results
+  through the real runtime with `go test`.
+- `render/webview/webhost` hosts any nativeui app in the WebView renderer, and
+  apps made by `init` get a `cmd/preview` command that shows it in Chromium.
+- WebView registration errors name the library, its script and the problem.
+- `build` stops before compiling when the bind package does not export the
+  selected renderer's API and names the renderer it does serve.
+- Docs: [writing an extension in your own module](docs/extension-walkthrough.md),
+  [the extension API reference](docs/extension-api.md) and
+  [publishing an extension](docs/extension-publishing.md).
+
+### Fixed
+
+- WebView extension components outside a form now sit in the screen's
+  side gutter instead of touching the screen edge.
+- Java compile errors during `build` name the extension library each copied
+  file came from.
 
 - Opt-in Android remote push through Firebase Cloud Messaging, built with
   `--push-config` and `--push-libraries` (the owner downloads the pinned

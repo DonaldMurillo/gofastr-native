@@ -2,18 +2,24 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/format"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
 	"text/template"
+
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
@@ -21,15 +27,21 @@ import (
 //go:embed scaffolds/*
 var extensionScaffolds embed.FS
 
-func scaffoldExtension(r *runner, name, kind, directory string) error {
-	files, err := scaffoldFiles(name, kind)
-	if err != nil {
-		return err
-	}
+func scaffoldExtension(r *runner, name, kind, directory, pkg string) error {
 	if directory == "" {
 		return errors.New("extension init requires --out <new-directory> inside your Go module")
 	}
-	directory, err = filepath.Abs(directory)
+	directory, err := filepath.Abs(directory)
+	if err != nil {
+		return err
+	}
+	if pkg == "" {
+		pkg = defaultScaffoldPackage(filepath.Base(directory))
+		if pkg == "" {
+			return fmt.Errorf("cannot derive a Go package name from %q; pass --package <name>", filepath.Base(directory))
+		}
+	}
+	files, err := scaffoldFiles(name, kind, pkg)
 	if err != nil {
 		return err
 	}
@@ -47,9 +59,12 @@ func scaffoldExtension(r *runner, name, kind, directory string) error {
 			break
 		}
 		if filepath.Dir(module) == module {
-			return errors.New("--out must be inside an existing Go module; no module or dependencies are created")
+			return errors.New("--out must be inside an existing Go module; run go mod init first (no module or dependencies are created)")
 		}
 		module = filepath.Dir(module)
+	}
+	if err := requireNative(filepath.Join(module, "go.mod")); err != nil {
+		return err
 	}
 	if err := r.do("create extension library "+name+" in "+directory, func() error {
 		return writeScaffold(directory, files, writeNewScaffoldFile)
@@ -61,17 +76,145 @@ func scaffoldExtension(r *runner, name, kind, directory string) error {
 	}
 	if r.dryRun {
 		fmt.Fprintln(r.out, "NOT RUN: no files or directories created (dry run)")
-	} else {
-		fmt.Fprintln(r.out, "Created library; import it and explicitly select Definition() in your app. See README.md; no dependencies or app templates added.")
+		return nil
 	}
+	relative, err := filepath.Rel(module, directory)
+	if err != nil {
+		relative = directory
+	}
+	relative = "./" + filepath.ToSlash(relative)
+	fmt.Fprintf(r.out, "Created Go package %s (%s, adapter API %d). Next, from %s:\n", pkg, kind, extension.APIVersion, module)
+	fmt.Fprintln(r.out, "  go mod tidy")
+	fmt.Fprintf(r.out, "  go test %s\n", relative)
+	fmt.Fprintf(r.out, "  gofastr-native extension check --pkg %s\n", relative)
+	fmt.Fprintln(r.out, "Then import it and select Definition() with nativeui.NewWithExtensions in your app. See its README.md.")
 	return nil
 }
 
-func scaffoldFiles(name, kind string) (map[string][]byte, error) {
-	digest := sha256.Sum256([]byte(name))
-	factory := fmt.Sprintf("GofastrAdapter%x", digest[:8])
-	manifest := extension.Manifest{Name: name, Kind: extension.Kind(kind), Capabilities: []string{name},
-		IOS: extension.IOS{Factory: factory, Sources: []string{"Adapter.swift"}}, Android: &extension.Android{Factory: factory, Sources: []string{factory + ".java"}}, WebView: extension.WebView{Script: "adapter.js"}}
+// requireNative checks that the module at goMod requires gofastr-native, or
+// is gofastr-native, so the generated package builds.
+func requireNative(goMod string) error {
+	content, err := os.ReadFile(goMod)
+	if err != nil {
+		return err
+	}
+	parsed, err := modfile.ParseLax(goMod, content, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", goMod, err)
+	}
+	if parsed.Module != nil && parsed.Module.Mod.Path == nativeModulePath {
+		return nil
+	}
+	for _, requirement := range parsed.Require {
+		if requirement.Mod.Path == nativeModulePath {
+			return nil
+		}
+	}
+	version := "latest"
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Path == nativeModulePath && semver.IsValid(info.Main.Version) &&
+		semver.Build(info.Main.Version) == "" && !module.IsPseudoVersion(info.Main.Version) {
+		version = info.Main.Version
+	}
+	return fmt.Errorf("%s does not require %s, so the generated package would not build. Add it first:\n  go get %s@%s\nor, to build against a local checkout:\n  go mod edit -require=%s@v0.0.0-00010101000000-000000000000 -replace=%s=/path/to/gofastr-native", goMod, nativeModulePath, nativeModulePath, version, nativeModulePath, nativeModulePath)
+}
+
+// defaultScaffoldPackage turns a directory name into a Go package name, or
+// returns "" when it cannot.
+func defaultScaffoldPackage(base string) string {
+	var name strings.Builder
+	for _, r := range strings.ToLower(base) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			name.WriteRune(r)
+		}
+	}
+	if !validScaffoldPackage(name.String()) {
+		return ""
+	}
+	return name.String()
+}
+
+var goPackagePattern = regexp.MustCompile(`^[a-z][a-z0-9]{0,39}$`)
+
+func validScaffoldPackage(name string) bool {
+	return goPackagePattern.MatchString(name) && !token.IsKeyword(name) && name != "main"
+}
+
+var javaKeywords = map[string]bool{}
+
+func init() {
+	for _, word := range strings.Fields("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null var record yield sealed permits") {
+		javaKeywords[word] = true
+	}
+}
+
+type scaffoldData struct {
+	Name, Identity, Kind, Package, Factory, JavaPackage, JavaClass, JavaFile string
+	API                                                                      int
+}
+
+// scaffoldNaming derives every generated identifier from the validated
+// extension name: the Swift type and Java class (AcmeBadgeV1Component) and
+// the Java package (acme.badge.v1).
+func scaffoldNaming(name, kind, pkg string) (scaffoldData, error) {
+	if kind != string(extension.FileKind) && kind != string(extension.ComponentKind) && kind != string(extension.ServiceKind) {
+		return scaffoldData{}, fmt.Errorf("--kind must be file, component or service, not %q", kind)
+	}
+	if !validScaffoldPackage(pkg) {
+		return scaffoldData{}, fmt.Errorf("--package %q must be a lowercase Go identifier such as badge", pkg)
+	}
+	namespace, version, found := strings.Cut(name, "/")
+	if !found || !extension.ValidName(name) {
+		return scaffoldData{}, fmt.Errorf("--name %q must be a lowercase versioned name such as example.documents/v1", name)
+	}
+	var factory strings.Builder
+	var segments []string
+	for _, segment := range strings.Split(namespace, ".") {
+		if segment == "" {
+			return scaffoldData{}, fmt.Errorf("--name %q has an empty segment", name)
+		}
+		java := strings.ReplaceAll(segment, "-", "_")
+		if java[0] >= '0' && java[0] <= '9' {
+			java = "x" + java
+		}
+		if javaKeywords[java] {
+			java += "_"
+		}
+		if len(java) > 40 {
+			return scaffoldData{}, fmt.Errorf("--name %q: segment %q is longer than 40 characters; split it with dots", name, segment)
+		}
+		segments = append(segments, java)
+		for _, word := range strings.Split(segment, "-") {
+			if word != "" {
+				factory.WriteString(strings.ToUpper(word[:1]) + word[1:])
+			}
+		}
+	}
+	if len(segments) > 7 {
+		return scaffoldData{}, fmt.Errorf("--name %q has more than 7 namespace segments", name)
+	}
+	segments = append(segments, version)
+	factory.WriteString(strings.ToUpper(version[:1]) + version[1:])
+	factory.WriteString(strings.ToUpper(kind[:1]) + kind[1:])
+	data := scaffoldData{Name: strconv.Quote(name), Identity: name, Kind: kind, Package: pkg, Factory: factory.String(),
+		JavaPackage: strings.Join(segments, "."), API: extension.APIVersion}
+	if data.Factory[0] >= '0' && data.Factory[0] <= '9' {
+		data.Factory = "X" + data.Factory
+	}
+	data.JavaClass = data.JavaPackage + "." + data.Factory
+	data.JavaFile = data.Factory + ".java"
+	if !extension.ValidJavaClass(data.JavaClass) {
+		return scaffoldData{}, fmt.Errorf("--name %q does not give a valid Java class (%s); choose another namespace", name, data.JavaClass)
+	}
+	return data, nil
+}
+
+func scaffoldFiles(name, kind, pkg string) (map[string][]byte, error) {
+	data, err := scaffoldNaming(name, kind, pkg)
+	if err != nil {
+		return nil, err
+	}
+	manifest := extension.Manifest{Name: name, API: extension.APIVersion, Kind: extension.Kind(kind), Capabilities: []string{name},
+		IOS: extension.IOS{Factory: data.Factory, Sources: []string{"Adapter.swift"}}, Android: &extension.Android{Factory: data.JavaClass, Sources: []string{data.JavaFile}}, WebView: extension.WebView{Script: "adapter.js"}}
 	if err := manifest.Validate(); err != nil {
 		return nil, fmt.Errorf("--name/--kind: %w (use a lowercase versioned name such as example.documents/v1)", err)
 	}
@@ -80,20 +223,16 @@ func scaffoldFiles(name, kind string) (map[string][]byte, error) {
 		return nil, err
 	}
 	files := map[string][]byte{extension.ManifestName: append(content, '\n')}
-	data := struct{ Name, Factory string }{strconv.Quote(name), factory}
 	for _, entry := range []struct{ source, target string }{
-		{"file.go.tmpl", "adapter.go"}, {"file.swift.tmpl", "Adapter.swift"}, {"file.js.tmpl", "adapter.js"}, {"file_test.go.tmpl", "adapter_test.go"}, {"file-readme.tmpl", "README.md"},
-		{"file.java.tmpl", factory + ".java"},
+		{".go.tmpl", "adapter.go"}, {".swift.tmpl", "Adapter.swift"}, {".js.tmpl", "adapter.js"}, {"_test.go.tmpl", "adapter_test.go"}, {"-readme.tmpl", "README.md"},
+		{".java.tmpl", data.JavaFile},
 	} {
-		source := entry.source
-		if kind == "component" {
-			source = "component" + source[len("file"):]
-		}
+		source := kind + entry.source
 		content, err := extensionScaffolds.ReadFile("scaffolds/" + source)
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := template.New(entry.source).Parse(string(content))
+		parsed, err := template.New(source).Option("missingkey=error").Parse(string(content))
 		if err != nil {
 			return nil, err
 		}

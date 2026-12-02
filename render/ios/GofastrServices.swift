@@ -92,10 +92,12 @@ struct MobileServiceRequest: Codable {
     var iap: MobileIAPRequest?
     let commit: Bool?
     var scan: MobileScanRequest? = nil
+    /// A service extension operation. The key is "extension" on the wire.
+    var `extension`: MobileServiceExtensionOperation? = nil
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, push != nil, browser != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, push != nil, browser != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -115,6 +117,7 @@ struct MobileServiceRequest: Codable {
         try refresh?.validate()
         try push?.validate()
         try iap?.validate()
+        try `extension`?.validate()
     }
 }
 
@@ -480,6 +483,8 @@ struct MobileServiceResult: Codable {
     var refresh: MobileRefreshState?
     var push: MobilePushState?
     var iap: MobileIAPResult?
+    /// A completed service extension's JSON result, sent as "extension".
+    var extensionResult: String?
 
     var wire: [String: Any] {
         var value: [String: Any] = ["status": status]
@@ -501,6 +506,7 @@ struct MobileServiceResult: Codable {
             if let widget, let data = try? JSONEncoder().encode(widget), let encoded = try? JSONSerialization.jsonObject(with: data) { value["widget"] = encoded }
             if let authentication, let data = try? JSONEncoder().encode(authentication), let encoded = try? JSONSerialization.jsonObject(with: data) { value["authentication"] = encoded }
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }
+            if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
         }
         return value

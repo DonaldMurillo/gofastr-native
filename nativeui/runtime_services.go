@@ -120,6 +120,12 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("validation", err.Error())
 		return reply
 	}
+	if pending.definition.Extension != nil && outcome.Status == EffectCompleted {
+		if err := runtime.app.extensions.AcceptService(*pending.definition.Extension, outcome.Extension); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
 	values, err := continuationValues(session, pending.action, pending.values, command.Values)
 	if err != nil {
 		reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)

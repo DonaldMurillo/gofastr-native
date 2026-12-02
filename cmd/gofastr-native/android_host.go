@@ -78,7 +78,7 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 			return nil, fmt.Errorf("duplicate Android extension factory %s", adapter.Factory)
 		}
 		seen[adapter.Factory] = true
-		factories = append(factories, "        Extensions.install("+strconv.Quote(definition.manifest.Name)+", new dev.gofastr.nativeui."+adapter.Factory+"());\n")
+		factories = append(factories, "        Extensions.install("+strconv.Quote(definition.manifest.Name)+", new "+extension.JavaClass(adapter.Factory)+"());\n")
 		for _, source := range adapter.Sources {
 			dst := filepath.Join(dir, fmt.Sprintf("extension-%d", index), filepath.Base(source))
 			if err := r.do("copy Android extension "+source, func() error {

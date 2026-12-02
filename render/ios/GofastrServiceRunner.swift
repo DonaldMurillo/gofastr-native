@@ -173,6 +173,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             }
             return
         }
+        if let operation = request.`extension` {
+            MobileServiceExtensions.perform(operation, presenter: presenter?.presentedViewController == nil ? presenter : nil) { [weak self] result in self?.finish(token, result) }
+            return
+        }
         if let notification = request.notification { performNotification(notification, token: token); return }
         if let clipboard = request.clipboard {
             UIPasteboard.general.string = clipboard.text
