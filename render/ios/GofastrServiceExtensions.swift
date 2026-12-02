@@ -9,7 +9,7 @@ struct MobileServiceExtensionOperation: Codable, Equatable {
     let payload: String
 
     func validate() throws {
-        guard !name.isEmpty, name.utf8.count <= 84, !payload.isEmpty, payload.utf8.count <= Self.maximumPayloadBytes,
+        guard !name.isEmpty, name.utf8.count <= 85, !payload.isEmpty, payload.utf8.count <= Self.maximumPayloadBytes,
               (try? JSONSerialization.jsonObject(with: Data(payload.utf8), options: [.fragmentsAllowed])) != nil else {
             throw MobileServiceFailure.invalid
         }
@@ -34,9 +34,23 @@ protocol MobileServiceExtensionFactory {
     static var name: String { get }
     /// Reports each declared capability as "available", "fallback" or "unavailable". Main thread; never prompts.
     static func capabilities() -> [String: String]
-    /// Does the work for payload. Runs on main. presenter, when present, may
-    /// present one view controller. Call respond exactly once, on any thread.
+    /// Does the work for payload. Runs on main. presenter, when present, is
+    /// in a window and may present one view controller. Call respond exactly
+    /// once, from any thread; until then no other device service can start.
     static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void)
+    /// Asks the running perform to stop, for example when the app leaves the
+    /// foreground. Runs on main. Dismiss anything you presented, then respond
+    /// with .cancelled (or the outcome you already have). The default does nothing.
+    static func cancel()
+}
+
+extension MobileServiceExtensionFactory {
+    static func cancel() {}
+}
+
+/// Settles one extension request exactly once.
+private final class MobileServiceExtensionSettlement {
+    var settled = false
 }
 
 enum MobileServiceExtensions {
@@ -45,6 +59,7 @@ enum MobileServiceExtensions {
     static func install(_ definitions: [MobileServiceExtensionFactory.Type]) {
         precondition(Thread.isMainThread)
         precondition(Set(definitions.map { $0.name }).count == definitions.count)
+        precondition(definitions.allSatisfy { !$0.name.isEmpty && $0.capabilities()[$0.name] != nil })
         factories = Dictionary(uniqueKeysWithValues: definitions.map { ($0.name, $0) })
     }
 
@@ -55,18 +70,24 @@ enum MobileServiceExtensions {
         }
     }
 
+    /// The factory that serves name, if it is installed and available.
+    static func factory(for name: String) -> MobileServiceExtensionFactory.Type? {
+        guard let factory = factories[name], factory.capabilities()[name] == "available" else { return nil }
+        return factory
+    }
+
     /// Runs the operation and settles once on main with a core service result.
     static func perform(_ operation: MobileServiceExtensionOperation, presenter: UIViewController?, respond: @escaping (MobileServiceResult) -> Void) {
         precondition(Thread.isMainThread)
-        guard let factory = factories[operation.name], factory.capabilities()[operation.name] == "available" else {
+        guard let adapter = factory(for: operation.name) else {
             respond(MobileServiceResult(status: "unsupported", message: "This service is not compiled into this app."))
             return
         }
-        var settled = false
-        factory.perform(payload: operation.payload, presenter: presenter) { outcome in
+        let settlement = MobileServiceExtensionSettlement()
+        adapter.perform(payload: operation.payload, presenter: presenter) { outcome in
             DispatchQueue.main.async {
-                guard !settled else { return }
-                settled = true
+                guard !settlement.settled else { return }
+                settlement.settled = true
                 switch outcome {
                 case .completed(let json):
                     guard !json.isEmpty, json.utf8.count <= MobileServiceExtensionOperation.maximumResultBytes,

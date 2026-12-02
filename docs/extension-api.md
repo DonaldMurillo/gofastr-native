@@ -167,7 +167,7 @@ they can use the renderer's Swift types. The supported ones are:
 |---|---|---|
 | `file` | `MobileFileExtensionFactory` | `static name`, `static capabilities()`, `static valid(_:)`, `static make(_:identifier:source:focus:queue:respond:) -> MobileForegroundTask?` |
 | `component` | `MobileComponentExtensionFactory` | `static name`, `static capabilities()`, `static make(payload:compact:emit:) throws -> MobileComponentExtensionView` (`view`, `update(payload:emit:)`, `dispose()`) |
-| `service` | `MobileServiceExtensionFactory` | `static name`, `static capabilities()`, `static perform(payload:presenter:respond:)` with a `MobileServiceExtensionResult`: `.completed(json)`, `.cancelled`, `.denied(message)`, `.unsupported(message)`, `.failed(message)` |
+| `service` | `MobileServiceExtensionFactory` | `static name`, `static capabilities()`, `static perform(payload:presenter:respond:)`, which responds once with a `MobileServiceExtensionResult` (`.completed(json)`, `.cancelled`, `.denied(message)`, `.unsupported(message)` or `.failed(message)`), and optionally `static cancel()`, which dismisses any UI and responds |
 
 File adapters may also use `MobileFileExtension`, `MobileFilePick`,
 `MobileFileAccess`, `MobileFiles`, `MobileFileTask`, `MobileFileResult`,
