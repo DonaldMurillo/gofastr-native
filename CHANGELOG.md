@@ -6,9 +6,15 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
 
-## Unreleased
+## v0.2.0 (2026-12-02)
 
-### Changed (breaking for extension libraries)
+v0.1.0 was prepared but never tagged, so this is the first release after
+v0.0.1 that a module can require. It includes every change listed under
+v0.1.0 below.
+
+### Phone apps (`gofastr-native`)
+
+#### Changed (breaking for extension libraries)
 
 - Extension adapters target **adapter API 2**, declared as `"api": 2` in
   `gofastr-native.extension.json`. A manifest without `"api"` (API 1, what
@@ -29,7 +35,7 @@ This repository holds two Go modules, tagged separately:
   module that does not require gofastr-native.
 - `internal/browsersim` is now the public `browsersim` package.
 
-### Added
+#### Added
 
 - `service` extensions: a library adds a device service with a typed, bounded
   JSON request and result, sent with `nativeui.ServiceRequest.Extension` and
@@ -53,13 +59,6 @@ This repository holds two Go modules, tagged separately:
 - Docs: [writing an extension in your own module](docs/extension-walkthrough.md),
   [the extension API reference](docs/extension-api.md) and
   [publishing an extension](docs/extension-publishing.md).
-
-### Fixed
-
-- WebView extension components outside a form now sit in the screen's
-  side gutter instead of touching the screen edge.
-- Java compile errors during `build` name the extension library each copied
-  file came from.
 
 - Opt-in Android remote push through Firebase Cloud Messaging, built with
   `--push-config` and `--push-libraries` (the owner downloads the pinned
@@ -130,7 +129,14 @@ This repository holds two Go modules, tagged separately:
   process with or without an activity. SDK compile and CLI tests pass; an
   Android emulator run of this adapter is NOT RUN.
 
-### Internal
+#### Fixed
+
+- WebView extension components outside a form now sit in the screen's
+  side gutter instead of touching the screen edge.
+- Java compile errors during `build` name the extension library each copied
+  file came from.
+
+#### Internal
 
 - De-duplicated production and test code with no intended behavior change:
   one atomic private-file write and bounded-text predicates shared via
@@ -143,14 +149,26 @@ This repository holds two Go modules, tagged separately:
   WebView renderer's modules; and consolidated Swift-compile, simulator
   and app-boot test harnesses in `render/ios`, `internal/simtest`,
   `examples/notes/notesnative` and `cmd/gofastr-native`.
-  The tui module exports `widget.SurfaceBox`, previously private.
   Two small deviations: `notesbackup.Stage` now discards its staging
   token when the final directory sync fails (callers already ignored
   it on error), and every executable Swift check in `render/ios` now
   shares one 90-second compile-and-run deadline instead of only the
   reliability check having one.
 
-## v0.1.0 (2026-11-18)
+Tested with Go tests, the WebView Node tests, `javac` against the Android SDK,
+Android emulator runs where an entry says so, the iOS 26.5 simulator where an
+entry says so, and the Chromium phone simulator. Extension adapters built for
+adapter API 2 were checked from a separate module through a native Android
+APK build and a Chromium preview. The new UIKit service-extension code has
+not been compiled. Nothing in this release ran on a physical phone.
+
+### Terminal apps (`tui`)
+
+- `widget.SurfaceBox` is exported; it was private.
+
+## v0.1.0 (2026-11-18, not tagged)
+
+Prepared but never tagged or published. Its changes first ship in v0.2.0.
 
 ### Phone apps (`gofastr-native`)
 
