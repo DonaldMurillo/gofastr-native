@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -40,13 +41,9 @@ func NewWithExtensions(root string, definitions []extension.Definition, routes .
 	if err != nil {
 		return nil, err
 	}
-	// Only compiled file adapters may implement the photos, camera and scanner
-	// core services; components and other core capabilities stay renderer-owned.
 	for _, definition := range extensions.Definitions() {
-		for _, capability := range definition.Manifest.Capabilities {
-			if knownCapability(Capability(capability)) && (definition.Manifest.Kind == extension.ComponentKind || capability != string(CapabilityPhotos) && capability != string(CapabilityCamera) && capability != string(CapabilityScanner)) {
-				return nil, fmt.Errorf("nativeui: extension cannot replace core capability %q", capability)
-			}
+		if err := CheckCoreCapabilities(definition.Manifest); err != nil {
+			return nil, err
 		}
 	}
 	app := &App{root: root, routes: append([]Route(nil), routes...), extensions: extensions}
@@ -235,6 +232,11 @@ func (app *App) result(ctx context.Context, route Route, result Result) (Respons
 	if result.Service != nil {
 		if err := result.Service.Validate(); err != nil {
 			return Response{}, err
+		}
+		if result.Service.Extension != nil {
+			if err := app.extensions.ValidateService(*result.Service.Extension); err != nil {
+				return Response{}, err
+			}
 		}
 		if route.Services[result.Service.ID] == nil {
 			return Response{}, errors.New("nativeui: service continuation is not registered")
@@ -522,4 +524,39 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 func encode(response Response) (string, error) {
 	encoded, err := json.Marshal(response)
 	return string(encoded), err
+}
+
+// replaceable lists the core capabilities a compiled library may serve in
+// place of a renderer, and the extension kind that may do so.
+var replaceable = map[Capability]extension.Kind{
+	CapabilityPhotos:  extension.FileKind,
+	CapabilityCamera:  extension.FileKind,
+	CapabilityScanner: extension.ServiceKind,
+}
+
+// IsCoreCapability reports whether capability belongs to the core protocol
+// rather than to a compiled extension.
+func IsCoreCapability(capability string) bool { return knownCapability(Capability(capability)) }
+
+// CheckCoreCapabilities rejects a manifest that claims a core capability
+// without listing it in "replaces", or that replaces one its kind cannot serve.
+func CheckCoreCapabilities(manifest extension.Manifest) error {
+	for _, replaced := range manifest.Replaces {
+		if !knownCapability(Capability(replaced)) {
+			return fmt.Errorf("nativeui: extension %s lists %q in replaces, which is not a core capability; replaces is only for core capabilities such as scanner/v1", manifest.Name, replaced)
+		}
+	}
+	for _, capability := range manifest.Capabilities {
+		if !knownCapability(Capability(capability)) {
+			continue
+		}
+		kind, allowed := replaceable[Capability(capability)]
+		if !allowed || kind != manifest.EffectiveKind() {
+			return fmt.Errorf("nativeui: extension %s cannot serve core capability %q; choose a namespaced capability such as %s", manifest.Name, capability, manifest.Name)
+		}
+		if !slices.Contains(manifest.Replaces, capability) {
+			return fmt.Errorf("nativeui: extension %s claims core capability %q; add it to \"replaces\" in %s if the library intentionally serves it", manifest.Name, capability, extension.ManifestName)
+		}
+	}
+	return nil
 }

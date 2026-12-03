@@ -1,0 +1,112 @@
+package dev.gofastr.nativeui;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.view.View;
+import android.widget.TextView;
+import org.json.JSONObject;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/**
+ * The renderer services a compiled extension may use: adapter API 2.
+ *
+ * <p>Extension factories receive this host. It is the whole supported
+ * surface: other classes and members in this package are renderer internals
+ * and change without notice. A library may put its Java in its own package
+ * and name its factory with a fully qualified class in its manifest.
+ *
+ * <p>Threading: factory methods and every callback below run on the main
+ * thread unless stated otherwise. Deliver file and service results on the
+ * main thread, exactly once.
+ */
+public interface ExtensionHost {
+    /** The adapter API this renderer implements. Matches extension.APIVersion in Go. */
+    int API_VERSION = 2;
+
+    /** The hosting activity: a Context for views, resources, the content resolver and system services. */
+    Activity activity();
+
+    /** Runs work on the renderer's shared background pool. Keep it bounded. */
+    void execute(Runnable work);
+
+    /** Posts work to the main thread. It may run after the activity is gone; check your own disposed state. */
+    void post(Runnable work);
+
+    /** Posts work to the main thread after a delay. */
+    void postDelayed(Runnable work, long delayMillis);
+
+    /** Removes work posted with post or postDelayed. */
+    void removeCallbacks(Runnable work);
+
+    /**
+     * Starts an activity for a result inside the current file or service task.
+     * Call only from FileFactory.acquire or ServiceFactory.perform, once per
+     * task; anywhere else it throws IllegalStateException. The
+     * callback runs on main with the returned Uri; if the user cancels or the
+     * activity fails, the renderer settles the task as cancelled or failed and
+     * the callback does not run.
+     */
+    void choose(Intent intent, Consumer<Uri> picked);
+
+    /**
+     * Takes one photo with the system camera into a private file, with the same
+     * task rules as choose. Settles as unsupported when the app was built
+     * without camera access. Call releaseCapture once the file has been read.
+     */
+    void capturePhoto(Consumer<Uri> captured);
+
+    /** Deletes the private file from capturePhoto and revokes its grants. */
+    void releaseCapture();
+
+    /** Whether the app was built with camera access (build --camera-usage). */
+    boolean canUseCamera();
+
+    /** Whether the app was built with microphone access (build --microphone-usage). */
+    boolean canUseMicrophone();
+
+    /**
+     * Asks for Android runtime permissions after an explicit user action. The
+     * answer arrives on main, including when Android recreates the activity
+     * while the dialog is open. Declare the permissions in the manifest's
+     * android.permissions.
+     */
+    void requestExtensionPermissions(String[] names, Consumer<Map<String, Boolean>> done);
+
+    /** Reads at most maxBytes from input, failing if there is more. */
+    byte[] readBounded(InputStream input, int maxBytes) throws IOException;
+
+    /**
+     * Builds the "file" object of a completed file result: a plain file name,
+     * a media type and at most 1 MiB of bytes. Throws IllegalArgumentException
+     * for anything else.
+     */
+    JSONObject document(String name, String mediaType, byte[] bytes);
+
+    /** Converts density-independent pixels to pixels. */
+    int dp(int value);
+
+    /** Whether the app is showing its dark appearance. */
+    boolean dark();
+
+    /** Body text colour of the current appearance. */
+    int ink();
+
+    /** Secondary text colour of the current appearance. */
+    int muted();
+
+    /** Screen background colour of the current appearance. */
+    int background();
+
+    /** Accent colour of the current appearance, used for actions. */
+    int accent();
+
+    /** A body-text label styled like the renderer's own text. */
+    TextView text(String text, int sizeSp);
+
+    /** Gives a view a stable identifier for UI automation and accessibility tools. */
+    void identifyView(View view, String id);
+}

@@ -51,9 +51,10 @@ go run ./cmd/gofastr-native run --platform ios-sim \
 
 No app-owned host template is required. The default renderer remains `webview`;
 `--renderer native` selects the bundled UIKit implementation. `build` packages
-without launching; `--dry-run` writes no output. Physical-device signing is not
-wired. Native Android is **not implemented**: the CLI rejects that combination
-rather than silently rendering a WebView or claiming native parity.
+without launching; `--dry-run` writes no output. Native Android uses the same
+Go definitions through `render/android`; see [Android](android.md). A bind
+package serves one renderer: `build` stops early and names the renderer it
+serves when `--renderer` does not match.
 
 The experimental `--host-template` escape hatch remains for compatibility with
 the checkpoint. It is not the screen-authoring model and cannot be combined with

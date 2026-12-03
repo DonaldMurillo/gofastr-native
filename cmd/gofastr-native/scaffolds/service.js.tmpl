@@ -1,0 +1,18 @@
+(() => {
+  'use strict';
+  const name = {{.Name}};
+  (window.__gofastr_service_extension_definitions ||= []).push({
+    name,
+    capabilities: () => ({ [name]: typeof Intl === 'object' ? 'available' : 'unavailable' }),
+    // perform receives the operation's payload and returns a promise of
+    // { status: 'completed', result } or { status, message } for any other outcome.
+    async perform(request) {
+      if (!request || !Array.isArray(request.fields)) return { status: 'failed' };
+      const options = Intl.DateTimeFormat().resolvedOptions();
+      const result = {};
+      if (request.fields.includes('timeZone') && options.timeZone) result.timeZone = options.timeZone;
+      if (request.fields.includes('locale') && options.locale) result.locale = options.locale;
+      return Object.keys(result).length ? { status: 'completed', result } : { status: 'unsupported', message: 'This browser reports no time zone or locale.' };
+    },
+  });
+})();

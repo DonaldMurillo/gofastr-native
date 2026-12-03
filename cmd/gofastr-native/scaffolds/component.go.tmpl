@@ -1,5 +1,5 @@
-// Package adapter provides a compiled, bounded read-only text rendering component.
-package adapter
+// Package {{.Package}} provides a compiled, bounded read-only text rendering component.
+package {{.Package}}
 
 import (
 	"embed"
@@ -13,7 +13,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
 )
 
-//go:embed gofastr-native.extension.json Adapter.swift *.java adapter.js
+//go:embed gofastr-native.extension.json Adapter.swift {{.JavaFile}} adapter.js
 var assets embed.FS
 
 const Name = {{.Name}}
@@ -24,7 +24,7 @@ func init() { webassets.Register(Definition()) }
 
 // Block creates a stable, read-only component snapshot. It does not navigate or write data.
 func Block(id string, content Content) (extension.Component, error) {
-	if !utf8.ValidString(content.Text) { return extension.Component{}, errors.New("adapter: invalid UTF-8 text") }
+	if !utf8.ValidString(content.Text) { return extension.Component{}, errors.New("{{.Package}}: invalid UTF-8 text") }
 	payload, err := json.Marshal(content)
 	if err != nil { return extension.Component{}, err }
 	component := extension.Component{ID: id, Name: Name, Payload: string(payload)}
@@ -34,12 +34,12 @@ func Block(id string, content Content) (extension.Component, error) {
 
 func validate(component extension.Component) error {
 	if component.Name != Name || !behavior.SafeToken(component.ID) || len(component.Destinations) != 0 {
-		return errors.New("adapter: invalid read-only component identity or destinations")
+		return errors.New("{{.Package}}: invalid read-only component identity or destinations")
 	}
 	var content Content
 	if err := extension.DecodeComponent(component.Payload, &content); err != nil { return err }
 	if len(content.Text) > 8192 || strings.TrimSpace(content.Text) == "" || !utf8.ValidString(content.Text) || strings.ContainsRune(content.Text, 0) {
-		return errors.New("adapter: expected nonempty UTF-8 text up to 8192 bytes without NUL")
+		return errors.New("{{.Package}}: expected nonempty UTF-8 text up to 8192 bytes without NUL")
 	}
 	return nil
 }

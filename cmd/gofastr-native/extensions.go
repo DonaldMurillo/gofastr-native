@@ -27,6 +27,52 @@ func discoverExtensions(r *runner, packagePath string) ([]compiledExtension, err
 	return discoverPlatformExtensions(r, packagePath, "ios")
 }
 
+// discoverAllExtensions returns the extensions in either the iOS or the
+// Android dependency graph, so Android-only libraries are checked too.
+func discoverAllExtensions(r *runner, packagePath string) ([]compiledExtension, error) {
+	var result []compiledExtension
+	seen := map[string]bool{}
+	for _, target := range []string{"ios", "android"} {
+		definitions, err := discoverGraph(r, packagePath, target)
+		if err != nil {
+			return nil, err
+		}
+		for _, definition := range definitions {
+			if !seen[definition.directory] {
+				seen[definition.directory] = true
+				result = append(result, definition)
+			}
+		}
+	}
+	sort.Slice(result, func(first, second int) bool { return result[first].manifest.Name < result[second].manifest.Name })
+	return result, nil
+}
+
+func discoverGraph(r *runner, packagePath, target string) ([]compiledExtension, error) {
+	if packagePath == "" || strings.HasPrefix(packagePath, "-") {
+		return nil, errors.New("--pkg must name a Go package, not a go list flag")
+	}
+	probe := *r
+	probe.env = append(append([]string(nil), r.env...), "GOOS="+target, "GOARCH=arm64", "CGO_ENABLED=1")
+	content, err := probe.outputBytes("discover compiled native extensions ("+target+")", nil, "go", "list", "-deps", "-json", packagePath)
+	r.step = probe.step
+	if err != nil {
+		return nil, err
+	}
+	return discoverExtensionManifests(content)
+}
+
+// assetDir reads a library's assets through extensionAsset's bounds.
+type assetDir string
+
+func (directory assetDir) ReadFile(name string) ([]byte, error) {
+	return extensionAsset(string(directory), name, 512*1024)
+}
+
+func (directory assetDir) Open(name string) (fs.File, error) {
+	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+}
+
 func discoverPlatformExtensions(r *runner, packagePath, target string) ([]compiledExtension, error) {
 	if packagePath == "" || strings.HasPrefix(packagePath, "-") {
 		return nil, errors.New("--pkg must name a Go package, not a go list flag")
@@ -167,10 +213,12 @@ func copyIOSExtensions(r *runner, definitions []compiledExtension, directory str
 	sort.Slice(definitions, func(first, second int) bool {
 		return definitions[first].manifest.Name < definitions[second].manifest.Name
 	})
-	var sources, fileFactories, componentFactories, guards []string
+	var sources, fileFactories, componentFactories, serviceFactories, guards []string
 	for _, definition := range definitions {
 		if definition.manifest.Kind == extension.ComponentKind {
 			componentFactories = append(componentFactories, definition.manifest.IOS.Factory+".self")
+		} else if definition.manifest.Kind == extension.ServiceKind {
+			serviceFactories = append(serviceFactories, definition.manifest.IOS.Factory+".self")
 		} else {
 			fileFactories = append(fileFactories, definition.manifest.IOS.Factory+".self")
 		}
@@ -197,7 +245,7 @@ func copyIOSExtensions(r *runner, definitions []compiledExtension, directory str
 	}
 	catalog := filepath.Join(directory, "GofastrCompiledExtensions.swift")
 	if err := r.do("generate the compiled extension factory catalog", func() error {
-		return writeOwnerOnly(catalog, []byte("enum GofastrCompiledExtensions {\n    static func install() {\n"+strings.Join(guards, "")+"        MobileFileExtensions.install(["+strings.Join(fileFactories, ", ")+"])\n        MobileComponentExtensions.install(["+strings.Join(componentFactories, ", ")+"])\n    }\n}\n"))
+		return writeOwnerOnly(catalog, []byte("enum GofastrCompiledExtensions {\n    static func install() {\n"+strings.Join(guards, "")+"        MobileFileExtensions.install(["+strings.Join(fileFactories, ", ")+"])\n        MobileComponentExtensions.install(["+strings.Join(componentFactories, ", ")+"])\n        MobileServiceExtensions.install(["+strings.Join(serviceFactories, ", ")+"])\n    }\n}\n"))
 	}); err != nil {
 		return nil, err
 	}

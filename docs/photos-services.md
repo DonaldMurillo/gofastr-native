@@ -9,7 +9,8 @@ resetting its input. The note body is not changed. Application authors still wri
 continuations, not JavaScript, Swift, templates, wire JSON, or device paths.
 
 This is a bounded still-photo capability, not a general media framework or
-arbitrary camera/filesystem access. Native Android remains deferred.
+arbitrary camera/filesystem access. Native Android uses the photo extension's
+Java adapter (system chooser or system camera); see [Android](android.md).
 
 ## Go API
 
