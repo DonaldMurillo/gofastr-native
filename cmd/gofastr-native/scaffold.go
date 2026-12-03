@@ -28,45 +28,12 @@ import (
 var extensionScaffolds embed.FS
 
 func scaffoldExtension(r *runner, name, kind, directory, pkg string) error {
-	if directory == "" {
-		return errors.New("extension init requires --out <new-directory> inside your Go module")
-	}
-	directory, err := filepath.Abs(directory)
+	directory, module, pkg, err := libraryDirectory(directory, pkg)
 	if err != nil {
 		return err
-	}
-	if base := filepath.Base(directory); strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") || base == "testdata" || strings.Contains(filepath.ToSlash(directory), "/testdata/") {
-		return fmt.Errorf("--out %s would be ignored by go test ./... (names starting with _ or . and testdata directories are skipped); choose another directory", directory)
-	}
-	if pkg == "" {
-		pkg = defaultScaffoldPackage(filepath.Base(directory))
-		if pkg == "" {
-			return fmt.Errorf("cannot derive a Go package name from %q (it needs a letter first, at most 40 letters and digits, and not a Go keyword or main); pass --package <name>", filepath.Base(directory))
-		}
 	}
 	files, err := scaffoldFiles(name, kind, pkg)
 	if err != nil {
-		return err
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(directory))
-	if err != nil {
-		return fmt.Errorf("--out parent must already exist: %w", err)
-	}
-	directory = filepath.Join(parent, filepath.Base(directory))
-	if _, err := os.Lstat(directory); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("refusing existing or inaccessible output %s; choose a new directory", directory)
-	}
-	module := parent
-	for {
-		if info, err := os.Stat(filepath.Join(module, "go.mod")); err == nil && info.Mode().IsRegular() {
-			break
-		}
-		if filepath.Dir(module) == module {
-			return errors.New("--out must be inside an existing Go module; run go mod init first (no module or dependencies are created)")
-		}
-		module = filepath.Dir(module)
-	}
-	if err := requireNative(filepath.Join(module, "go.mod")); err != nil {
 		return err
 	}
 	if err := r.do("create extension library "+name+" in "+directory, func() error {
@@ -92,6 +59,52 @@ func scaffoldExtension(r *runner, name, kind, directory, pkg string) error {
 	fmt.Fprintf(r.out, "  gofastr-native extension check --pkg %s\n", relative)
 	fmt.Fprintln(r.out, "Then import it and select Definition() with nativeui.NewWithExtensions in your app. See its README.md.")
 	return nil
+}
+
+// libraryDirectory validates --out and --package for a new library package
+// and returns the absolute directory, its module root and the package name.
+func libraryDirectory(directory, pkg string) (string, string, string, error) {
+	if directory == "" {
+		return "", "", "", errors.New("--out <new-directory> inside your Go module is required")
+	}
+	directory, err := filepath.Abs(directory)
+	if err != nil {
+		return "", "", "", err
+	}
+	if base := filepath.Base(directory); strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") || base == "testdata" || strings.Contains(filepath.ToSlash(directory), "/testdata/") {
+		return "", "", "", fmt.Errorf("--out %s would be ignored by go test ./... (names starting with _ or . and testdata directories are skipped); choose another directory", directory)
+	}
+	if pkg == "" {
+		pkg = defaultScaffoldPackage(filepath.Base(directory))
+		if pkg == "" {
+			return "", "", "", fmt.Errorf("cannot derive a Go package name from %q (it needs a letter first, at most 40 letters and digits, and not a Go keyword or main); pass --package <name>", filepath.Base(directory))
+		}
+	}
+	if !validScaffoldPackage(pkg) {
+		return "", "", "", fmt.Errorf("--package %q must be a lowercase Go identifier such as badge", pkg)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(directory))
+	if err != nil {
+		return "", "", "", fmt.Errorf("--out parent must already exist: %w", err)
+	}
+	directory = filepath.Join(parent, filepath.Base(directory))
+	if _, err := os.Lstat(directory); !errors.Is(err, os.ErrNotExist) {
+		return "", "", "", fmt.Errorf("refusing existing or inaccessible output %s; choose a new directory", directory)
+	}
+	module := parent
+	for {
+		if info, err := os.Stat(filepath.Join(module, "go.mod")); err == nil && info.Mode().IsRegular() {
+			break
+		}
+		if filepath.Dir(module) == module {
+			return "", "", "", errors.New("--out must be inside an existing Go module; run go mod init first (no module or dependencies are created)")
+		}
+		module = filepath.Dir(module)
+	}
+	if err := requireNative(filepath.Join(module, "go.mod")); err != nil {
+		return "", "", "", err
+	}
+	return directory, module, pkg, nil
 }
 
 // requireNative checks that the module at goMod requires gofastr-native, or

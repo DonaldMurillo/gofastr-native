@@ -37,6 +37,14 @@ v0.1.0 below.
 
 #### Added
 
+- `nativeui` plugins. A `nativeui.Plugin` (`Name` and `Init(*Builder)`) adds
+  screens, attaches actions, continuations and screen decorations to routes
+  it does not own, wraps every action with middleware, runs start and stop
+  hooks in dependency order, and selects the native extensions it needs.
+  `nativeui.Build` assembles an app from its routes and plugins and reports
+  conflicts by owner; `App.Start` and `App.Stop` run the hooks.
+  `gofastr-native plugin init` scaffolds a plugin with a test, and apps made
+  by `init` list plugins in `screens/plugins.go`. See [plugins](docs/plugins.md).
 - `service` extensions: a library adds a device service with a typed, bounded
   JSON request and result, sent with `nativeui.ServiceRequest.Extension` and
   read from `ServiceResult.Extension` after the library's `AcceptService`
