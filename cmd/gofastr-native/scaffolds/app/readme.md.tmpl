@@ -4,7 +4,11 @@ A gofastr-native app with Go-defined screens. The bundled Android and UIKit
 renderers draw them; there is no Swift, Java, Xcode project, or Gradle build.
 
 - `screens/` holds the screens and a small item store.
-- `<%.Package%>/` is the gomobile bind package the native host calls.
+- `<%.Package%>/` is the gomobile bind package the native host calls. It
+  serves the native renderers, so build with `--renderer native`.
+- `cmd/preview` shows the same screens through the WebView renderer in a
+  phone-shaped Chromium window. It previews extensions' WebView adapters; it
+  is not a device run.
 
 Module: `<%.Module%>`. <%.NativeNote%>
 
@@ -19,6 +23,8 @@ go tool gofastr-native doctor --platform android-emu
 go tool gofastr-native run --platform android-emu --renderer native --pkg ./<%.Package%><%.IdentityFlags%>
 go tool gofastr-native dev --platform android-emu --renderer native --pkg ./<%.Package%><%.IdentityFlags%>
 go tool gofastr-native dev --platform go --pkg ./<%.Package%> --test
+go run ./cmd/preview
+go run ./cmd/preview --headless --screenshot preview.png
 ```
 
 On a Mac with Xcode, use `--platform ios-sim` instead of `android-emu`.

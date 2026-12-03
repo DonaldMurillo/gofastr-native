@@ -6,6 +6,11 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -240,6 +245,7 @@ func render(path string, a app) ([]byte, error) {
 		return nil, err
 	}
 	t, err := template.New(filepath.Base(path)).Option("missingkey=error").Funcs(template.FuncMap{
+		"javaClass": extension.JavaClass,
 		"xml": func(s string) (string, error) {
 			var b bytes.Buffer
 			if err := xml.EscapeText(&b, []byte(s)); err != nil {
@@ -307,6 +313,70 @@ func resolvePkg(r *runner, pkg string) (path, name string, err error) {
 		return "", "", fmt.Errorf("--pkg %q must name exactly one package (go list said %q)", pkg, out)
 	}
 	return path, name, nil
+}
+
+// bindExports are the functions each renderer's generated host calls.
+var bindExports = map[string][]string{
+	"webview": {"Start", "Stop", "Handle", "Open", "Bridge"},
+	"native":  {"Start", "Stop", "Root", "Render", "Dispatch"},
+}
+
+// checkBindExports reports, before any build step, a bind package that lacks
+// the functions the selected renderer's host calls, instead of letting javac
+// or swiftc fail on the generated host. A custom host template is the
+// caller's contract and is not checked.
+// It lists the package for the target platform with cgo, as the bind does, and
+// fails open: anything it cannot read lets the build continue.
+func checkBindExports(r *runner, pkg, renderer, hostTemplate, goos string) error {
+	if hostTemplate != "" || bindExports[renderer] == nil {
+		return nil
+	}
+	dry := r.dryRun
+	r.dryRun = false
+	defer func() { r.dryRun = dry }()
+	quiet := *r
+	quiet.out = io.Discard
+	quiet.env = append(append([]string(nil), r.env...), "GOOS="+goos, "GOARCH=arm64", "CGO_ENABLED=1")
+	out, err := quiet.output("list the bind package's files", "", "go", "list", "-f", "{{.Dir}}\t{{join .GoFiles \"\\t\"}}\t{{join .CgoFiles \"\\t\"}}", pkg)
+	r.step = quiet.step
+	if err != nil {
+		return nil // resolvePkg already reported a broken package
+	}
+	fields := strings.Split(out, "\t")
+	exported := map[string]bool{}
+	for _, name := range fields[1:] {
+		if name == "" {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(fields[0], name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil
+		}
+		for _, declaration := range file.Decls {
+			if function, ok := declaration.(*ast.FuncDecl); ok && function.Recv == nil && function.Name.IsExported() {
+				exported[function.Name.Name] = true
+			}
+		}
+	}
+	var missing []string
+	for _, name := range bindExports[renderer] {
+		if !exported[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	other := map[string]string{"webview": "native", "native": "webview"}[renderer]
+	hasOther := true
+	for _, name := range bindExports[other] {
+		hasOther = hasOther && exported[name]
+	}
+	message := fmt.Sprintf("--pkg %s does not export %s, which the %s renderer's host calls", pkg, strings.Join(missing, ", "), renderer)
+	if hasOther {
+		return fmt.Errorf("%s. It exports the %s renderer's API (%s): pass --renderer %s", message, other, strings.Join(bindExports[other], ", "), other)
+	}
+	return fmt.Errorf("%s. See the --pkg description in gofastr-native help", message)
 }
 
 // bootstrapGomobile builds the gomobile and gobind the module pins (the

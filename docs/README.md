@@ -47,9 +47,12 @@ own guide in [`tui/README.md`](../tui/README.md).
 
 ## Extensions
 
-- [Rendering extensions](rendering-extensions.md): a library that draws part of a screen.
-- [Compiled extensions](compiled-extensions.md): a library that adds a device adapter.
-- [Extension tooling](extension-tooling.md): `extension init` and `extension check`.
+- [Writing an extension in your own module](extension-walkthrough.md): from `extension init` to a built app.
+- [Extension API reference](extension-api.md): kinds, the manifest, and the Go, Java, Swift and WebView contracts (adapter API 2).
+- [Publishing an extension](extension-publishing.md): naming, versions, compatibility and checks before a tag.
+- [Extension tooling](extension-tooling.md): `extension init`, `extension check` and test helpers.
+- [Rendering extensions](rendering-extensions.md): how component extensions render and update.
+- [Compiled extensions](compiled-extensions.md): how file extensions acquire documents, with the photo library as the example.
 
 ## Design notes
 

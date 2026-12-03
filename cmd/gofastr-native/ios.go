@@ -60,6 +60,9 @@ func buildIOS(r *runner, a app, out string) (string, error) {
 // buildIOSFor assembles and signs the .app for target. Extensions are
 // signed before the app (inside-out).
 func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, release bool) (string, error) {
+	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate, "ios"); err != nil {
+		return "", err
+	}
 	traceFlags, err := debugTraceBindFlags(a.DebugTrace, release, a.Renderer)
 	if err != nil {
 		return "", err

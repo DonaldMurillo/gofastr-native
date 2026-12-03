@@ -24,6 +24,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let location = GofastrLocation(isForeground: { UIApplication.shared.applicationState != .background })
     private var locationActive = false
     private var durableServiceActive = false
+    private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
     private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] in self?.cancel() }
 
@@ -93,6 +94,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if locationActive { location.cancel(); return }
         if let authentication { authentication.cancel(); return }
         if durableServiceActive { return }
+        if let extensionActive { extensionActive.cancel(); return }
         if scheduling { cancellingSchedule = true; return }
         finish(token, MobileServiceResult(status: "cancelled", message: "Device service cancelled."))
     }
@@ -169,6 +171,16 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             GofastrBackgroundRefresh.perform(refresh) { [weak self] result in
                 guard let self, self.settlement.active == token else { return }
                 self.durableServiceActive = false
+                self.finish(token, result)
+            }
+            return
+        }
+        if let operation = request.`extension` {
+            let available = presenter.flatMap { $0.viewIfLoaded?.window != nil && $0.presentedViewController == nil ? $0 : nil }
+            extensionActive = MobileServiceExtensions.factory(for: operation.name)
+            MobileServiceExtensions.perform(operation, presenter: available) { [weak self] result in
+                guard let self, self.settlement.active == token else { return }
+                self.extensionActive = nil
                 self.finish(token, result)
             }
             return

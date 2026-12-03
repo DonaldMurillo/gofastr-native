@@ -1,0 +1,24 @@
+package {{.JavaPackage}};
+
+import dev.gofastr.nativeui.ExtensionHost;
+import dev.gofastr.nativeui.Extensions;
+import org.json.JSONObject;
+import java.util.Collections;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TimeZone;
+import java.util.function.Consumer;
+
+/** Native Android adapter for {{.Name}}. Uses only the ExtensionHost API (adapter API {{.API}}). */
+public final class {{.Factory}} implements Extensions.ServiceFactory {
+    @Override public Map<String, String> capabilities(ExtensionHost host) {
+        return Collections.singletonMap({{.Name}}, "available");
+    }
+
+    @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
+        JSONObject reading = new JSONObject()
+            .put("timeZone", TimeZone.getDefault().getID())
+            .put("locale", Locale.getDefault().toLanguageTag());
+        result.accept(new JSONObject().put("status", "completed").put("result", reading));
+    }
+}
