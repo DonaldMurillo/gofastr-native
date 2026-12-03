@@ -35,6 +35,7 @@ Usage:
   gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
+  gofastr-native plugin init --name <name> --out <new-directory> [--package <go-package>] [--dry-run]
   gofastr-native inspect --pkg <bind package> [--profile uikit|android|webview|minimal|all]
                         [--route /path] [--depth 4] [--max-screens 200] [--json] [--dry-run]
   gofastr-native build  --platform ios-sim|android-emu|ios-device --pkg <bind package> [flags]
@@ -137,6 +138,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "extension":
 		return extensionCommand(ctx, rest, stdout, stderr)
+	case "plugin":
+		return pluginCommand(ctx, rest, stdout, stderr)
 	case "init":
 		return initCommand(ctx, rest, stdout, stderr)
 	case "push-libraries":

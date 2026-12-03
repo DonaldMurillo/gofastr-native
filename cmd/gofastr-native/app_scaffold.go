@@ -233,6 +233,7 @@ func appScaffoldSources(s appScaffold) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	for source, target := range map[string]string{
 		"screens.go.tmpl":      "screens/screens.go",
+		"plugins.go.tmpl":      "screens/plugins.go",
 		"screens_test.go.tmpl": "screens/screens_test.go",
 		"bind.go.tmpl":         s.Package + "/" + s.Package + ".go",
 		"bind_test.go.tmpl":    s.Package + "/" + s.Package + "_test.go",

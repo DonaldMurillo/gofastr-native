@@ -45,7 +45,9 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Video capture](capture.md): Android camera recording and WHIP streaming with GPS and camera direction, on the native and WebView renderers. Covers segmented and loop recording, impact locks and the dash cam example.
 - [iOS physical-device acceptance](ios-device-acceptance.md): what a simulator cannot check.
 
-## Extensions
+## Extensions and plugins
+
+- [Plugins](plugins.md): add a whole feature (screens, actions on other screens, action middleware, start and stop hooks, native extensions) with one line.
 
 - [Writing an extension in your own module](extension-walkthrough.md): from `extension init` to a built app.
 - [Extension API reference](extension-api.md): kinds, the manifest, and the Go, Java, Swift and WebView contracts (adapter API 2).
