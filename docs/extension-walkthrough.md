@@ -78,18 +78,23 @@ go mod edit -require example.com/acme-locale@v0.0.0 -replace example.com/acme-lo
 ```
 
 Use a real version instead of the `replace` once the extension is
-published. Then, in `screens/screens.go`, select the definition with
-`nativeui.NewWithExtensions` instead of `nativeui.New`, and add a `where`
-action and its service continuation to the existing `/items` route:
+published. Then, in `screens/screens.go`, select the definition in the
+`nativeui.Build` call and add a `where` action and its service continuation
+to the existing `/items` route:
 
 ```go
-return nativeui.NewWithExtensions(Root, []extension.Definition{locale.Definition()},
-	nativeui.Route{Path: Root, Screen: list(store),
-		Actions: map[string]nativeui.Handle{"new": push("/items/new"), "about": push("/about"), "where": where},
-		Services: map[string]nativeui.ServiceRespond{"where": located}},
-	// ...the other routes, unchanged
-)
+return nativeui.Build(nativeui.Config{Root: Root, Plugins: Plugins,
+	Extensions: []extension.Definition{locale.Definition()},
+	Routes: []nativeui.Route{
+		{Path: Root, Screen: list(store),
+			Actions:  map[string]nativeui.Handle{"new": push("/items/new"), "about": push("/about"), "where": where},
+			Services: map[string]nativeui.ServiceRespond{"where": located}},
+		// ...the other routes, unchanged
+	}})
 ```
+
+To ship this as one reusable feature instead, wrap the action, continuation
+and extension in a [plugin](plugins.md); an app then adds it with one line.
 
 Show the action on the list screen by adding it to the `Actions` that
 `list()` returns:

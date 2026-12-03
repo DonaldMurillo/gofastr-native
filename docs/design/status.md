@@ -323,6 +323,12 @@ and recovers retired live reads without replaying writes or replacing inputs.
   app made by `init` that selects them built a native Android APK. Their
   WebView adapters ran in the Chromium preview (`cmd/preview`). See
   [extension tooling](../extension-tooling.md).
+- **Plugins from another module.** A plugin scaffolded with `plugin init` in
+  a separate module selected a service extension and attached an action and
+  its continuation to an `init` app's list screen. The app added it with one
+  line in `screens/plugins.go`, its `nativeuitest` flow passed, and the
+  plugin's Java adapter compiled into a native Android APK. See
+  [plugins](../plugins.md).
 
 ## Not verified yet
 

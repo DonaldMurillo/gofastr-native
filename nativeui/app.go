@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -27,6 +28,11 @@ type App struct {
 	root       string
 	routes     []Route
 	extensions *extension.Registry
+
+	plugins     []string
+	starts      []lifecycle
+	lifecycleMu sync.Mutex
+	started     bool
 }
 
 // New validates a screen registry. Register literal routes before parameterized

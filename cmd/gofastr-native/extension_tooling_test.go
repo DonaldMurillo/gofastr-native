@@ -442,3 +442,37 @@ func TestScaffoldAcceptsReplaceOnlyModulesAndRejectsSkippedDirectories(t *testin
 		}
 	}
 }
+
+func TestPluginScaffoldBuildsAndTests(t *testing.T) {
+	module := t.TempDir()
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(module, "feedback")
+	var stdout, stderr bytes.Buffer
+	args := []string{"plugin", "init", "--name", "example.feedback", "--out", directory}
+	if code := run(context.Background(), append(args, "--dry-run"), &stdout, &stderr); code != 0 {
+		t.Fatal(code, &stderr)
+	}
+	if _, err := os.Stat(directory); !os.IsNotExist(err) {
+		t.Fatal("dry run wrote files")
+	}
+	if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
+		t.Fatal(code, &stderr)
+	}
+	if code := run(context.Background(), args, io.Discard, io.Discard); code == 0 {
+		t.Fatal("overwrote an existing plugin")
+	}
+	command := exec.Command("go", "test", filepath.Join(directory, "plugin.go"), filepath.Join(directory, "plugin_test.go"))
+	if content, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("generated plugin: %v\n%s", err, content)
+	}
+	for _, name := range []string{"Bad", "a..b", "a/b", "", strings.Repeat("a", 41)} {
+		if _, err := pluginFiles(name, "x"); err == nil {
+			t.Errorf("name %q accepted", name)
+		}
+		if code := run(context.Background(), []string{"plugin", "init", "--name", name, "--out", filepath.Join(module, "bad")}, io.Discard, io.Discard); code == 0 {
+			t.Errorf("plugin init accepted name %q", name)
+		}
+	}
+}
