@@ -58,6 +58,10 @@ func run(platform mobileui.Platform, route string, headless, dark bool, screensh
 	if err != nil {
 		return err
 	}
+	if err := app.Start(context.Background()); err != nil {
+		return err
+	}
+	defer func() { failure = errors.Join(failure, app.Stop(context.Background())) }()
 	host, _, err := webhost.Build(filepath.Join(dataDir, "web"), app, platform, nativeui.RuntimeOptions{}, webhost.Options{Name: <%.AppName%>})
 	if err != nil {
 		return err
