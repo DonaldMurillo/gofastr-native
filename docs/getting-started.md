@@ -12,7 +12,8 @@ go run ./cmd/gofastr-native doctor --platform android-emu
 
 Run it from a gofastr-native checkout. `doctor` only reads: it runs
 version queries and looks for files. It never installs anything, edits
-your environment, or starts the adb server. Each line is one of:
+your environment, or starts the adb server (except with `--devices` or
+`--platform android-device`, below). Each line is one of:
 
 | Mark | Meaning |
 |---|---|
@@ -27,7 +28,13 @@ for your user account. Doctor prints these; it does not run them.
 
 `doctor --devices` also lists attached devices and whether each emulator has
 finished booting. That runs `adb devices`, which starts the adb server, so it
-is opt-in.
+is opt-in. A device adb cannot use (`unauthorized`, `offline`) gets a `[warn]`
+with the fix.
+
+Working with an Android phone and no emulator? Use
+`doctor --platform android-device`: it skips the emulator and AVD checks and
+requires an attached phone instead. See
+[Android phones](running-on-devices.md#android-phones).
 
 ## Create an app
 
@@ -115,7 +122,8 @@ go test ./...
 go tool gofastr-native run --platform android-emu --renderer native --pkg ./hello
 ```
 
-On a Mac with Xcode, use `--platform ios-sim`.
+On a Mac with Xcode, use `--platform ios-sim`. For an attached Android
+phone, use `--platform android-device`; `dev` takes it too.
 
 ## The edit loop
 

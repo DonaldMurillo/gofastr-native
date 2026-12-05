@@ -87,7 +87,8 @@ go test -tags gofastr_debugtrace ./nativeui/... ./examples/gallery/... ./example
 ## Remaining acceptance gates
 
 - Android install and launch of the new starter, gallery and release builds;
-  dev-loop lifecycle and draft recovery on an emulator; ARM64 phone launch.
+  dev-loop lifecycle and draft recovery on an emulator; ARM64 phone launch,
+  including `run` and `dev` with `--platform android-device`.
 - Full AAB build and validation with an owner-supplied bundletool, then Play
   delivery checks. The CLI does not download bundletool or publish builds.
 - macOS iOS simulator and device builds, real provisioning and signing,

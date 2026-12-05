@@ -66,7 +66,7 @@ func TestReleaseValidationMatrix(t *testing.T) {
 		{"keystore inside out", join(android, signing, []string{"--out", filepath.Dir(keystore)}), "must not live inside --out"},
 		{"aab without bundletool", join(android, signing, []string{"--package", "aab"}), "needs bundletool"},
 		{"bundletool without aab", join(android, signing, []string{"--bundletool", "bt.jar"}), "--bundletool applies only with --package aab"},
-		{"android flag on ios", join(ios, iosSigning, []string{"--abi", "x86_64"}), "applies only to --platform android-emu"},
+		{"android flag on ios", join(ios, iosSigning, []string{"--abi", "x86_64"}), "applies only to --platform android-emu or android-device"},
 		{"ios flag on android", join(android, []string{"--team-id", "ABCDE12345"}), "applies only to --platform ios-device"},
 		{"ios flag on simulator", []string{"build", "--platform", "ios-sim", "--pkg", nativePkg, "--team-id", "ABCDE12345", "--dry-run"}, "applies only to --platform ios-device"},
 		{"device needs team", join(ios, without(iosSigning, "--team-id")), "requires --team-id"},

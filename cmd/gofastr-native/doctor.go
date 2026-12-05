@@ -34,6 +34,7 @@ type check struct {
 type doctorOptions struct {
 	platform string
 	devices  bool // run adb devices, which starts the adb server
+	phone    bool // --platform android-device: needs a phone, not an emulator
 	goos     string
 }
 
@@ -229,12 +230,17 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	}
 	add(check{name: "adb", ok: fileExists(sdk.adb), got: sdk.adb, fix: "sdkmanager \"platform-tools\""})
 	hasEmu := fileExists(sdk.emulator)
-	add(check{name: "emulator", ok: hasEmu, got: sdk.emulator, fix: "sdkmanager \"emulator\""})
-	if hasEmu {
+	if o.phone {
+		// A phone needs no emulator; report it without failing doctor.
+		info("emulator", map[bool]string{true: sdk.emulator, false: "not installed (not needed for --platform android-device)"}[hasEmu])
+	} else {
+		add(check{name: "emulator", ok: hasEmu, got: sdk.emulator, fix: "sdkmanager \"emulator\", or connect a phone and use --platform android-device"})
+	}
+	if hasEmu && !o.phone {
 		avds, err := r.query(sdk.emulator, "-list-avds")
 		names := strings.Fields(avds)
 		add(check{name: "an Android virtual device (AVD)", ok: err == nil && len(names) > 0, got: strings.Join(names, ", "),
-			fix: "Android Studio > Device Manager > Create device, or: avdmanager create avd -n gofastr -k \"system-images;android-35;google_apis;" + avdABI() + "\""})
+			fix: "Android Studio > Device Manager > Create device, or: avdmanager create avd -n gofastr -k \"system-images;android-35;google_apis;" + avdABI() + "\"; or connect a phone and use --platform android-device"})
 		accel, err := r.query(sdk.emulator, "-accel-check")
 		summary := accelSummary(accel)
 		if err == nil {
@@ -254,7 +260,9 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	jdkFix := "install JDK 17+ and point JAVA_HOME at it"
 	add(check{name: "javac 17 or newer", ok: err == nil && major >= 17, got: firstNonEmpty(jv, "version unknown") + " (" + sdk.javac + ", from " + from + ")", fix: jdkFix})
 	doctorAndroidRelease(r, sdk, add, info, warn)
-	if o.devices {
+	if o.phone {
+		doctorPhones(r, sdk, add, info, warn)
+	} else if o.devices {
 		doctorDevices(r, sdk, info, warn)
 	} else {
 		info("devices", "run doctor --devices to list attached devices (starts the adb server)")
@@ -302,21 +310,53 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 		warn("adb devices", err.Error(), "")
 		return
 	}
-	serials := parseADBDevices(listing)
-	if len(serials) == 0 {
+	devices := parseADBDeviceStates(listing)
+	if len(devices) == 0 {
 		info("attached devices", "none (dev and run boot an AVD when none is attached)")
 		return
 	}
-	for _, serial := range serials {
+	for _, d := range devices {
+		if !d.ready() {
+			warn("device "+d.serial, d.state, androidStateFix(d))
+			continue
+		}
 		state := "attached"
-		if strings.HasPrefix(serial, "emulator-") {
+		if d.emulator() {
 			state = "booting"
-			if done, err := r.query(sdk.adb, "-s", serial, "shell", "getprop", "sys.boot_completed"); err == nil && strings.TrimSpace(done) == "1" {
+			if done, err := r.query(sdk.adb, "-s", d.serial, "shell", "getprop", "sys.boot_completed"); err == nil && strings.TrimSpace(done) == "1" {
 				state = "booted"
 			}
 		}
-		info("device "+serial, state)
+		info("device "+d.serial, state)
 	}
+}
+
+// doctorPhones is the device check for --platform android-device: it
+// lists devices (starting the adb server) and fails unless a phone is
+// attached and authorized. Emulators are listed but do not count.
+func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, string), warn func(string, string, string)) {
+	listing, err := r.query(sdk.adb, "devices")
+	if err != nil {
+		add(check{name: "adb devices", got: err.Error(), fix: "check that adb runs: " + sdk.adb + " devices"})
+		return
+	}
+	ready := 0
+	for _, d := range parseADBDeviceStates(listing) {
+		switch {
+		case d.emulator():
+			info("device "+d.serial, "emulator (not used by --platform android-device)")
+		case d.ready():
+			ready++
+			info("phone "+d.serial, "ready")
+		default:
+			warn("phone "+d.serial, d.state, androidStateFix(d))
+		}
+	}
+	got := fmt.Sprintf("%d ready", ready)
+	if ready > 1 {
+		got += "; pass --device <serial> to run and dev"
+	}
+	add(check{name: "an attached phone with USB debugging allowed", ok: ready > 0, got: got, fix: androidPhoneSetup})
 }
 
 // androidFixFor is the SDK install advice, with environment syntax for
