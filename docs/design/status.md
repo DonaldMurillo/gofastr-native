@@ -333,7 +333,11 @@ and recovers retired live reads without replaying writes or replacing inputs.
 ## Not verified yet
 
 - Android beyond one Android 14 x86-64 emulator: ARM64 devices, other API
-  levels, TalkBack, and physical camera and microphone. That includes video
+  levels, TalkBack, and physical camera and microphone. `--platform
+  android-device` (install only on an attached phone, never boot an
+  emulator; `doctor` without an emulator or AVD; fixes for unauthorized,
+  offline and udev states and known install failures) is covered by unit
+  tests with recorded `adb` output and dry runs. Its run on a phone is NOT RUN. That includes video
   capture and WHIP streaming over the public internet. The emulator runs
   that did happen are in [Android builds and acceptance](../android.md).
 - A physical iPhone. `--platform ios-device` builds a signed app (see

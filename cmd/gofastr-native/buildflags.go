@@ -28,6 +28,10 @@ type buildFlags struct {
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
 	wait                                                            *time.Duration
+
+	// phone is set by validate for --platform android-device, which then
+	// builds exactly like android-emu but installs only on a physical phone.
+	phone bool
 }
 
 func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
@@ -38,7 +42,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
 		calendar:          fs.Bool("calendar", false, "enable iOS calendar events"),
 		calendarUsage:     fs.String("calendar-usage", "Add and read calendar events you choose.", "calendar permission purpose text"),
-		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), ios-device; dev also accepts go"),
+		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device; dev also accepts go"),
 		pkg:               fs.String("pkg", "", "bind package"),
 		id:                fs.String("id", "", "bundle / application id"),
 		name:              fs.String("name", "", "home-screen name"),
@@ -80,8 +84,10 @@ func (f *buildFlags) given(name string) bool {
 // validate runs the checks that need no go tool or file system beyond
 // --host-template. It returns 0 when the flags are usable, else the exit
 // code after printing the reason. sub is doctor, build, run, or dev. It
-// rewrites the android alias to android-emu, as main.go does.
+// rewrites the android and android-device names to android-emu, recording
+// android-device in f.phone.
 func (f *buildFlags) validate(sub string, stderr io.Writer) int {
+	f.phone = *f.platform == "android-device"
 	*f.platform = normalizePlatform(*f.platform)
 	if (*f.existingApp != "" || *f.require != "") && (sub != "doctor" || *f.platform != "ios-device") {
 		fmt.Fprintln(stderr, "--app and --require are only supported by doctor --platform ios-device")
@@ -105,7 +111,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	switch {
 	case sub == "dev":
 		if *f.platform != "ios-sim" && *f.platform != "android-emu" && *f.platform != "go" {
-			fmt.Fprintln(stderr, "dev --platform must be android-emu, ios-sim, or go")
+			fmt.Fprintln(stderr, "dev --platform must be android-emu, android-device, ios-sim, or go")
 			return 2
 		}
 		for _, name := range []string{"screenshot", "wait"} {
@@ -115,7 +121,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			}
 		}
 	case *f.platform != "ios-sim" && *f.platform != "android-emu" && *f.platform != "ios-device":
-		fmt.Fprintln(stderr, "--platform must be ios-sim, android-emu (or android), or ios-device")
+		fmt.Fprintln(stderr, "--platform must be ios-sim, android-emu (or android), android-device, or ios-device")
 		return 2
 	}
 	if *f.pkg == "" {
@@ -143,7 +149,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		return 2
 	}
 	if *f.appLinkHosts != "" && (*f.platform != "android-emu" || *f.renderer != "native") {
-		fmt.Fprintln(stderr, "--app-link-hosts requires --platform android-emu and --renderer native")
+		fmt.Fprintln(stderr, "--app-link-hosts requires an Android --platform (android-emu or android-device) and --renderer native")
 		return 2
 	}
 	if _, err := parseAppLinkHosts(*f.appLinkHosts); err != nil {

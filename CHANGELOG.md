@@ -6,6 +6,29 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
 
+## Unreleased
+
+### Phone apps (`gofastr-native`)
+
+#### Added
+
+- `--platform android-device` for `run`, `dev`, `build` and `doctor`. It
+  builds the same APK as `android-emu`, but `run` and `dev` install only on an
+  attached phone and never boot an emulator. `doctor --platform
+  android-device` does not require the emulator or an AVD; it lists attached
+  devices and requires a phone that has allowed USB debugging. See
+  [Android phones](docs/running-on-devices.md#android-phones).
+
+#### Changed
+
+- Android `run` and `dev` print the fix for a device adb lists as
+  `unauthorized`, `offline` or `no permissions`, and explain the
+  install failures with a known cause (signing key mismatch, version
+  downgrade, ABI, minimum Android version, install over USB blocked, storage),
+  in debug and release builds. With no `--device` and several devices
+  attached, `run` names the one it chose.
+- `doctor --devices` warns about attached devices adb cannot use.
+
 ## v0.2.0 (2026-12-02)
 
 v0.1.0 was prepared but never tagged, so this is the first release after

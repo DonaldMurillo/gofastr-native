@@ -72,6 +72,7 @@ func TestDoctorReleaseToolsNeverFailADebugSetup(t *testing.T) {
 
 type doctorProbe struct {
 	javac string
+	adb   string // `adb devices` output; empty fails the probe
 	calls []string
 }
 
@@ -90,6 +91,8 @@ func (p *doctorProbe) run(name string, args ...string) (string, error) {
 		return "accel:\n0\nWHPX(10.0.19045) is installed and usable.\naccel\n", nil
 	case base == "javac":
 		return p.javac + "\n", nil
+	case base == "adb" && p.adb != "" && len(args) == 1 && args[0] == "devices":
+		return p.adb, nil
 	}
 	return "", errors.New("unexpected probe: " + call)
 }
@@ -97,10 +100,16 @@ func (p *doctorProbe) run(name string, args ...string) (string, error) {
 func runDoctor(t *testing.T, javac string, o doctorOptions) (int, string, *doctorProbe) {
 	t.Helper()
 	probe := &doctorProbe{javac: javac}
+	code, out := runDoctorProbe(t, probe, o)
+	return code, out, probe
+}
+
+func runDoctorProbe(t *testing.T, probe *doctorProbe, o doctorOptions) (int, string) {
+	t.Helper()
 	var out bytes.Buffer
 	r := &runner{ctx: context.Background(), out: &out, probe: probe.run}
 	code := doctorWithOptions(r, o)
-	return code, out.String(), probe
+	return code, out.String()
 }
 
 func TestDoctorRequiresJavac17(t *testing.T) {

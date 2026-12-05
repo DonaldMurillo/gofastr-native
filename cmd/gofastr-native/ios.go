@@ -416,4 +416,5 @@ type runOpts struct {
 	device     string
 	screenshot string
 	wait       time.Duration
+	phone      bool // --platform android-device: a physical phone only, never an emulator
 }

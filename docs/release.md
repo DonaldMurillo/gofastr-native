@@ -118,7 +118,9 @@ testing only and cannot update a Play-installed copy.
 A release build signs with a different key than the debug build. Android
 refuses to update one with the other (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
 Use a separate `--id` for release testing, or uninstall the debug app yourself.
-`run` never uninstalls.
+`run` never uninstalls. When the install fails this way, `run` prints that
+explanation and the uninstall command. Two computers' debug builds conflict
+the same way: each computer has its own debug key.
 
 ## iPhone (`--platform ios-device`)
 
