@@ -108,7 +108,8 @@ or silently renegotiate an expired renderer connection.
   background batches; see its [lifecycle contract](../render/ios/docs/reliability.md).
 - Receipts are best-effort observations, not transactional OS effects. Actual OS
   suspension/termination, full IME/VoiceOver/TalkBack and physical-device
-  deep-link/restoration/tab acceptance remain work. Native Android is deferred.
+  deep-link/restoration/tab acceptance remain work. Native Android runs the same
+  runtime; see [Android](android.md) for what ran on an emulator.
 
 ## Verification
 

@@ -30,20 +30,20 @@ public final class GofastrCapture implements Extensions.ComponentFactory {
     /** Sessions this process already tried to start, so a remount never restarts one. */
     private static final Set<String> requested = Collections.synchronizedSet(new HashSet<>());
 
-    @Override public Map<String, String> capabilities(GofastrActivity host) {
-        GofastrCaptureEngine engine = GofastrCaptureEngine.get(host);
+    @Override public Map<String, String> capabilities(ExtensionHost host) {
+        GofastrCaptureEngine engine = GofastrCaptureEngine.get(host.activity());
         engine.attachStorage();
         return Collections.singletonMap("gofastr.capture/v1", engine.hasCamera() ? "available" : "unavailable");
     }
 
-    @Override public Extensions.Component mount(GofastrActivity host, JSONObject payload, Consumer<String> emit) throws Exception {
+    @Override public Extensions.Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception {
         Preview preview = new Preview(host);
         preview.update(payload, emit);
         return preview;
     }
 
     private static final class Preview implements Extensions.Component, TextureView.SurfaceTextureListener {
-        private final GofastrActivity host;
+        private final ExtensionHost host;
         private final GofastrCaptureEngine engine;
         private final Frame frame;
         private final TextureView texture;
@@ -54,23 +54,23 @@ public final class GofastrCapture implements Extensions.ComponentFactory {
         private boolean previewWanted, visible = true, suspended, attached, disposed, askedCamera;
         private String facing = "back";
 
-        Preview(GofastrActivity host) {
+        Preview(ExtensionHost host) {
             this.host = host;
-            this.engine = GofastrCaptureEngine.get(host);
-            frame = new Frame(host);
+            this.engine = GofastrCaptureEngine.get(host.activity());
+            frame = new Frame(host.activity());
             frame.setBackgroundColor(Color.BLACK);
-            texture = new TextureView(host);
+            texture = new TextureView(host.activity());
             texture.setSurfaceTextureListener(this);
             texture.setContentDescription("Camera preview");
             frame.addView(texture, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            status = new TextView(host);
+            status = new TextView(host.activity());
             status.setTextColor(Color.WHITE);
             status.setBackgroundColor(0x99000000);
-            int pad = Math.round(8 * host.getResources().getDisplayMetrics().density);
+            int pad = Math.round(8 * host.activity().getResources().getDisplayMetrics().density);
             status.setPadding(pad, pad / 2, pad, pad / 2);
             FrameLayout.LayoutParams statusLayout = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
             frame.addView(status, statusLayout);
-            GofastrActivity.identify(frame, "native.component.capture");
+            host.identifyView(frame, "native.component.capture");
             engine.observe(observer);
         }
 
@@ -101,7 +101,7 @@ public final class GofastrCapture implements Extensions.ComponentFactory {
                 permissions.add(Manifest.permission.ACCESS_FINE_LOCATION);
                 permissions.add(Manifest.permission.ACCESS_COARSE_LOCATION);
             }
-            if (config.optBoolean("audio") && GofastrCaptureEngine.declared(host, Manifest.permission.RECORD_AUDIO)) {
+            if (config.optBoolean("audio") && GofastrCaptureEngine.declared(host.activity(), Manifest.permission.RECORD_AUDIO)) {
                 permissions.add(Manifest.permission.RECORD_AUDIO);
             }
             if (Build.VERSION.SDK_INT >= 33) permissions.add("android.permission.POST_NOTIFICATIONS");
@@ -115,7 +115,7 @@ public final class GofastrCapture implements Extensions.ComponentFactory {
                 }
                 try {
                     // The answer may reach an activity that replaced this one.
-                    GofastrCaptureService.start(host.getApplicationContext(), id, config);
+                    GofastrCaptureService.start(host.activity().getApplicationContext(), id, config);
                 } catch (RuntimeException e) {
                     try {
                         capturebind.Capturebind.event(id, "failed", "{\"reason\":\"service\",\"message\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}");
@@ -154,7 +154,7 @@ public final class GofastrCapture implements Extensions.ComponentFactory {
             disposed = true;
             attach();
             engine.unobserve(observer);
-            host.main.removeCallbacks(tick);
+            host.removeCallbacks(tick);
         }
 
         @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
@@ -178,17 +178,17 @@ public final class GofastrCapture implements Extensions.ComponentFactory {
 
         @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
 
-        private void refreshSoon() { host.main.post(this::refresh); }
+        private void refreshSoon() { host.post(this::refresh); }
 
         private void refresh() {
-            host.main.removeCallbacks(tick);
+            host.removeCallbacks(tick);
             if (disposed) return;
             String state = engine.status;
             if (engine.sessionId != null && !state.isEmpty()) {
                 long seconds = (SystemClock.elapsedRealtime() - engine.startedAt) / 1000;
                 status.setText(engine.startedAt == 0 ? "● " + state : String.format(java.util.Locale.US, "● %s %02d:%02d", state, seconds / 60, seconds % 60));
                 status.setVisibility(View.VISIBLE);
-                host.main.postDelayed(tick, 1000);
+                host.postDelayed(tick, 1000);
             } else if (!engine.granted(Manifest.permission.CAMERA) && (previewWanted || engine.sessionId != null)) {
                 status.setText("Camera permission needed");
                 status.setVisibility(View.VISIBLE);

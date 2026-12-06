@@ -45,7 +45,7 @@ final class ChordHarpView extends View {
     private static final int[] ROW = {0xffffc857, 0xff5bc0eb, 0xffe36bae}; // major, minor, seventh
     private static final int ZONES = 12;
 
-    private final GofastrActivity host;
+    private final ExtensionHost host;
     private final float density;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -74,7 +74,7 @@ final class ChordHarpView extends View {
     // starts the sound again.
     private final Application.ActivityLifecycleCallbacks resumed = new Application.ActivityLifecycleCallbacks() {
         @Override public void onActivityResumed(Activity activity) {
-            if (activity == host && isAttachedToWindow() && getWindowVisibility() == VISIBLE) startAudio();
+            if (activity == host.activity() && isAttachedToWindow() && getWindowVisibility() == VISIBLE) startAudio();
         }
         @Override public void onActivityCreated(Activity activity, Bundle state) {}
         @Override public void onActivityStarted(Activity activity) {}
@@ -84,14 +84,14 @@ final class ChordHarpView extends View {
         @Override public void onActivityDestroyed(Activity activity) {}
     };
 
-    ChordHarpView(GofastrActivity host, JSONObject payload) {
-        super(host);
+    ChordHarpView(ExtensionHost host, JSONObject payload) {
+        super(host.activity());
         this.host = host;
         density = getResources().getDisplayMetrics().density;
         text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         text.setTextAlign(Paint.Align.CENTER);
         setHapticFeedbackEnabled(true);
-        GofastrActivity.identify(this, "chordharp.instrument");
+        host.identifyView(this, "chordharp.instrument");
         layout(payload);
     }
 
@@ -506,14 +506,14 @@ final class ChordHarpView extends View {
         super.onAttachedToWindow();
         ScrollView scroll = scroller();
         if (scroll != null) scroll.addOnLayoutChangeListener(resize);
-        host.getApplication().registerActivityLifecycleCallbacks(resumed);
+        host.activity().getApplication().registerActivityLifecycleCallbacks(resumed);
         if (getWindowVisibility() == VISIBLE) startAudio();
     }
 
     @Override protected void onDetachedFromWindow() {
         ScrollView scroll = scroller();
         if (scroll != null) scroll.removeOnLayoutChangeListener(resize);
-        host.getApplication().unregisterActivityLifecycleCallbacks(resumed);
+        host.activity().getApplication().unregisterActivityLifecycleCallbacks(resumed);
         pauseAudio();
         super.onDetachedFromWindow();
     }

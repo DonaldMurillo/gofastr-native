@@ -1,22 +1,29 @@
-package dev.gofastr.nativeui;
+package {{.JavaPackage}};
 
 import android.view.View;
 import android.widget.TextView;
+import dev.gofastr.nativeui.ExtensionHost;
+import dev.gofastr.nativeui.Extensions;
 import org.json.JSONObject;
 import java.util.Collections;
 import java.util.Map;
 import java.util.function.Consumer;
 
+/** Native Android adapter for {{.Name}}. Uses only the ExtensionHost API (adapter API {{.API}}). */
 public final class {{.Factory}} implements Extensions.ComponentFactory {
-    public Map<String,String> capabilities(GofastrActivity host) { return Collections.singletonMap({{.Name}}, "available"); }
-    public Extensions.Component mount(GofastrActivity host, JSONObject payload, Consumer<String> emit) throws Exception {
-        TextView text = host.text(payload.getString("text"), 18);
+    @Override public Map<String, String> capabilities(ExtensionHost host) {
+        return Collections.singletonMap({{.Name}}, "available");
+    }
+
+    @Override public Extensions.Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception {
+        TextView text = host.text(payload.getString("text"), 17);
         text.setTextIsSelectable(true);
+        host.identifyView(text, "extension." + {{.Name}});
         return new Extensions.Component() {
-            public View view() { return text; }
-            public void update(JSONObject value, Consumer<String> next) throws Exception { text.setText(value.getString("text")); }
-            public void suspend() {}
-            public void dispose() { text.setText(""); }
+            @Override public View view() { return text; }
+            @Override public void update(JSONObject value, Consumer<String> next) throws Exception { text.setText(value.getString("text")); }
+            @Override public void suspend() {}
+            @Override public void dispose() { text.setText(""); }
         };
     }
 }

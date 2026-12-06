@@ -1,4 +1,9 @@
 // Package extension defines compiled, versioned mobile renderer extensions.
+//
+// A library ships one of three kinds of extension: a file acquisition
+// (FileKind), a keyed rendering component (ComponentKind) or a device service
+// with a typed request and result (ServiceKind). Its manifest declares the
+// native adapter API it was written for in "api"; see APIVersion.
 package extension
 
 import (
@@ -17,16 +22,35 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 )
 
+// ManifestName is the file every extension package embeds beside its Go code.
 const ManifestName = "gofastr-native.extension.json"
+
+// MaxPayload bounds a file or service operation's JSON payload.
 const MaxPayload = 8192
 
+// MaxComponentPayload bounds one component snapshot's JSON payload.
 const MaxComponentPayload = 2 << 20
 
+// MaxServiceResult bounds the JSON a service adapter returns to Go.
+const MaxServiceResult = 64 << 10
+
+// APIVersion is the native adapter API that this module's renderers
+// implement: the Java ExtensionHost and factory interfaces, the Swift
+// factory protocols and the WebView registration contract. A manifest names
+// the version it was written for in "api".
+const APIVersion = 2
+
+// MinAPIVersion is the oldest adapter API this module still compiles.
+// Libraries written for an older API must be updated before they build.
+const MinAPIVersion = 2
+
+// Kind selects which contract an extension implements.
 type Kind string
 
 const (
 	FileKind      Kind = "file"
 	ComponentKind Kind = "component"
+	ServiceKind   Kind = "service"
 )
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,79}/v[1-9][0-9]{0,2}$`)
@@ -44,14 +68,30 @@ type FileOperation struct {
 	Payload string `json:"payload"`
 }
 
+// ServiceOperation asks a service extension to do one bounded piece of
+// device work. Payload is a JSON object of at most MaxPayload bytes; the
+// adapter's result is a JSON object of at most MaxServiceResult bytes.
+type ServiceOperation struct {
+	Name    string `json:"name"`
+	Payload string `json:"payload"`
+}
+
 // Manifest identifies library-owned adapters compiled into the application.
 type Manifest struct {
-	Name         string   `json:"name"`
+	Name string `json:"name"`
+	// API is the native adapter API the library's Swift, Java and
+	// JavaScript were written for. It must be between MinAPIVersion and
+	// APIVersion. An omitted value means API 1.
+	API          int      `json:"api,omitempty"`
 	Kind         Kind     `json:"kind,omitempty"`
 	Capabilities []string `json:"capabilities"`
-	IOS          IOS      `json:"ios,omitzero"`
-	Android      *Android `json:"android,omitempty"`
-	WebView      WebView  `json:"webview,omitzero"`
+	// Replaces lists core capabilities, such as scanner/v1, that the library
+	// intentionally serves in place of a renderer's built-in support. Every
+	// entry must also appear in Capabilities.
+	Replaces []string `json:"replaces,omitempty"`
+	IOS      IOS      `json:"ios,omitzero"`
+	Android  *Android `json:"android,omitempty"`
+	WebView  WebView  `json:"webview,omitzero"`
 }
 
 // IOS names ordinary Swift sources and their compiled factory type. A zero IOS
@@ -64,6 +104,11 @@ type IOS struct {
 
 // Android names ordinary Java sources compiled with the host, without Gradle.
 //
+// Factory is either a simple class name in package dev.gofastr.nativeui or a
+// fully qualified class name in the library's own Java package, such as
+// com.example.badge.BadgeFactory. It must have a public no-argument
+// constructor.
+//
 // Bind lists package-relative Go packages that gomobile binds beside the app
 // package, so library Java can call library Go without app-written glue.
 // Permissions and Services are merged into the generated AndroidManifest.xml.
@@ -75,8 +120,9 @@ type Android struct {
 	Services    []AndroidService `json:"services,omitempty"`
 }
 
-// AndroidService declares a library-owned android.app.Service in package
-// dev.gofastr.nativeui. ForegroundServiceType uses the manifest's
+// AndroidService declares a library-owned android.app.Service. Class is a
+// simple name in package dev.gofastr.nativeui or a qualified class in the
+// library's own package. ForegroundServiceType uses the manifest's
 // "camera|location" syntax and may be empty for a background-only service.
 type AndroidService struct {
 	Class                 string `json:"class"`
@@ -99,13 +145,26 @@ type WebView struct {
 var WebViewPermissions = []string{"camera", "geolocation"}
 
 // Definition binds typed request/result validation to bundled renderer assets.
-// Validate returns one of the manifest's capabilities for this request.
+// Each kind supplies its own callbacks and leaves the others nil:
+//
+//   - FileKind: Validate returns one of the manifest's capabilities for the
+//     request, and Accept checks the returned document.
+//   - ComponentKind: ValidateComponent checks a component snapshot.
+//   - ServiceKind: ValidateService checks a request and AcceptService checks a
+//     completed result. A service library that only replaces a core
+//     capability (see Manifest.Replaces) and does not list its own name as a
+//     capability leaves both nil.
+//
+// Callbacks must be bounded, safe for concurrent use and free of network or
+// OS work; they may run while the runtime holds a session lock.
 type Definition struct {
 	Manifest          Manifest
 	Assets            fs.ReadFileFS
 	Validate          func(FileOperation) (string, error)
 	Accept            func(FileOperation, files.Document) error
 	ValidateComponent func(Component) error
+	ValidateService   func(ServiceOperation) error
+	AcceptService     func(operation ServiceOperation, result string) error
 }
 
 // Decode rejects unknown fields and extra JSON values in a bounded payload.
@@ -128,6 +187,7 @@ func decode(payload string, target any, maximum int) error {
 	return nil
 }
 
+// ParseManifest strictly decodes and validates a manifest.
 func ParseManifest(content []byte) (Manifest, error) {
 	var manifest Manifest
 	if err := Decode(string(content), &manifest); err != nil {
@@ -143,15 +203,33 @@ func (manifest Manifest) Validate() error {
 			return err
 		}
 	}
+	if api := manifest.APIVersion(); api < MinAPIVersion || api > APIVersion {
+		return &APIError{Name: manifest.Name, API: api}
+	}
 	hasIOS, hasWebView := manifest.HasIOS(), manifest.HasWebView()
 	if !hasIOS && !hasWebView && manifest.Android == nil {
 		return errors.New("extension: declare at least one platform adapter")
 	}
-	if manifest.Kind != "" && manifest.Kind != FileKind && manifest.Kind != ComponentKind {
-		return errors.New("extension: unknown adapter kind")
+	if manifest.Kind != "" && manifest.Kind != FileKind && manifest.Kind != ComponentKind && manifest.Kind != ServiceKind {
+		return fmt.Errorf("extension: unknown adapter kind %q; use file, component or service", manifest.Kind)
 	}
 	if manifest.Kind == ComponentKind && (len(manifest.Capabilities) != 1 || manifest.Capabilities[0] != manifest.Name) {
 		return errors.New("extension: components must declare their namespaced rendering capability")
+	}
+	if len(manifest.Replaces) > 8 {
+		return errors.New("extension: too many replaced capabilities")
+	}
+	for index, replaced := range manifest.Replaces {
+		if !slices.Contains(manifest.Capabilities, replaced) || replaced == manifest.Name || slices.Contains(manifest.Replaces[:index], replaced) {
+			return fmt.Errorf("extension: replaced capability %q must be listed once in capabilities and differ from the extension name", replaced)
+		}
+	}
+	if manifest.Kind == ServiceKind {
+		for _, capability := range manifest.Capabilities {
+			if capability != manifest.Name && !slices.Contains(manifest.Replaces, capability) {
+				return fmt.Errorf("extension: service capability %q must be the extension name or listed in replaces", capability)
+			}
+		}
 	}
 	if !namePattern.MatchString(manifest.Name) || len(manifest.Capabilities) == 0 || len(manifest.Capabilities) > 8 ||
 		hasIOS && (!factoryPattern.MatchString(manifest.IOS.Factory) || len(manifest.IOS.Sources) == 0 || len(manifest.IOS.Sources) > 16) {
@@ -192,6 +270,38 @@ func (manifest Manifest) Validate() error {
 	return nil
 }
 
+// ValidName reports whether name is a valid versioned extension identity,
+// such as example.documents/v1.
+func ValidName(name string) bool { return namePattern.MatchString(name) }
+
+// APIVersion reports the adapter API the manifest declares; zero means 1.
+func (manifest Manifest) APIVersion() int {
+	if manifest.API == 0 {
+		return 1
+	}
+	return manifest.API
+}
+
+// APIError reports a library written for an adapter API this module does not
+// compile.
+type APIError struct {
+	Name string
+	API  int
+}
+
+func (err *APIError) Error() string {
+	if err.API < MinAPIVersion {
+		return fmt.Sprintf("extension: %s was written for adapter API %d; this gofastr-native compiles API %d to %d. Update the library (see docs/extension-api.md, \"Migrating\") or use an older gofastr-native", err.Name, err.API, MinAPIVersion, APIVersion)
+	}
+	return fmt.Sprintf("extension: %s needs adapter API %d; this gofastr-native compiles API %d to %d. Upgrade github.com/DonaldMurillo/gofastr-native", err.Name, err.API, MinAPIVersion, APIVersion)
+}
+
+// OffersService reports whether a service library takes its own requests,
+// rather than only replacing a core capability.
+func (manifest Manifest) OffersService() bool {
+	return manifest.Kind == ServiceKind && slices.Contains(manifest.Capabilities, manifest.Name)
+}
+
 // HasIOS reports whether the library ships a UIKit adapter.
 func (manifest Manifest) HasIOS() bool {
 	return manifest.IOS.Factory != "" || len(manifest.IOS.Sources) > 0
@@ -209,8 +319,36 @@ func (manifest Manifest) sharedAssets() []string {
 	return assets
 }
 
+// javaClassPattern matches a qualified Java class in a library's own package.
+var javaClassPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}(\.[a-z][a-z0-9_]{0,39}){1,7}\.[A-Z][A-Za-z0-9_]{0,99}$`)
+
+// ValidJavaClass reports whether name is a simple class name (package
+// dev.gofastr.nativeui) or a qualified class name in another package.
+func ValidJavaClass(name string) bool {
+	if factoryPattern.MatchString(name) {
+		return true
+	}
+	if !javaClassPattern.MatchString(name) {
+		return false
+	}
+	for _, reserved := range []string{"java.", "javax.", "android.", "androidx.", "kotlin.", "dalvik.", "dev.gofastr.nativeui."} {
+		if strings.HasPrefix(name, reserved) {
+			return false
+		}
+	}
+	return true
+}
+
+// JavaClass returns the fully qualified name of a factory or service class.
+func JavaClass(name string) string {
+	if strings.Contains(name, ".") {
+		return name
+	}
+	return "dev.gofastr.nativeui." + name
+}
+
 func (adapter *Android) validate() error {
-	if !factoryPattern.MatchString(adapter.Factory) || len(adapter.Sources) == 0 || len(adapter.Sources) > 16 ||
+	if !ValidJavaClass(adapter.Factory) || len(adapter.Sources) == 0 || len(adapter.Sources) > 16 ||
 		len(adapter.Bind) > 4 || len(adapter.Permissions) > 16 || len(adapter.Services) > 4 {
 		return errors.New("extension: invalid Android adapter")
 	}
@@ -234,7 +372,7 @@ func (adapter *Android) validate() error {
 		seen[permission] = true
 	}
 	for _, service := range adapter.Services {
-		if !factoryPattern.MatchString(service.Class) || seen["service:"+service.Class] {
+		if !ValidJavaClass(service.Class) || seen["service:"+service.Class] {
 			return errors.New("extension: invalid Android service")
 		}
 		seen["service:"+service.Class] = true
@@ -248,6 +386,22 @@ func (adapter *Android) validate() error {
 		}
 	}
 	return nil
+}
+
+// complete reports whether definition supplies exactly its kind's callbacks.
+func complete(definition Definition) bool {
+	file := definition.Validate != nil && definition.Accept != nil
+	noFile := definition.Validate == nil && definition.Accept == nil
+	service := definition.ValidateService != nil && definition.AcceptService != nil
+	noService := definition.ValidateService == nil && definition.AcceptService == nil
+	switch definition.Manifest.Kind {
+	case ComponentKind:
+		return definition.ValidateComponent != nil && noFile && noService
+	case ServiceKind:
+		return definition.ValidateComponent == nil && noFile && (service && definition.Manifest.OffersService() || noService && !definition.Manifest.OffersService())
+	default:
+		return file && definition.ValidateComponent == nil && noService
+	}
 }
 
 // Registry is an immutable per-application allowlist, not a global plugin loader.
@@ -267,15 +421,18 @@ func New(definitions ...Definition) (*Registry, error) {
 		if err := manifest.Validate(); err != nil {
 			return nil, err
 		}
-		_, duplicate := registry.definitions[manifest.Name]
-		if duplicate || definition.Assets == nil ||
-			(manifest.Kind == ComponentKind && (definition.ValidateComponent == nil || definition.Validate != nil || definition.Accept != nil)) ||
-			(manifest.Kind != ComponentKind && (definition.Validate == nil || definition.Accept == nil || definition.ValidateComponent != nil)) {
-			return nil, errors.New("extension: duplicate or incomplete definition")
+		if _, duplicate := registry.definitions[manifest.Name]; duplicate {
+			return nil, fmt.Errorf("extension: %s is registered twice", manifest.Name)
+		}
+		if definition.Assets == nil {
+			return nil, fmt.Errorf("extension: %s has no embedded assets", manifest.Name)
+		}
+		if !complete(definition) {
+			return nil, fmt.Errorf("extension: %s supplies the wrong callbacks for its %s kind; see extension.Definition", manifest.Name, manifest.EffectiveKind())
 		}
 		for _, capability := range manifest.Capabilities {
 			if capabilities[capability] {
-				return nil, errors.New("extension: capability has multiple owners")
+				return nil, fmt.Errorf("extension: capability %q has more than one owner (%s)", capability, manifest.Name)
 			}
 			capabilities[capability] = true
 		}
@@ -287,7 +444,7 @@ func New(definitions ...Definition) (*Registry, error) {
 		parsed, err := ParseManifest(stored)
 		actual, _ := json.Marshal(parsed)
 		if err != nil || !bytes.Equal(encoded, actual) {
-			return nil, errors.New("extension: embedded manifest does not match definition")
+			return nil, fmt.Errorf("extension: %s: embedded %s does not match the definition's manifest", manifest.Name, ManifestName)
 		}
 		assets := make(assetFiles)
 		paths := manifest.sharedAssets()
@@ -303,6 +460,7 @@ func New(definitions ...Definition) (*Registry, error) {
 		}
 		assets[ManifestName] = bytes.Clone(stored)
 		definition.Manifest.Capabilities = append([]string(nil), manifest.Capabilities...)
+		definition.Manifest.Replaces = append([]string(nil), manifest.Replaces...)
 		definition.Manifest.IOS.Sources = append([]string(nil), manifest.IOS.Sources...)
 		definition.Manifest.WebView.Permissions = append([]string(nil), manifest.WebView.Permissions...)
 		if manifest.Android != nil {
@@ -359,15 +517,27 @@ func (assets assetFiles) ReadFile(path string) ([]byte, error) {
 	return bytes.Clone(content), nil
 }
 
+// Definitions returns copies of the registered definitions in order.
 func (registry *Registry) Definitions() []Definition {
 	result := append([]Definition(nil), registry.ordered...)
 	for index := range result {
 		result[index].Manifest.Capabilities = append([]string(nil), result[index].Manifest.Capabilities...)
+		result[index].Manifest.Replaces = append([]string(nil), result[index].Manifest.Replaces...)
+		result[index].Manifest.WebView.Permissions = append([]string(nil), result[index].Manifest.WebView.Permissions...)
+		if android := result[index].Manifest.Android; android != nil {
+			copied := *android
+			copied.Sources = append([]string(nil), android.Sources...)
+			copied.Bind = append([]string(nil), android.Bind...)
+			copied.Permissions = append([]string(nil), android.Permissions...)
+			copied.Services = append([]AndroidService(nil), android.Services...)
+			result[index].Manifest.Android = &copied
+		}
 		result[index].Manifest.IOS.Sources = append([]string(nil), result[index].Manifest.IOS.Sources...)
 	}
 	return result
 }
 
+// Allows reports whether a registered definition declares capability.
 func (registry *Registry) Allows(capability string) bool {
 	for _, definition := range registry.ordered {
 		for _, declared := range definition.Manifest.Capabilities {
@@ -379,9 +549,10 @@ func (registry *Registry) Allows(capability string) bool {
 	return false
 }
 
+// Validate checks a file operation and returns the capability it needs.
 func (registry *Registry) Validate(operation FileOperation) (string, error) {
 	definition, exists := registry.definitions[operation.Name]
-	if !exists || definition.Manifest.Kind == ComponentKind || len(operation.Payload) == 0 || len(operation.Payload) > MaxPayload || !json.Valid([]byte(operation.Payload)) {
+	if !exists || definition.Manifest.Kind == ComponentKind || definition.Manifest.Kind == ServiceKind || len(operation.Payload) == 0 || len(operation.Payload) > MaxPayload || !json.Valid([]byte(operation.Payload)) {
 		return "", errors.New("extension: unregistered operation or invalid payload")
 	}
 	capability, err := definition.Validate(operation)
@@ -396,6 +567,7 @@ func (registry *Registry) Validate(operation FileOperation) (string, error) {
 	return "", errors.New("extension: validator returned undeclared capability")
 }
 
+// Accept checks a completed file operation's document.
 func (registry *Registry) Accept(operation FileOperation, document files.Document) error {
 	if _, err := registry.Validate(operation); err != nil {
 		return err
@@ -404,4 +576,47 @@ func (registry *Registry) Accept(operation FileOperation, document files.Documen
 		return err
 	}
 	return registry.definitions[operation.Name].Accept(operation, document)
+}
+
+// EffectiveKind returns the manifest kind, treating an omitted kind as FileKind.
+func (manifest Manifest) EffectiveKind() Kind {
+	if manifest.Kind == "" {
+		return FileKind
+	}
+	return manifest.Kind
+}
+
+// ValidateService checks a service operation against its registered library.
+func (registry *Registry) ValidateService(operation ServiceOperation) error {
+	definition, exists := registry.definitions[operation.Name]
+	if !exists || !definition.Manifest.OffersService() {
+		return fmt.Errorf("extension: no registered service extension %q", operation.Name)
+	}
+	if len(operation.Payload) == 0 || len(operation.Payload) > MaxPayload || !jsonObject(operation.Payload) {
+		return fmt.Errorf("extension: service payload for %q must be a JSON object of at most %d bytes", operation.Name, MaxPayload)
+	}
+	return definition.ValidateService(operation)
+}
+
+// AcceptService checks a completed service result against its library.
+func (registry *Registry) AcceptService(operation ServiceOperation, result string) error {
+	if err := registry.ValidateService(operation); err != nil {
+		return err
+	}
+	if len(result) == 0 || len(result) > MaxServiceResult || !jsonObject(result) {
+		return fmt.Errorf("extension: service result for %q must be a JSON object of at most %d bytes", operation.Name, MaxServiceResult)
+	}
+	return registry.definitions[operation.Name].AcceptService(operation, result)
+}
+
+// jsonObject reports whether text is one valid JSON object, which every
+// renderer can decode.
+func jsonObject(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(text))
+}
+
+// DecodeResult strictly decodes a bounded service result.
+func DecodeResult(result string, target any) error {
+	return decode(result, target, MaxServiceResult)
 }

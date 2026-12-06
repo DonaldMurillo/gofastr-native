@@ -48,16 +48,25 @@ func Start(dataDir string) error {
 	if err != nil {
 		return err
 	}
+	// Runs the plugins' start hooks; a no-op without plugins.
+	if err := app.Start(context.Background()); err != nil {
+		return err
+	}
 	state.app, state.runtime = app, runtime
 	return nil
 }
 
-// Stop waits for in-flight calls, then releases the app.
+// Stop waits for in-flight calls, runs the plugins' stop hooks, then
+// releases the app.
 func Stop() error {
 	state.Lock()
 	defer state.Unlock()
+	var err error
+	if state.app != nil {
+		err = state.app.Stop(context.Background())
+	}
 	state.app, state.runtime = nil, nil
-	return nil
+	return err
 }
 
 // Root is the first route the renderer opens.

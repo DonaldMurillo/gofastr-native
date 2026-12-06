@@ -20,8 +20,8 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	directory, sources := androidHostSources(t, &a)
-	for _, kind := range []string{"file", "component"} {
-		files, err := scaffoldFiles("example.android-"+kind+"/v1", kind)
+	for _, kind := range []string{"file", "component", "service"} {
+		files, err := scaffoldFiles("example.android-"+kind+"/v1", kind, "adapter")
 		if err != nil {
 			t.Fatal(err)
 		}
