@@ -27,7 +27,8 @@ Native Android builds can opt into [ARCore](../android-ar.md) for a
 camera-free availability check and local plane detection with one anchor.
 The app can still run on an Android device without ARCore support. iOS and
 WebView do not advertise `ar/v1`. The separate iOS-only ARKit component
-(`gofastr.arkit/v1`) is proposed in [PR #36](https://github.com/DonaldMurillo/gofastr-native/pull/36).
+(`gofastr.arkit/v1`) is available as `extension/arkit`; see [ARKit](../arkit.md)
+and its status below. It does not implement `ar/v1`.
 Place → Cancel on API 34: **NOT RUN** (ARCore could not open the camera).
 An API 30 VirtualScene emulator verified Place → Cancel and intermittent
 camera tracking. Successful emulator plane detection and anchor placement:
@@ -109,6 +110,16 @@ Simulator XCUITest acceptance passed on iPhone 17/iOS 27.0: three labelled pins,
 callout-to-detail navigation and a preauthorized simulated user-location annotation
 plus first-time when-in-use authorization across renderer suspension
 (four tests, zero failures). Physical-device gates remain.
+
+The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
+detection, coaching, built-in primitives fixed in space or placed on tapped
+surfaces, and route-only object navigation. Go validation, Foundation decoding
+and simulator compilation are automated. Simulator XCUITest acceptance passed on
+iPhone 17/iOS 26.5 (four tests, zero failures): the unsupported-device status,
+and with the `GOFASTR_AR_FIXTURE` surface, fixed-object navigation, tap-to-place
+followed directly by reset, and placed-object navigation. Device world tracking, plane detection,
+camera permission UX, the retry when the app becomes active and VoiceOver remain
+NOT RUN.
 
 The typed `browser/v1` service opens SFSafariViewController in native iOS,
 with optional Reader mode and dismiss label. Starter includes About → Open docs
