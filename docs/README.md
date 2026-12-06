@@ -22,6 +22,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Editor behavior](editor-behavior.md): checkpoints and drafts with the `behavior` package.
 - [Image previews](image-previews.md)
 - [iOS maps](maps.md): compiled MapKit pins and optional user location.
+- [iOS AR scenes](arkit.md): compiled ARKit plane detection and placed objects.
 - [Component gallery](component-gallery.md): every screen contract, one at a time.
 
 ## Hosting a GoFastr web app
@@ -38,6 +39,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Files](files-services.md)
 - [Photos](photos-services.md)
 - [Barcode scanner](scanner.md): `scanner/v1` on iOS (live camera) and Android (photo or image).
+- [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
 - [Location](location.md): opt-in iOS permission, current position and bounded foreground updates.
 - [Share-in](share-in.md)

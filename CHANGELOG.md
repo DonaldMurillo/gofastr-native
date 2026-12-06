@@ -29,6 +29,20 @@ This repository holds two Go modules, tagged separately:
   Download and install on an Android phone and over-the-air install on an
   iPhone: NOT RUN.
 
+- iOS-only `extension/arkit` ARKit component: world tracking, horizontal and
+  vertical plane detection, coaching, built-in primitives fixed in space or
+  placed by tapping a surface, keyed object navigation, reset, and a gallery
+  AR scene. A `GOFASTR_AR_FIXTURE` simulator scene drives XCUITest; device
+  tracking and camera permission UX are NOT RUN.
+- Native Android adds `ar/v1` and the typed `device/ar` package for checking
+  AR availability without the camera and placing one session-local anchor.
+  The `--arcore-aar` build flag opts in to the pinned Google ARCore SDK, which
+  is subject to the Google APIs and ARCore Additional Terms of Service. See
+  [Android AR setup and terms](docs/android-ar.md).
+  **NOT RUN:** Place → Cancel on API 34 (ARCore could not open the emulator
+  camera), successful emulator plane detection and anchor placement,
+  physical-device AR acceptance, and building a combined Firebase + ARCore APK.
+
 #### Changed
 
 - Android `run` and `dev` print the fix for a device adb lists as
@@ -40,6 +54,9 @@ This repository holds two Go modules, tagged separately:
   `--device` instead).
 - `doctor --devices` warns about attached phones adb cannot use and lists a
   booting emulator as booting.
+- Native Android photo capture now requests `CAMERA` before launching the
+  system camera if the app declares the permission and it is not granted.
+  Photo capture in apps that do not declare `CAMERA` does not request it.
 
 ## v0.2.0 (2026-12-02)
 
