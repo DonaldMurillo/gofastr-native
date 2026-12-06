@@ -31,12 +31,15 @@ For Pixel 5 API 34, select VirtualScene as the back camera and install the
 x86 emulator APK for Google Play Services for AR from
 [Google's ARCore SDK releases](https://github.com/google-ar/arcore-android-sdk/releases).
 
-Plane tracking and anchor placement on the emulator: **NOT RUN**. Availability
-returned `ready` on the Pixel 5 API 34 Google APIs image. On both the Google
-APIs image and a cold-booted Google Play image with VirtualScene and Google's
-ARCore 1.57.0 emulator APK, ARCore could not start a camera session: it tried
-camera ID `0`, but the emulator exposed the back camera as ID `10`. Use an
-ARCore-compatible physical Android device to verify plane tracking and placement.
+Availability returned `ready` on Pixel 5 API 34, and denying camera permission
+returned a camera-access message. On both the Google APIs image and a cold-booted
+Google Play image with VirtualScene and Google's ARCore 1.57.0 emulator APK,
+ARCore could not start a camera session: it tried camera ID `0`, but the emulator
+exposed the back camera as ID `10`. Place → Cancel could not run on API 34.
+On the API 30 Google Play VirtualScene emulator, Place → Cancel returned
+`cancelled`, and camera tracking started intermittently, but no plane was
+detected and no anchor was placed. Plane detection and placement still need
+verification on an ARCore-compatible physical Android device.
 
 ## Use it from Go
 
