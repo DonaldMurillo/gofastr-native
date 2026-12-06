@@ -19,8 +19,8 @@ This repository holds two Go modules, tagged separately:
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
 - **NOT RUN:** Place → Cancel on API 34 (ARCore could not open the emulator
-  camera), successful emulator plane detection and anchor placement, and
-  physical-device AR acceptance.
+  camera), successful emulator plane detection and anchor placement,
+  physical-device AR acceptance, and building a combined Firebase + ARCore APK.
 
 ## v0.2.0 (2026-12-02)
 
