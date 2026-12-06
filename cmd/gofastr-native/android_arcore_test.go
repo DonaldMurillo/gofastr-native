@@ -69,6 +69,7 @@ func TestARCoreValidatesAnchorActivityResult(t *testing.T) {
 	body := androidJavaSection(t, string(source), start, "                });")
 	runAndroidJavaFixture(t, "AnchorResult", `import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.function.Consumer;
 
 class AnchorResult {
@@ -89,26 +90,47 @@ class AnchorResult {
         }
     }
     static class Intent {
+        final String status;
+        final String message;
         final float[] position;
-        Intent(float[] position) { this.position = position; }
-        String getStringExtra(String key) { return "completed"; }
+        Intent(float[] position) { this("completed", null, position); }
+        Intent(String status, String message, float[] position) {
+            this.status = status;
+            this.message = message;
+            this.position = position;
+        }
+        String getStringExtra(String key) {
+            if ("status".equals(key)) return status;
+            if ("message".equals(key)) return message;
+            throw new AssertionError(key);
+        }
         float[] getFloatArrayExtra(String key) { return position; }
     }
     static void complete(Intent data, Consumer<JSONObject> result) {
 `+body+`
     }
-    static void check(float[] position, String status) {
-        complete(new Intent(position), outcome -> {
-            if (!status.equals(outcome.get("status"))) throw new AssertionError(outcome);
-            if (outcome.containsKey("ar") != status.equals("completed")) throw new AssertionError(outcome);
-        });
+    static JSONObject check(Intent data, String status) {
+        List<JSONObject> results = new ArrayList<>();
+        complete(data, results::add);
+        if (results.size() != 1) throw new AssertionError(results);
+        JSONObject outcome = results.get(0);
+        if (!status.equals(outcome.get("status"))) throw new AssertionError(outcome);
+        if (outcome.containsKey("ar") != status.equals("completed")) throw new AssertionError(outcome);
+        return outcome;
     }
     public static void main(String[] args) {
-        check(new float[]{1, 2, 3}, "completed");
-        check(null, "failed");
-        check(new float[]{1, 2}, "failed");
-        check(new float[]{1, Float.NaN, 3}, "failed");
-        check(new float[]{1, 2, Float.POSITIVE_INFINITY}, "failed");
+        check(null, "cancelled");
+        for (String status : List.of("denied", "failed")) {
+            String message = "Session " + status;
+            JSONObject outcome = check(new Intent(status, message, null), status);
+            if (!message.equals(outcome.get("message"))) throw new AssertionError(outcome);
+        }
+        JSONObject success = check(new Intent(new float[]{1, 2, 3}), "completed");
+        if (!List.of(1f, 2f, 3f).equals(((JSONObject)success.get("ar")).get("position"))) throw new AssertionError(success);
+        check(new Intent(null), "failed");
+        check(new Intent(new float[]{1, 2}), "failed");
+        check(new Intent(new float[]{1, Float.NaN, 3}), "failed");
+        check(new Intent(new float[]{1, 2, Float.POSITIVE_INFINITY}), "failed");
     }
 }`)
 }
@@ -166,6 +188,9 @@ func TestARCoreStartsSessionWhenCameraPermissionIsGranted(t *testing.T) {
         if (activity.started != 0 || activity.status != null) throw new AssertionError("unrelated permission handled");
         activity.onRequestPermissionsResult(CAMERA, permissions, new int[]{0});
         if (activity.started != 1 || activity.status != null) throw new AssertionError("camera grant did not start session");
+        activity.onRequestPermissionsResult(CAMERA, permissions, new int[]{});
+        if (activity.started != 1 || !"denied".equals(activity.status)) throw new AssertionError("empty camera grant did not return denial");
+        activity.status = null;
         activity.onRequestPermissionsResult(CAMERA, permissions, new int[]{-1});
         if (activity.started != 1 || !"denied".equals(activity.status)) throw new AssertionError("camera denial not returned");
     }
