@@ -141,7 +141,10 @@ public final class ARSessionActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
-        if (code == CAMERA && (grants.length == 0 || grants[0] != PackageManager.PERMISSION_GRANTED)) {
+        if (code != CAMERA) return;
+        if (grants.length != 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+            startSession();
+        } else {
             settle("denied", "Camera access is required for AR.");
         }
     }
