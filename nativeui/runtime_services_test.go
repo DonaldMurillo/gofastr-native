@@ -87,6 +87,7 @@ func serviceConnectionForRenderer(t *testing.T, runtime *Runtime, renderer strin
 		CapabilityCalendar: SupportAvailable, CapabilitySharing: SupportFallback, CapabilityClipboard: SupportFallback, CapabilityAudio: SupportFallback, CapabilityLive: SupportAvailable,
 		CapabilityOpenURL:  SupportAvailable,
 		CapabilityContacts: SupportAvailable, CapabilityPresentation: SupportAvailable, CapabilityFiles: SupportFallback, CapabilityNetwork: SupportAvailable,
+		CapabilityAR: SupportAvailable,
 	}}})
 	if reply.Error != nil {
 		t.Fatal(reply.Error)

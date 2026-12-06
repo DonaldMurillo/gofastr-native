@@ -3,14 +3,115 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/extension"
 	renderarcore "github.com/DonaldMurillo/gofastr-native/render/android/arcore"
 )
+
+func TestARCoreRejectsUnpinnedAAR(t *testing.T) {
+	dir := t.TempDir()
+	aar := filepath.Join(dir, "core.aar")
+	writeZip(t, aar, nil)
+	r := &runner{ctx: context.Background(), out: io.Discard}
+	_, err := prepareARCore(r, &app{ARCoreAAR: aar}, dir, dir)
+	if err == nil || !strings.Contains(err.Error(), "SHA-256 "+arcoreSHA256) {
+		t.Fatalf("got %v, want ARCore SHA-256 mismatch", err)
+	}
+}
+
+func TestARCoreRejectsMissingABI(t *testing.T) {
+	dir := t.TempDir()
+	aar := filepath.Join(dir, "core.aar")
+	writeZip(t, aar, map[string]string{
+		"jni/arm64-v8a/libarcore_sdk_c.so":   "c",
+		"jni/arm64-v8a/libarcore_sdk_jni.so": "jni",
+	})
+	err := addARCoreNativeLibraries(aar, dir, []string{"arm64-v8a", "x86_64"})
+	if err == nil || !strings.Contains(err.Error(), "lacks x86_64/libarcore_sdk_c.so") {
+		t.Fatalf("got %v, want missing x86_64 library error", err)
+	}
+}
+
+func TestARCoreFlagRejectedByDoctor(t *testing.T) {
+	code, _, stderr := runCLI(t, "doctor", "--arcore-aar", "x")
+	if code != 2 || !strings.Contains(stderr, "--arcore-aar applies only to build, run, and dev") {
+		t.Fatalf("doctor exited %d: %s", code, stderr)
+	}
+}
+
+func TestARCoreDeduplicatesExtensionCameraPermission(t *testing.T) {
+	a := nativeApp(t).forAndroid(34)
+	a.ARCoreAAR = "core.aar"
+	a.Extensions = []compiledExtension{{manifest: extension.Manifest{Android: &extension.Android{
+		Permissions: []string{"android.permission.CAMERA"},
+	}}}}
+	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(manifest, []byte(`<uses-permission android:name="android.permission.CAMERA" />`)); n != 1 {
+		t.Fatalf("got %d CAMERA uses-permission entries, want 1", n)
+	}
+}
+
+func TestARCoreValidatesAnchorActivityResult(t *testing.T) {
+	source, err := renderarcore.Sources.ReadFile("ARCore.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := "                    if (data == null) {"
+	body := androidJavaSection(t, string(source), start, "                });")
+	runAndroidJavaFixture(t, "AnchorResult", `import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.function.Consumer;
+
+class AnchorResult {
+    static class JSONObject extends HashMap<String,Object> {}
+    static class JSONArray extends ArrayList<Float> {
+        void put(Float coordinate) { add(coordinate); }
+    }
+    static class JSON {
+        static JSONObject object(Object... pairs) {
+            JSONObject object = new JSONObject();
+            for (int i = 0; i < pairs.length; i += 2) object.put((String)pairs[i], pairs[i + 1]);
+            return object;
+        }
+    }
+    static class Services {
+        static JSONObject outcome(String status, String message) {
+            return JSON.object("status", status, "message", message);
+        }
+    }
+    static class Intent {
+        final float[] position;
+        Intent(float[] position) { this.position = position; }
+        String getStringExtra(String key) { return "completed"; }
+        float[] getFloatArrayExtra(String key) { return position; }
+    }
+    static void complete(Intent data, Consumer<JSONObject> result) {
+`+body+`
+    }
+    static void check(float[] position, String status) {
+        complete(new Intent(position), outcome -> {
+            if (!status.equals(outcome.get("status"))) throw new AssertionError(outcome);
+            if (outcome.containsKey("ar") != status.equals("completed")) throw new AssertionError(outcome);
+        });
+    }
+    public static void main(String[] args) {
+        check(new float[]{1, 2, 3}, "completed");
+        check(null, "failed");
+        check(new float[]{1, 2}, "failed");
+        check(new float[]{1, Float.NaN, 3}, "failed");
+        check(new float[]{1, 2, Float.POSITIVE_INFINITY}, "failed");
+    }
+}`)
+}
 
 func TestARCoreIsOptIn(t *testing.T) {
 	a := nativeApp(t).forAndroid(34)
@@ -42,6 +143,36 @@ func TestARCoreIsOptIn(t *testing.T) {
 	if validateDeviceFeatures(a, "android-emu") == nil {
 		t.Fatal("ARCore works only in the native renderer")
 	}
+}
+
+func TestARCoreStartsSessionWhenCameraPermissionIsGranted(t *testing.T) {
+	source, err := renderarcore.Sources.ReadFile("ARSessionActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := androidJavaSection(t, string(source), "    @Override public void onRequestPermissionsResult(", "    @Override public void onConfigurationChanged(")
+	runAndroidJavaFixture(t, "ARCameraPermission", `class ARCameraPermission extends Activity {
+    static final int CAMERA = 1;
+    static class PackageManager { static final int PERMISSION_GRANTED = 0; }
+    int started;
+    String status;
+    void startSession() { started++; }
+    void settle(String status, String message) { this.status = status; }
+`+handler+`
+    public static void main(String[] args) {
+        ARCameraPermission activity = new ARCameraPermission();
+        String[] permissions = {"android.permission.CAMERA"};
+        activity.onRequestPermissionsResult(2, permissions, new int[]{0});
+        if (activity.started != 0 || activity.status != null) throw new AssertionError("unrelated permission handled");
+        activity.onRequestPermissionsResult(CAMERA, permissions, new int[]{0});
+        if (activity.started != 1 || activity.status != null) throw new AssertionError("camera grant did not start session");
+        activity.onRequestPermissionsResult(CAMERA, permissions, new int[]{-1});
+        if (activity.started != 1 || !"denied".equals(activity.status)) throw new AssertionError("camera denial not returned");
+    }
+}
+class Activity {
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {}
+}`)
 }
 
 func TestARCoreClosesSessionAfterPauseOffMainThread(t *testing.T) {
