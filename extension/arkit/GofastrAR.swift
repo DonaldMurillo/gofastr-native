@@ -136,6 +136,9 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
         case .unsupported: break
         }
         container.visibilityChanged = { [weak self] in self?.visibilityChanged() }
+        if mode == .tracking {
+            NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
         container.elementsProvider = { [weak self] in self?.accessibleElements() ?? [] }
         try update(payload: payload, emit: emit)
     }
@@ -379,6 +382,11 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
         refreshStatus()
     }
 
+    @objc private func becameActive() {
+        guard failure != nil, !running else { return }
+        visibilityChanged()
+    }
+
     private func objectID(at point: CGPoint, in view: SCNView) -> String? {
         let hits = view.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue, .ignoreHiddenNodes: true])
         for hit in hits {
@@ -463,17 +471,18 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
 
     private func projectedFrame(_ node: SCNNode, in view: SCNView) -> CGRect? {
         let (low, high) = node.boundingBox
-        var rect = CGRect.null
+        var minX = CGFloat.infinity, minY = CGFloat.infinity, maxX = -CGFloat.infinity, maxY = -CGFloat.infinity
         for x in [low.x, high.x] {
             for y in [low.y, high.y] {
                 for z in [low.z, high.z] {
                     let projected = view.projectPoint(node.convertPosition(SCNVector3(x, y, z), to: nil))
                     guard projected.z > 0, projected.z < 1 else { return nil }
-                    rect = rect.union(CGRect(x: CGFloat(projected.x), y: CGFloat(projected.y), width: 0, height: 0))
+                    minX = min(minX, CGFloat(projected.x)); maxX = max(maxX, CGFloat(projected.x))
+                    minY = min(minY, CGFloat(projected.y)); maxY = max(maxY, CGFloat(projected.y))
                 }
             }
         }
-        let visible = rect.intersection(view.bounds)
+        let visible = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).intersection(view.bounds)
         return visible.isNull || visible.width < 1 || visible.height < 1 ? nil : visible
     }
 
@@ -570,6 +579,7 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
         emit = nil
         container.visibilityChanged = nil
         container.elementsProvider = nil
+        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
         arView?.session.pause()
         arView?.delegate = nil
         running = false

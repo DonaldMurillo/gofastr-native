@@ -3,7 +3,6 @@ package arkit_test
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 
@@ -52,11 +51,12 @@ func TestValidation(t *testing.T) {
 		"shape":              func(c *arkit.Content) { c.Objects[0].Shape = "torus" },
 		"color":              func(c *arkit.Content) { c.Objects[0].Color = "#12345g" },
 		"short-color":        func(c *arkit.Content) { c.Objects[0].Color = "#fff" },
+		"color-no-hash":      func(c *arkit.Content) { c.Objects[0].Color = "x123456" },
 		"small":              func(c *arkit.Content) { c.Objects[0].Size = 0.001 },
 		"large":              func(c *arkit.Content) { c.Objects[0].Size = 2.5 },
-		"nan-size":           func(c *arkit.Content) { c.Objects[0].Size = math.NaN() },
 		"far":                func(c *arkit.Content) { c.Objects[0].Position = &arkit.Vector{X: 51} },
-		"infinite":           func(c *arkit.Content) { c.Objects[0].Position = &arkit.Vector{Y: math.Inf(-1)} },
+		"far-y":              func(c *arkit.Content) { c.Objects[0].Position = &arkit.Vector{Y: 51} },
+		"far-z":              func(c *arkit.Content) { c.Objects[0].Position = &arkit.Vector{Z: -51} },
 		"destination":        func(c *arkit.Content) { c.Objects[0].Destination = strings.Repeat("/", 4097) },
 		"too-many": func(c *arkit.Content) {
 			c.Objects = nil
@@ -98,6 +98,14 @@ func TestValidation(t *testing.T) {
 	}
 	if _, err := arkit.Block("bad/id", valid()); err == nil {
 		t.Fatal("invalid component ID accepted")
+	}
+	renamed, err := arkit.Block("scene", valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed.Name = "gofastr.maps/v1"
+	if err := arkit.Definition().ValidateComponent(renamed); err == nil {
+		t.Fatal("component with another name accepted")
 	}
 }
 

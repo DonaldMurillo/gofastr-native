@@ -56,8 +56,7 @@ final class ARKitUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Selected object: cube"].waitForExistence(timeout: 10))
     }
 
-    func testTapToPlaceAndReset() {
-        launch(fixture: true)
+    @discardableResult private func placeBall() -> XCUIElement {
         let status = element("native.ar.status")
         XCTAssertTrue(status.waitForExistence(timeout: 15), app.debugDescription)
         let ar = element("native.ar")
@@ -67,16 +66,25 @@ final class ARKitUITests: XCTestCase {
         XCTAssertTrue(ball.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(ball.label, "Orange ball")
         XCTAssertEqual(status.label, "Tap an object to open it.")
+        return ball
+    }
+
+    func testTapToPlaceAndReset() {
+        launch(fixture: true)
+        placeBall()
         capture("AR fixture with placed objects")
-        ball.tap()
-        XCTAssertTrue(app.staticTexts["Selected object: ball"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         let reset = element("native.ar.reset")
-        XCTAssertTrue(reset.waitForExistence(timeout: 10))
+        XCTAssertTrue(reset.exists, app.debugDescription)
         reset.tap()
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: element("native.ar.object.ball"))
         wait(for: [gone], timeout: 10)
         XCTAssertEqual(element("native.ar.status").label, "Tap a surface to place Orange ball.")
         XCTAssertTrue(element("native.ar.object.cube").exists)
+    }
+
+    func testPlacedObjectNavigation() {
+        launch(fixture: true)
+        placeBall().tap()
+        XCTAssertTrue(app.staticTexts["Selected object: ball"].waitForExistence(timeout: 10))
     }
 }

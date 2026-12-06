@@ -7,11 +7,10 @@ import (
 	"errors"
 	"maps"
 	"math"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 // Name is the compiled component capability.
@@ -93,20 +92,9 @@ func Block(id string, content Content) (extension.Component, error) {
 	return component, nil
 }
 
+// finite also rejects NaN and infinities: neither compares <= limit.
 func finite(value, limit float64) bool {
-	return !math.IsNaN(value) && !math.IsInf(value, 0) && math.Abs(value) <= limit
-}
-
-func title(value string) bool {
-	if value == "" || !utf8.ValidString(value) || len(value) > 256 {
-		return false
-	}
-	for _, r := range value {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
+	return math.Abs(value) <= limit
 }
 
 func color(value string) bool {
@@ -144,7 +132,7 @@ func validate(component extension.Component) error {
 	}
 	seen := map[string]bool{}
 	for _, o := range content.Objects {
-		if !behavior.SafeToken(o.ID) || len(o.ID) > 64 || seen[o.ID] || !title(o.Title) || !color(o.Color) || len(o.Destination) > 4096 {
+		if !behavior.SafeToken(o.ID) || len(o.ID) > 64 || seen[o.ID] || (o.Title == "" || !uitext.Plain(o.Title, 256)) || !color(o.Color) || len(o.Destination) > 4096 {
 			return errors.New("arkit: invalid object")
 		}
 		switch o.Shape {
