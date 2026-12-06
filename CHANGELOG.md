@@ -6,6 +6,18 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
 
+## Unreleased
+
+### Phone apps (`gofastr-native`)
+
+#### Added
+
+- iOS-only `extension/arkit` ARKit component: world tracking, horizontal and
+  vertical plane detection, coaching, built-in primitives fixed in space or
+  placed by tapping a surface, keyed object navigation, reset, and a gallery
+  AR scene. A `GOFASTR_AR_FIXTURE` simulator scene drives XCUITest; device
+  tracking and camera permission UX are NOT RUN.
+
 ## v0.2.0 (2026-12-02)
 
 v0.1.0 was prepared but never tagged, so this is the first release after
