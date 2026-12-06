@@ -143,9 +143,13 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintf(stderr, "listen on %s: %v (pick another --port or --host)\n", listen, err)
 		return 1
 	}
-	remove, err := srv.snapshot()
+	remove, err := srv.snapshot(ctx)
 	if err != nil {
 		ln.Close()
+		if ctx.Err() != nil {
+			fmt.Fprintln(stderr, "share stopped before it started serving")
+			return 130
+		}
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -321,7 +325,8 @@ func printable(s string) string {
 // copy from then on, so a rebuild of --file while share runs cannot send
 // bytes that differ from the SHA-256 on the page. The copy must hash to
 // that SHA-256. remove deletes the directory.
-func (s *shareServer) snapshot() (remove func(), err error) {
+// A stop (Ctrl-C, SIGTERM) during the copy ends it at once.
+func (s *shareServer) snapshot(ctx context.Context) (remove func(), err error) {
 	dir, err := os.MkdirTemp("", "gofastr-share-")
 	if err != nil {
 		return nil, err
@@ -343,7 +348,7 @@ func (s *shareServer) snapshot() (remove func(), err error) {
 		return nil, err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, h), src)
+	n, err := io.Copy(io.MultiWriter(dst, h), ctxReader{ctx, src})
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
@@ -356,6 +361,19 @@ func (s *shareServer) snapshot() (remove func(), err error) {
 	}
 	s.file = copyPath
 	return cleanup, nil
+}
+
+// ctxReader stops a copy once ctx is done.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 func shareBase(tls bool, hostPort, token string) string {
