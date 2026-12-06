@@ -42,6 +42,7 @@ final class ARKitUITests: XCTestCase {
         XCTAssertTrue(unsupported.label.contains("ARKit world tracking"), unsupported.label)
         XCTAssertFalse(element("native.ar.reset").exists)
         XCTAssertFalse(element("native.ar.object.cube").exists)
+        XCTAssertLessThan(element("native.ar").frame.height, 120, "unsupported AR keeps an empty scene area")
         capture("AR unsupported on simulator")
     }
 

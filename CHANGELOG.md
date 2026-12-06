@@ -8,6 +8,10 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+### Phone apps (`gofastr-native`)
+
+#### Added
+
 - iOS-only `extension/arkit` ARKit component: world tracking, horizontal and
   vertical plane detection, coaching, built-in primitives fixed in space or
   placed by tapping a surface, keyed object navigation, reset, and a gallery

@@ -62,17 +62,17 @@ Building with an empty `--camera-usage` turns AR off.
 
 The 360-point scene is retained on updates; objects reconcile by ID and
 callbacks rebind to the fresh emitter. The session runs only while the view is
-in a window and pauses when it leaves. The component shows only a status line, with no
-scene and no Reset button, when:
+in a window and pauses when it leaves. The component collapses to the status line,
+with no scene area and no Reset button, when:
 
 - the device does not support ARKit world tracking (every simulator, older
   devices): "AR needs an iPhone or iPad that supports ARKit world tracking."
 - the app has no camera purpose text.
 
 When camera access is denied or restricted, or the session fails, the scene and
-Reset stay in place and the status line under them gives the reason. After a
-camera denial, the component checks access again when the app becomes active,
-so allowing the camera in Settings and returning resumes the session.
+Reset stay in place and the status line under them gives the reason. After any of
+these failures, the component tries again when the app becomes active, so
+allowing the camera in Settings and returning resumes the session.
 
 Tracking states (initializing, excessive motion, too few features,
 relocalizing, interruption) are shown in the same line. Nothing about the
@@ -107,7 +107,8 @@ unsupported, and it does not provide or replace any core AR capability, so an
 app should not expect the same scene on other platforms.
 
 NOT RUN: physical-device world tracking, plane detection, raycast placement,
-coaching overlay, camera permission UX, VoiceOver, and hardware performance.
+coaching overlay, camera permission UX, the retry when the app becomes active
+after a denial or failure, VoiceOver, and hardware performance.
 Simulator fixture runs are not evidence of these.
 
 ### Simulator UI acceptance
@@ -123,8 +124,8 @@ GOFASTR_IOS_UITEST_OUT="$HOME/arkit-simulator/acceptance" \
 GOWORK=off go test ./extension/arkit -run TestGalleryARUI -v -count=1 -timeout=20m
 ```
 
-The output directory must be outside the repository and must not already
-contain `ARKit.xcresult`. The wrapper builds and installs the gallery, then runs
+The output directory must be outside the repository, and its `arkit`
+subdirectory must not already contain `ARKit.xcresult`. The wrapper builds and installs the gallery, then runs
 the shared `ARKitUITests` scheme serially. The four tests check the
 unsupported status without the fixture and, with the fixture, fixed-object
 navigation, tap-to-place followed directly by Reset, and placed-object

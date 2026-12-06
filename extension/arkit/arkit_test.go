@@ -52,6 +52,7 @@ func TestValidation(t *testing.T) {
 		"color":              func(c *arkit.Content) { c.Objects[0].Color = "#12345g" },
 		"short-color":        func(c *arkit.Content) { c.Objects[0].Color = "#fff" },
 		"color-no-hash":      func(c *arkit.Content) { c.Objects[0].Color = "x123456" },
+		"long-color":         func(c *arkit.Content) { c.Objects[0].Color = "#1234567" },
 		"small":              func(c *arkit.Content) { c.Objects[0].Size = 0.001 },
 		"large":              func(c *arkit.Content) { c.Objects[0].Size = 2.5 },
 		"far":                func(c *arkit.Content) { c.Objects[0].Position = &arkit.Vector{X: 51} },

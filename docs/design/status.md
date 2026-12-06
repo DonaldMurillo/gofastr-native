@@ -105,7 +105,8 @@ and simulator compilation are automated. Simulator XCUITest acceptance passed on
 iPhone 17/iOS 26.5 (four tests, zero failures): the unsupported-device status,
 and with the `GOFASTR_AR_FIXTURE` surface, fixed-object navigation, tap-to-place
 followed directly by reset, and placed-object navigation. Device world tracking, plane detection,
-camera permission UX and VoiceOver remain NOT RUN.
+camera permission UX, the retry when the app becomes active and VoiceOver remain
+NOT RUN.
 
 The typed `browser/v1` service opens SFSafariViewController in native iOS,
 with optional Reader mode and dismiss label. Starter includes About → Open docs
