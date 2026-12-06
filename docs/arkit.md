@@ -125,12 +125,13 @@ GOWORK=off go test ./extension/arkit -run TestGalleryARUI -v -count=1 -timeout=2
 ```
 
 The output directory must be outside the repository, and its `arkit`
-subdirectory must not already contain `ARKit.xcresult`. The wrapper builds and installs the gallery, then runs
-the shared `ARKitUITests` scheme serially. The four tests check the
-unsupported status without the fixture and, with the fixture, fixed-object
-navigation, tap-to-place followed directly by Reset, and placed-object
-navigation. They passed on iPhone 17 with iOS 26.5: four tests, zero failures.
-The wrapper writes into an `arkit` subdirectory of the output directory. Give
-each opt-in simulator wrapper its own booted simulator, or run them one package
-at a time, because they install the same gallery app. The captured fixture scene showed
-the blue cube and the orange ball placed on the synthetic surface.
+subdirectory must not already contain `ARKit.xcresult`. The wrapper builds and
+installs the gallery, then runs the shared `ARKitUITests` scheme serially. The
+four tests check the unsupported status without the fixture and, with the
+fixture, fixed-object navigation, tap-to-place followed directly by Reset, and
+placed-object navigation. They passed on iPhone 17 with iOS 26.5: four tests,
+zero failures. The wrapper writes into an `arkit` subdirectory of the output
+directory. Give each opt-in simulator wrapper its own booted simulator, or run
+them one package at a time, because they install the same gallery app. The
+captured fixture scene showed the blue cube and the orange ball placed on the
+synthetic surface.
