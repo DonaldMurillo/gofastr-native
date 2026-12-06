@@ -261,7 +261,9 @@ func (s *devSession) iterate(ctx context.Context) error {
 	var artifact string
 	var err error
 	if s.platform == "android-emu" {
-		artifact, err = buildAndroid(r, s.a, s.outDir)
+		o := debugOptions()
+		o.phone = s.phone
+		artifact, err = buildAndroidProfile(r, s.a, s.outDir, o)
 	} else {
 		artifact, err = buildIOS(r, s.a, s.outDir)
 	}
@@ -352,8 +354,8 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 		return fmt.Errorf("nothing was installed: %w. Reconnect the device; the next change tries again", err)
 	}
 	if marker.found[signingMismatch] {
-		return fmt.Errorf("%w: %s on %s is signed with a different key. Only a manual uninstall fixes that, and it deletes the app's data, so dev does not do it. To keep the data, build with the key that signed the installed app; otherwise run: %s -s %s uninstall %s",
-			errStopDev, s.a.ID, s.serial, s.sdk.adb, s.serial, s.a.ID)
+		return fmt.Errorf("%w: %s on %s is signed with a different key. Only a manual uninstall fixes that, and it deletes the app's data, so dev does not do it. To keep the data, build with the key that signed the installed app; otherwise run: %s",
+			errStopDev, s.a.ID, s.serial, shellJoin(s.sdk.adb, []string{"-s", s.serial, "uninstall", s.a.ID}))
 	}
 	if marker.found["INSTALL_FAILED"] || marker.found["INSTALL_PARSE_FAILED"] {
 		return fmt.Errorf("the package manager rejected the install, so the previously installed build is still in place. dev does not retry; save a change to try a new build: %w", err)

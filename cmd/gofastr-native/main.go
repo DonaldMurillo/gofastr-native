@@ -205,6 +205,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	release.phone = f.phone
 	if _, err := debugTraceBindFlags(a.DebugTrace, release.release(), a.Renderer); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2

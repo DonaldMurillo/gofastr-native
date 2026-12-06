@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -27,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
@@ -54,7 +54,7 @@ forwards to this server. share never installs certificates on a phone.
 
   --file        the .apk or .ipa to serve (the only file served)
   --host        address to listen on and put in the URL (default: this
-                computer's private network address)
+                computer's private network address; not 0.0.0.0 or ::)
   --port        port (default 8787; 0 picks a free one)
   --for         stop after this long (default 30m; 0 serves until Ctrl-C)
   --name        title on the download page (default: from release-report.json
@@ -79,17 +79,23 @@ type shareMeta struct {
 }
 
 type shareServer struct {
-	meta  shareMeta
-	file  string // absolute path of the only file served
-	token string
-	base  string // URL prefix the phone uses, ending in /<token>/
-	// mount is --base-url's path without its trailing slash ("" for none).
-	// A proxy may forward requests with it or without it.
-	mount     string
-	downloads atomic.Int64
-	active    atomic.Int64 // file responses in progress
-	logMu     sync.Mutex   // handlers run concurrently
-	log       io.Writer
+	meta shareMeta
+	file string // absolute path of the only file served
+	// size and modTime are the file's when share started; a file that
+	// changes afterwards no longer matches the SHA-256 the page shows.
+	size    int64
+	modTime time.Time
+	token   string
+	base    string // URL prefix the phone uses, ending in /<token>/
+	// mount is --base-url's decoded path without its trailing slash ("" for
+	// none). A proxy may forward requests with it or without it.
+	mount string
+	// hostWarning is printed with the address when --host is not private.
+	hostWarning string
+	downloads   atomic.Int64
+	active      atomic.Int64 // file responses in progress
+	logMu       sync.Mutex   // handlers run concurrently
+	log         io.Writer
 }
 
 func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -122,7 +128,7 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	opts := shareOptions{file: *file, host: *host, port: *port, serveFor: *serveFor, name: *name,
 		cert: *certFile, key: *keyFile, baseURL: *baseURL}
-	srv, listen, err := prepareShare(opts, net.Interfaces)
+	srv, listen, err := prepareShare(opts, systemInterfaces)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -148,7 +154,9 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		ctx, cancel = context.WithTimeout(ctx, *serveFor)
 		defer cancel()
 	}
-	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	// IdleTimeout closes keep-alive connections phones leave open, so they
+	// do not last until --for ends.
+	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -196,7 +204,7 @@ type shareOptions struct {
 
 // prepareShare validates the options, reads the app's metadata and picks
 // the listen address. It opens no socket.
-func prepareShare(o shareOptions, interfaces func() ([]net.Interface, error)) (*shareServer, string, error) {
+func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*shareServer, string, error) {
 	if o.file == "" {
 		return nil, "", errors.New("--file is required: the .apk or .ipa to serve")
 	}
@@ -255,8 +263,16 @@ func prepareShare(o shareOptions, interfaces func() ([]net.Interface, error)) (*
 		}
 	}
 	meta.Title = firstNonEmpty(o.name, meta.Title, strings.TrimSuffix(meta.FileName, filepath.Ext(meta.FileName)))
+	// The title comes from the file or the command line and is printed to
+	// the terminal: drop control characters such as escape sequences.
+	meta.Title = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, meta.Title)
 
-	host := o.host
+	host, hostWarning := o.host, ""
 	if host == "" {
 		addrs, err := lanAddresses(interfaces)
 		if err != nil {
@@ -266,18 +282,23 @@ func prepareShare(o shareOptions, interfaces func() ([]net.Interface, error)) (*
 			return nil, "", errors.New("found no private network address (192.168.x, 10.x, 172.16-31.x) on this computer: connect to the phone's Wi-Fi network, or pass --host")
 		}
 		host = addrs[0].ip.String()
-	} else if net.ParseIP(host) == nil {
+	} else if ip := net.ParseIP(host); ip == nil {
 		return nil, "", errors.New("--host must be an IP address")
+	} else if ip.IsUnspecified() || ip.IsMulticast() {
+		return nil, "", fmt.Errorf("--host %s is not one address a phone can open: pass this computer's address on the phone's network", host)
+	} else if !ip.IsPrivate() && !ip.IsLoopback() {
+		hostWarning = host + " is not a private network address: anyone who can reach it and knows the link can download the app while share runs"
 	}
 	token, err := shareToken()
 	if err != nil {
 		return nil, "", err
 	}
 	listen := net.JoinHostPort(host, strconv.Itoa(o.port))
-	srv := &shareServer{meta: meta, file: abs, token: token, log: io.Discard}
+	srv := &shareServer{meta: meta, file: abs, size: info.Size(), modTime: info.ModTime(), token: token, hostWarning: hostWarning, log: io.Discard}
 	if o.baseURL != "" {
 		u, _ := url.Parse(o.baseURL) // validated above
-		srv.mount = strings.TrimSuffix(u.EscapedPath(), "/")
+		// Compared with the decoded request path in ServeHTTP.
+		srv.mount = strings.TrimSuffix(u.Path, "/")
 		srv.base = strings.TrimSuffix(o.baseURL, "/") + "/" + token + "/"
 	} else {
 		srv.base = shareBase(o.cert != "", listen, token)
@@ -401,6 +422,30 @@ func plistStrings(b []byte) (map[string]string, error) {
 	}
 }
 
+// shareIface is one network interface and its addresses: the part of
+// net.Interface that lanAddresses reads, so tests can supply their own.
+type shareIface struct {
+	name  string
+	flags net.Flags
+	addrs []net.Addr
+}
+
+func systemInterfaces() ([]shareIface, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]shareIface, 0, len(ifs))
+	for _, ifc := range ifs {
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		out = append(out, shareIface{name: ifc.Name, flags: ifc.Flags, addrs: addrs})
+	}
+	return out, nil
+}
+
 type lanAddr struct {
 	iface string
 	ip    net.IP
@@ -408,24 +453,20 @@ type lanAddr struct {
 
 // lanAddresses lists this computer's private IPv4 addresses, the likeliest
 // Wi-Fi or Ethernet address first. Container and VM bridges come last.
-func lanAddresses(interfaces func() ([]net.Interface, error)) ([]lanAddr, error) {
+func lanAddresses(interfaces func() ([]shareIface, error)) ([]lanAddr, error) {
 	ifs, err := interfaces()
 	if err != nil {
 		return nil, err
 	}
 	var out []lanAddr
 	for _, ifc := range ifs {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+		if ifc.flags&net.FlagUp == 0 || ifc.flags&net.FlagLoopback != 0 {
 			continue
 		}
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
+		for _, a := range ifc.addrs {
 			if n, ok := a.(*net.IPNet); ok {
 				if ip4 := n.IP.To4(); ip4 != nil && ip4.IsPrivate() {
-					out = append(out, lanAddr{iface: ifc.Name, ip: ip4})
+					out = append(out, lanAddr{iface: ifc.name, ip: ip4})
 				}
 			}
 		}
@@ -476,7 +517,9 @@ func (s *shareServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p = strings.TrimPrefix(p, s.mount)
 	}
 	token, rest, ok := strings.Cut(strings.TrimPrefix(p, "/"), "/")
-	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 || path.Clean("/"+rest) != "/"+rest && rest != "" {
+	// rest must equal one of three exact names below, so "..", "//" and
+	// the like reach nothing.
+	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 {
 		http.NotFound(w, r)
 		return
 	}
@@ -508,6 +551,11 @@ func (s *shareServer) serveFile(w http.ResponseWriter, r *http.Request) {
 	info, err := f.Stat()
 	if err != nil {
 		http.Error(w, "the file is no longer available", http.StatusGone)
+		return
+	}
+	if info.Size() != s.size || !info.ModTime().Equal(s.modTime) {
+		s.logf("refused a download: %s changed after share started; restart share to serve the new build\n", s.meta.FileName)
+		http.Error(w, "the file changed after share started, so it no longer matches the checksum on the page; restart share", http.StatusGone)
 		return
 	}
 	if s.meta.IOS {
@@ -620,6 +668,9 @@ func printShare(w io.Writer, s *shareServer, invert bool, o shareOptions) {
 		fmt.Fprintf(w, "\n%s\n", qr)
 	}
 	fmt.Fprintf(w, "Open on a phone on the same network:\n  %s\n", s.pageURL())
+	if s.hostWarning != "" {
+		fmt.Fprintf(w, "Warning: %s.\n", s.hostWarning)
+	}
 	if s.meta.IOS {
 		fmt.Fprintln(w, "Only devices in the provisioning profile can install it.")
 	} else {

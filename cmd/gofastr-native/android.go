@@ -139,7 +139,11 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	sdk, err := findAndroidSDK(r.dryRun)
 	if err != nil {
-		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform android-emu)", err)
+		platform := "android-emu"
+		if o.phone {
+			platform = "android-device"
+		}
+		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, platform)
 	}
 	a = a.forAndroid(sdk.api)
 	if len(a.ABIs) == 0 {
