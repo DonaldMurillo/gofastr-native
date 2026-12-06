@@ -137,6 +137,61 @@ Hardware status: install and launch on a physical ARM64 phone is **NOT RUN**.
 The device selection, state messages and install explanations are covered by
 unit tests with recorded `adb` output.
 
+## Sharing a build over the local network
+
+`share` serves one built app to phones on the same network, with no cable
+and no adb on the phone's side. It prints a URL and a QR code; the phone's
+camera or browser opens a download page.
+
+```sh
+go run ./cmd/gofastr-native build --platform android --renderer native --pkg ./examples/notes/notesnative
+go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
+```
+
+`build` prints the APK's path when it finishes.
+
+- It listens on this computer's private network address (192.168.x, 10.x or
+  172.16-31.x, preferring Wi-Fi and Ethernet over container and VM bridges)
+  and port 8787. `--host` and `--port` override them; `--port 0` picks a free
+  port.
+- Every URL contains a random 128-bit token. Requests without it get 404,
+  and only the page, the one `--file` and, for an IPA, its install manifest
+  are served. No directory is listed. Anyone on the network who sees the URL
+  can download the app.
+- It stops after `--for` (default 30 minutes; `0` serves until Ctrl-C) and
+  logs each download with the phone's address.
+- The page shows the app ID, version and build number when a
+  `release-report.json` for that exact file sits next to it, plus the size
+  and SHA-256 of the file. `--name` sets the title.
+- The QR code is drawn for a dark terminal. Use `--qr-invert` on a light
+  background.
+
+Android installs the APK once the browser is allowed to install apps
+("Install unknown apps"). For builds you hand to other people, share a
+[release build](release.md#android) signed with your own key: a debug build
+cannot be updated by another computer's debug build.
+
+iOS installs over the air only from HTTPS with a certificate the phone
+already trusts, and only on devices listed in the IPA's provisioning profile
+(an ad hoc or development build from `build --platform ios-device`). Give
+`share` one of:
+
+- `--tls-cert cert.pem --tls-key key.pem`: it serves HTTPS itself. The
+  certificate must name the `--host` address and chain to a root the phone
+  trusts.
+- `--base-url https://...`: your own HTTPS reverse proxy or tunnel forwards
+  to `share`, which builds the page and manifest links on that address.
+
+`share` never installs a certificate or profile on a phone. The install link
+is `itms-services://?action=download-manifest&url=<manifest>`; the manifest
+uses `CFBundleIdentifier`, `CFBundleShortVersionString` and the display name
+from the IPA's `Info.plist`.
+
+Status: serving, the token check, the page, the manifest, HTTPS and the QR
+code are covered by unit tests, including a real listener on loopback and a
+QR decode of the terminal output. Download and install on a physical Android
+phone and over-the-air install on an iPhone are **NOT RUN**.
+
 ## Release builds and other topics
 
 Signed release builds, Android App Bundles, and `--platform ios-device` are

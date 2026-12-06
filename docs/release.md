@@ -109,6 +109,9 @@ writes a `BundleConfig.json` that keeps native libraries uncompressed with
 4. `bundletool validate`
 5. `bundletool dump config` must still contain `PAGE_ALIGNMENT_16K`
 
+To hand a signed APK to testers on the same network, use
+[`share`](running-on-devices.md#sharing-a-build-over-the-local-network).
+
 `run` with an AAB uses `bundletool build-apks --mode=universal` to make a local
 test APK. That APK is signed with bundletool's debug key, so it is for local
 testing only and cannot update a Play-installed copy.
