@@ -15,15 +15,15 @@ import (
 )
 
 const devUsage = `Usage:
-  gofastr-native dev --platform android-emu|ios-sim|go --pkg <bind package> [app flags]
+  gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package> [app flags]
                      [--poll 500ms] [--settle 400ms] [--test] [--no-checkpoint] [--dry-run]
 
 dev builds, installs, and launches the app, then watches the Go packages it
 imports. After a change it rebuilds and restarts the app. It is not hot
 reload: navigation starts again at the root screen.
 
-  --platform       android-emu or ios-sim (like run), or go: go vet and
-                   go build on every change, no device
+  --platform       android-emu, android-device or ios-sim (like run), or
+                   go: go vet and go build on every change, no device
   --test           also run go test ./... in the module before each build;
                    a failure skips the install
   --no-checkpoint  do not background the app before reinstalling it
@@ -93,7 +93,7 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if code != 0 {
 		return code
 	}
-	s := &devSession{ctx: ctx, out: stdout, a: a, platform: *f.platform, pkg: *f.pkg, device: *f.device,
+	s := &devSession{ctx: ctx, out: stdout, a: a, platform: *f.platform, phone: f.phone, pkg: *f.pkg, device: *f.device,
 		dry: *f.dry, test: *test, checkpoint: !*noCheckpoint}
 	gomod, err := readOnlyOutput(r, "find the main module", "go", "env", "GOMOD")
 	if gomod = strings.TrimSpace(gomod); err != nil || gomod == "" || gomod == os.DevNull || strings.EqualFold(gomod, "NUL") {
@@ -173,6 +173,7 @@ type devSession struct {
 	out        io.Writer
 	a          app
 	platform   string
+	phone      bool // android-device: pin and reinstall on a physical phone only
 	pkg        string
 	device     string
 	dry        bool
@@ -188,8 +189,16 @@ type devSession struct {
 	iteration int
 }
 
+// platformName is the --platform the developer chose.
+func (s *devSession) platformName() string {
+	if s.phone {
+		return "android-device"
+	}
+	return s.platform
+}
+
 func (s *devSession) banner() {
-	fmt.Fprintf(s.out, "gofastr-native dev: %s (%s) from %s on %s\n", s.a.Name, s.a.ID, s.a.PkgPath, s.platform)
+	fmt.Fprintf(s.out, "gofastr-native dev: %s (%s) from %s on %s\n", s.a.Name, s.a.ID, s.a.PkgPath, s.platformName())
 	if s.platform == "go" {
 		fmt.Fprintln(s.out, "Each change runs go vet and go build"+map[bool]string{true: ", then go test ./...", false: ""}[s.test]+". No device is used.")
 		return
@@ -210,9 +219,9 @@ func (s *devSession) pinTarget(r *runner) error {
 	case "android-emu":
 		sdk, err := findAndroidSDK(r.dryRun)
 		if err != nil {
-			return fmt.Errorf("%w (run: gofastr-native doctor --platform android-emu)", err)
+			return fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, s.platformName())
 		}
-		serial, err := androidDevice(r, sdk, s.device)
+		serial, err := androidDevice(r, sdk, s.device, s.phone)
 		if err != nil {
 			return err
 		}
@@ -252,7 +261,9 @@ func (s *devSession) iterate(ctx context.Context) error {
 	var artifact string
 	var err error
 	if s.platform == "android-emu" {
-		artifact, err = buildAndroid(r, s.a, s.outDir)
+		o := debugOptions()
+		o.phone = s.phone
+		artifact, err = buildAndroidProfile(r, s.a, s.outDir, o)
 	} else {
 		artifact, err = buildIOS(r, s.a, s.outDir)
 	}
@@ -328,7 +339,7 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 	before, _ := s.androidPackage(ctx)
 	marker := &markerWriter{w: r.out, needles: []string{signingMismatch, "INSTALL_FAILED", "INSTALL_PARSE_FAILED"}}
 	r.out = marker
-	err := runAndroid(r, s.a, apk, runOpts{device: s.serial})
+	err := runAndroid(r, s.a, apk, runOpts{device: s.serial, phone: s.phone})
 	s.launched = true
 	if err == nil {
 		fmt.Fprintf(s.out, "\nrestarted %s on %s\n", s.a.ID, s.serial)
@@ -338,9 +349,13 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 		s.reportInterruptedAndroid(before)
 		return ctx.Err()
 	}
+	var lookup *deviceLookupError
+	if errors.As(err, &lookup) {
+		return fmt.Errorf("nothing was installed: %w. Reconnect the device; the next change tries again", err)
+	}
 	if marker.found[signingMismatch] {
-		return fmt.Errorf("%w: %s on %s is signed with a different key. Only a manual uninstall fixes that, and it deletes the app's data, so dev does not do it. To keep the data, build with the key that signed the installed app; otherwise run: %s -s %s uninstall %s",
-			errStopDev, s.a.ID, s.serial, s.sdk.adb, s.serial, s.a.ID)
+		return fmt.Errorf("%w: %s on %s is signed with a different key. Only a manual uninstall fixes that, and it deletes the app's data, so dev does not do it. To keep the data, build with the key that signed the installed app; otherwise run: %s",
+			errStopDev, s.a.ID, s.serial, shellJoin(s.sdk.adb, []string{"-s", s.serial, "uninstall", s.a.ID}))
 	}
 	if marker.found["INSTALL_FAILED"] || marker.found["INSTALL_PARSE_FAILED"] {
 		return fmt.Errorf("the package manager rejected the install, so the previously installed build is still in place. dev does not retry; save a change to try a new build: %w", err)

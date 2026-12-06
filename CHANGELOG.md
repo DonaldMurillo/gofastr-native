@@ -12,6 +12,21 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- `--platform android-device` for `run`, `dev`, `build` and `doctor`. It
+  builds the same APK as `android-emu`, but `run` and `dev` install only on an
+  attached phone and never boot an emulator. `doctor --platform
+  android-device` does not require the emulator or an AVD; it lists attached
+  devices and requires a phone that has allowed USB debugging. See
+  [Android phones](docs/running-on-devices.md#android-phones). Install and
+  launch on a physical phone: NOT RUN; unit tests and dry runs only.
+- `share --file <app.apk|app.ipa>` serves one built app to phones on the
+  local network: a download page behind a random-token URL, printed with a
+  terminal QR code, stopping after `--for` (default 30 minutes). IPAs need
+  HTTPS (`--tls-cert`/`--tls-key` or `--base-url`) and get an over-the-air
+  install manifest. See
+  [Sharing a build over the local network](docs/running-on-devices.md#sharing-a-build-over-the-local-network).
+  Download and install on an Android phone and over-the-air install on an
+  iPhone: NOT RUN.
 - iOS-only `extension/arkit` ARKit component: world tracking, horizontal and
   vertical plane detection, coaching, built-in primitives fixed in space or
   placed by tapping a surface, keyed object navigation, reset, and a gallery
@@ -28,6 +43,22 @@ This repository holds two Go modules, tagged separately:
 
 #### Changed
 
+- Android `run` and `dev` print the fix for a device adb lists as
+  `unauthorized`, `offline` or `no permissions`, and explain the
+  install failures with a known cause (signing key mismatch, version
+  downgrade, ABI, minimum Android version, install over USB blocked, storage),
+  in debug and release builds. With `android-emu`, no `--device` and several
+  devices attached, `run` names the one it chose (`android-device` asks for
+  `--device` instead).
+- `doctor --devices` warns about attached phones adb cannot use and lists a
+  booting emulator as booting.
+- `gofastr-native` treats SIGTERM (from `timeout`, `kill` or a service
+  manager) and SIGHUP (the terminal closed) like Ctrl-C: the running command
+  is cancelled and cleans up, and `share` deletes its private copy. A signal
+  the process was started ignoring, such as SIGHUP under `nohup`, stays
+  ignored. `share` ignores SIGPIPE, so Ctrl-C on `share | tee log` no longer
+  kills it before the copy is deleted; when nothing reads its output any
+  more, it stops at its next line of output and exits with status 1.
 - Native Android photo capture now requests `CAMERA` before launching the
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.

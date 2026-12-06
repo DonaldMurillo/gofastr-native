@@ -135,6 +135,9 @@ type releaseOptions struct {
 	bundletool  string
 	android     androidSigning
 	ios         iosSigning
+	// phone is --platform android-device. The build is the same; it only
+	// changes which doctor run an error points to.
+	phone bool
 }
 
 func (o releaseOptions) release() bool { return o.profile == profileRelease }
@@ -148,9 +151,11 @@ func debugOptions() releaseOptions {
 	return o
 }
 
-// normalizePlatform maps the android alias onto the canonical name.
+// normalizePlatform maps the android and android-device names onto the
+// canonical android-emu. All three build the same APK; android-device only
+// changes which device run, dev and doctor look for.
 func normalizePlatform(p string) string {
-	if p == "android" {
+	if p == "android" || p == "android-device" {
 		return "android-emu"
 	}
 	return p
@@ -184,7 +189,7 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	if !android {
 		for _, name := range []string{"abi", "package", "bundletool", "keystore", "key-alias", "keystore-pass-env", "key-pass-env"} {
 			if given[name] {
-				return o, "", fmt.Errorf("--%s applies only to --platform android-emu", name)
+				return o, "", fmt.Errorf("--%s applies only to --platform android-emu or android-device", name)
 			}
 		}
 	}
