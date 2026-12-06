@@ -137,17 +137,19 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintf(stdout, "\n(dry run: would listen on %s; nothing was served)\n", listen)
 		return 0
 	}
-	remove, err := srv.snapshot()
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	defer remove()
+	// Listen first: a busy port fails before a large file is copied.
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "listen on %s: %v (pick another --port or --host)\n", listen, err)
 		return 1
 	}
+	remove, err := srv.snapshot()
+	if err != nil {
+		ln.Close()
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer remove()
 	if *port == 0 && opts.baseURL == "" {
 		// The URL must carry the port the system picked.
 		srv.base = shareBase(opts.cert != "", ln.Addr().String(), srv.token)
@@ -341,14 +343,15 @@ func (s *shareServer) snapshot() (remove func(), err error) {
 		return nil, err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(dst, h), src)
+	n, err := io.Copy(io.MultiWriter(dst, h), src)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("copy %s: %w", s.meta.FileName, err)
 	}
-	if hex.EncodeToString(h.Sum(nil)) != s.meta.SHA256 {
+	// The size is checked too: the page shows a size read before the hash.
+	if n != s.meta.Size || hex.EncodeToString(h.Sum(nil)) != s.meta.SHA256 {
 		return nil, fmt.Errorf("%s changed while share was reading it; run share again once the build has finished", s.meta.FileName)
 	}
 	s.file = copyPath

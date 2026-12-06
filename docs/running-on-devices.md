@@ -168,8 +168,8 @@ go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
 - It serves a private copy of `--file` taken when it starts, checked against
   the SHA-256 on the page, so a rebuild while it runs is not served. Restart
   `share` to serve the new build. The copy is deleted when `share` stops
-  after `--for` or on Ctrl-C; if the process is killed or crashes, the copy
-  stays in the system's temporary directory.
+  after `--for`, on Ctrl-C or on SIGTERM; if the process is killed with
+  SIGKILL or crashes, the copy stays in the system's temporary directory.
 - The page shows the app ID, version and build number when a
   `release-report.json` for that exact file sits next to it, plus the size
   and SHA-256 of the file. `--name` sets the title.
