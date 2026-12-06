@@ -135,6 +135,9 @@ type releaseOptions struct {
 	bundletool  string
 	android     androidSigning
 	ios         iosSigning
+	// phone is --platform android-device. The build is the same; it only
+	// changes which doctor run an error points to.
+	phone bool
 }
 
 func (o releaseOptions) release() bool { return o.profile == profileRelease }

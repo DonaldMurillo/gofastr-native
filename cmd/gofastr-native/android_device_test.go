@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -91,8 +93,8 @@ func TestAndroidInstallHint(t *testing.T) {
 	if hint := androidInstallHint(map[string]bool{}, "dev.gofastr.notes", "R58M", "adb"); hint != "" {
 		t.Errorf("an unrecognised failure got a hint: %q", hint)
 	}
-	hint := androidInstallHint(map[string]bool{signingMismatch: true}, "dev.gofastr.notes", "R58M", "adb")
-	for _, w := range []string{"different signing key", "different --id", "deletes its data", "adb -s R58M uninstall dev.gofastr.notes"} {
+	hint := androidInstallHint(map[string]bool{signingMismatch: true}, "dev.gofastr.notes", "R58M", "/opt/android sdk/adb")
+	for _, w := range []string{"different signing key", "different --id", "deletes its data", "'/opt/android sdk/adb' -s R58M uninstall dev.gofastr.notes"} {
 		if !strings.Contains(hint, w) {
 			t.Errorf("signing hint lacks %q: %s", w, hint)
 		}
@@ -231,6 +233,7 @@ func TestLooksLikeEmulator(t *testing.T) {
 		"\n\nvbox86\n":          true,
 		"\n\ncutf_cvm\n":        true,
 		"\n\nqcom\n":            false,
+		"1\n\nqcom\n":           true, // the qemu flag alone is enough
 		"0\n0\nexynos\n":        false,
 		"":                      false,
 		"\n\n1\n":               false, // a hardware name of 1 is not the qemu flag
@@ -296,5 +299,170 @@ func TestOfflineTCPDeviceAdviceQuotesTheSerial(t *testing.T) {
 	fix := androidStateFix(adbDevice{serial: "[fe80::1%wlan0]:5555", state: "offline"})
 	if !strings.Contains(fix, "adb disconnect '[fe80::1%wlan0]:5555'") || !strings.Contains(fix, "adb connect '[fe80::1%wlan0]:5555'") {
 		t.Fatalf("serial not quoted: %s", fix)
+	}
+}
+
+// fakeADB replaces the fake SDK's adb with a script: `devices` prints
+// devices, the emulator probe prints getprop[serial], install prints
+// install and exits with installExit, and anything else succeeds. It
+// returns the file each call is logged to, one line per call.
+func fakeADB(t *testing.T, sdk, devices string, getprop map[string]string, install string, installExit int) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake adb is a shell script")
+	}
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	log := filepath.Join(dir, "calls.log")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" +
+		"if [ \"$1\" = devices ]; then cat '" + write("devices", "List of devices attached\n"+devices) + "'; exit 0; fi\n" +
+		"if [ \"$3\" = shell ] && [ \"$4\" = '" + emulatorProbe + "' ]; then\n  case \"$2\" in\n"
+	i := 0
+	for serial, out := range getprop {
+		i++
+		script += "  '" + serial + "') cat '" + write("getprop"+string(rune('0'+i)), out) + "'; exit 0;;\n"
+	}
+	script += "  esac\n  exit 1\nfi\n" +
+		"if [ \"$3\" = install ]; then cat '" + write("install", install) + "'; exit " + string(rune('0'+installExit)) + "; fi\n" +
+		"exit 0\n"
+	adb := filepath.Join(sdk, "platform-tools", "adb")
+	if err := os.WriteFile(adb, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return log
+}
+
+func readLog(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// runAndroid and androidDevice against a fake adb: the paths run and dev
+// take, not only the helpers they call.
+func TestRunAndroidWithAFakeADB(t *testing.T) {
+	a := app{ID: "dev.example.notes", Renderer: "native"}
+	apk := filepath.Join(t.TempDir(), "Notes.apk")
+	phone := "\n\nqcom\n"
+	newRunner := func() (*runner, *bytes.Buffer) {
+		var out bytes.Buffer
+		return &runner{ctx: context.Background(), out: &out}, &out
+	}
+
+	t.Run("a TCP emulator is not a phone", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		log := fakeADB(t, sdk, "localhost:5555\tdevice\nR58M\tdevice\n", map[string]string{"localhost:5555": "1\n\nranchu\n", "R58M": phone}, "Success\n", 0)
+		r, out := newRunner()
+		if err := runAndroid(r, a, apk, runOpts{phone: true}); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if calls := readLog(t, log); !strings.Contains(calls, "-s R58M install") || strings.Contains(calls, "-s localhost:5555 install") {
+			t.Fatalf("installed on the wrong device:\n%s", calls)
+		}
+	})
+
+	t.Run("an unusable phone is a lookup error and nothing is installed", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		log := fakeADB(t, sdk, "R58M\tunauthorized\n", nil, "", 0)
+		r, out := newRunner()
+		err := runAndroid(r, a, apk, runOpts{phone: true})
+		var lookup *deviceLookupError
+		if !errors.As(err, &lookup) || !strings.Contains(err.Error(), "Allow USB debugging") {
+			t.Fatalf("err %v\n%s", err, out)
+		}
+		if strings.Contains(readLog(t, log), "install") {
+			t.Fatal("install ran")
+		}
+	})
+
+	t.Run("an install failure from adb gets its hint", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		fakeADB(t, sdk, "R58M\tdevice\n", map[string]string{"R58M": phone}, "Performing Streamed Install\nadb: failed to install Notes.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]\n", 1)
+		r, out := newRunner()
+		err := runAndroid(r, a, apk, runOpts{phone: true})
+		if err == nil || !strings.Contains(err.Error(), "pass a higher --build-number") {
+			t.Fatalf("err %v\n%s", err, out)
+		}
+	})
+
+	t.Run("a named emulator that is not ready", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		fakeADB(t, sdk, "emulator-5554\toffline\n", nil, "", 0)
+		r, out := newRunner()
+		_, err := androidDevice(r, androidSDK{adb: filepath.Join(sdk, "platform-tools", "adb")}, "emulator-5554", false)
+		if err == nil || !strings.Contains(err.Error(), "device emulator-5554 is offline: the emulator is still booting") {
+			t.Fatalf("err %v\n%s", err, out)
+		}
+	})
+
+	t.Run("an unusable phone is named when an emulator starts instead", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		fakeADB(t, sdk, "R58M\tunauthorized\n", nil, "", 0)
+		r, out := newRunner()
+		// The fake SDK's emulator cannot run, so listing AVDs fails after the note.
+		_, _ = androidDevice(r, androidSDK{adb: filepath.Join(sdk, "platform-tools", "adb"), emulator: filepath.Join(sdk, "emulator", "emulator")}, "", false)
+		if !strings.Contains(out.String(), "note: phone R58M is unauthorized and cannot be used, so an emulator starts instead") {
+			t.Fatalf("no note:\n%s", out)
+		}
+	})
+
+	t.Run("the chosen device is named when several are attached", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		fakeADB(t, sdk, "emulator-5554\tdevice\nR58M\tdevice\n", nil, "", 0)
+		r, out := newRunner()
+		serial, err := androidDevice(r, androidSDK{adb: filepath.Join(sdk, "platform-tools", "adb")}, "", false)
+		if err != nil || serial != "emulator-5554" || !strings.Contains(out.String(), "using emulator-5554; also attached: R58M (choose with --device)") {
+			t.Fatalf("serial %q, err %v\n%s", serial, err, out)
+		}
+	})
+}
+
+// dev reports what happened to the installed app after a failed install.
+func TestDevInstallAndroidFailures(t *testing.T) {
+	session := func(out *bytes.Buffer) *devSession {
+		return &devSession{ctx: context.Background(), out: out, a: app{ID: "dev.example.notes", Renderer: "native"}, platform: "android-emu", phone: true, serial: "R58M", sdk: androidSDK{adb: "/opt/android sdk/adb"}}
+	}
+	apk := filepath.Join(t.TempDir(), "Notes.apk")
+
+	t.Run("lookup", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		fakeADB(t, sdk, "R58M\tunauthorized\n", nil, "", 0)
+		var out bytes.Buffer
+		err := session(&out).installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
+		if err == nil || !strings.Contains(err.Error(), "nothing was installed") || !strings.Contains(err.Error(), "Reconnect the device") {
+			t.Fatalf("err %v\n%s", err, out.String())
+		}
+	})
+
+	t.Run("signing mismatch", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		fakeADB(t, sdk, "R58M\tdevice\n", map[string]string{"R58M": "\n\nqcom\n"}, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n", 1)
+		var out bytes.Buffer
+		err := session(&out).installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
+		if !errors.Is(err, errStopDev) || !strings.Contains(err.Error(), "'/opt/android sdk/adb' -s R58M uninstall dev.example.notes") {
+			t.Fatalf("err %v\n%s", err, out.String())
+		}
+	})
+}
+
+// A build for a phone without the SDK points at the phone's doctor run.
+func TestAndroidDeviceBuildNamesItsDoctor(t *testing.T) {
+	t.Setenv("ANDROID_HOME", t.TempDir())
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	for platform, want := range map[string]string{"android-device": "doctor --platform android-device", "android-emu": "doctor --platform android-emu"} {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"build", "--platform", platform, "--pkg", notesPkg, "--out", t.TempDir()}, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("%s: exit %d\n%s\n%s", platform, code, stdout.String(), stderr.String())
+		}
 	}
 }
