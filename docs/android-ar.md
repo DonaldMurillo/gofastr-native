@@ -3,6 +3,9 @@
 `ar/v1` is an opt-in native Android service. It is not available in the
 iOS or WebView renderers. The default Android build does not include the
 ARCore SDK, its resources or native libraries, or the AR camera permission.
+The separate iOS-only ARKit component, `gofastr.arkit/v1`, is proposed in
+[PR #36](https://github.com/DonaldMurillo/gofastr-native/pull/36); it does not
+implement `ar/v1`.
 
 ## Enable it
 
@@ -35,11 +38,11 @@ Availability returned `ready` on Pixel 5 API 34, and denying camera permission
 returned a camera-access message. On both the Google APIs image and a cold-booted
 Google Play image with VirtualScene and Google's ARCore 1.57.0 emulator APK,
 ARCore could not start a camera session: it tried camera ID `0`, but the emulator
-exposed the back camera as ID `10`. Place → Cancel could not run on API 34.
+exposed the back camera as ID `10`. Place → Cancel on API 34: **NOT RUN**.
 On the API 30 Google Play VirtualScene emulator, Place → Cancel returned
 `cancelled`, and camera tracking started intermittently, but no plane was
-detected and no anchor was placed. Plane detection and placement still need
-verification on an ARCore-compatible physical Android device.
+detected. Successful emulator plane detection and anchor placement:
+**NOT RUN**. Physical-device acceptance: **NOT RUN**.
 
 ## Use it from Go
 

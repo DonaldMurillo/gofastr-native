@@ -38,6 +38,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Files](files-services.md)
 - [Photos](photos-services.md)
 - [Barcode scanner](scanner.md): `scanner/v1` on iOS (live camera) and Android (photo or image).
+- [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
 - [Location](location.md): opt-in iOS permission, current position and bounded foreground updates.
 - [Share-in](share-in.md)
