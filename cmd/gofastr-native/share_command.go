@@ -1,0 +1,640 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"flag"
+	"fmt"
+	"html/template"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
+)
+
+const shareUsage = `Usage:
+  gofastr-native share --file <app.apk|app.ipa> [--host <ip>] [--port 8787]
+                       [--for 30m] [--name <title>] [--qr-invert] [--dry-run]
+  iOS also needs one of:
+                       --tls-cert <cert.pem> --tls-key <key.pem>
+                       --base-url https://<your HTTPS address>
+
+share serves one built app on the local network and prints a URL and a QR
+code. Open it on a phone on the same network to download and install.
+
+Android: the phone downloads the APK and installs it once you allow installs
+from the browser ("Install unknown apps"). A release build signed with your
+own key is the right thing to hand to other people.
+
+iOS: only ad hoc or development IPAs from build --platform ios-device, and
+only on devices listed in the provisioning profile. iOS installs over the
+air only from HTTPS with a certificate the phone already trusts, so pass
+--tls-cert/--tls-key, or --base-url when your own HTTPS proxy or tunnel
+forwards to this server. share never installs certificates on a phone.
+
+  --file        the .apk or .ipa to serve (the only file served)
+  --host        address to listen on and put in the URL (default: this
+                computer's private network address)
+  --port        port (default 8787; 0 picks a free one)
+  --for         stop after this long (default 30m; 0 serves until Ctrl-C)
+  --name        title on the download page (default: from release-report.json
+                next to the file, or the IPA's Info.plist, or the file name)
+  --qr-invert   print the QR code for a light terminal background
+  --dry-run     print the URL and what would be served, then exit
+
+Every URL carries a random token; requests without it get 404. Nothing else
+on this computer is served.
+`
+
+// shareMeta describes the served app on the page and in the iOS manifest.
+type shareMeta struct {
+	Title       string
+	ID          string
+	Version     string
+	BuildNumber string
+	FileName    string
+	Size        int64
+	SHA256      string
+	IOS         bool
+}
+
+type shareServer struct {
+	meta      shareMeta
+	file      string // absolute path of the only file served
+	token     string
+	base      string // URL prefix the phone uses, ending in /<token>/
+	downloads atomic.Int64
+	logMu     sync.Mutex // handlers run concurrently
+	log       io.Writer
+}
+
+func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stdout, shareUsage)
+		return 0
+	}
+	fs := flag.NewFlagSet("share", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, shareUsage) }
+	file := fs.String("file", "", "the .apk or .ipa to serve")
+	host := fs.String("host", "", "address to listen on and advertise")
+	port := fs.Int("port", 8787, "port; 0 picks a free one")
+	serveFor := fs.Duration("for", 30*time.Minute, "stop after this long; 0 serves until Ctrl-C")
+	name := fs.String("name", "", "title on the download page")
+	certFile := fs.String("tls-cert", "", "TLS certificate (PEM) the phone trusts")
+	keyFile := fs.String("tls-key", "", "TLS private key (PEM)")
+	baseURL := fs.String("base-url", "", "HTTPS address your own proxy or tunnel forwards here")
+	invert := fs.Bool("qr-invert", false, "QR code for a light terminal background")
+	dry := fs.Bool("dry-run", false, "print the plan only")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	opts := shareOptions{file: *file, host: *host, port: *port, serveFor: *serveFor, name: *name,
+		cert: *certFile, key: *keyFile, baseURL: *baseURL}
+	srv, listen, err := prepareShare(opts, net.Interfaces)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	srv.log = stdout
+	if *dry {
+		printShare(stdout, srv, *invert, opts)
+		fmt.Fprintf(stdout, "\n(dry run: would listen on %s; nothing was served)\n", listen)
+		return 0
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		fmt.Fprintf(stderr, "listen on %s: %v (pick another --port or --host)\n", listen, err)
+		return 1
+	}
+	if *port == 0 && opts.baseURL == "" {
+		// The URL must carry the port the system picked.
+		srv.base = shareBase(opts.cert != "", ln.Addr().String(), srv.token)
+	}
+	printShare(stdout, srv, *invert, opts)
+	if *serveFor > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *serveFor)
+		defer cancel()
+	}
+	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(shutdown)
+	}()
+	if opts.cert != "" {
+		err = hs.ServeTLS(ln, opts.cert, opts.key)
+	} else {
+		err = hs.Serve(ln)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "\nStopped after %d download(s).\n", srv.downloads.Load())
+	return 0
+}
+
+type shareOptions struct {
+	file, host, name, cert, key, baseURL string
+	port                                 int
+	serveFor                             time.Duration
+}
+
+// prepareShare validates the options, reads the app's metadata and picks
+// the listen address. It opens no socket.
+func prepareShare(o shareOptions, interfaces func() ([]net.Interface, error)) (*shareServer, string, error) {
+	if o.file == "" {
+		return nil, "", errors.New("--file is required: the .apk or .ipa to serve")
+	}
+	abs, err := filepath.Abs(o.file)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("--file %s is not a readable file", o.file)
+	}
+	ext := strings.ToLower(filepath.Ext(abs))
+	if ext != ".apk" && ext != ".ipa" {
+		return nil, "", errors.New("--file must be an .apk or an .ipa")
+	}
+	if o.port < 0 || o.port > 65535 {
+		return nil, "", errors.New("--port must be 0-65535")
+	}
+	if o.serveFor < 0 {
+		return nil, "", errors.New("--for must not be negative")
+	}
+	if (o.cert == "") != (o.key == "") {
+		return nil, "", errors.New("--tls-cert and --tls-key go together")
+	}
+	if o.cert != "" && o.baseURL != "" {
+		return nil, "", errors.New("use --tls-cert/--tls-key or --base-url, not both")
+	}
+	if o.baseURL != "" {
+		u, err := url.Parse(o.baseURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return nil, "", errors.New("--base-url must be an https:// address with no query, fragment or user info")
+		}
+	}
+	meta := shareMeta{FileName: filepath.Base(abs), Size: info.Size(), IOS: ext == ".ipa"}
+	if meta.SHA256, err = fileSHA256(abs); err != nil {
+		return nil, "", err
+	}
+	if meta.IOS {
+		if o.cert == "" && o.baseURL == "" {
+			return nil, "", errors.New("iOS installs over the air only from HTTPS with a certificate the phone trusts: pass --tls-cert and --tls-key, or --base-url for your own HTTPS proxy or tunnel. share never installs certificates on a phone")
+		}
+		plist, err := ipaInfoPlist(abs)
+		if err != nil {
+			return nil, "", err
+		}
+		meta.ID, meta.Version, meta.BuildNumber = plist["CFBundleIdentifier"], plist["CFBundleShortVersionString"], plist["CFBundleVersion"]
+		meta.Title = firstNonEmpty(plist["CFBundleDisplayName"], plist["CFBundleName"])
+		if meta.ID == "" || meta.Version == "" {
+			return nil, "", errors.New("the IPA's Info.plist has no CFBundleIdentifier or CFBundleShortVersionString")
+		}
+	}
+	if rep, ok := readShareReport(filepath.Join(filepath.Dir(abs), "release-report.json"), meta.SHA256); ok {
+		meta.Title, meta.ID, meta.Version = firstNonEmpty(rep.Name, meta.Title), firstNonEmpty(rep.ID, meta.ID), firstNonEmpty(rep.Version, meta.Version)
+		if rep.BuildNumber > 0 {
+			meta.BuildNumber = strconv.Itoa(rep.BuildNumber)
+		}
+	}
+	meta.Title = firstNonEmpty(o.name, meta.Title, strings.TrimSuffix(meta.FileName, filepath.Ext(meta.FileName)))
+
+	host := o.host
+	if host == "" {
+		addrs, err := lanAddresses(interfaces)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(addrs) == 0 {
+			return nil, "", errors.New("found no private network address (192.168.x, 10.x, 172.16-31.x) on this computer: connect to the phone's Wi-Fi network, or pass --host")
+		}
+		host = addrs[0].ip.String()
+	} else if net.ParseIP(host) == nil {
+		return nil, "", errors.New("--host must be an IP address")
+	}
+	token, err := shareToken()
+	if err != nil {
+		return nil, "", err
+	}
+	listen := net.JoinHostPort(host, strconv.Itoa(o.port))
+	srv := &shareServer{meta: meta, file: abs, token: token, log: io.Discard}
+	if o.baseURL != "" {
+		srv.base = strings.TrimSuffix(o.baseURL, "/") + "/" + token + "/"
+	} else {
+		srv.base = shareBase(o.cert != "", listen, token)
+	}
+	return srv, listen, nil
+}
+
+func shareBase(tls bool, hostPort, token string) string {
+	scheme := "http"
+	if tls {
+		scheme = "https"
+	}
+	return scheme + "://" + hostPort + "/" + token + "/"
+}
+
+func shareToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func fileSHA256(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// readShareReport reads release-report.json when it describes this exact
+// file, so a stale report next to a rebuilt APK is ignored.
+func readShareReport(name, sum string) (releaseReport, bool) {
+	var rep releaseReport
+	b, err := os.ReadFile(name)
+	if err != nil || len(b) > 4<<20 || json.Unmarshal(b, &rep) != nil {
+		return rep, false
+	}
+	for _, a := range rep.Artifacts {
+		if strings.EqualFold(a.SHA256, sum) {
+			return rep, true
+		}
+	}
+	return rep, false
+}
+
+// ipaInfoPlist reads the string values of Payload/<App>.app/Info.plist.
+// The CLI writes XML plists; a binary plist is reported, not guessed at.
+func ipaInfoPlist(ipa string) (map[string]string, error) {
+	zr, err := zip.OpenReader(ipa)
+	if err != nil {
+		return nil, fmt.Errorf("read the IPA: %w", err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		parts := strings.Split(f.Name, "/")
+		if len(parts) != 3 || parts[0] != "Payload" || !strings.HasSuffix(parts[1], ".app") || parts[2] != "Info.plist" {
+			continue
+		}
+		if f.UncompressedSize64 > 1<<20 {
+			return nil, errors.New("the IPA's Info.plist is over 1 MiB")
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(io.LimitReader(rc, 1<<20))
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		if bytes.HasPrefix(b, []byte("bplist")) {
+			return nil, errors.New("the IPA's Info.plist is a binary plist; share reads the XML plists build --platform ios-device writes")
+		}
+		return plistStrings(b)
+	}
+	return nil, errors.New("the IPA has no Payload/<App>.app/Info.plist")
+}
+
+// plistStrings returns the top-level <key>/<string> pairs of an XML plist.
+func plistStrings(b []byte) (map[string]string, error) {
+	d := xml.NewDecoder(bytes.NewReader(b))
+	d.Strict = false
+	out := map[string]string{}
+	depth, key := 0, ""
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read Info.plist: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			// plist > dict > key|string is depth 3.
+			if depth == 3 && (t.Name.Local == "key" || t.Name.Local == "string") {
+				var v string
+				if err := d.DecodeElement(&v, &t); err != nil {
+					return nil, fmt.Errorf("read Info.plist: %w", err)
+				}
+				depth--
+				if t.Name.Local == "key" {
+					key = v
+				} else if key != "" {
+					out[key], key = v, ""
+				}
+			} else if depth == 3 {
+				key = ""
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+}
+
+type lanAddr struct {
+	iface string
+	ip    net.IP
+}
+
+// lanAddresses lists this computer's private IPv4 addresses, the likeliest
+// Wi-Fi or Ethernet address first. Container and VM bridges come last.
+func lanAddresses(interfaces func() ([]net.Interface, error)) ([]lanAddr, error) {
+	ifs, err := interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var out []lanAddr
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok {
+				if ip4 := n.IP.To4(); ip4 != nil && ip4.IsPrivate() {
+					out = append(out, lanAddr{iface: ifc.Name, ip: ip4})
+				}
+			}
+		}
+	}
+	sortLANAddresses(out)
+	return out, nil
+}
+
+func sortLANAddresses(addrs []lanAddr) {
+	rank := func(a lanAddr) int {
+		r := 0
+		name := strings.ToLower(a.iface)
+		for _, virtual := range []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "utun", "tailscale", "zt", "wg", "vethernet"} {
+			if strings.HasPrefix(name, virtual) {
+				r += 10
+			}
+		}
+		switch {
+		case a.ip[0] == 192 && a.ip[1] == 168:
+		case a.ip[0] == 10:
+			r++
+		default:
+			r += 2
+		}
+		return r
+	}
+	sort.SliceStable(addrs, func(i, j int) bool { return rank(addrs[i]) < rank(addrs[j]) })
+}
+
+func (s *shareServer) pageURL() string     { return s.base }
+func (s *shareServer) fileURL() string     { return s.base + url.PathEscape(s.meta.FileName) }
+func (s *shareServer) manifestURL() string { return s.base + "manifest.plist" }
+
+// installURL is the link the page's button follows.
+func (s *shareServer) installURL() string {
+	if s.meta.IOS {
+		return "itms-services://?action=download-manifest&url=" + url.QueryEscape(s.manifestURL())
+	}
+	return s.fileURL()
+}
+
+func (s *shareServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	token, rest, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 || path.Clean("/"+rest) != "/"+rest && rest != "" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	switch {
+	case rest == "":
+		s.page(w)
+	case rest == s.meta.FileName:
+		s.serveFile(w, r)
+	case rest == "manifest.plist" && s.meta.IOS:
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = io.WriteString(w, s.manifest())
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *shareServer) serveFile(w http.ResponseWriter, r *http.Request) {
+	f, err := os.Open(s.file)
+	if err != nil {
+		http.Error(w, "the file is no longer available", http.StatusGone)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		http.Error(w, "the file is no longer available", http.StatusGone)
+		return
+	}
+	if s.meta.IOS {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	} else {
+		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	}
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+strings.NewReplacer(`"`, "", `\`, "").Replace(s.meta.FileName)+"\"")
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+		n := s.downloads.Add(1)
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		s.logMu.Lock()
+		fmt.Fprintf(s.log, "download %d: %s to %s\n", n, s.meta.FileName, host)
+		s.logMu.Unlock()
+	}
+	http.ServeContent(w, r, s.meta.FileName, info.ModTime(), f)
+}
+
+var sharePage = template.Must(template.New("page").Parse(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install {{.Meta.Title}}</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:32rem;padding:1.5rem}
+a.install{display:block;text-align:center;padding:1rem;border-radius:.75rem;background:#1a56db;color:#fff;font-weight:600;text-decoration:none;margin:1.5rem 0}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem 1rem;font-size:.875rem}
+dd{margin:0;overflow-wrap:anywhere}
+</style></head><body>
+<h1>{{.Meta.Title}}</h1>
+<a class="install" href="{{.Install}}">{{if .Meta.IOS}}Install on this iPhone{{else}}Download for Android{{end}}</a>
+{{if .Meta.IOS}}<p>This works only on devices listed in the app's provisioning profile. After installing, a development build may need Settings &gt; Privacy &amp; Security &gt; Developer Mode.</p>
+{{else}}<p>When the download finishes, open it. The first time, Android asks you to allow installs from this browser ("Install unknown apps").</p>
+{{end}}<dl>
+{{if .Meta.ID}}<dt>App ID</dt><dd>{{.Meta.ID}}</dd>{{end}}
+{{if .Meta.Version}}<dt>Version</dt><dd>{{.Meta.Version}}{{if .Meta.BuildNumber}} ({{.Meta.BuildNumber}}){{end}}</dd>{{end}}
+<dt>File</dt><dd>{{.Meta.FileName}}, {{.Size}}</dd>
+<dt>SHA-256</dt><dd>{{.Meta.SHA256}}</dd>
+</dl></body></html>
+`))
+
+func (s *shareServer) page(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+	// html/template refuses itms-services as an unsafe URL scheme; it is
+	// built here from fixed text and a query-escaped URL.
+	install := template.URL(s.installURL())
+	_ = sharePage.Execute(w, struct {
+		Meta    shareMeta
+		Install template.URL
+		Size    string
+	}{s.meta, install, humanSize(s.meta.Size)})
+}
+
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// manifest is the over-the-air install manifest iOS fetches from an
+// itms-services link.
+func (s *shareServer) manifest() string {
+	esc := func(v string) string {
+		var b strings.Builder
+		_ = xml.EscapeText(&b, []byte(v))
+		return b.String()
+	}
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>assets</key>
+			<array>
+				<dict>
+					<key>kind</key>
+					<string>software-package</string>
+					<key>url</key>
+					<string>` + esc(s.fileURL()) + `</string>
+				</dict>
+			</array>
+			<key>metadata</key>
+			<dict>
+				<key>bundle-identifier</key>
+				<string>` + esc(s.meta.ID) + `</string>
+				<key>bundle-version</key>
+				<string>` + esc(s.meta.Version) + `</string>
+				<key>kind</key>
+				<string>software</string>
+				<key>title</key>
+				<string>` + esc(s.meta.Title) + `</string>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
+`
+}
+
+func printShare(w io.Writer, s *shareServer, invert bool, o shareOptions) {
+	fmt.Fprintf(w, "Sharing %s (%s, SHA-256 %s)\n", s.meta.Title, humanSize(s.meta.Size), s.meta.SHA256)
+	if qr, err := terminalQR(s.pageURL(), invert); err == nil {
+		fmt.Fprintf(w, "\n%s\n", qr)
+	}
+	fmt.Fprintf(w, "Open on a phone on the same network:\n  %s\n", s.pageURL())
+	if s.meta.IOS {
+		fmt.Fprintln(w, "Only devices in the provisioning profile can install it.")
+	} else {
+		fmt.Fprintln(w, "The phone must allow installs from its browser (Install unknown apps).")
+	}
+	switch {
+	case o.serveFor > 0:
+		fmt.Fprintf(w, "Stops after %s or on Ctrl-C.\n", o.serveFor)
+	default:
+		fmt.Fprintln(w, "Stops on Ctrl-C.")
+	}
+}
+
+// terminalQR draws a QR code with half-block characters, two modules per
+// character row. By default light modules are drawn, which reads correctly
+// on a dark terminal; invert draws dark modules for a light terminal.
+func terminalQR(text string, invert bool) (string, error) {
+	hints := map[gozxing.EncodeHintType]interface{}{gozxing.EncodeHintType_MARGIN: 2}
+	m, err := qrcode.NewQRCodeWriter().Encode(text, gozxing.BarcodeFormat_QR_CODE, 0, 0, hints)
+	if err != nil {
+		return "", err
+	}
+	w, h := m.GetWidth(), m.GetHeight()
+	ink := func(x, y int) bool {
+		if y >= h {
+			return !invert // pad the last row with quiet zone
+		}
+		return m.Get(x, y) == invert
+	}
+	var b strings.Builder
+	for y := 0; y < h; y += 2 {
+		for x := 0; x < w; x++ {
+			top, bottom := ink(x, y), ink(x, y+1)
+			switch {
+			case top && bottom:
+				b.WriteString("█")
+			case top:
+				b.WriteString("▀")
+			case bottom:
+				b.WriteString("▄")
+			default:
+				b.WriteString(" ")
+			}
+		}
+		b.WriteString("\n")
+	}
+	return b.String(), nil
+}

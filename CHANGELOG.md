@@ -19,6 +19,13 @@ This repository holds two Go modules, tagged separately:
   devices and requires a phone that has allowed USB debugging. See
   [Android phones](docs/running-on-devices.md#android-phones).
 
+- `share --file <app.apk|app.ipa>` serves one built app to phones on the
+  local network: a download page behind a random-token URL, printed with a
+  terminal QR code, stopping after `--for` (default 30 minutes). IPAs need
+  HTTPS (`--tls-cert`/`--tls-key` or `--base-url`) and get an over-the-air
+  install manifest. See
+  [Sharing a build over the local network](docs/running-on-devices.md#sharing-a-build-over-the-local-network).
+
 #### Changed
 
 - Android `run` and `dev` print the fix for a device adb lists as

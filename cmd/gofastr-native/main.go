@@ -7,6 +7,7 @@
 //	gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package>
 //	gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device --pkg ./examples/notes/notesmobile [--profile release ...]
 //	gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device --pkg ./examples/notes/notesmobile [--screenshot shot.png]
+//	gofastr-native share  --file dist/mobile/android-emu/Notesnative.apk
 //
 // Run it from the Go module that holds the bind package (the module must
 // require golang.org/x/mobile; this one pins it with a tool directive).
@@ -41,6 +42,9 @@ Usage:
   gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device --pkg <bind package> [flags]
   gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device --pkg <bind package> [flags]
   gofastr-native push-libraries --out <dir> --accept-licenses
+  gofastr-native share  --file <app.apk|app.ipa> [--host <ip>] [--port 8787] [--for 30m]
+                       (serve a built app to phones on the local network;
+                       share --help for iOS HTTPS options)
 
 Flags (build, run):
   --platform    ios-sim (iOS simulator, needs a Mac with Xcode installed)
@@ -152,6 +156,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return devCommand(ctx, rest, stdout, stderr)
 	case "inspect":
 		return inspectCommand(ctx, rest, stdout, stderr)
+	case "share":
+		return shareCommand(ctx, rest, stdout, stderr)
 	}
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
