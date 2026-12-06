@@ -378,7 +378,7 @@ func TestShareServesASnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove, err := srv.snapshot()
+	remove, err := srv.snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestShareServesASnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := setTempDir(t)
-	if _, err := srv.snapshot(); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
+	if _, err := srv.snapshot(context.Background()); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
 		t.Fatalf("snapshot of a changed file: %v", err)
 	}
 	if srv.file != apk {
@@ -417,10 +417,21 @@ func TestShareServesASnapshot(t *testing.T) {
 		t.Errorf("a failed snapshot left %v", copies)
 	}
 
+	// A stop during the copy ends it and leaves nothing behind.
+	srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5"})
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := srv.snapshot(stopped); !errors.Is(err, context.Canceled) {
+		t.Fatalf("snapshot after a stop: %v", err)
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Errorf("a stopped snapshot left %v", copies)
+	}
+
 	// The page shows a size read before the hash: the copy must match it.
 	srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5"})
 	srv.meta.Size++
-	if _, err := srv.snapshot(); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
+	if _, err := srv.snapshot(context.Background()); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
 		t.Fatalf("snapshot with a stale size: %v", err)
 	}
 }
