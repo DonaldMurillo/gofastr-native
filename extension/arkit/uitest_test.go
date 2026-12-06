@@ -38,6 +38,7 @@ func TestGalleryARUI(t *testing.T) {
 	if relative, err := filepath.Rel(root, output); err != nil || !(relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
 		t.Fatal("output must be outside the repository")
 	}
+	output = filepath.Join(output, "arkit")
 	if err := os.MkdirAll(output, 0755); err != nil {
 		t.Fatal(err)
 	}

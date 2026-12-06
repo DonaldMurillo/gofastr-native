@@ -48,8 +48,10 @@ Put the block in `Screen.Components` and handle `err`.
 
 The payload is a JSON string with `planes`, `showsPlanes`, `coaching`,
 `lightEstimation` and `objects` (`id`, `title`, `shape`, `size`, `color`,
-optional `position` with `x`, `y`, `z`, optional `destination`). Swift
-re-validates every bound before building the scene.
+optional `position` with `x`, `y`, `z`, optional `destination`). Go is
+the authority for these bounds. Swift rechecks the planes, shapes, colors,
+sizes, positions, duplicate IDs and the 64-object limit before building the
+scene, and does not repeat the ID, title or destination checks.
 
 ## Camera and lifecycle
 
@@ -60,13 +62,17 @@ Building with an empty `--camera-usage` turns AR off.
 
 The 360-point scene is retained on updates; objects reconcile by ID and
 callbacks rebind to the fresh emitter. The session runs only while the view is
-in a window and pauses when it leaves. The component shows a status line under
-the scene instead of the scene when:
+in a window and pauses when it leaves. The component shows only a status line, with no
+scene and no Reset button, when:
 
 - the device does not support ARKit world tracking (every simulator, older
   devices): "AR needs an iPhone or iPad that supports ARKit world tracking."
-- the app has no camera purpose text;
-- camera access is denied or restricted, or the session fails.
+- the app has no camera purpose text.
+
+When camera access is denied or restricted, or the session fails, the scene and
+Reset stay in place and the status line under them gives the reason. After a
+camera denial, the component checks access again when the app becomes active,
+so allowing the camera in Settings and returning resumes the session.
 
 Tracking states (initializing, excessive motion, too few features,
 relocalizing, interruption) are shown in the same line. Nothing about the
@@ -89,12 +95,16 @@ ignored on devices.
 
 ## Verification
 
-Go tests cover bounds, NaN and infinite values, colors, duplicates, 64
+Go tests cover bounds on every axis, the finite-value check, colors, duplicates, 64
 objects, the destination allowlist, iOS-only manifests and unsupported
 renderer negotiation. Renderer tests execute Foundation payload decoding and
 status messages, and compile/link the ARKit-enabled optimized UIKit source set
-for the iOS simulator. See `examples/gallery/gallerynative` (Controls, AR scene)
-for a Go-only scene and detail route.
+for the iOS simulator. See `examples/gallery/gallery/gallery.go` (Controls, AR
+scene) for a Go-only scene and detail route.
+
+`gofastr.arkit/v1` is iOS-only. Android and WebView renderers report it
+unsupported, and it does not provide or replace any core AR capability, so an
+app should not expect the same scene on other platforms.
 
 NOT RUN: physical-device world tracking, plane detection, raycast placement,
 coaching overlay, camera permission UX, VoiceOver, and hardware performance.
@@ -115,8 +125,11 @@ GOWORK=off go test ./extension/arkit -run TestGalleryARUI -v -count=1 -timeout=2
 
 The output directory must be outside the repository and must not already
 contain `ARKit.xcresult`. The wrapper builds and installs the gallery, then runs
-the shared `ARKitUITests` scheme serially. The three tests check the
-unsupported status without the fixture, fixed-object navigation, and
-tap-to-place, navigation and reset with the fixture. They passed on iPhone
-17 with iOS 26.5: three tests, zero failures. The captured fixture scene showed
+the shared `ARKitUITests` scheme serially. The four tests check the
+unsupported status without the fixture and, with the fixture, fixed-object
+navigation, tap-to-place followed directly by Reset, and placed-object
+navigation. They passed on iPhone 17 with iOS 26.5: four tests, zero failures.
+The wrapper writes into an `arkit` subdirectory of the output directory. Give
+each opt-in simulator wrapper its own booted simulator, or run them one package
+at a time, because they install the same gallery app. The captured fixture scene showed
 the blue cube and the orange ball placed on the synthetic surface.
