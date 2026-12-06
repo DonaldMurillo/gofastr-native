@@ -1,0 +1,26 @@
+import UIKit
+
+/// UIKit adapter for {{.Name}} (adapter API {{.API}}).
+enum {{.Factory}}: MobileServiceExtensionFactory {
+    static let name = {{.Name}}
+
+    static func capabilities() -> [String: String] { [name: "available"] }
+
+    /// Runs on main. Call respond exactly once, from any thread. presenter is
+    /// unused here; an adapter with UI presents on it and dismisses in cancel().
+    static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        struct Request: Decodable { let fields: [String] }
+        guard let request = try? JSONDecoder().decode(Request.self, from: Data(payload.utf8)) else {
+            respond(.failed("The request was not understood."))
+            return
+        }
+        var reading: [String: String] = [:]
+        if request.fields.contains("timeZone") { reading["timeZone"] = TimeZone.current.identifier }
+        if request.fields.contains("locale") { reading["locale"] = Locale.current.identifier(.bcp47) }
+        guard let data = try? JSONEncoder().encode(reading), let json = String(data: data, encoding: .utf8) else {
+            respond(.failed("The reading could not be encoded."))
+            return
+        }
+        respond(.completed(json))
+    }
+}

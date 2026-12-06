@@ -41,6 +41,11 @@ when you made the change.
   README's License section. repocheck fails on an uncredited copyright notice.
 - Never commit keystores, provisioning profiles, `.env` files or `go.work`.
 
+## Pull requests
+
+- After you open a pull request, watch it without asking first: act on
+  failing CI checks and review comments until it is merged or closed.
+
 ## Releases
 
 Follow [RELEASING.md](RELEASING.md). Do not tag or push tags unless asked.

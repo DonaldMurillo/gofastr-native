@@ -108,7 +108,7 @@
 {{if .PushConfig}}        <service android:name="dev.gofastr.nativeui.fcm.GofastrMessagingService" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
-{{.PushComponents}}{{end}}{{range .AndroidExtensionServices}}        <service android:name="dev.gofastr.nativeui.{{xml .Class}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
+{{.PushComponents}}{{end}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
 {{end}}{{if .ARCoreAAR}}        <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity android:name="dev.gofastr.nativeui.arcore.ARSessionActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
 {{.ARCoreComponents}}{{end}}{{end}}

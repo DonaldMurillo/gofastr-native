@@ -1,0 +1,35 @@
+package <%.Package%>
+
+import (
+	"context"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
+)
+
+func TestPluginInAnApp(t *testing.T) {
+	home := nativeui.Route{Path: "/home", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		return nativeui.Screen{Title: "Home", Text: "A host screen"}, nil
+	}}
+	app, err := nativeui.Build(nativeui.Config{Root: "/home", Routes: []nativeui.Route{home}, Plugins: []nativeui.Plugin{New(Options{AttachTo: "/home"})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop(context.Background())
+	session := nativeuitest.Open(t, app, "/home", "android")
+	opened := session.Action(OpenAction, nil)
+	if opened.Error != nil || opened.Response.Navigation == nil || opened.Response.Navigation.Route != Route {
+		t.Fatalf("open: %+v", opened)
+	}
+	screen, err := app.Render(context.Background(), Route, nil)
+	if err != nil || screen.Text != "Actions since start: 1" {
+		t.Fatalf("plugin screen %+v %v", screen, err)
+	}
+	if _, err := nativeui.Build(nativeui.Config{Root: "/home", Routes: []nativeui.Route{home}, Plugins: []nativeui.Plugin{New(Options{AttachTo: "/missing"})}}); err == nil {
+		t.Fatal("attached to a route the app does not have")
+	}
+}

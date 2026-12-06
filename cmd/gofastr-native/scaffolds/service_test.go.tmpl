@@ -1,0 +1,32 @@
+package {{.Package}}
+
+import (
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
+)
+
+func TestLibraryContract(t *testing.T) {
+	definition := Definition()
+	extensiontest.Check(t, definition)
+	registry, err := extension.New(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.AcceptService(*operation, `{"timeZone":"Europe/Paris","locale":"fr-FR"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{`{}`, `{"timeZone":"<script>"}`, `{"locale":"fr-FR","extra":1}`} {
+		if err := registry.AcceptService(*operation, invalid); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
+	}
+	if err := registry.ValidateService(extension.ServiceOperation{Name: Name, Payload: `{"fields":["contacts"]}`}); err == nil {
+		t.Fatal("accepted an unknown field")
+	}
+}

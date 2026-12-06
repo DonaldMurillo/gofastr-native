@@ -29,7 +29,7 @@ public final class Services {
     private final Speech speech;
     private Consumer<JSONObject> result;
     private Consumer<Uri> picked;
-    private Consumer<Intent> extensionActivity;
+    private Consumer<Intent> arActivity;
     private Runnable permissionGranted;
     private Runnable speechAfterPermission;
     private int activityCode;
@@ -42,16 +42,29 @@ public final class Services {
     private boolean recordingFinishing,disposed,foreground;
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
-    private static final int EXTENSION_ACTIVITY=408;
+    private static final int AR_ACTIVITY=408;
     Services(GofastrActivity host){this.host=host;this.location=new DeviceLocation(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);TransferProvider.clean(host);}
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
     private void finish(JSONObject outcome) {
         if(disposed)return;
         if(fileTask){JSONObject file=outcome.optJSONObject("file");outcome=JSON.object("status",outcome.optString("status","failed"));if(file!=null)GofastrActivity.put(outcome,"file",file);}
-        Consumer<JSONObject> callback=result;result=null;picked=null;extensionActivity=null;permissionGranted=null;activityCode=0;
+        Consumer<JSONObject> callback=result;result=null;picked=null;arActivity=null;permissionGranted=null;activityCode=0;
         fileTask=false;
         if(callback!=null)callback.accept(outcome);
+    }
+    /** Binds a library callback to the current task: it settles that task once, on main, and is ignored after the task ends. */
+    private Consumer<JSONObject> taskCallback(Consumer<JSONObject> settle){
+        Consumer<JSONObject> task=result;boolean[] fired={false};
+        return value->{
+            Runnable run=()->{if(fired[0] || result!=task || disposed)return;fired[0]=true;settle.accept(value);};
+            if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())run.run();else host.main.post(run);
+        };
+    }
+    /** Keeps a library's message only when Go will accept it: plain text up to 512 bytes. */
+    private static String plainMessage(String message){
+        if(message==null || message.isEmpty() || message.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>512 || message.matches("(?s).*[\\p{Cntrl}].*"))return "";
+        return message;
     }
     public static JSONObject outcome(String status,String message){return JSON.object("status",status,"message",message);}
     private void failed(Exception e){Log.e("gofastr-native","device operation failed",e);releaseCapture();finish(outcome(e instanceof SecurityException?"denied":"failed",e instanceof SecurityException?"Access was denied.":"The device operation failed."));}
@@ -72,7 +85,7 @@ public final class Services {
         fileTask=true;
         try {
             JSONObject extension=request.optJSONObject("extension");
-            if(extension!=null){Extensions.Factory factory=Extensions.get(extension.optString("name"));if(!(factory instanceof Extensions.FileFactory)){finish(JSON.object("status","unsupported"));return;}((Extensions.FileFactory)factory).acquire(host,new JSONObject(extension.optString("payload")),this::finish);return;}
+            if(extension!=null){Extensions.Factory factory=Extensions.get(extension.optString("name"));if(!(factory instanceof Extensions.FileFactory)){finish(JSON.object("status","unsupported"));return;}((Extensions.FileFactory)factory).acquire(host,new JSONObject(extension.optString("payload")),taskCallback(this::finish));return;}
             JSONObject pick=request.optJSONObject("pick"),export=request.optJSONObject("export");
             if(pick!=null) {
                 Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");intent.putExtra(Intent.EXTRA_TITLE,pick.optString("title"));
@@ -91,15 +104,17 @@ public final class Services {
         }catch(Exception e){failed(e);}
     }
     public void choose(Intent intent,Consumer<Uri> callback) {
+        if(result==null || picked!=null)throw new IllegalStateException("choose needs a running file or service task with no other picker open");
         picked=callback;activityCode=PICK;
         try{host.startActivityForResult(intent,PICK);}catch(Exception e){failed(e);}
     }
-    public void launchExtensionActivity(Intent intent,Consumer<Intent> callback) {
-        if(result==null || activityCode!=0)throw new IllegalStateException("No extension activity slot");
-        extensionActivity=callback;activityCode=EXTENSION_ACTIVITY;
-        host.startActivityForResult(intent,EXTENSION_ACTIVITY);
+    void launchARActivity(Intent intent,Consumer<Intent> callback) {
+        if(result==null || activityCode!=0)throw new IllegalStateException("No AR activity slot");
+        arActivity=callback;activityCode=AR_ACTIVITY;
+        host.startActivityForResult(intent,AR_ACTIVITY);
     }
     public void capture(Consumer<Uri> callback) {
+        if(result==null || picked!=null)throw new IllegalStateException("capturePhoto needs a running file or service task with no other picker open");
         try {
             if(!host.canUseCamera()){finish(JSON.object("status","unsupported"));return;}
             if(host.checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED && declaresCameraPermission()){
@@ -107,6 +122,7 @@ public final class Services {
                 host.requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA);
                 return;
             }
+            releaseCapture();
             cameraFile=TransferProvider.create(host,"capture.jpg");Uri uri=TransferProvider.uri(host,cameraFile);
             Intent intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             intent.setClipData(ClipData.newRawUri("Photo",uri));picked=callback;activityCode=CAMERA;host.startActivityForResult(intent,CAMERA);
@@ -221,15 +237,27 @@ public final class Services {
             }
             else if(request.has("iap")) finish(outcome("unsupported","In-app purchases require the native iOS renderer."));
             else if(request.has("contacts")) contacts(request.getJSONObject("contacts"));
+            else if(request.has("extension")) {
+                JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
+                Extensions.Factory factory=Extensions.get(name);
+                if(!(factory instanceof Extensions.ServiceFactory) || !"available".equals(factory.capabilities(host).get(name))){finish(outcome("unsupported","This service is not compiled into this app."));return;}
+                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),taskCallback(value->{
+                    String status=value==null?"failed":value.optString("status","failed");JSONObject settled=JSON.object("status",status);
+                    String message=plainMessage(value==null?"":value.optString("message",""));if(!message.isEmpty())GofastrActivity.put(settled,"message",message);
+                    JSONObject result=value==null?null:value.optJSONObject("result");
+                    if("completed".equals(status)){if(result==null){failed(new IllegalStateException("A completed service extension must return a result"));return;}GofastrActivity.put(settled,"extension",result.toString());}
+                    finish(settled);
+                }));
+            }
             else if(request.has("scan")) {
                 Extensions.ServiceFactory scanner=Extensions.service(host,"scanner/v1");
                 if(scanner==null){finish(outcome("unsupported","Barcode scanning is not compiled into this app."));return;}
-                scanner.perform(host,request.getJSONObject("scan"),this::finish);
+                scanner.perform(host,request.getJSONObject("scan"),taskCallback(this::finish));
             }
             else if(request.has("ar")) {
                 Extensions.ServiceFactory ar=Extensions.service(host,"ar/v1");
                 if(ar==null){finish(outcome("unsupported","Native AR is not compiled into this app."));return;}
-                ar.perform(host,request.getJSONObject("ar"),this::finish);
+                ar.perform(host,request.getJSONObject("ar"),taskCallback(this::finish));
             }
             else finish(outcome("unsupported","This service is unavailable."));
         }catch(Exception e){failed(e);}
@@ -352,13 +380,13 @@ public final class Services {
     boolean back(){if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void dispose(){disposed=true;speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;extensionActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(outcome("completed","Calendar editor closed. Android does not confirm the event was saved."));return;}
         if(code==SHARE){finish(outcome(status==Activity.RESULT_OK?"completed":"cancelled","Share sheet closed. Android does not confirm delivery."));return;}
-        if(code==EXTENSION_ACTIVITY){
-            Consumer<Intent> callback=extensionActivity;extensionActivity=null;activityCode=0;
+        if(code==AR_ACTIVITY){
+            Consumer<Intent> callback=arActivity;arActivity=null;activityCode=0;
             try{callback.accept(status==Activity.RESULT_OK?data:null);}catch(Exception e){failed(e);}
             return;
         }

@@ -39,7 +39,21 @@
     'iap/v1': 'unavailable',
     'live/v1': 'available',
   });
-  const capabilities = () => discovered ||= (async () => {
+  const serviceDefinitions = () => window.__gofastr_service_extension_definitions || [];
+  // One adapter's failure must not break discovery, and an adapter can never
+  // override a core capability the renderer reports.
+  const extensionCapabilities = () => {
+    const facts = {};
+    for (const adapter of Array.isArray(serviceDefinitions()) ? serviceDefinitions() : []) {
+      try {
+        const reported = adapter.capabilities();
+        if (reported && typeof reported === 'object' && !Array.isArray(reported)) Object.assign(facts, reported);
+      } catch (_) {}
+    }
+    return facts;
+  };
+  const capabilities = async () => ({ ...extensionCapabilities(), ...(await coreCapabilities()) });
+  const coreCapabilities = () => discovered ||= (async () => {
     const host = bridge();
     if (!host) return fallbackCapabilities();
     let facts;
@@ -53,7 +67,8 @@
     return result;
   })();
   const kindOf = request => {
-    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo'].filter(key => request?.[key] != null);
+    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo', 'extension'].filter(key => request?.[key] != null);
+    if (kinds.includes('extension') && (typeof request.extension.name !== 'string' || typeof request.extension.payload !== 'string')) throw new Error('Invalid service extension request.');
     if (kinds.includes('deviceInfo') && (!['info', 'battery'].includes(request.deviceInfo.operation) || Object.keys(request.deviceInfo).some(key => key !== 'operation'))) throw new Error('Invalid device snapshot request.');
     return kinds.length === 1 ? kinds[0] : '';
   };
@@ -163,6 +178,37 @@
     try { await settle(view, hostResult(view, await view.host.perform(view.request))); }
     catch (error) { await settle(view, { status: 'failed', message: 'The device outcome could not be confirmed. It was not retried. ' + (error.message || '') }); }
     finally { view.hostPending = false; if (current === view) lock(view, false); }
+  };
+  // performExtension runs a compiled service adapter once and settles its outcome.
+  const performExtension = async view => {
+    if (current !== view || view.started || view.sent) return;
+    view.started = true;
+    // Like a host service, a running adapter cannot be cancelled: its outcome is reported.
+    view.hostPending = true;
+    lock(view, true);
+    const operation = view.request.extension;
+    let outcome;
+    try {
+      const adapter = serviceDefinitions().find(item => item.name === operation.name);
+      const support = adapter?.capabilities()[operation.name];
+      if (support !== 'available' && support !== 'fallback') outcome = { status: 'unsupported', message: 'This service is not available in this renderer.' };
+      else {
+        const result = await adapter.perform(JSON.parse(operation.payload));
+        if (!result || typeof result !== 'object' || !statuses.includes(result.status)) throw new Error('invalid outcome');
+        outcome = { status: result.status };
+        if (typeof result.message === 'string' && new TextEncoder().encode(result.message).length <= 512 && !/[\u0000-\u001f\u007f-\u009f]/.test(result.message)) outcome.message = result.message;
+        if (result.status === 'completed') {
+          if (!result.result || typeof result.result !== 'object' || Array.isArray(result.result)) throw new Error('the result must be a JSON object');
+          const text = JSON.stringify(result.result);
+          if (typeof text !== 'string' || new TextEncoder().encode(text).length > 65536) throw new Error('invalid result');
+          outcome.extension = text;
+        }
+      }
+    } catch (error) {
+      outcome = { status: 'failed', message: 'The ' + operation.name + ' adapter failed (' + (error?.message || error) + '). It was not retried.' };
+    }
+    view.hostPending = false;
+    await settle(view, outcome);
   };
   const button = (view, label, selector, handler) => {
     const control = element('button', label, { type: 'button', [selector]: '' });
@@ -321,7 +367,7 @@
     if (!kind || typeof serviceId !== 'string' || !serviceId || issued.has(serviceId)) throw new Error('The service has no new issued identity. It was not repeated.');
     const prefix = 'gfw-service-' + ++sequence;
     const dialog = element('dialog', '', { 'data-gfw-service': kind, 'data-gfw-service-id': serviceId, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': prefix + '-title', 'aria-describedby': prefix + '-status' });
-    const heading = element('h2', request[kind].title || { browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', deviceInfo: 'Device snapshot' }[kind], { id: prefix + '-title', tabindex: '-1' });
+    const heading = element('h2', request[kind].title || { extension: 'Device service' }[kind] || { browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', deviceInfo: 'Device snapshot' }[kind], { id: prefix + '-title', tabindex: '-1' });
     const view = { root, request: JSON.parse(JSON.stringify(request)), kind, dialog, heading, opener, respond, host: bridge(), downloadURLs: new Set(), chunks: [] };
     window.__gofastr_foreground?.claim(view);
     issued.add(serviceId);
@@ -330,7 +376,15 @@
     view.actions = element('div', '', { class: 'gfw-service-actions' });
     dialog.append(heading, view.feedback, view.actions);
     try {
-      if (kind === 'deviceInfo') {
+      if (kind === 'extension') {
+        // Adapters that need a user gesture (a browser permission prompt or
+        // picker) set activation: true and get a Continue button.
+        const adapter = serviceDefinitions().find(item => item.name === request.extension.name);
+        if (adapter?.activation === true) {
+          feedback(view, typeof adapter.prompt === 'string' ? adapter.prompt : 'Continue to use this device feature.');
+          button(view, 'Continue', 'data-gfw-service-perform', () => { performExtension(view).catch(() => {}); });
+        } else Promise.resolve().then(() => performExtension(view)).catch(() => {});
+      } else if (kind === 'deviceInfo') {
         feedback(view, 'Device snapshots are unavailable on this renderer.');
         button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'Device snapshots are unavailable on this renderer.' }));
       } else if (kind === 'calendar') {

@@ -67,7 +67,7 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 			}
 			sources = append(sources, dst)
 		}
-		factories = append(factories, "        dev.gofastr.nativeui.arcore.ARCore.install();\n")
+		factories = append(factories, "        dev.gofastr.nativeui.ARCore.install();\n")
 	}
 	if a.PushConfig != "" {
 		entries, err := renderfcm.Sources.ReadDir(".")
@@ -95,11 +95,12 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		if adapter == nil {
 			return nil, fmt.Errorf("extension %s has no native Android adapter", definition.manifest.Name)
 		}
-		if seen[adapter.Factory] {
-			return nil, fmt.Errorf("duplicate Android extension factory %s", adapter.Factory)
+		class := extension.JavaClass(adapter.Factory)
+		if seen[class] {
+			return nil, fmt.Errorf("duplicate Android extension factory %s", class)
 		}
-		seen[adapter.Factory] = true
-		factories = append(factories, "        Extensions.install("+strconv.Quote(definition.manifest.Name)+", new dev.gofastr.nativeui."+adapter.Factory+"());\n")
+		seen[class] = true
+		factories = append(factories, "        Extensions.install("+strconv.Quote(definition.manifest.Name)+", new "+extension.JavaClass(adapter.Factory)+"());\n")
 		for _, source := range adapter.Sources {
 			dst := filepath.Join(dir, fmt.Sprintf("extension-%d", index), filepath.Base(source))
 			if err := r.do("copy Android extension "+source, func() error {

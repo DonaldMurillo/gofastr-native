@@ -1,13 +1,10 @@
-package dev.gofastr.nativeui.arcore;
+package dev.gofastr.nativeui;
 
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 import com.google.ar.core.ArCoreApk;
-import dev.gofastr.nativeui.Extensions;
-import dev.gofastr.nativeui.GofastrActivity;
-import dev.gofastr.nativeui.JSON;
-import dev.gofastr.nativeui.Services;
+import dev.gofastr.nativeui.arcore.ARSessionActivity;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.Collections;
@@ -20,17 +17,18 @@ public final class ARCore implements Extensions.ServiceFactory {
         Extensions.install("gofastr.arcore/v1", new ARCore());
     }
 
-    @Override public Map<String,String> capabilities(GofastrActivity host) {
+    @Override public Map<String,String> capabilities(ExtensionHost host) {
         return Collections.singletonMap("ar/v1", "available");
     }
 
-    @Override public void perform(GofastrActivity host, JSONObject request, Consumer<JSONObject> result) {
+    @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
         switch (request.optString("operation")) {
             case "check":
                 check(host, result);
                 break;
             case "place":
-                host.deviceServices().launchExtensionActivity(new Intent(host, ARSessionActivity.class), data -> {
+                GofastrActivity activity = (GofastrActivity)host.activity();
+                activity.deviceServices().launchARActivity(new Intent(activity, ARSessionActivity.class), data -> {
                     if (data == null) {
                         result.accept(JSON.object("status", "cancelled"));
                         return;
@@ -61,7 +59,7 @@ public final class ARCore implements Extensions.ServiceFactory {
         }
     }
 
-    private static void check(GofastrActivity host, Consumer<JSONObject> result) {
+    private static void check(ExtensionHost host, Consumer<JSONObject> result) {
         Handler main = new Handler(Looper.getMainLooper());
         AtomicBoolean done = new AtomicBoolean();
         Consumer<String> complete = availability -> {
@@ -72,7 +70,7 @@ public final class ARCore implements Extensions.ServiceFactory {
         Runnable timeout = () -> complete.accept("unknown");
         main.postDelayed(timeout, 5000);
         try {
-            ArCoreApk.getInstance().checkAvailabilityAsync(host.getApplicationContext(), value -> main.post(() -> {
+            ArCoreApk.getInstance().checkAvailabilityAsync(host.activity().getApplicationContext(), value -> main.post(() -> {
                 main.removeCallbacks(timeout);
                 complete.accept(availability(value));
             }));

@@ -130,7 +130,7 @@ func New(store *Store) (*nativeui.App, error) {
 		return nil, errors.New("screens: a store is required")
 	}
 	editorActions := map[string]nativeui.Handle{"save": save(store), "delete": remove(store)}
-	return nativeui.New(Root,
+	return nativeui.Build(nativeui.Config{Root: Root, Plugins: Plugins, Routes: []nativeui.Route{
 		nativeui.Route{Path: Root, Screen: list(store), Actions: map[string]nativeui.Handle{"new": push("/items/new"), "about": push("/about")}},
 		nativeui.Route{Path: "/items/new", Screen: editor(store), Actions: editorActions},
 		nativeui.Route{Path: "/items/{id}", Screen: editor(store), Actions: editorActions},
@@ -142,7 +142,7 @@ func New(store *Store) (*nativeui.App, error) {
 		nativeui.Route{Path: "/docs/{status}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Browser " + request.Params["status"], Text: "The in-app browser has closed."}, nil
 		}},
-	)
+	}})
 }
 
 func list(store *Store) nativeui.Render {

@@ -1,5 +1,21 @@
 # Implementation notes
 
+## 2026-12-02 - Extensions an outside module can ship
+- Scope: extension, nativeui, render/android, render/ios, render/webview, CLI, docs.
+- Trigger: an evaluation from a separate module found that a device service needed a fork, Java adapters reached renderer internals, nothing versioned the adapter contract, `extension check` passed broken JavaScript, Java and Swift, and the WebView adapter could only be previewed with `internal/browsersim`.
+- Approach: adapter API 2, declared by the manifest's `"api"` and rejected out of range by registration, `extension check` and `build`; a `service` kind with a bounded JSON request and result through `ServiceRequest.Extension`; a public `ExtensionHost` Java interface and qualified factory classes; `replaces` for intentional core capabilities; `extensionlint`, `extensiontest` and `nativeuitest`; public `browsersim` and `webhost`; `init` emits `cmd/preview`; scaffolds for all three kinds with names derived from the identity.
+- Evidence: Go, Node and `javac` regressions listed in [extension tooling](../extension-tooling.md); an outside module scaffolded all three kinds, passed `extension check --java` and built a native Android APK; the WebView adapters rendered in headless Chromium. Swift (UIKit service dispatch, generated service adapter) was NOT RUN: no macOS here. No device or emulator run.
+- Next time: change `extension.APIVersion` with any breaking change to `ExtensionHost`, the factory interfaces, the Swift protocols or the WebView registration, and keep `MinAPIVersion` honest.
+- Status: active.
+
+## 2026-11-05 - Compiled rendering and acquisition extensions
+- Scope: extension, render/ios, render/webview, CLI.
+- Trigger: imported packages can contain acquisition and rendering adapters.
+- Approach: discover statically, split the generated registries, keep `webassets.Register` at package init plus explicit per-app selection.
+- Evidence: `go test ./...` and `go vet ./...` passed, including executable Swift lifecycle regressions, core-only and media-enabled UIKit checks, and Chromium photo/file/device-service acceptance; race checks passed for extension, nativeui, media, Notes and the WebView renderer. A UIKit product build launched on an iPhone 17 Pro simulator with both catalogs. Interactive native workflows were NOT RUN (the UI automation tool could not attach); physical-iPhone readiness was BLOCKED (no device or signed build).
+- Next time: inspect the current renderer protocol before changing scaffolds; never infer hardware availability or app registration from static discovery.
+- Status: superseded by the 2026-12-02 note for the adapter contract.
+
 ## 2026-11-08 - Minimal CI on Linux
 - Scope: build, tooling.
 - Trigger: the no-CI policy was lifted for v0.0.1; the module checks should run on every PR, not only before a release.

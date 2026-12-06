@@ -1,0 +1,35 @@
+# <%.Identity%>: nativeui plugin
+
+Go package `<%.Package%>`. A working plugin: replace the example with your
+feature.
+
+## Add it to an app
+
+In an app made by `gofastr-native init`, list it in `screens/plugins.go`:
+
+```go
+var Plugins = []nativeui.Plugin{<%.Package%>.New(<%.Package%>.Options{AttachTo: "/items"})}
+```
+
+Any other app builds with `nativeui.Build(nativeui.Config{..., Plugins: ...})`
+and calls `App.Start` and `App.Stop` from its bind package.
+
+## What it shows
+
+| Builder call | Here |
+|---|---|
+| `Routes` | Its own screen at `<%.RoutePath%>` |
+| `Extend` | An action on the app's `AttachTo` screen that opens it |
+| `UseAction` | Middleware that counts every action in the app |
+| `OnStart`, `OnStop` | Reset and clean up with the app |
+| `Extensions` | Not used here: select a compiled extension to bring Swift, Java and JavaScript |
+
+Conflicts (a route or action someone else owns, a route that does not exist)
+fail when the app is built and name both owners. See
+[plugins](https://github.com/DonaldMurillo/gofastr-native/blob/main/docs/plugins.md).
+
+## Test
+
+```sh
+go test ./path/to/this/package
+```
