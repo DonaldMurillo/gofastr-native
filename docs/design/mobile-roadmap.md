@@ -348,8 +348,10 @@ reuses the existing file lifecycle; [rendering components](../rendering-extensio
 own Notes media screen pieces with keyed reconciliation and guarded navigation.
 [Authoring tools](../extension-tooling.md) and a separate
 [device readiness/acceptance gate](../ios-device-acceptance.md) accompany these seams.
-Arbitrary service extensions, generated bindings, inspector, full signing/deploy
-automation and measured optimization remain future work, not completed parity.
+[Service extensions](../extension-api.md) with typed bounded results now exist
+(adapter API 2; UIKit side not yet compiled). Generated bindings, full
+signing/deploy automation and measured optimization remain future work, not
+completed parity.
 
 - Prove one separately packaged compiled capability/component extension with an
   explicit support matrix and cleanup. Add contract-generated Swift/Android/JS

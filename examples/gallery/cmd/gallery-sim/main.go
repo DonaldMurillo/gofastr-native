@@ -16,9 +16,9 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/browsersim"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/galleryweb"
-	"github.com/DonaldMurillo/gofastr-native/internal/browsersim"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/devtrace"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"

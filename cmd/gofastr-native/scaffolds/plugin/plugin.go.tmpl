@@ -1,0 +1,79 @@
+// Package <%.Package%> is a nativeui plugin. An app adds it with one line:
+//
+//	var Plugins = []nativeui.Plugin{<%.Package%>.New(<%.Package%>.Options{AttachTo: "/items"})}
+//
+// It adds its own screen, puts an action on the screen named by AttachTo,
+// counts the app's actions with middleware, and starts and stops with the
+// app. Replace the example with your feature.
+package <%.Package%>
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+// Name is the plugin's unique name.
+const Name = <%.Name%>
+
+// Route is the screen the plugin owns.
+const Route = <%.Route%>
+
+// OpenAction is the action the plugin adds to the screen named by AttachTo.
+const OpenAction = <%.Action%>
+
+// Options configures the plugin for one app.
+type Options struct {
+	// AttachTo is a route the app registers, such as "/items". The plugin adds
+	// an action there that opens its screen. Empty adds none.
+	AttachTo string
+}
+
+// New returns the plugin.
+func New(options Options) nativeui.Plugin { return &plugin{options: options} }
+
+type plugin struct {
+	options Options
+	actions atomic.Int64
+}
+
+func (*plugin) Name() string { return Name }
+
+// Init declares everything the plugin contributes. To bring native code,
+// select a compiled extension here, for example
+// b.Extensions(mylibrary.Definition()); its Swift, Java and JavaScript are
+// built into the app because this package imports it.
+func (p *plugin) Init(b *nativeui.Builder) error {
+	b.Routes(nativeui.Route{Path: Route, Screen: p.screen,
+		Actions: map[string]nativeui.Handle{"close": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
+		}}})
+	if p.options.AttachTo != "" {
+		b.Extend(p.options.AttachTo, nativeui.RouteExtension{
+			Actions: map[string]nativeui.Handle{OpenAction: func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: Route}}, nil
+			}},
+			Decorate: func(_ context.Context, _ nativeui.Request, screen nativeui.Screen) (nativeui.Screen, error) {
+				screen.Actions = append(screen.Actions, nativeui.Action{ID: OpenAction, Label: <%.Label%>})
+				return screen, nil
+			},
+		})
+	}
+	b.UseAction(func(_ nativeui.ActionInfo, next nativeui.Handle) nativeui.Handle {
+		return func(ctx context.Context, request nativeui.Request) (nativeui.Result, error) {
+			p.actions.Add(1)
+			return next(ctx, request)
+		}
+	})
+	b.OnStart(func(context.Context) error { p.actions.Store(0); return nil })
+	b.OnStop(func(context.Context) error { return nil })
+	return nil
+}
+
+func (p *plugin) screen(context.Context, nativeui.Request) (nativeui.Screen, error) {
+	return nativeui.Screen{Title: <%.Label%>,
+		Text:    fmt.Sprintf("Actions since start: %d", p.actions.Load()),
+		Actions: []nativeui.Action{{ID: "close", Label: "Close", Primary: true}}}, nil
+}

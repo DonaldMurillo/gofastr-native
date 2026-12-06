@@ -78,9 +78,14 @@ func TestAndroidCalendarTimeMatchesGo(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", path).CombinedOutput(); err != nil {
 		t.Fatalf("javac: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", dir, "CalendarTime").CombinedOutput()
+	// Compare stdout only: a JVM can print notices such as "Picked up
+	// JAVA_TOOL_OPTIONS" on stderr, which are not the program's output.
+	var stderr strings.Builder
+	cmd := exec.Command(java, "-cp", dir, "CalendarTime")
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("java: %v\n%s", err, output)
+		t.Fatalf("java: %v\nstdout:\n%s\nstderr:\n%s", err, output, stderr.String())
 	}
 	if string(output) != want.String() {
 		t.Fatalf("Java parsed\n%s\nGo expects\n%s", output, want.String())

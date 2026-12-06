@@ -20,22 +20,22 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
     private static final int MAX_IMAGE_BYTES = 16 << 20;
     private static final long MAX_SOURCE_PIXELS = 100_000_000L;
 
-    @Override public Map<String,String> capabilities(GofastrActivity host) {
+    @Override public Map<String,String> capabilities(ExtensionHost host) {
         Map<String,String> capabilities = new LinkedHashMap<>();
         capabilities.put("scanner/v1", "available");
         return capabilities;
     }
 
-    @Override public void perform(GofastrActivity host, JSONObject request, Consumer<JSONObject> result) throws Exception {
+    @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
         String scan = request.toString();
         if (!Barcodebind.supports(scan)) {
             result.accept(Services.outcome("unsupported", "Android cannot read the requested code formats."));
             return;
         }
-        boolean camera = host.canUseCamera() && host.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+        boolean camera = host.canUseCamera() && host.activity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
         String[] choices = camera ? new String[]{"Take photo", "Choose image"} : new String[]{"Choose image"};
         boolean[] chosen = {false};
-        AlertDialog dialog = new AlertDialog.Builder(host).setTitle(request.optString("title"))
+        AlertDialog dialog = new AlertDialog.Builder(host.activity()).setTitle(request.optString("title"))
             .setItems(choices, (d, which) -> {
                 chosen[0] = true;
                 start(host, scan, camera && which == 0, result);
@@ -46,13 +46,12 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
         dialog.show();
     }
 
-    private static void start(GofastrActivity host, String scan, boolean camera, Consumer<JSONObject> result) {
-        Services services = host.deviceServices();
-        Consumer<Uri> selected = uri -> host.workers.execute(() -> {
+    private static void start(ExtensionHost host, String scan, boolean camera, Consumer<JSONObject> result) {
+        Consumer<Uri> selected = uri -> host.execute(() -> {
             JSONObject outcome;
             try {
-                InputStream input = camera ? new FileInputStream(uri.getPath()) : host.getContentResolver().openInputStream(uri);
-                String decoded = decode(scan, Services.read(input, MAX_IMAGE_BYTES));
+                InputStream input = camera ? new FileInputStream(uri.getPath()) : host.activity().getContentResolver().openInputStream(uri);
+                String decoded = decode(scan, host.readBounded(input, MAX_IMAGE_BYTES));
                 outcome = decoded.isEmpty()
                     ? Services.outcome("failed", "No supported code was found in the image.")
                     : JSON.object("status", "completed", "scan", new JSONObject(decoded));
@@ -62,13 +61,13 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
                 outcome = Services.outcome("failed", "The image could not be scanned.");
             }
             JSONObject settled = outcome;
-            host.main.post(() -> {
-                if (camera) services.releaseCapture();
+            host.post(() -> {
+                if (camera) host.releaseCapture();
                 result.accept(settled);
             });
         });
-        if (camera) services.capture(selected);
-        else services.choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), selected);
+        if (camera) host.capturePhoto(selected);
+        else host.choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), selected);
     }
 
     private static String decode(String scan, byte[] data) throws Exception {
