@@ -315,6 +315,7 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 		info("attached devices", "none (dev and run boot an AVD when none is attached)")
 		return
 	}
+	markVirtualDevices(devices, sdk.adb, r.query)
 	for _, d := range devices {
 		if !d.ready() {
 			if d.emulator() {

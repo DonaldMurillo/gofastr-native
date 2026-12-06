@@ -282,4 +282,12 @@ func TestDoctorClassifiesDevices(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "[info] device localhost:5555: emulator") || !strings.Contains(out, "0 ready") {
 		t.Fatalf("a TCP emulator must not satisfy the phone check: code %d\n%s", code, out)
 	}
+	probe = &doctorProbe{javac: "javac 17.0.9", adb: "List of devices attached\nlocalhost:5555\tdevice\n192.168.1.9:5555\toffline\n", getprop: map[string]string{"localhost:5555": "1\n\nranchu\n"}}
+	code, out = runDoctorProbe(t, probe, doctorOptions{platform: "android-emu", devices: true, goos: "linux"})
+	if code != 0 || !strings.Contains(out, "[info] device localhost:5555: booting") || strings.Contains(out, "localhost:5555: attached") {
+		t.Fatalf("--devices must classify a TCP emulator as an emulator: code %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "[warn] device 192.168.1.9:5555: offline") || !strings.Contains(out, "an emulator, or a phone over Wi-Fi") {
+		t.Fatalf("an offline adb connect serial needs advice for either kind: code %d\n%s", code, out)
+	}
 }

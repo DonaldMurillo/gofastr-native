@@ -44,7 +44,9 @@ func looksLikeEmulator(out string) bool {
 
 // markVirtualDevices asks each ready device whose serial does not already
 // say emulator- whether it is one. query runs adb; a failed query leaves
-// the device counted as a phone.
+// the device counted as a phone. A device that is not ready cannot be
+// asked, so an offline emulator attached with adb connect (a host:port
+// serial) stays unmarked; androidStateFix words its advice for either.
 func markVirtualDevices(devices []adbDevice, adb string, query func(name string, args ...string) (string, error)) {
 	for i, d := range devices {
 		if !d.ready() || d.emulator() {
@@ -91,6 +93,8 @@ func androidStateFix(d adbDevice) string {
 		return "the emulator is still booting or has stopped responding: wait for it to finish booting, or close it and start it again"
 	case d.state == "unauthorized":
 		return "unlock the phone and accept \"Allow USB debugging?\" (tick \"Always allow from this computer\"). No prompt: unplug and reconnect, or use Developer options > Revoke USB debugging authorizations, then reconnect"
+	case d.state == "offline" && strings.Contains(d.serial, ":"):
+		return "the device attached with adb connect (an emulator, or a phone over Wi-Fi) is not answering: an emulator may still be booting; on a phone, toggle Wireless debugging. Then run adb disconnect " + d.serial + " and adb connect " + d.serial + " again"
 	case d.state == "offline":
 		return "reconnect the cable (or toggle Wireless debugging), then try again; if it stays offline, restart the adb server with adb kill-server"
 	case strings.HasPrefix(d.state, "no permissions"):
