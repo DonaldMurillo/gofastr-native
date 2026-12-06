@@ -1003,6 +1003,11 @@ func startShareChild(t *testing.T, shell string) *shareChild {
 	if c.page == "" {
 		t.Fatalf("no URL printed:\n%s\n%s", printed.String(), c.stderr.String())
 	}
+	// Read the rest of printShare's output, up to its last line. A test
+	// that closes the pipe earlier races the child's next write, which
+	// stops share by itself.
+	for sc.Scan() && !strings.HasPrefix(sc.Text(), "Stops ") {
+	}
 	if copies := shareCopies(t, c.tmp); len(copies) != 1 {
 		t.Fatalf("share made %d private copies, want 1", len(copies))
 	}
@@ -1075,6 +1080,62 @@ func TestShareStopsWhenTheTerminalCloses(t *testing.T) {
 	c.signal(t, syscall.SIGHUP)
 	if code := c.wait(t, "on SIGHUP"); code != 0 {
 		t.Errorf("exit %d after SIGHUP\n%s", code, c.stderr.String())
+	}
+}
+
+func TestShareStopsOnSIGTERM(t *testing.T) {
+	c := startShareChild(t, "")
+	c.signal(t, syscall.SIGTERM) // timeout, kill, a service manager
+	if code := c.wait(t, "on SIGTERM"); code != 0 {
+		t.Errorf("exit %d after SIGTERM\n%s", code, c.stderr.String())
+	}
+}
+
+func TestShareStoppedBeforeItServes(t *testing.T) {
+	apk := writeShareFile(t, "Notes.apk", []byte("real bytes"))
+	tmp := setTempDir(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Ctrl-C while the private copy is being made
+	var out, errOut syncBuffer
+	code := run(ctx, []string{"share", "--file", apk, "--host", "127.0.0.1", "--port", "0", "--for", "1m"}, &out, &errOut)
+	if code != 130 || !strings.Contains(errOut.String(), "stopped before it started serving") {
+		t.Errorf("exit %d, want 130\n%s\n%s", code, out.String(), errOut.String())
+	}
+	if strings.Contains(out.String(), "http://") {
+		t.Errorf("printed a URL it never served:\n%s", out.String())
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Errorf("a stopped share left its copy: %v", copies)
+	}
+}
+
+// failingWriter is a stdout nobody reads.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestShareStopsWhenItCannotPrintItsURL(t *testing.T) {
+	apk := writeShareFile(t, "Notes.apk", []byte("real bytes"))
+	tmp := setTempDir(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var errOut syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"share", "--file", apk, "--host", "127.0.0.1", "--port", "0", "--for", "1m"}, failingWriter{}, &errOut)
+	}()
+	select {
+	case code := <-done:
+		if code != 1 || !strings.Contains(errOut.String(), "its output could not be written") {
+			t.Errorf("exit %d, want 1\n%s", code, errOut.String())
+		}
+	case <-time.After(10 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("share kept serving although nobody could see its URL")
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Errorf("the private copy outlived share: %v", copies)
 	}
 }
 

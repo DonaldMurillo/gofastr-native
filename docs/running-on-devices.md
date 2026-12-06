@@ -176,6 +176,8 @@ go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
 - When nothing reads its output any more (`share | head -n 5` after `head`
   exits), `share` stops at the next line it writes, usually the next
   download's log line, lets that download finish, and exits with status 1.
+  If the reader exits while `share` is still printing the URL and QR code,
+  `share` stops before it serves anything.
 - The page shows the app ID, version and build number when a
   `release-report.json` for that exact file sits next to it, plus the size
   and SHA-256 of the file. `--name` sets the title.
