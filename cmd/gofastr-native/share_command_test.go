@@ -86,6 +86,17 @@ const notesPlist = `<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>`
 
+// mustPrepareShare fails the test, rather than return a nil server, when
+// prepareShare refuses the options.
+func mustPrepareShare(t *testing.T, o shareOptions) *shareServer {
+	t.Helper()
+	srv, _, err := prepareShare(o, noInterfaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
 func get(t *testing.T, h http.Handler, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -180,11 +191,11 @@ func TestShareUsesAMatchingReleaseReport(t *testing.T) {
 	}
 
 	report(strings.Repeat("a", 64)) // a report for some other build
-	if srv, _, err = prepareShare(shareOptions{file: apk, host: "10.0.0.5", name: ""}, noInterfaces); err != nil || srv.meta.Title != "Notes" || srv.meta.Version != "" {
-		t.Fatalf("a stale report was used: %+v %v", srv.meta, err)
+	if srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5", name: ""}); srv.meta.Title != "Notes" || srv.meta.Version != "" {
+		t.Fatalf("a stale report was used: %+v", srv.meta)
 	}
-	if srv, _, err = prepareShare(shareOptions{file: apk, host: "10.0.0.5", name: "QA build"}, noInterfaces); err != nil || srv.meta.Title != "QA build" {
-		t.Fatalf("--name: %+v %v", srv.meta, err)
+	if srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5", name: "QA build"}); srv.meta.Title != "QA build" {
+		t.Fatalf("--name: %+v", srv.meta)
 	}
 }
 
@@ -305,9 +316,8 @@ func TestShareIgnoresAnOversizedReleaseReport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(apk), "release-report.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv, _, err := prepareShare(shareOptions{file: apk, host: "10.0.0.5"}, noInterfaces)
-	if err != nil || srv.meta.Version != "" || srv.meta.Title != "Notes" {
-		t.Fatalf("a report over 4 MiB was read: %+v %v", srv.meta, err)
+	if srv := mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5"}); srv.meta.Version != "" || srv.meta.Title != "Notes" {
+		t.Fatalf("a report over 4 MiB was read: %+v", srv.meta)
 	}
 }
 
@@ -418,9 +428,8 @@ func TestShareFileNameAndTitleAreSanitised(t *testing.T) {
 		t.Errorf("title %q", srv.meta.Title)
 	}
 	// A title that is only control characters falls back to the file name.
-	srv, _, err = prepareShare(shareOptions{file: apk, host: "10.0.0.5", name: "\x1b\x07"}, noInterfaces)
-	if err != nil || srv.meta.Title != `No"tes` {
-		t.Errorf("title %q, %v", srv.meta.Title, err)
+	if srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5", name: "\x1b\x07"}); srv.meta.Title != `No"tes` {
+		t.Errorf("title %q", srv.meta.Title)
 	}
 }
 
