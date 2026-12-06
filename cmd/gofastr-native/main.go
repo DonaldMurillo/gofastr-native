@@ -137,12 +137,26 @@ func main() {
 	os.Exit(runWithSignals(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// runWithSignals runs a command the way main does: Ctrl-C and SIGTERM
-// (timeout, kill, service managers) cancel its context.
+// runWithSignals runs a command the way main does: Ctrl-C, SIGTERM
+// (timeout, kill, service managers) and SIGHUP (the terminal closed)
+// cancel its context.
 func runWithSignals(args []string, stdout, stderr io.Writer) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	return run(ctx, args, stdout, stderr)
+}
+
+// stopSignals leaves out signals the process was started ignoring:
+// notifying on SIGHUP would undo nohup, and on SIGINT a background job's
+// immunity to Ctrl-C.
+func stopSignals() []os.Signal {
+	var sigs []os.Signal
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			sigs = append(sigs, sig)
+		}
+	}
+	return sigs
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {

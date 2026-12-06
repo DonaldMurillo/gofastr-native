@@ -158,10 +158,16 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	var removeOnce sync.Once
 	removeCopy := func() { removeOnce.Do(remove) }
 	defer removeCopy()
-	// Ctrl-C on `share | tee log` stops tee as well. A later write to the
-	// closed pipe must fail, not kill share with SIGPIPE before it deletes
-	// the copy.
+	// Ctrl-C on `share | tee log` stops tee as well, and `share | head`
+	// stops reading. A write to the closed pipe must fail, not kill share
+	// with SIGPIPE before it deletes the copy; out then stops share the way
+	// Ctrl-C does.
 	signal.Ignore(syscall.SIGPIPE)
+	ctx, stopServing := context.WithCancel(ctx)
+	defer stopServing()
+	out := &shareOutput{w: stdout, ctx: ctx, stop: stopServing}
+	stdout = out
+	srv.log = out
 	if *port == 0 && opts.baseURL == "" {
 		// The URL must carry the port the system picked.
 		srv.base = shareBase(opts.cert != "", ln.Addr().String(), srv.token)
@@ -202,7 +208,43 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	<-stopped
 	removeCopy() // before any more output
 	fmt.Fprintf(stdout, "\nStopped after %d download(s).\n", srv.downloads.Load())
+	if err := out.closedErr(); err != nil {
+		fmt.Fprintf(stderr, "share stopped: its output could not be written (%v)\n", err)
+		return 1
+	}
 	return 0
+}
+
+// shareOutput is share's stdout. Once a write fails (the reader of a pipe
+// went away, the terminal closed) nobody sees the URL or the download log,
+// so it stops share. A write that fails after share was already stopping
+// (Ctrl-C also stops `tee`) is not an error.
+type shareOutput struct {
+	w    io.Writer
+	ctx  context.Context
+	stop context.CancelFunc
+
+	mu  sync.Mutex
+	err error // the first failed write, if share was still running
+}
+
+func (o *shareOutput) Write(p []byte) (int, error) {
+	n, err := o.w.Write(p)
+	if err != nil {
+		o.mu.Lock()
+		if o.err == nil && o.ctx.Err() == nil {
+			o.err = err
+		}
+		o.mu.Unlock()
+		o.stop()
+	}
+	return n, err
+}
+
+func (o *shareOutput) closedErr() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.err
 }
 
 // shareGrace is how long downloads in progress may continue once share
