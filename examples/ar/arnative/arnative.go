@@ -59,6 +59,15 @@ func Render(route, values string) (string, error) {
 	return app.RenderJSON(context.Background(), route, values)
 }
 
+func Dispatch(route, action, values string) (string, error) {
+	lifecycle.RLock()
+	defer lifecycle.RUnlock()
+	if app == nil {
+		return "", errors.New("AR example is not running")
+	}
+	return app.DispatchJSON(context.Background(), route, action, values)
+}
+
 func arRoute() nativeui.Route {
 	action := func(op ar.Operation) nativeui.Handle {
 		return func(context.Context, nativeui.Request) (nativeui.Result, error) {
