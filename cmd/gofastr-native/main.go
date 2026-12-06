@@ -141,7 +141,15 @@ func main() {
 // (timeout, kill, service managers) and SIGHUP (the terminal closed)
 // cancel its context.
 func runWithSignals(args []string, stdout, stderr io.Writer) int {
-	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
+	sigs := stopSignals()
+	if len(sigs) == 0 {
+		// NotifyContext with no signals would relay every signal, even a
+		// terminal resize. SIGTERM keeps the list non-empty today: Go
+		// remembers an ignored disposition from startup only for SIGHUP
+		// and SIGINT.
+		return run(context.Background(), args, stdout, stderr)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
 	return run(ctx, args, stdout, stderr)
 }
