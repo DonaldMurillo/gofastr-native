@@ -2,11 +2,12 @@
 // on the iOS simulator or an Android emulator, from the command line: no
 // Xcode project, no Gradle, no IDE. PROTOTYPE.
 //
-//	gofastr-native doctor [--platform ios-sim|android-emu|ios-device] [--devices]
+//	gofastr-native doctor [--platform ios-sim|android-emu|android-device|ios-device] [--devices]
 //	gofastr-native init --out ../myapp
-//	gofastr-native dev --platform android-emu|ios-sim|go --pkg <bind package>
-//	gofastr-native build  --platform ios-sim|android-emu|ios-device --pkg ./examples/notes/notesmobile [--profile release ...]
-//	gofastr-native run    --platform ios-sim|android-emu|ios-device --pkg ./examples/notes/notesmobile [--screenshot shot.png]
+//	gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package>
+//	gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device --pkg ./examples/notes/notesmobile [--profile release ...]
+//	gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device --pkg ./examples/notes/notesmobile [--screenshot shot.png]
+//	gofastr-native share  --file dist/mobile/android-emu/Notesnative.apk
 //
 // Run it from the Go module that holds the bind package (the module must
 // require golang.org/x/mobile; this one pins it with a tool directive).
@@ -22,15 +23,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 )
 
 const usage = `gofastr-native builds a GoFastr app into a phone app and runs it.
 
 Usage:
-  gofastr-native doctor [--platform ios-sim|android-emu|ios-device] [--devices]
+  gofastr-native doctor [--platform ios-sim|android-emu|android-device|ios-device] [--devices]
   gofastr-native init   --out <new-directory> [--module <path>] [--package <name>]
                        [--id <id>] [--name <name>] [--native <checkout|version>] [--dry-run]
-  gofastr-native dev    --platform android-emu|ios-sim|go --pkg <bind package> [app flags]
+  gofastr-native dev    --platform android-emu|android-device|ios-sim|go --pkg <bind package> [app flags]
                        [--test] [--no-checkpoint] [--poll 500ms] [--settle 400ms] [--dry-run]
   gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
@@ -38,14 +40,19 @@ Usage:
   gofastr-native plugin init --name <name> --out <new-directory> [--package <go-package>] [--dry-run]
   gofastr-native inspect --pkg <bind package> [--profile uikit|android|webview|minimal|all]
                         [--route /path] [--depth 4] [--max-screens 200] [--json] [--dry-run]
-  gofastr-native build  --platform ios-sim|android-emu|ios-device --pkg <bind package> [flags]
-  gofastr-native run    --platform ios-sim|android-emu|ios-device --pkg <bind package> [flags]
+  gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device --pkg <bind package> [flags]
+  gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device --pkg <bind package> [flags]
   gofastr-native push-libraries --out <dir> --accept-licenses
+  gofastr-native share  --file <app.apk|app.ipa> [--host <ip>] [--port 8787] [--for 30m]
+                       (serve a built app to phones on the local network;
+                       share --help for iOS HTTPS options)
 
 Flags (build, run):
   --platform    ios-sim (iOS simulator, needs a Mac with Xcode installed)
                 android-emu, or android (Android emulator or attached device,
                 needs the Android SDK, NDK and a JDK)
+                android-device (the same APK; run and dev install only on an
+                attached phone and never boot an emulator)
                 ios-device (signed iPhone build and IPA, needs a Mac, your
                 signing identity and provisioning profiles)
   --pkg         the bind package: webview uses Start, Stop, Handle, Open,
@@ -106,13 +113,16 @@ Flags (ios-device signing):
   --widget-provisioning-profile  profile for <id>.Widget (with --widgets)
 
 Flags (run only):
-  --device      simulator name or UDID / adb serial or AVD name /
-                exact CoreDevice identifier or UDID (required for ios-device)
+  --device      ios-sim: simulator name or UDID
+                android-emu: adb serial (emulator or attached device) or AVD name
+                android-device: adb serial of a phone
+                ios-device: exact CoreDevice identifier or UDID (required)
   --screenshot  write a screenshot here once the app is up
   --wait        how long to wait before the screenshot (default 8s)
 
 Flags (doctor):
-  --devices     list attached Android devices and boot state (starts the adb server)
+  --devices     list attached Android devices and boot state (starts the adb server;
+                always on for --platform android-device)
 
 Flags (doctor --platform ios-device only):
   --app         existing signed physical-device .app bundle (never modified)
@@ -124,9 +134,37 @@ Flags (doctor --platform ios-device only):
 `
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	os.Exit(runWithSignals(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runWithSignals runs a command the way main does: Ctrl-C, SIGTERM
+// (timeout, kill, service managers) and SIGHUP (the terminal closed)
+// cancel its context.
+func runWithSignals(args []string, stdout, stderr io.Writer) int {
+	sigs := stopSignals()
+	if len(sigs) == 0 {
+		// NotifyContext with no signals would relay every signal, even a
+		// terminal resize. SIGTERM keeps the list non-empty today: Go
+		// remembers an ignored disposition from startup only for SIGHUP
+		// and SIGINT.
+		return run(context.Background(), args, stdout, stderr)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	return run(ctx, args, stdout, stderr)
+}
+
+// stopSignals leaves out signals the process was started ignoring:
+// notifying on SIGHUP would undo nohup, and on SIGINT a background job's
+// immunity to Ctrl-C.
+func stopSignals() []os.Signal {
+	var sigs []os.Signal
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			sigs = append(sigs, sig)
+		}
+	}
+	return sigs
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -148,6 +186,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return devCommand(ctx, rest, stdout, stderr)
 	case "inspect":
 		return inspectCommand(ctx, rest, stdout, stderr)
+	case "share":
+		return shareCommand(ctx, rest, stdout, stderr)
 	}
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -180,10 +220,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return doctorIOSDevice(r, deviceDoctorOptions{app: *f.existingApp, pkg: *f.pkg, device: *f.device, scheme: *f.urlScheme, require: *f.require}, stderr)
 		}
 		if *f.platform != "" && *f.platform != "ios-sim" && *f.platform != "android-emu" {
-			fmt.Fprintln(stderr, "doctor --platform must be ios-sim, android-emu, or ios-device")
+			fmt.Fprintln(stderr, "doctor --platform must be ios-sim, android-emu, android-device, or ios-device")
 			return 2
 		}
-		return doctorWithOptions(r, doctorOptions{platform: *f.platform, devices: *f.devices})
+		return doctorWithOptions(r, doctorOptions{platform: *f.platform, devices: *f.devices, phone: f.phone})
 	}
 	a, code := f.resolveApp(r, stderr)
 	if code != 0 {
@@ -194,6 +234,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	release.phone = f.phone
 	if _, err := debugTraceBindFlags(a.DebugTrace, release.release(), a.Renderer); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -214,7 +255,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "gofastr-native %s: %s (%s) from %s\n", sub, a.Name, a.ID, a.PkgPath)
-	opts := runOpts{device: *f.device, screenshot: *f.shot, wait: *f.wait}
+	opts := runOpts{device: *f.device, screenshot: *f.shot, wait: *f.wait, phone: f.phone}
 
 	var artifact string
 	switch *f.platform {

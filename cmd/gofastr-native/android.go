@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"bufio"
 	"context"
 	"debug/elf"
 	"errors"
@@ -140,7 +139,11 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	sdk, err := findAndroidSDK(r.dryRun)
 	if err != nil {
-		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform android-emu)", err)
+		platform := "android-emu"
+		if o.phone {
+			platform = "android-device"
+		}
+		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, platform)
 	}
 	a = a.forAndroid(sdk.api)
 	if len(a.ABIs) == 0 {
@@ -365,13 +368,18 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 	if err != nil {
 		return err
 	}
-	serial, err := androidDevice(r, sdk, opts.device)
+	serial, err := androidDevice(r, sdk, opts.device, opts.phone)
 	if err != nil {
-		return err
+		return &deviceLookupError{err}
 	}
-	if err := r.run("install the app", sdk.adb, "-s", serial, "install", "-r", "--no-incremental", apk); err != nil {
-		if a.Profile == profileRelease {
-			return fmt.Errorf("%w\n    (INSTALL_FAILED_UPDATE_INCOMPATIBLE means a build signed with another key, such as a debug build, holds %s; use a different --id, or remove that app yourself)", err, a.ID)
+	out := r.out
+	marker := &markerWriter{w: out, needles: androidInstallFailures}
+	r.out = marker
+	err = r.run("install the app", sdk.adb, "-s", serial, "install", "-r", "--no-incremental", apk)
+	r.out = out
+	if err != nil {
+		if hint := androidInstallHint(marker.found, a.ID, serial, sdk.adb); hint != "" {
+			return fmt.Errorf("%w\n    %s", err, hint)
 		}
 		return err
 	}
@@ -389,6 +397,9 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 		}
 	}
 	fmt.Fprintf(r.out, "\nRunning on %s.\n  Logs:     %s -s %s logcat -s gofastr-native GoLog chromium\n", serial, sdk.adb, serial)
+	if opts.phone {
+		fmt.Fprintln(r.out, "  The app stays installed when the phone is disconnected.")
+	}
 	if a.HostTemplate == "" && a.Renderer != "native" {
 		fmt.Fprintln(r.out, "  DevTools: chrome://inspect in desktop Chrome")
 	}
@@ -396,15 +407,43 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 }
 
 // androidDevice returns the serial of a running device or emulator,
-// booting an AVD when none is attached.
-func androidDevice(r *runner, sdk androidSDK, want string) (string, error) {
+// booting an AVD when none is attached. With phone set (--platform
+// android-device) it returns only a physical device and never boots one.
+func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, error) {
 	r.tolerate("start the adb server", sdk.adb, "start-server")
 	listing, err := r.output("list attached devices", "", sdk.adb, "devices")
 	if err != nil {
 		return "", err
 	}
-	if serials := parseADBDevices(listing); len(serials) > 0 && !r.dryRun {
+	if phone {
+		if r.dryRun {
+			return firstNonEmpty(want, "<phone-serial>"), nil
+		}
+		devices := parseADBDeviceStates(listing)
+		markVirtualDevices(devices, sdk.adb, r.quietOutput)
+		return pickAndroidPhone(devices, want)
+	}
+	if !r.dryRun {
+		for _, d := range parseADBDeviceStates(listing) {
+			if d.serial == want && !d.ready() {
+				return "", fmt.Errorf("device %s is %s: %s", want, d.state, androidStateFix(d))
+			}
+		}
+	}
+	serials := parseADBDevices(listing)
+	if want == "" && len(serials) == 0 && !r.dryRun {
+		// A phone adb cannot use is skipped for an emulator: say why.
+		for _, d := range parseADBDeviceStates(listing) {
+			if !d.emulator() {
+				fmt.Fprintf(r.out, "    note: phone %s is %s and cannot be used, so an emulator starts instead. Fix: %s\n", d.serial, d.state, androidStateFix(d))
+			}
+		}
+	}
+	if len(serials) > 0 && !r.dryRun {
 		if want == "" {
+			if len(serials) > 1 {
+				fmt.Fprintf(r.out, "    using %s; also attached: %s (choose with --device)\n", serials[0], strings.Join(serials[1:], ", "))
+			}
 			return serials[0], nil
 		}
 		for _, s := range serials {
@@ -429,7 +468,7 @@ func androidDevice(r *runner, sdk androidSDK, want string) (string, error) {
 		}
 		names := strings.Fields(avds)
 		if len(names) == 0 {
-			return "", errors.New("no device attached and no AVD to boot: create one in Android Studio's Device Manager or with avdmanager (see gofastr-native doctor)")
+			return "", errors.New("no device attached and no AVD to boot: create one in Android Studio's Device Manager or with avdmanager (see gofastr-native doctor), or connect a phone and use --platform android-device")
 		}
 		avd = preferredAndroidAVD(names)
 	}
@@ -522,11 +561,9 @@ func consoleAVDName(out string) string {
 // parseADBDevices reads `adb devices`: the serials in state "device".
 func parseADBDevices(out string) []string {
 	var serials []string
-	sc := bufio.NewScanner(strings.NewReader(out))
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
-		if len(f) == 2 && f[1] == "device" {
-			serials = append(serials, f[0])
+	for _, d := range parseADBDeviceStates(out) {
+		if d.ready() {
+			serials = append(serials, d.serial)
 		}
 	}
 	return serials
