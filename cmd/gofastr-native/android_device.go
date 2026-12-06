@@ -11,10 +11,57 @@ import (
 type adbDevice struct {
 	serial string
 	state  string // device, unauthorized, offline, "no permissions ...", ...
+	// virtual is set by markVirtualDevices for an emulator attached over
+	// TCP (adb connect), whose serial does not start with emulator-.
+	virtual bool
 }
 
 func (d adbDevice) ready() bool    { return d.state == "device" }
-func (d adbDevice) emulator() bool { return strings.HasPrefix(d.serial, "emulator-") }
+func (d adbDevice) emulator() bool { return d.virtual || strings.HasPrefix(d.serial, "emulator-") }
+
+// emulatorProbe is the shell command whose output looksLikeEmulator reads.
+const emulatorProbe = "getprop ro.boot.qemu; getprop ro.kernel.qemu; getprop ro.hardware"
+
+// looksLikeEmulator reads emulatorProbe's output: the Android emulator sets
+// ro.boot.qemu or ro.kernel.qemu to 1, and emulators report a virtual
+// ro.hardware (goldfish, ranchu, Genymotion's vbox86, Cuttlefish).
+func looksLikeEmulator(out string) bool {
+	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		switch {
+		case i < 2 && line == "1":
+			return true
+		case i == 2:
+			switch line {
+			case "goldfish", "ranchu", "vbox86", "cutf_cvm":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// markVirtualDevices asks each ready device whose serial does not already
+// say emulator- whether it is one. query runs adb; a failed query leaves
+// the device counted as a phone.
+func markVirtualDevices(devices []adbDevice, adb string, query func(name string, args ...string) (string, error)) {
+	for i, d := range devices {
+		if !d.ready() || d.emulator() {
+			continue
+		}
+		if out, err := query(adb, "-s", d.serial, "shell", emulatorProbe); err == nil && looksLikeEmulator(out) {
+			devices[i].virtual = true
+		}
+	}
+}
+
+// deviceLookupError is a failure to find or use the device before anything
+// was installed, so callers can say nothing changed on it.
+type deviceLookupError struct{ err error }
+
+func (e *deviceLookupError) Error() string { return e.err.Error() }
+func (e *deviceLookupError) Unwrap() error { return e.err }
 
 // parseADBDeviceStates reads every device line of `adb devices`, whatever
 // its state. A Linux host without udev rules reports "no permissions (...)",
@@ -40,6 +87,8 @@ func parseADBDeviceStates(out string) []adbDevice {
 // lists but cannot use. It is advice only: nothing here changes a device.
 func androidStateFix(d adbDevice) string {
 	switch {
+	case d.emulator():
+		return "the emulator is still booting or has stopped responding: wait for it to finish booting, or close it and start it again"
 	case d.state == "unauthorized":
 		return "unlock the phone and accept \"Allow USB debugging?\" (tick \"Always allow from this computer\"). No prompt: unplug and reconnect, or use Developer options > Revoke USB debugging authorizations, then reconnect"
 	case d.state == "offline":
@@ -134,13 +183,13 @@ var androidInstallFailures = []string{
 func androidInstallHint(found map[string]bool, id, serial, adb string) string {
 	var hints []string
 	if found[signingMismatch] {
-		hints = append(hints, fmt.Sprintf("%s is already installed with a different signing key (a debug build and a release build, or debug builds from two computers with different debug keys). Android will not replace it. Use a different --id, or uninstall it yourself, which deletes its data: %s -s %s uninstall %s", id, adb, serial, id))
+		hints = append(hints, fmt.Sprintf("%s is already installed with a different signing key (a debug build and a release build, or debug builds from two computers with different debug keys). Android will not replace it. Use a different --id, or uninstall it yourself, which deletes its data: %s", id, shellJoin(adb, []string{"-s", serial, "uninstall", id})))
 	}
 	if found["INSTALL_FAILED_VERSION_DOWNGRADE"] {
 		hints = append(hints, "the installed copy has a higher build number; pass a higher --build-number")
 	}
 	if found["INSTALL_FAILED_NO_MATCHING_ABIS"] {
-		hints = append(hints, "the device's CPU matches none of the APK's ABIs (--abi). 32-bit-only phones are not supported")
+		hints = append(hints, "the device's CPU matches none of the APK's ABIs (arm64-v8a and x86_64, unless --abi narrowed them). 32-bit-only phones are not supported")
 	}
 	if found["INSTALL_FAILED_OLDER_SDK"] {
 		hints = append(hints, fmt.Sprintf("the device runs an Android version older than the app's minimum (API %d, Android 7.0)", minSDK))

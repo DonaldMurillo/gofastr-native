@@ -79,12 +79,16 @@ type shareMeta struct {
 }
 
 type shareServer struct {
-	meta      shareMeta
-	file      string // absolute path of the only file served
-	token     string
-	base      string // URL prefix the phone uses, ending in /<token>/
+	meta  shareMeta
+	file  string // absolute path of the only file served
+	token string
+	base  string // URL prefix the phone uses, ending in /<token>/
+	// mount is --base-url's path without its trailing slash ("" for none).
+	// A proxy may forward requests with it or without it.
+	mount     string
 	downloads atomic.Int64
-	logMu     sync.Mutex // handlers run concurrently
+	active    atomic.Int64 // file responses in progress
+	logMu     sync.Mutex   // handlers run concurrently
 	log       io.Writer
 }
 
@@ -145,11 +149,18 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		defer cancel()
 	}
 	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if n := srv.active.Load(); n > 0 {
+			srv.logf("\nStopping: letting %d download(s) in progress finish (up to %s)\n", n, shareGrace)
+		}
+		grace, cancel := context.WithTimeout(context.Background(), shareGrace)
 		defer cancel()
-		_ = hs.Shutdown(shutdown)
+		if hs.Shutdown(grace) != nil {
+			_ = hs.Close() // the grace period ran out: cut the remaining downloads
+		}
 	}()
 	if opts.cert != "" {
 		err = hs.ServeTLS(ln, opts.cert, opts.key)
@@ -160,8 +171,21 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	// Serve returns as soon as the listener closes; downloads in progress
+	// finish (or are cut) in the shutdown goroutine.
+	<-stopped
 	fmt.Fprintf(stdout, "\nStopped after %d download(s).\n", srv.downloads.Load())
 	return 0
+}
+
+// shareGrace is how long downloads in progress may continue once share
+// stops, after --for or Ctrl-C.
+const shareGrace = 10 * time.Second
+
+func (s *shareServer) logf(format string, args ...any) {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	fmt.Fprintf(s.log, format, args...)
 }
 
 type shareOptions struct {
@@ -252,6 +276,8 @@ func prepareShare(o shareOptions, interfaces func() ([]net.Interface, error)) (*
 	listen := net.JoinHostPort(host, strconv.Itoa(o.port))
 	srv := &shareServer{meta: meta, file: abs, token: token, log: io.Discard}
 	if o.baseURL != "" {
+		u, _ := url.Parse(o.baseURL) // validated above
+		srv.mount = strings.TrimSuffix(u.EscapedPath(), "/")
 		srv.base = strings.TrimSuffix(o.baseURL, "/") + "/" + token + "/"
 	} else {
 		srv.base = shareBase(o.cert != "", listen, token)
@@ -445,7 +471,11 @@ func (s *shareServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	token, rest, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	p := r.URL.Path
+	if s.mount != "" && strings.HasPrefix(p, s.mount+"/") {
+		p = strings.TrimPrefix(p, s.mount)
+	}
+	token, rest, ok := strings.Cut(strings.TrimPrefix(p, "/"), "/")
 	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 || path.Clean("/"+rest) != "/"+rest && rest != "" {
 		http.NotFound(w, r)
 		return
@@ -489,10 +519,10 @@ func (s *shareServer) serveFile(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		n := s.downloads.Add(1)
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		s.logMu.Lock()
-		fmt.Fprintf(s.log, "download %d: %s to %s\n", n, s.meta.FileName, host)
-		s.logMu.Unlock()
+		s.logf("download %d: %s to %s\n", n, s.meta.FileName, host)
 	}
+	s.active.Add(1)
+	defer s.active.Add(-1)
 	http.ServeContent(w, r, s.meta.FileName, info.ModTime(), f)
 }
 

@@ -347,6 +347,10 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 		s.reportInterruptedAndroid(before)
 		return ctx.Err()
 	}
+	var lookup *deviceLookupError
+	if errors.As(err, &lookup) {
+		return fmt.Errorf("nothing was installed: %w. Reconnect the device; the next change tries again", err)
+	}
 	if marker.found[signingMismatch] {
 		return fmt.Errorf("%w: %s on %s is signed with a different key. Only a manual uninstall fixes that, and it deletes the app's data, so dev does not do it. To keep the data, build with the key that signed the installed app; otherwise run: %s -s %s uninstall %s",
 			errStopDev, s.a.ID, s.serial, s.sdk.adb, s.serial, s.a.ID)

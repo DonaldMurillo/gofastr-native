@@ -79,7 +79,8 @@ Safari > Develop > Simulator attaches the Web Inspector to the iOS WebView;
 
 `--platform android-device` builds the same APK as `android-emu`. `run` and
 `dev` then install it only on a physical phone: they never pick an emulator
-and never boot one. `doctor --platform android-device` does not ask for the
+and never boot one. An emulator attached over TCP (`adb connect`) is
+recognised by its `getprop` values and skipped too. `doctor --platform android-device` does not ask for the
 emulator or an AVD. It lists attached devices, which starts the adb server,
 and fails unless a phone is attached and has allowed USB debugging.
 
@@ -121,7 +122,7 @@ Install failures with a known cause get an explanation after adb's output:
 |---|---|
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | The installed copy was signed with a different key: a debug and a release build, or debug builds from two computers (each has its own debug key). Use another `--id`, or uninstall it yourself; that deletes its data. |
 | `INSTALL_FAILED_VERSION_DOWNGRADE` | The installed copy has a higher build number. |
-| `INSTALL_FAILED_NO_MATCHING_ABIS` | The phone's CPU matches none of `--abi`. 32-bit-only phones are not supported. |
+| `INSTALL_FAILED_NO_MATCHING_ABIS` | The phone's CPU matches none of the APK's ABIs: arm64-v8a and x86_64, unless `build` or `run` narrowed them with `--abi`. 32-bit-only phones are not supported. |
 | `INSTALL_FAILED_OLDER_SDK` | The phone runs Android older than 7.0 (API 24). |
 | `INSTALL_FAILED_USER_RESTRICTED` | The phone refused an install over USB. Accept the prompt; some phones also need Developer options > Install via USB. |
 | `INSTALL_FAILED_INSUFFICIENT_STORAGE` | The phone is out of storage. |
@@ -159,7 +160,8 @@ go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
   are served. No directory is listed. Anyone on the network who sees the URL
   can download the app.
 - It stops after `--for` (default 30 minutes; `0` serves until Ctrl-C) and
-  logs each download with the phone's address.
+  logs each download with the phone's address. Downloads in progress when it
+  stops get 10 more seconds to finish.
 - The page shows the app ID, version and build number when a
   `release-report.json` for that exact file sits next to it, plus the size
   and SHA-256 of the file. `--name` sets the title.
@@ -180,7 +182,9 @@ already trusts, and only on devices listed in the IPA's provisioning profile
   certificate must name the `--host` address and chain to a root the phone
   trusts.
 - `--base-url https://...`: your own HTTPS reverse proxy or tunnel forwards
-  to `share`, which builds the page and manifest links on that address.
+  to `share`, which builds the page and manifest links on that address. When
+  the address has a path, the proxy may forward requests with that path or
+  strip it.
 
 `share` never installs a certificate or profile on a phone. The install link
 is `itms-services://?action=download-manifest&url=<manifest>`; the manifest
