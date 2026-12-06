@@ -157,6 +157,11 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
         return .tracking
     }
 
+    private var hasScene: Bool {
+        if case .unsupported = mode { return false }
+        return true
+    }
+
     private func layout() {
         container.accessibilityIdentifier = "native.ar"
         stage.translatesAutoresizingMaskIntoConstraints = false
@@ -175,12 +180,13 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
         reset.setContentHuggingPriority(.required, for: .horizontal)
         reset.setContentCompressionResistancePriority(.required, for: .horizontal)
         [stage, status, reset].forEach(container.addSubview)
+        stage.isHidden = !hasScene
         NSLayoutConstraint.activate([
             stage.topAnchor.constraint(equalTo: container.topAnchor),
             stage.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             stage.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            stage.heightAnchor.constraint(equalToConstant: 360),
-            status.topAnchor.constraint(equalTo: stage.bottomAnchor, constant: 8),
+            stage.heightAnchor.constraint(equalToConstant: hasScene ? 360 : 0),
+            status.topAnchor.constraint(equalTo: stage.bottomAnchor, constant: hasScene ? 8 : 0),
             status.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             status.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             reset.leadingAnchor.constraint(equalTo: status.trailingAnchor, constant: 8),
