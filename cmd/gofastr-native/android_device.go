@@ -94,7 +94,7 @@ func androidStateFix(d adbDevice) string {
 	case d.state == "unauthorized":
 		return "unlock the phone and accept \"Allow USB debugging?\" (tick \"Always allow from this computer\"). No prompt: unplug and reconnect, or use Developer options > Revoke USB debugging authorizations, then reconnect"
 	case d.state == "offline" && strings.Contains(d.serial, ":"):
-		return "the device attached with adb connect (an emulator, or a phone over Wi-Fi) is not answering: an emulator may still be booting; on a phone, toggle Wireless debugging. Then run adb disconnect " + d.serial + " and adb connect " + d.serial + " again"
+		return "the device attached with adb connect (an emulator, or a phone over Wi-Fi) is not answering: an emulator may still be booting; on a phone, toggle Wireless debugging. Then run " + shellJoin("adb", []string{"disconnect", d.serial}) + " and " + shellJoin("adb", []string{"connect", d.serial}) + " again"
 	case d.state == "offline":
 		return "reconnect the cable (or toggle Wireless debugging), then try again; if it stays offline, restart the adb server with adb kill-server"
 	case strings.HasPrefix(d.state, "no permissions"):

@@ -291,3 +291,10 @@ func TestDoctorClassifiesDevices(t *testing.T) {
 		t.Fatalf("an offline adb connect serial needs advice for either kind: code %d\n%s", code, out)
 	}
 }
+
+func TestOfflineTCPDeviceAdviceQuotesTheSerial(t *testing.T) {
+	fix := androidStateFix(adbDevice{serial: "[fe80::1%wlan0]:5555", state: "offline"})
+	if !strings.Contains(fix, "adb disconnect '[fe80::1%wlan0]:5555'") || !strings.Contains(fix, "adb connect '[fe80::1%wlan0]:5555'") {
+		t.Fatalf("serial not quoted: %s", fix)
+	}
+}
