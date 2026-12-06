@@ -30,6 +30,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -947,58 +948,151 @@ func TestMain(m *testing.M) {
 // Ctrl-C on `share | tee log` stops tee too, closing share's stdout. share
 // must still delete its private copy and exit normally, not die of SIGPIPE
 // on its last message.
-func TestShareSurvivesAClosedPipe(t *testing.T) {
+// shareChild runs `share` in a child process with its stdout on a pipe and
+// waits for the page URL. shell, if set, is a sh script that execs "$0".
+type shareChild struct {
+	cmd    *exec.Cmd
+	out    *os.File // read end of the child's stdout
+	stderr *syncBuffer
+	tmp    string
+	page   string
+	exited chan error
+}
+
+func startShareChild(t *testing.T, shell string) *shareChild {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("SIGPIPE and SIGINT to a child are Unix behaviour")
+		t.Skip("SIGPIPE, SIGHUP and signals to a child are Unix behaviour")
 	}
 	apk := writeShareFile(t, "Notes.apk", []byte("real bytes"))
-	tmp := t.TempDir()
+	c := &shareChild{stderr: &syncBuffer{}, tmp: t.TempDir(), exited: make(chan error, 1)}
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr syncBuffer
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp,
+	c.out = r
+	t.Cleanup(func() { r.Close() })
+	if shell != "" {
+		c.cmd = exec.Command("sh", "-c", shell, os.Args[0])
+	} else {
+		c.cmd = exec.Command(os.Args[0])
+	}
+	c.cmd.Env = append(os.Environ(), "TMPDIR="+c.tmp,
 		"GOFASTR_TEST_RUN_ARGS="+strings.Join([]string{"share", "--file", apk, "--host", "127.0.0.1", "--port", "0", "--for", "0"}, "\x1f"))
-	cmd.Stdout, cmd.Stderr = w, &stderr
-	if err := cmd.Start(); err != nil {
+	c.cmd.Stdout, c.cmd.Stderr = w, c.stderr
+	if err := c.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	defer func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
+	go func() { c.exited <- c.cmd.Wait() }()
+	t.Cleanup(func() {
+		if c.cmd.ProcessState == nil {
+			c.cmd.Process.Kill()
 		}
-	}()
+	})
 
 	_ = r.SetReadDeadline(time.Now().Add(20 * time.Second))
 	var printed strings.Builder
 	sc := bufio.NewScanner(r)
-	for sc.Scan() && !strings.Contains(printed.String(), "http://127.0.0.1:") {
+	for c.page == "" && sc.Scan() {
 		printed.WriteString(sc.Text() + "\n")
+		if i := strings.Index(sc.Text(), "http://127.0.0.1:"); i >= 0 {
+			c.page = strings.Fields(sc.Text()[i:])[0]
+		}
 	}
-	if !strings.Contains(printed.String(), "http://127.0.0.1:") {
-		t.Fatalf("no URL printed:\n%s\n%s", printed.String(), stderr.String())
+	if c.page == "" {
+		t.Fatalf("no URL printed:\n%s\n%s", printed.String(), c.stderr.String())
 	}
-	if copies := shareCopies(t, tmp); len(copies) != 1 {
+	if copies := shareCopies(t, c.tmp); len(copies) != 1 {
 		t.Fatalf("share made %d private copies, want 1", len(copies))
 	}
-	r.Close() // what tee exiting does
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+	return c
+}
+
+// wait returns the child's exit code once it stops, and checks that it
+// deleted its private copy.
+func (c *shareChild) wait(t *testing.T, what string) int {
+	t.Helper()
+	select {
+	case err := <-c.exited:
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatal(err)
+		}
+		if copies := shareCopies(t, c.tmp); len(copies) != 0 {
+			t.Errorf("the private copy outlived share: %v", copies)
+		}
+		if exit != nil && exit.ExitCode() < 0 {
+			t.Fatalf("share was killed: %v\n%s", err, c.stderr.String())
+		}
+		return c.cmd.ProcessState.ExitCode()
+	case <-time.After(20 * time.Second):
+		t.Fatalf("share did not stop %s", what)
+		return -1
+	}
+}
+
+func (c *shareChild) signal(t *testing.T, sig os.Signal) {
+	t.Helper()
+	if err := c.cmd.Process.Signal(sig); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-exited:
-		if err != nil {
-			t.Errorf("share did not exit cleanly after its stdout closed: %v\n%s", err, stderr.String())
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("share did not stop on Ctrl-C")
+}
+
+func TestShareSurvivesAClosedPipe(t *testing.T) {
+	c := startShareChild(t, "")
+	c.out.Close() // Ctrl-C on `share | tee log` stops tee too
+	c.signal(t, os.Interrupt)
+	if code := c.wait(t, "on Ctrl-C"); code != 0 {
+		t.Errorf("exit %d after Ctrl-C\n%s", code, c.stderr.String())
 	}
-	if copies := shareCopies(t, tmp); len(copies) != 0 {
-		t.Errorf("the private copy outlived share: %v", copies)
+}
+
+func TestShareStopsWhenNobodyReadsItsOutput(t *testing.T) {
+	c := startShareChild(t, "")
+	c.out.Close() // `share | head -n 5` after head exits
+	// The next line share writes is the download log; it must stop share,
+	// letting this download finish.
+	resp, err := http.Get(c.page + "Notes.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(b) != "real bytes" {
+		t.Errorf("download got %q", b)
+	}
+	if code := c.wait(t, "once its output closed"); code != 1 {
+		t.Errorf("exit %d, want 1\n%s", code, c.stderr.String())
+	}
+	if !strings.Contains(c.stderr.String(), "its output could not be written") {
+		t.Errorf("stderr does not say why share stopped:\n%s", c.stderr.String())
+	}
+}
+
+func TestShareStopsWhenTheTerminalCloses(t *testing.T) {
+	c := startShareChild(t, "")
+	c.signal(t, syscall.SIGHUP)
+	if code := c.wait(t, "on SIGHUP"); code != 0 {
+		t.Errorf("exit %d after SIGHUP\n%s", code, c.stderr.String())
+	}
+}
+
+func TestShareKeepsRunningUnderNohup(t *testing.T) {
+	c := startShareChild(t, `trap "" HUP; exec "$0"`)
+	c.signal(t, syscall.SIGHUP)
+	select {
+	case err := <-c.exited:
+		t.Fatalf("share stopped on SIGHUP it was started ignoring: %v\n%s", err, c.stderr.String())
+	case <-time.After(300 * time.Millisecond):
+	}
+	resp, err := http.Get(c.page)
+	if err != nil {
+		t.Fatalf("share stopped serving after SIGHUP: %v", err)
+	}
+	resp.Body.Close()
+	c.signal(t, os.Interrupt)
+	if code := c.wait(t, "on Ctrl-C"); code != 0 {
+		t.Errorf("exit %d after Ctrl-C\n%s", code, c.stderr.String())
 	}
 }

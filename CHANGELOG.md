@@ -53,9 +53,12 @@ This repository holds two Go modules, tagged separately:
 - `doctor --devices` warns about attached phones adb cannot use and lists a
   booting emulator as booting.
 - `gofastr-native` treats SIGTERM (from `timeout`, `kill` or a service
-  manager) like Ctrl-C: the running command is cancelled and cleans up, and
-  `share` deletes its private copy. `share` ignores SIGPIPE, so Ctrl-C on
-  `share | tee log` no longer kills it before the copy is deleted.
+  manager) and SIGHUP (the terminal closed) like Ctrl-C: the running command
+  is cancelled and cleans up, and `share` deletes its private copy. A signal
+  the process was started ignoring, such as SIGHUP under `nohup`, stays
+  ignored. `share` ignores SIGPIPE, so Ctrl-C on `share | tee log` no longer
+  kills it before the copy is deleted; when nothing reads its output any
+  more, it stops at its next line of output and exits with status 1.
 - Native Android photo capture now requests `CAMERA` before launching the
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
