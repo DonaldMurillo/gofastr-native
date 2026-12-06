@@ -12,6 +12,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"encoding/xml"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"io"
@@ -205,8 +208,39 @@ func TestShareIOSManifest(t *testing.T) {
 			t.Errorf("manifest lacks %q:\n%s", w, manifest)
 		}
 	}
-	if plist, err := plistStrings([]byte(manifest)); err != nil || plist["items"] != "" {
-		t.Errorf("the manifest is not well-formed XML: %v", err)
+	root, err := decodePlist(manifest)
+	if err != nil {
+		t.Fatalf("the manifest is not a well-formed plist: %v\n%s", err, manifest)
+	}
+	items, _ := root.(map[string]any)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("manifest items = %#v", root)
+	}
+	item, _ := items[0].(map[string]any)
+	assets, _ := item["assets"].([]any)
+	metadata, _ := item["metadata"].(map[string]any)
+	if len(assets) != 1 || metadata == nil {
+		t.Fatalf("manifest item = %#v", item)
+	}
+	asset, _ := assets[0].(map[string]any)
+	if asset["kind"] != "software-package" || asset["url"] != srv.fileURL() {
+		t.Errorf("asset = %#v", asset)
+	}
+	for key, want := range map[string]string{"bundle-identifier": "dev.example.notes", "bundle-version": "1.2.0", "kind": "software", "title": "Notes & Co"} {
+		if metadata[key] != want {
+			t.Errorf("metadata[%s] = %#v, want %q", key, metadata[key], want)
+		}
+	}
+	// A proxy may forward the --base-url path or strip it.
+	for _, target := range []string{"/share" + prefix, prefix} {
+		if rec := get(t, srv, "GET", target+"manifest.plist"); rec.Code != 200 {
+			t.Errorf("GET %smanifest.plist = %d", target, rec.Code)
+		}
+	}
+	for _, target := range []string{"/other" + prefix, "/share/" + strings.Repeat("0", 32) + "/", "/sharex" + prefix} {
+		if rec := get(t, srv, "GET", target); rec.Code != 404 {
+			t.Errorf("GET %s = %d, want 404", target, rec.Code)
+		}
 	}
 	page := get(t, srv, "GET", prefix).Body.String()
 	want := `href="itms-services://?action=download-manifest&amp;url=https%3A%2F%2Fnotes.example.test%2Fshare%2F` + srv.token + `%2Fmanifest.plist"`
@@ -472,4 +506,172 @@ func selfSignedLoopback(t *testing.T) (certPEM, keyPEM []byte, pool *x509.CertPo
 	pool = x509.NewCertPool()
 	pool.AddCert(parsed)
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), pool
+}
+
+// decodePlist strictly parses an XML plist of dicts, arrays and strings
+// into maps, slices and strings. Any other element is an error.
+func decodePlist(doc string) (any, error) {
+	d := xml.NewDecoder(strings.NewReader(doc)) // Strict by default
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		if start, ok := tok.(xml.StartElement); ok {
+			if start.Name.Local != "plist" {
+				return nil, fmt.Errorf("root element %s", start.Name.Local)
+			}
+			var value any
+			for {
+				tok, err := d.Token()
+				if err != nil {
+					return nil, err
+				}
+				switch t := tok.(type) {
+				case xml.StartElement:
+					if value != nil {
+						return nil, errors.New("plist holds more than one value")
+					}
+					if value, err = decodePlistValue(d, t); err != nil {
+						return nil, err
+					}
+				case xml.EndElement:
+					// Everything after </plist> must still parse.
+					for {
+						if _, err := d.Token(); err == io.EOF {
+							return value, nil
+						} else if err != nil {
+							return nil, err
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func decodePlistValue(d *xml.Decoder, start xml.StartElement) (any, error) {
+	switch start.Name.Local {
+	case "string":
+		var s string
+		err := d.DecodeElement(&s, &start)
+		return s, err
+	case "array":
+		out := []any{}
+		for {
+			tok, err := d.Token()
+			if err != nil {
+				return nil, err
+			}
+			switch t := tok.(type) {
+			case xml.StartElement:
+				v, err := decodePlistValue(d, t)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, v)
+			case xml.EndElement:
+				return out, nil
+			}
+		}
+	case "dict":
+		out := map[string]any{}
+		key := ""
+		for {
+			tok, err := d.Token()
+			if err != nil {
+				return nil, err
+			}
+			switch t := tok.(type) {
+			case xml.StartElement:
+				if t.Name.Local == "key" {
+					if key != "" {
+						return nil, fmt.Errorf("key %q has no value", key)
+					}
+					if err := d.DecodeElement(&key, &t); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if key == "" {
+					return nil, fmt.Errorf("%s value without a key", t.Name.Local)
+				}
+				v, err := decodePlistValue(d, t)
+				if err != nil {
+					return nil, err
+				}
+				out[key], key = v, ""
+			case xml.EndElement:
+				if key != "" {
+					return nil, fmt.Errorf("key %q has no value", key)
+				}
+				return out, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("unexpected plist element %s", start.Name.Local)
+}
+
+func TestDecodePlistIsStrict(t *testing.T) {
+	for _, bad := range []string{
+		"<plist><dict><key>a</key></dict></plist>",
+		"<plist><dict><string>a</string></dict></plist>",
+		"<plist><dict><key>a</key><string>b</dict></plist>",
+		"<plist><integer>1</integer></plist>",
+	} {
+		if _, err := decodePlist(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+// Stopping share (here --for running out) lets a download in progress
+// finish instead of cutting it when the command returns.
+func TestShareFinishesDownloadsInProgress(t *testing.T) {
+	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<20) // 16 MiB: more than socket buffers hold
+	apk := writeShareFile(t, "Notes.apk", big)
+	var out, errOut syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(context.Background(), []string{"share", "--file", apk, "--host", "127.0.0.1", "--port", "0", "--for", "1s"}, &out, &errOut)
+	}()
+	var page string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && page == ""; time.Sleep(20 * time.Millisecond) {
+		if i := strings.Index(out.String(), "http://127.0.0.1:"); i >= 0 {
+			page = strings.Fields(out.String()[i:])[0]
+		}
+	}
+	if page == "" {
+		t.Fatalf("no URL printed:\n%s", out.String())
+	}
+	resp, err := http.Get(page + "Notes.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(resp.Body, first); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond) // --for expires while the client is paused
+	select {
+	case code := <-done:
+		t.Fatalf("share returned %d with a download in progress", code)
+	default:
+	}
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("the download was cut: %v", err)
+	}
+	if len(rest)+1 != len(big) {
+		t.Fatalf("got %d of %d bytes", len(rest)+1, len(big))
+	}
+	select {
+	case code := <-done:
+		if code != 0 || !strings.Contains(out.String(), "letting 1 download(s) in progress finish") {
+			t.Fatalf("exit %d\n%s\n%s", code, out.String(), errOut.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("share did not stop once the download finished")
+	}
 }

@@ -193,8 +193,9 @@ failure skips the install.
 
 ## Limits
 
-- `dev` targets the Android emulator and the iOS simulator. Physical devices
-  and release builds go through `build` and `run`; see [release builds](release.md).
+- `dev` targets the Android emulator, an attached Android phone
+  (`--platform android-device`) and the iOS simulator. iPhones and release
+  builds go through `build` and `run`; see [release builds](release.md).
 - Watching is polling: every 500ms by default (`--poll`), with no file-system
   events.
 - The starter store keeps the last of two concurrent saves to the same item.

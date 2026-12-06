@@ -112,9 +112,10 @@ Flags (ios-device signing):
   --widget-provisioning-profile  profile for <id>.Widget (with --widgets)
 
 Flags (run only):
-  --device      simulator name or UDID / adb serial or AVD name (adb
-                serial only for android-device) /
-                exact CoreDevice identifier or UDID (required for ios-device)
+  --device      ios-sim: simulator name or UDID
+                android-emu: adb serial (emulator or attached device) or AVD name
+                android-device: adb serial of a phone
+                ios-device: exact CoreDevice identifier or UDID (required)
   --screenshot  write a screenshot here once the app is up
   --wait        how long to wait before the screenshot (default 8s)
 

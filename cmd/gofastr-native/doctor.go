@@ -317,7 +317,12 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 	}
 	for _, d := range devices {
 		if !d.ready() {
-			warn("device "+d.serial, d.state, androidStateFix(d))
+			if d.emulator() {
+				// A booting emulator is listed as offline.
+				info("device "+d.serial, "booting ("+d.state+")")
+			} else {
+				warn("device "+d.serial, d.state, androidStateFix(d))
+			}
 			continue
 		}
 		state := "attached"
@@ -341,7 +346,9 @@ func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, 
 		return
 	}
 	ready := 0
-	for _, d := range parseADBDeviceStates(listing) {
+	devices := parseADBDeviceStates(listing)
+	markVirtualDevices(devices, sdk.adb, r.query)
+	for _, d := range devices {
 		switch {
 		case d.emulator():
 			info("device "+d.serial, "emulator (not used by --platform android-device)")

@@ -333,17 +333,19 @@ and recovers retired live reads without replaying writes or replacing inputs.
 ## Not verified yet
 
 - Android beyond one Android 14 x86-64 emulator: ARM64 devices, other API
-  levels, TalkBack, and physical camera and microphone. `--platform
-  android-device` (install only on an attached phone, never boot an
-  emulator; `doctor` without an emulator or AVD; fixes for unauthorized,
-  offline and udev states and known install failures) is covered by unit
-  tests with recorded `adb` output and dry runs. Its run on a phone is NOT RUN.
-  `share` serves one APK or IPA on the local network with a tokenised URL and
-  a terminal QR code (iOS over HTTPS only). Unit tests cover the server on
-  loopback, HTTPS, the iOS manifest and decoding the QR code; download and
-  install on a phone are NOT RUN. That includes video
+  levels, TalkBack, and physical camera and microphone. That includes video
   capture and WHIP streaming over the public internet. The emulator runs
   that did happen are in [Android builds and acceptance](../android.md).
+- `--platform android-device` on a phone: NOT RUN. Installing only on an
+  attached phone (never booting an emulator, telling TCP-attached emulators
+  apart with `getprop`), `doctor` without an emulator or AVD, and the fixes
+  for unauthorized, offline and udev states and known install failures are
+  covered by unit tests with recorded `adb` output and dry runs.
+- `share` download and install on a phone: NOT RUN, on Android and over the
+  air on an iPhone. Unit tests cover the server on loopback over HTTP and
+  HTTPS, the token and path checks, a `--base-url` path, letting a download
+  in progress finish on stop, the iOS manifest's structure, and decoding the
+  terminal QR code.
 - A physical iPhone. `--platform ios-device` builds a signed app (see
   [release builds](../release.md)), but install and launch on a registered
   iPhone has not been run.

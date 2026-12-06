@@ -17,7 +17,8 @@ This repository holds two Go modules, tagged separately:
   attached phone and never boot an emulator. `doctor --platform
   android-device` does not require the emulator or an AVD; it lists attached
   devices and requires a phone that has allowed USB debugging. See
-  [Android phones](docs/running-on-devices.md#android-phones).
+  [Android phones](docs/running-on-devices.md#android-phones). Install and
+  launch on a physical phone: NOT RUN; unit tests and dry runs only.
 
 - `share --file <app.apk|app.ipa>` serves one built app to phones on the
   local network: a download page behind a random-token URL, printed with a
@@ -25,6 +26,8 @@ This repository holds two Go modules, tagged separately:
   HTTPS (`--tls-cert`/`--tls-key` or `--base-url`) and get an over-the-air
   install manifest. See
   [Sharing a build over the local network](docs/running-on-devices.md#sharing-a-build-over-the-local-network).
+  Download and install on an Android phone and over-the-air install on an
+  iPhone: NOT RUN.
 
 #### Changed
 
@@ -32,9 +35,11 @@ This repository holds two Go modules, tagged separately:
   `unauthorized`, `offline` or `no permissions`, and explain the
   install failures with a known cause (signing key mismatch, version
   downgrade, ABI, minimum Android version, install over USB blocked, storage),
-  in debug and release builds. With no `--device` and several devices
-  attached, `run` names the one it chose.
-- `doctor --devices` warns about attached devices adb cannot use.
+  in debug and release builds. With `android-emu`, no `--device` and several
+  devices attached, `run` names the one it chose (`android-device` asks for
+  `--device` instead).
+- `doctor --devices` warns about attached phones adb cannot use and lists a
+  booting emulator as booting.
 
 ## v0.2.0 (2026-12-02)
 

@@ -73,7 +73,9 @@ func TestDoctorReleaseToolsNeverFailADebugSetup(t *testing.T) {
 type doctorProbe struct {
 	javac string
 	adb   string // `adb devices` output; empty fails the probe
-	calls []string
+	// getprop maps a serial to its emulatorProbe answer; absent fails.
+	getprop map[string]string
+	calls   []string
 }
 
 func (p *doctorProbe) run(name string, args ...string) (string, error) {
@@ -93,6 +95,10 @@ func (p *doctorProbe) run(name string, args ...string) (string, error) {
 		return p.javac + "\n", nil
 	case base == "adb" && p.adb != "" && len(args) == 1 && args[0] == "devices":
 		return p.adb, nil
+	case base == "adb" && len(args) == 4 && args[0] == "-s" && args[2] == "shell" && args[3] == emulatorProbe:
+		if out, ok := p.getprop[args[1]]; ok {
+			return out, nil
+		}
 	}
 	return "", errors.New("unexpected probe: " + call)
 }

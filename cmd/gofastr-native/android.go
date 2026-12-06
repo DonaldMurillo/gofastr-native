@@ -339,7 +339,7 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 	}
 	serial, err := androidDevice(r, sdk, opts.device, opts.phone)
 	if err != nil {
-		return err
+		return &deviceLookupError{err}
 	}
 	out := r.out
 	marker := &markerWriter{w: out, needles: androidInstallFailures}
@@ -388,7 +388,9 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 		if r.dryRun {
 			return firstNonEmpty(want, "<phone-serial>"), nil
 		}
-		return pickAndroidPhone(parseADBDeviceStates(listing), want)
+		devices := parseADBDeviceStates(listing)
+		markVirtualDevices(devices, sdk.adb, r.quietOutput)
+		return pickAndroidPhone(devices, want)
 	}
 	if !r.dryRun {
 		for _, d := range parseADBDeviceStates(listing) {
