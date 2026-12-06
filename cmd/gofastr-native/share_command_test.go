@@ -406,11 +406,22 @@ func TestShareServesASnapshot(t *testing.T) {
 	if err := os.WriteFile(apk, []byte("third build"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	tmp := setTempDir(t)
 	if _, err := srv.snapshot(); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
 		t.Fatalf("snapshot of a changed file: %v", err)
 	}
 	if srv.file != apk {
 		t.Errorf("a failed snapshot changed the served file to %s", srv.file)
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Errorf("a failed snapshot left %v", copies)
+	}
+
+	// The page shows a size read before the hash: the copy must match it.
+	srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5"})
+	srv.meta.Size++
+	if _, err := srv.snapshot(); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
+		t.Fatalf("snapshot with a stale size: %v", err)
 	}
 }
 
@@ -429,6 +440,10 @@ func TestShareFileNameAndTitleAreSanitised(t *testing.T) {
 	}
 	// A title that is only control characters falls back to the file name.
 	if srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5", name: "\x1b\x07"}); srv.meta.Title != `No"tes` {
+		t.Errorf("title %q", srv.meta.Title)
+	}
+	// With no name at all, the page still has a title.
+	if srv = mustPrepareShare(t, shareOptions{file: writeShareFile(t, ".apk", []byte("x")), host: "10.0.0.5"}); srv.meta.Title != "app" {
 		t.Errorf("title %q", srv.meta.Title)
 	}
 }
@@ -601,6 +616,7 @@ func (s *syncBuffer) String() string {
 // server stops when its time is up.
 func TestShareServesAndStops(t *testing.T) {
 	apk := writeShareFile(t, "Notes.apk", []byte("real bytes"))
+	tmp := setTempDir(t)
 	var out, errOut syncBuffer
 	done := make(chan int, 1)
 	go func() {
@@ -616,6 +632,13 @@ func TestShareServesAndStops(t *testing.T) {
 	}
 	if page == "" || strings.HasSuffix(strings.Split(page, "/")[2], ":0") {
 		t.Fatalf("no URL with a real port printed:\n%s", out.String())
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 1 {
+		t.Fatalf("share made %d private copies, want 1: %v", len(copies), copies)
+	}
+	// A rebuild of the same size while share runs is not served.
+	if err := os.WriteFile(apk, []byte("fake bytes"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	resp, err := http.Get(page + "Notes.apk")
 	if err != nil {
@@ -634,11 +657,34 @@ func TestShareServesAndStops(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("share did not stop after --for")
 	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Errorf("the private copy outlived share: %v", copies)
+	}
+}
+
+// setTempDir points os.TempDir at a new directory for this test.
+func setTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(v, dir)
+	}
+	return dir
+}
+
+func shareCopies(t *testing.T, dir string) []string {
+	t.Helper()
+	m, err := filepath.Glob(filepath.Join(dir, "gofastr-share-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // --tls-cert/--tls-key serve HTTPS, and the iOS manifest then points at
 // https URLs on the real port.
 func TestShareServesHTTPS(t *testing.T) {
+	setTempDir(t)
 	dir := t.TempDir()
 	certPEM, keyPEM, pool := selfSignedLoopback(t)
 	cert, key := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
@@ -825,6 +871,7 @@ func TestDecodePlistIsStrict(t *testing.T) {
 // Stopping share (here --for running out) lets a download in progress
 // finish instead of cutting it when the command returns.
 func TestShareFinishesDownloadsInProgress(t *testing.T) {
+	setTempDir(t)
 	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<20) // 16 MiB: more than socket buffers hold
 	apk := writeShareFile(t, "Notes.apk", big)
 	var out, errOut syncBuffer
