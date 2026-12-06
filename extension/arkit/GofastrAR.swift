@@ -189,6 +189,13 @@ final class GofastrARView: NSObject, MobileComponentExtensionView, ARSCNViewDele
             status.topAnchor.constraint(equalTo: stage.bottomAnchor, constant: hasScene ? 8 : 0),
             status.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             status.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        guard hasScene else {
+            reset.removeFromSuperview()
+            status.trailingAnchor.constraint(equalTo: container.trailingAnchor).isActive = true
+            return
+        }
+        NSLayoutConstraint.activate([
             reset.leadingAnchor.constraint(equalTo: status.trailingAnchor, constant: 8),
             reset.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             reset.centerYAnchor.constraint(equalTo: status.centerYAnchor),
