@@ -45,11 +45,16 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Video capture](capture.md): Android camera recording and WHIP streaming with GPS and camera direction, on the native and WebView renderers. Covers segmented and loop recording, impact locks and the dash cam example.
 - [iOS physical-device acceptance](ios-device-acceptance.md): what a simulator cannot check.
 
-## Extensions
+## Extensions and plugins
 
-- [Rendering extensions](rendering-extensions.md): a library that draws part of a screen.
-- [Compiled extensions](compiled-extensions.md): a library that adds a device adapter.
-- [Extension tooling](extension-tooling.md): `extension init` and `extension check`.
+- [Plugins](plugins.md): add a whole feature (screens, actions on other screens, action middleware, start and stop hooks, native extensions) with one line.
+
+- [Writing an extension in your own module](extension-walkthrough.md): from `extension init` to a built app.
+- [Extension API reference](extension-api.md): kinds, the manifest, and the Go, Java, Swift and WebView contracts (adapter API 2).
+- [Publishing an extension](extension-publishing.md): naming, versions, compatibility and checks before a tag.
+- [Extension tooling](extension-tooling.md): `extension init`, `extension check` and test helpers.
+- [Rendering extensions](rendering-extensions.md): how component extensions render and update.
+- [Compiled extensions](compiled-extensions.md): how file extensions acquire documents, with the photo library as the example.
 
 ## Design notes
 

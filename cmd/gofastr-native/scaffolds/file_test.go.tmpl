@@ -1,17 +1,17 @@
-package adapter
+package {{.Package}}
 
 import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
-	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
+	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 )
 
 func TestLibraryContract(t *testing.T) {
 	definition := Definition()
 	if _, err := extension.New(definition); err != nil { t.Fatal(err) }
-	if _, err := webassets.Module(definition); err != nil { t.Fatal(err) }
+	extensiontest.Check(t, definition)
 	operation, err := Acquire(files.Pick{Title: "Import text", Extensions: []string{".txt"}, MaxBytes: 1024})
 	if err != nil { t.Fatal(err) }
 	if capability, err := definition.Validate(*operation); err != nil || capability != Name { t.Fatal(capability, err) }

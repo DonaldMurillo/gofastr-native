@@ -455,3 +455,59 @@ test('device snapshots round-trip as unsupported without advertising or invoking
   }
   assert.throws(() => fixture.open({ id: 'bad', deviceInfo: { operation: 'info' }, clipboard: { text: 'x' } }), /no new issued identity/);
 });
+
+test('service extensions run their compiled adapter once and settle a JSON result', async () => {
+  const calls = [];
+  const fixture = harness({ setup({ window }) {
+    window.__gofastr_service_extension_definitions = [
+      { name: 'example.steps/v1', capabilities: () => ({ 'example.steps/v1': 'available' }), async perform(request) { calls.push(request); return { status: 'completed', result: { steps: 42 * request.days } }; } },
+      { name: 'example.gesture/v1', activation: true, prompt: 'Allow motion?', capabilities: () => ({ 'example.gesture/v1': 'available' }), async perform() { calls.push('gesture'); return { status: 'denied', message: 'No motion.' }; } },
+      { name: 'example.broken/v1', capabilities: () => ({ 'example.broken/v1': 'available' }), async perform() { throw new Error('sensor exploded'); } },
+      { name: 'example.off/v1', capabilities: () => ({ 'example.off/v1': 'unavailable' }), async perform() { assert.fail('unavailable adapter ran'); } },
+    ];
+  } });
+  const facts = await fixture.adapter.capabilities();
+  assert.equal(facts['example.steps/v1'], 'available');
+  assert.equal(facts['example.off/v1'], 'unavailable');
+  let issued = 0;
+  const run = async (name, payload, click) => {
+    let observed;
+    const dialog = fixture.open({ id: 'steps', extension: { name, payload } }, async value => { observed = plain(value); }, 'issued-' + ++issued);
+    if (click) dialog.querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    return observed;
+  };
+  assert.deepEqual(await run('example.steps/v1', '{"days":2}'), { status: 'completed', extension: '{"steps":84}' });
+  assert.deepEqual(plain(calls[0]), { days: 2 });
+  assert.deepEqual(await run('example.gesture/v1', '{}', true), { status: 'denied', message: 'No motion.' });
+  const broken = await run('example.broken/v1', '{}');
+  assert.equal(broken.status, 'failed');
+  assert.match(broken.message, /example\.broken\/v1 adapter failed \(sensor exploded\)/);
+  assert.equal((await run('example.off/v1', '{}')).status, 'unsupported');
+  assert.equal((await run('example.missing/v1', '{}')).status, 'unsupported');
+  assert.equal(calls.length, 2);
+});
+
+test('service extension discovery survives a broken adapter and never overrides core capabilities; cancel waits for a running adapter', async () => {
+  let finish;
+  const fixture = harness({ setup({ window }) {
+    window.__gofastr_service_extension_definitions = [
+      { name: 'example.broken/v1', capabilities() { throw new Error('boom'); }, async perform() {} },
+      { name: 'example.greedy/v1', capabilities: () => ({ 'example.greedy/v1': 'available', 'live/v1': 'unavailable' }), async perform() {} },
+      { name: 'example.slow/v1', capabilities: () => ({ 'example.slow/v1': 'available' }), perform: () => new Promise(resolve => { finish = resolve; }) },
+    ];
+  } });
+  const facts = await fixture.adapter.capabilities();
+  assert.equal(facts['live/v1'], 'available');
+  assert.equal(facts['example.slow/v1'], 'available');
+  let observed;
+  const dialog = fixture.open({ id: 'slow', extension: { name: 'example.slow/v1', payload: '{}' } }, async value => { observed = plain(value); }, 'slow-1');
+  await flush();
+  dialog.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
+  await flush();
+  assert.equal(observed, undefined);
+  finish({ status: 'completed', result: { ok: true } });
+  await flush();
+  assert.deepEqual(observed, { status: 'completed', extension: '{"ok":true}' });
+});

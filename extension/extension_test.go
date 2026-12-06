@@ -92,7 +92,7 @@ func TestManifestCannotDisagreeWithEmbeddedRegistration(t *testing.T) {
 }
 
 func TestAndroidOnlyManifestFields(t *testing.T) {
-	const base = `{"name":"example.camera/v1","kind":"component","capabilities":["example.camera/v1"],"android":{"factory":"Camera","sources":["Camera.java"]%s}}`
+	const base = `{"name":"example.camera/v1","api":2,"kind":"component","capabilities":["example.camera/v1"],"android":{"factory":"Camera","sources":["Camera.java"]%s}}`
 	cases := []struct {
 		name, extra string
 		ok          bool
@@ -104,7 +104,10 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 		{"bind with a path separator style", `,"bind":["Camera/Bind"]`, false},
 		{"permission outside android", `,"permissions":["com.example.SECRET"]`, false},
 		{"duplicate permission", `,"permissions":["android.permission.CAMERA","android.permission.CAMERA"]`, false},
-		{"service class with a package", `,"services":[{"class":"com.example.Service"}]`, false},
+		{"service class in the library's package", `,"services":[{"class":"com.example.camera.CameraService"}]`, true},
+		{"factory class in the library's package", `,"services":[{"class":"com.example.Service"}]`, true},
+		{"service class in a platform package", `,"services":[{"class":"android.app.Service"}]`, false},
+		{"service class with an uppercase package", `,"services":[{"class":"Com.example.Service"}]`, false},
 		{"unknown service type", `,"services":[{"class":"CameraService","foregroundServiceType":"camera|phoneCall"}]`, false},
 	}
 	for _, c := range cases {
@@ -119,5 +122,26 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 	}
 	if _, err := extension.ParseManifest([]byte(`{"name":"example.none/v1","capabilities":["example.none/v1"]}`)); err == nil {
 		t.Error("a manifest without any adapter was accepted")
+	}
+}
+
+func TestReviewRegressions(t *testing.T) {
+	for _, name := range []string{"javax.crypto.Bad", "androidx.core.Bad", "kotlin.io.Bad", "dev.gofastr.nativeui.Bad"} {
+		if extension.ValidJavaClass(name) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if !extension.ValidJavaClass("com.example.Good") || !extension.ValidJavaClass("Good") {
+		t.Error("valid Java class rejected")
+	}
+	registry, err := extension.New(photos.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := registry.Definitions()
+	first[0].Manifest.Android.Sources[0] = "evil.java"
+	first[0].Manifest.WebView.Permissions = append(first[0].Manifest.WebView.Permissions, "camera")
+	if again := registry.Definitions(); again[0].Manifest.Android.Sources[0] == "evil.java" || len(again[0].Manifest.WebView.Permissions) != 0 {
+		t.Error("Definitions exposes mutable Android or WebView metadata")
 	}
 }

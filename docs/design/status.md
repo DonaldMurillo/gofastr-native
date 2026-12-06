@@ -326,6 +326,19 @@ and recovers retired live reads without replaying writes or replacing inputs.
 - **Streaming.** `Host.Open` returns headers before the body ends and hands
   each flushed chunk over as it is written (Go test).
 
+- **Extensions from another module.** A separate Go module scaffolded a
+  file, a component and a service extension with `extension init`, passed
+  `go test` (with `extensiontest.Check`) and `extension check --java`, and an
+  app made by `init` that selects them built a native Android APK. Their
+  WebView adapters ran in the Chromium preview (`cmd/preview`). See
+  [extension tooling](../extension-tooling.md).
+- **Plugins from another module.** A plugin scaffolded with `plugin init` in
+  a separate module selected a service extension and attached an action and
+  its continuation to an `init` app's list screen. The app added it with one
+  line in `screens/plugins.go`, its `nativeuitest` flow passed, and the
+  plugin's Java adapter compiled into a native Android APK. See
+  [plugins](../plugins.md).
+
 ## Not verified yet
 
 - Android beyond one Android 14 x86-64 emulator: ARM64 devices, other API
@@ -335,6 +348,10 @@ and recovers retired live reads without replaying writes or replacing inputs.
 - A physical iPhone. `--platform ios-device` builds a signed app (see
   [release builds](../release.md)), but install and launch on a registered
   iPhone has not been run.
+- Extension Swift written for adapter API 2, including the UIKit service
+  extension dispatch (`GofastrServiceExtensions.swift`) and the generated
+  service adapter: not compiled, since no macOS run followed the change. The
+  extension adapters have not run on an emulator or device.
 - On device: whether `gofastr://app` is a secure context (Web Crypto,
   service workers) and whether `localStorage` persists.
 

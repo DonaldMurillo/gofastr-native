@@ -77,6 +77,7 @@ class CameraPermission {
     int activityCode;
     String outcome(String status,String message) { return status; }
     void finish(String value) { status=value; }
+    void releaseCapture() { cameraFile=null; }
     void failed(Exception error) { throw new AssertionError(error); }
 `+capture+permissions+`
     public static void main(String[] args) {

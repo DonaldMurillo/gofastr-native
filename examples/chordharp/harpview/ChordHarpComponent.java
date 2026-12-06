@@ -7,10 +7,10 @@ import java.util.function.Consumer;
 
 /** Mounts the chord harp instrument. It emits no events: it never navigates. */
 public final class ChordHarpComponent implements Extensions.ComponentFactory {
-    @Override public Map<String,String> capabilities(GofastrActivity host) {
+    @Override public Map<String,String> capabilities(ExtensionHost host) {
         return Collections.singletonMap("dev.gofastr.chordharp/v1", "available");
     }
-    @Override public Extensions.Component mount(GofastrActivity host, JSONObject payload, Consumer<String> emit) throws Exception {
+    @Override public Extensions.Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception {
         ChordHarpView view = new ChordHarpView(host, payload);
         return new Extensions.Component() {
             @Override public android.view.View view() { return view; }

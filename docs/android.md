@@ -104,13 +104,17 @@ for reviewed imports, selected-note widgets, and protected text notes.
 
 Android native is a negotiated `android` renderer. A required extension without
 an Android adapter fails packaging. Optional manifest `android` metadata supplies
-`factory` and package-relative Java `sources`; classes use the
-`dev.gofastr.nativeui` package. The media and photo packages own their adapters.
-`extension init` creates Android scaffolds alongside Swift and WebView assets.
+`factory` and package-relative Java `sources`. Library Java lives in its own
+package, names its factory with a qualified class, and uses only
+`dev.gofastr.nativeui.ExtensionHost` (adapter API 2; see
+[the extension API reference](extension-api.md)). The media and photo packages
+own their adapters. `extension init` creates Android scaffolds alongside Swift
+and WebView assets, and `extension check --java` compiles a library's Java
+against the SDK and renderer.
 
 A library can also declare `bind`, Go packages gomobile binds beside the app so
 the library's Java can call its Go, plus `permissions` and `services` that are
-merged into the generated manifest. Services may set `foregroundServiceType`
+merged into the generated manifest. Service classes may be qualified. Services may set `foregroundServiceType`
 to `camera`, `location`, `microphone`, `dataSync`, `mediaPlayback` or
 `connectedDevice`, joined with `|`. A library may ship only an Android adapter.
 The [capture library](capture.md) uses all of these for background video

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
@@ -27,6 +28,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/widgets"
+	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
@@ -54,7 +56,10 @@ type ServiceRequest struct {
 	Authentication *authentication.Request `json:"authentication,omitempty"`
 	Refresh        *refresh.Request        `json:"refresh,omitempty"`
 	IAP            *iap.Request            `json:"iap,omitempty"`
-	Commit         bool                    `json:"commit,omitempty"`
+	// Extension asks a registered service extension to do its work. The
+	// library's typed Go helper builds the operation; see extension.ServiceKind.
+	Extension *extension.ServiceOperation `json:"extension,omitempty"`
+	Commit    bool                        `json:"commit,omitempty"`
 }
 
 // ServiceResult is an observed OS outcome, not permission to repeat an operation.
@@ -80,6 +85,10 @@ type ServiceResult struct {
 	Authentication *authentication.Result `json:"authentication,omitempty"`
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
 	IAP            *iap.Result            `json:"iap,omitempty"`
+	// Extension is a completed service extension's JSON result, already
+	// checked by the library's AcceptService. Decode it with the library's
+	// typed helper.
+	Extension string `json:"extension,omitempty"`
 }
 
 // ServiceRespond receives every validated outcome, including cancellation.
@@ -90,7 +99,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.IAP != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -139,6 +148,11 @@ func (request ServiceRequest) Validate() error {
 		return request.IAP.Validate()
 	case request.Speech != nil:
 		return request.Speech.Validate()
+	case request.Extension != nil:
+		if len(request.Extension.Payload) == 0 || len(request.Extension.Payload) > extension.MaxPayload || !json.Valid([]byte(request.Extension.Payload)) || !strings.HasPrefix(strings.TrimSpace(request.Extension.Payload), "{") {
+			return errors.New("nativeui: a service extension payload must be a JSON object of at most 8 KiB")
+		}
+		return nil
 	default:
 		return request.Audio.Validate()
 	}
@@ -192,6 +206,8 @@ func (request ServiceRequest) capability() Capability {
 			return CapabilityTextToSpeech
 		}
 		return CapabilitySpeechRecognition
+	case request.Extension != nil:
+		return Capability(request.Extension.Name)
 	default:
 		return CapabilityAudio
 	}
@@ -200,6 +216,9 @@ func (request ServiceRequest) capability() Capability {
 func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.Transcript != "" && (request.Speech == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only successful speech recognition may return a transcript")
+	}
+	if outcome.Extension != "" && (request.Extension == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: only a completed service extension may return a result")
 	}
 	if outcome.Network != nil && (request.Network == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unrelated or unsuccessful network content")
@@ -244,6 +263,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	switch outcome.Status {
 	case EffectCompleted:
+		if request.Extension != nil && outcome.Extension == "" {
+			return errors.New("nativeui: a completed service extension must return a result")
+		}
 		if request.Network != nil {
 			if outcome.Network == nil {
 				return errors.New("nativeui: network result is required")

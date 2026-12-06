@@ -38,6 +38,8 @@
 [data-gfw-screen] .gfw-detail-fields .gfw-field-error { grid-column: 1 / -1; }
 [data-gfw-screen] .gfw-detail-fields .gfw-input { min-width: 0; }
 [data-gfw-screen] [data-gfw-form]:not(.gfm-document) { padding-inline: var(--gfm-gutter); }
+/* Extension components outside a form sit in the same gutter as the screen content. */
+[data-gfw-screen] [data-gfw-components]:not([data-gfw-form] [data-gfw-components]) { padding-inline: var(--gfm-gutter); }
 [data-gfw-screen] [data-gfw-error="true"] .gfm-save-status { color: var(--color-danger); }
 [data-gfw-screen] .gfw-refresh { display: inline-flex; align-items: center; min-height: var(--gfm-target); color: var(--color-primary); }
 [data-gfw-screen] .gfw-collection-tools { display: flex; justify-content: space-between; align-items: center; margin: 0 var(--gfm-gutter) .5rem; }

@@ -5,7 +5,8 @@ attachments** using shared Go screen/action definitions. UIKit and the mobile
 WebView renderer consume the same `nativeui.FileRequest`. Application authors
 write no JavaScript, Swift, HTML, CSS, or screen templates. The separate
 [photo capability](photos-services.md) also uses this lifecycle and private
-storage; native Android remains deferred.
+storage. Native Android uses the Storage Access Framework; see
+[Android](android.md).
 
 ## Application API
 
