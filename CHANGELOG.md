@@ -6,6 +6,22 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
 
+## Unreleased
+
+### Phone apps (`gofastr-native`)
+
+- Native Android adds `ar/v1` and the typed `device/ar` package for checking
+  AR availability without the camera and placing one session-local anchor.
+  The `--arcore-aar` build flag opts in to the pinned Google ARCore SDK, which
+  is subject to the Google APIs and ARCore Additional Terms of Service. See
+  [Android AR setup and terms](docs/android-ar.md).
+- Native Android photo capture now requests `CAMERA` before launching the
+  system camera if the app declares the permission and it is not granted.
+  Photo capture in apps that do not declare `CAMERA` does not request it.
+- **NOT RUN:** Place → Cancel on API 34 (ARCore could not open the emulator
+  camera), successful emulator plane detection and anchor placement, and
+  physical-device AR acceptance.
+
 ## v0.2.0 (2026-12-02)
 
 v0.1.0 was prepared but never tagged, so this is the first release after

@@ -26,10 +26,12 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 Native Android builds can opt into [ARCore](../android-ar.md) for a
 camera-free availability check and local plane detection with one anchor.
 The app can still run on an Android device without ARCore support. iOS and
-WebView do not advertise this capability. ARCore could not open the camera
-on API 34. An API 30 VirtualScene emulator verified Place → Cancel and
-intermittent camera tracking, but not plane detection or anchor placement.
-Physical-device acceptance is **NOT RUN**.
+WebView do not advertise `ar/v1`. The separate iOS-only ARKit component
+(`gofastr.arkit/v1`) is proposed in [PR #36](https://github.com/DonaldMurillo/gofastr-native/pull/36).
+Place → Cancel on API 34: **NOT RUN** (ARCore could not open the camera).
+An API 30 VirtualScene emulator verified Place → Cancel and intermittent
+camera tracking. Successful emulator plane detection and anchor placement:
+**NOT RUN**. Physical-device acceptance: **NOT RUN**.
 
 ## Windows desktop renderer prototype
 
