@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -24,7 +25,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -928,5 +931,74 @@ func TestShareFinishesDownloadsInProgress(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("share did not stop once the download finished")
+	}
+}
+
+// TestMain lets a test run the command in a child process (see
+// TestShareSurvivesAClosedPipe): writes to a closed pipe only kill a Go
+// program when they go to its real standard output.
+func TestMain(m *testing.M) {
+	if args := os.Getenv("GOFASTR_TEST_RUN_ARGS"); args != "" {
+		os.Exit(runWithSignals(strings.Split(args, "\x1f"), os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+// Ctrl-C on `share | tee log` stops tee too, closing share's stdout. share
+// must still delete its private copy and exit normally, not die of SIGPIPE
+// on its last message.
+func TestShareSurvivesAClosedPipe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGPIPE and SIGINT to a child are Unix behaviour")
+	}
+	apk := writeShareFile(t, "Notes.apk", []byte("real bytes"))
+	tmp := t.TempDir()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr syncBuffer
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp,
+		"GOFASTR_TEST_RUN_ARGS="+strings.Join([]string{"share", "--file", apk, "--host", "127.0.0.1", "--port", "0", "--for", "0"}, "\x1f"))
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+		}
+	}()
+
+	_ = r.SetReadDeadline(time.Now().Add(20 * time.Second))
+	var printed strings.Builder
+	sc := bufio.NewScanner(r)
+	for sc.Scan() && !strings.Contains(printed.String(), "http://127.0.0.1:") {
+		printed.WriteString(sc.Text() + "\n")
+	}
+	if !strings.Contains(printed.String(), "http://127.0.0.1:") {
+		t.Fatalf("no URL printed:\n%s\n%s", printed.String(), stderr.String())
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 1 {
+		t.Fatalf("share made %d private copies, want 1", len(copies))
+	}
+	r.Close() // what tee exiting does
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Errorf("share did not exit cleanly after its stdout closed: %v\n%s", err, stderr.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("share did not stop on Ctrl-C")
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Errorf("the private copy outlived share: %v", copies)
 	}
 }
