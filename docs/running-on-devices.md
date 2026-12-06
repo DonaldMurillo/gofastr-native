@@ -155,7 +155,8 @@ go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
   172.16-31.x, preferring Wi-Fi and Ethernet over container and VM bridges)
   and port 8787. `--host` and `--port` override them; `--port 0` picks a free
   port. `--host` must be one address: `0.0.0.0`, `::` and multicast addresses
-  are refused, and an address that is not private prints a warning.
+  are refused, and an address outside the private ranges (other than
+  loopback) prints a warning.
 - Every URL contains a random 128-bit token. Requests without it get 404,
   and only the page, the one `--file` and, for an IPA, its install manifest
   are served. No directory is listed. Anyone on the network who sees the URL
@@ -164,9 +165,9 @@ go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
   logs each download with the phone's address. Downloads in progress when it
   stops get 10 more seconds to finish. Connections left idle for a minute are
   closed.
-- If `--file` changes while `share` runs (a rebuild), downloads get 410 Gone
-  instead of bytes that no longer match the SHA-256 on the page. Restart
-  `share` to serve the new build.
+- It serves a private copy of `--file` taken when it starts, checked against
+  the SHA-256 on the page, so a rebuild while it runs is not served. Restart
+  `share` to serve the new build. The copy is deleted when `share` stops.
 - The page shows the app ID, version and build number when a
   `release-report.json` for that exact file sits next to it, plus the size
   and SHA-256 of the file. `--name` sets the title.

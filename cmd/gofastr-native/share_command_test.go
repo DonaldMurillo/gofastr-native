@@ -360,17 +360,47 @@ func TestShareMountWithAnEscapedPath(t *testing.T) {
 	}
 }
 
-func TestShareRefusesAFileThatChanged(t *testing.T) {
+// share serves a copy taken when it starts: a rebuild of --file while it
+// runs is not served, and the copy is deleted afterwards.
+func TestShareServesASnapshot(t *testing.T) {
 	apk := writeShareFile(t, "Notes.apk", []byte("first build"))
 	srv, _, err := prepareShare(shareOptions{file: apk, host: "10.0.0.5"}, noInterfaces)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(apk, []byte("second build, longer"), 0o600); err != nil {
+	remove, err := srv.snapshot()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := get(t, srv, "GET", "/"+srv.token+"/Notes.apk"); rec.Code != 410 || strings.Contains(rec.Body.String(), "second build") {
-		t.Fatalf("changed file served: %d %q", rec.Code, rec.Body.String())
+	if srv.file == apk {
+		t.Fatal("snapshot kept serving --file")
+	}
+	// Same size, so only the content differs.
+	if err := os.WriteFile(apk, []byte("other build"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(t, srv, "GET", "/"+srv.token+"/Notes.apk"); rec.Code != 200 || rec.Body.String() != "first build" {
+		t.Fatalf("served %d %q, want the bytes share hashed", rec.Code, rec.Body.String())
+	}
+	copyPath := srv.file
+	remove()
+	if _, err := os.Stat(filepath.Dir(copyPath)); !os.IsNotExist(err) {
+		t.Errorf("the copy was not removed: %v", err)
+	}
+
+	// A file that changed between hashing and copying is refused.
+	srv, _, err = prepareShare(shareOptions{file: apk, host: "10.0.0.5"}, noInterfaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(apk, []byte("third build"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.snapshot(); err == nil || !strings.Contains(err.Error(), "changed while share was reading it") {
+		t.Fatalf("snapshot of a changed file: %v", err)
+	}
+	if srv.file != apk {
+		t.Errorf("a failed snapshot changed the served file to %s", srv.file)
 	}
 }
 
@@ -386,6 +416,11 @@ func TestShareFileNameAndTitleAreSanitised(t *testing.T) {
 	}
 	if srv.meta.Title != "QA[31m build" {
 		t.Errorf("title %q", srv.meta.Title)
+	}
+	// A title that is only control characters falls back to the file name.
+	srv, _, err = prepareShare(shareOptions{file: apk, host: "10.0.0.5", name: "\x1b\x07"}, noInterfaces)
+	if err != nil || srv.meta.Title != `No"tes` {
+		t.Errorf("title %q, %v", srv.meta.Title, err)
 	}
 }
 

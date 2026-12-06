@@ -80,13 +80,11 @@ type shareMeta struct {
 
 type shareServer struct {
 	meta shareMeta
-	file string // absolute path of the only file served
-	// size and modTime are the file's when share started; a file that
-	// changes afterwards no longer matches the SHA-256 the page shows.
-	size    int64
-	modTime time.Time
-	token   string
-	base    string // URL prefix the phone uses, ending in /<token>/
+	// file is the absolute path of the only file served: --file, or once
+	// snapshot has run, a private copy whose bytes match meta.SHA256.
+	file  string
+	token string
+	base  string // URL prefix the phone uses, ending in /<token>/
 	// mount is --base-url's decoded path without its trailing slash ("" for
 	// none). A proxy may forward requests with it or without it.
 	mount string
@@ -139,6 +137,12 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintf(stdout, "\n(dry run: would listen on %s; nothing was served)\n", listen)
 		return 0
 	}
+	remove, err := srv.snapshot()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer remove()
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "listen on %s: %v (pick another --port or --host)\n", listen, err)
@@ -262,15 +266,10 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 			meta.BuildNumber = strconv.Itoa(rep.BuildNumber)
 		}
 	}
-	meta.Title = firstNonEmpty(o.name, meta.Title, strings.TrimSuffix(meta.FileName, filepath.Ext(meta.FileName)))
 	// The title comes from the file or the command line and is printed to
-	// the terminal: drop control characters such as escape sequences.
-	meta.Title = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, meta.Title)
+	// the terminal: drop control characters such as escape sequences, and
+	// skip a value that had nothing else.
+	meta.Title = firstNonEmpty(printable(o.name), printable(meta.Title), printable(strings.TrimSuffix(meta.FileName, filepath.Ext(meta.FileName))), "app")
 
 	host, hostWarning := o.host, ""
 	if host == "" {
@@ -294,7 +293,7 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 		return nil, "", err
 	}
 	listen := net.JoinHostPort(host, strconv.Itoa(o.port))
-	srv := &shareServer{meta: meta, file: abs, size: info.Size(), modTime: info.ModTime(), token: token, hostWarning: hostWarning, log: io.Discard}
+	srv := &shareServer{meta: meta, file: abs, token: token, hostWarning: hostWarning, log: io.Discard}
 	if o.baseURL != "" {
 		u, _ := url.Parse(o.baseURL) // validated above
 		// Compared with the decoded request path in ServeHTTP.
@@ -304,6 +303,56 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 		srv.base = shareBase(o.cert != "", listen, token)
 	}
 	return srv, listen, nil
+}
+
+// printable drops control characters and trims spaces.
+func printable(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// snapshot copies the file into a new private directory and serves the
+// copy from then on, so a rebuild of --file while share runs cannot send
+// bytes that differ from the SHA-256 on the page. The copy must hash to
+// that SHA-256. remove deletes the directory.
+func (s *shareServer) snapshot() (remove func(), err error) {
+	dir, err := os.MkdirTemp("", "gofastr-share-")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	defer func() {
+		if err != nil {
+			cleanup()
+		}
+	}()
+	src, err := os.Open(s.file)
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	copyPath := filepath.Join(dir, s.meta.FileName)
+	dst, err := os.OpenFile(copyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(dst, h), src)
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("copy %s: %w", s.meta.FileName, err)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != s.meta.SHA256 {
+		return nil, fmt.Errorf("%s changed while share was reading it; run share again once the build has finished", s.meta.FileName)
+	}
+	s.file = copyPath
+	return cleanup, nil
 }
 
 func shareBase(tls bool, hostPort, token string) string {
@@ -551,11 +600,6 @@ func (s *shareServer) serveFile(w http.ResponseWriter, r *http.Request) {
 	info, err := f.Stat()
 	if err != nil {
 		http.Error(w, "the file is no longer available", http.StatusGone)
-		return
-	}
-	if info.Size() != s.size || !info.ModTime().Equal(s.modTime) {
-		s.logf("refused a download: %s changed after share started; restart share to serve the new build\n", s.meta.FileName)
-		http.Error(w, "the file changed after share started, so it no longer matches the checksum on the page; restart share", http.StatusGone)
 		return
 	}
 	if s.meta.IOS {
