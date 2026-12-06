@@ -19,12 +19,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -153,7 +155,13 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	defer remove()
+	var removeOnce sync.Once
+	removeCopy := func() { removeOnce.Do(remove) }
+	defer removeCopy()
+	// Ctrl-C on `share | tee log` stops tee as well. A later write to the
+	// closed pipe must fail, not kill share with SIGPIPE before it deletes
+	// the copy.
+	signal.Ignore(syscall.SIGPIPE)
 	if *port == 0 && opts.baseURL == "" {
 		// The URL must carry the port the system picked.
 		srv.base = shareBase(opts.cert != "", ln.Addr().String(), srv.token)
@@ -192,6 +200,7 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	// Serve returns as soon as the listener closes; downloads in progress
 	// finish (or are cut) in the shutdown goroutine.
 	<-stopped
+	removeCopy() // before any more output
 	fmt.Fprintf(stdout, "\nStopped after %d download(s).\n", srv.downloads.Load())
 	return 0
 }

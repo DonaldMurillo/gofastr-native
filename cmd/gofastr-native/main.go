@@ -134,10 +134,15 @@ Flags (doctor --platform ios-device only):
 `
 
 func main() {
-	// SIGTERM (timeout, kill, service managers) stops as cleanly as Ctrl-C.
+	os.Exit(runWithSignals(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runWithSignals runs a command the way main does: Ctrl-C and SIGTERM
+// (timeout, kill, service managers) cancel its context.
+func runWithSignals(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	return run(ctx, args, stdout, stderr)
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {

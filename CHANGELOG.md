@@ -54,7 +54,8 @@ This repository holds two Go modules, tagged separately:
   booting emulator as booting.
 - `gofastr-native` treats SIGTERM (from `timeout`, `kill` or a service
   manager) like Ctrl-C: the running command is cancelled and cleans up, and
-  `share` deletes its private copy.
+  `share` deletes its private copy. `share` ignores SIGPIPE, so Ctrl-C on
+  `share | tee log` no longer kills it before the copy is deleted.
 - Native Android photo capture now requests `CAMERA` before launching the
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
