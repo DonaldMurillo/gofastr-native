@@ -2,7 +2,8 @@
 
 Two small programs that play WAV stems of one recording in sync, using
 [`device/audio/multitrack`](../../device/audio/multitrack) for mixing and
-Ebitengine audio for output. They run on macOS and Windows.
+Ebitengine audio for output. They build for macOS and Windows; they have
+been run on macOS only.
 
 `stems` is a desktop window built with [`render/desktop`](../../render/desktop):
 one row per track with Mute and Solo checkboxes, a Gain slider (0 to 2) and a
