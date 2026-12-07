@@ -1,0 +1,29 @@
+# Dependabot version updates: one grouped PR per ecosystem each Monday.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - "/"
+      - "/tui"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # A gofastr bump usually needs a port of renamed APIs, so it gets its
+      # own PR instead of holding back the routine updates.
+      gofastr:
+        patterns: ["github.com/DonaldMurillo/gofastr*"]
+      go-deps:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions:
+        patterns: ["*"]

@@ -2,7 +2,7 @@
 
 Log Explorer composes a Go-authored desktop view with live data. A GoFastr
 host runs the app in-process. The renderer draws the table, filter, and detail
-pane on a DirectX surface and retains scroll and keyboard focus by key as
+pane on a DirectX (Windows) or Metal (macOS) surface and retains scroll and keyboard focus by key as
 the view changes. It schedules a draw on input or a worker update.
 
 Run from the repository root on Windows:
@@ -13,13 +13,19 @@ $env:CGO_ENABLED = '0'
 go run ./examples/logexplorer/cmd/logexplorer
 ```
 
+On macOS:
+
+```sh
+GOWORK=off go run ./examples/logexplorer/cmd/logexplorer
+```
+
 The window starts at the tail of a deterministic fixture with one million
 entries. Select an entry or click **Pause live follow**, then click
 **Replay 50,000 entries**. The replay publishes changes for ten seconds
 at 5,000 entries per second. While paused, the visible rows, selection, and
 detail stay in place. **Resume live follow** jumps to the newest matching
 entry. Use the level filter to change which entries the table shows.
-**Copy message** or Ctrl+C in the table copies the selected message.
+**Copy message** or Ctrl+C (Cmd+C on macOS) in the table copies the selected message.
 
 The fixture generates each entry by ID when requested. The synthetic replay
 isolates the cost of updating the UI from disk, parsing, and indexing.
@@ -36,6 +42,12 @@ $env:CGO_ENABLED = '0'
 go test ./examples/logexplorer -bench BenchmarkReplayViewport -benchmem
 $env:GOFASTR_DESKTOP_GPU_TEST = '1'
 go test ./render/desktop -count=1 -v
+```
+
+On macOS the same variable runs the Metal window check:
+
+```sh
+GOWORK=off GOFASTR_DESKTOP_GPU_TEST=1 go test ./render/desktop -count=1 -v
 ```
 
 The benchmark measures Go view construction and data access for a 25-row

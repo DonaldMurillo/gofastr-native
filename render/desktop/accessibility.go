@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"image"
+	"strconv"
 	"strings"
 )
 
@@ -40,6 +41,7 @@ const (
 	accMenuButtonRole
 	accMenuRole
 	accMenuItemRole
+	accSliderRole
 )
 
 func (r accRole) selectionContainer() bool { return r == accListRole || r == accTabRole }
@@ -133,6 +135,17 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
+		case sliderNode:
+			r := item.node.value.(Range)
+			add(accElement{
+				Key: item.node.key, Role: accSliderRole, Name: r.Label,
+				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', 6, 64),
+				Enabled: item.focusable(), Focusable: item.focusable(), Box: item.box, Parent: -1,
+			})
+		case surfaceNode:
+			if label := item.node.value.(Surface).Label; label != "" {
+				add(accElement{Key: item.node.key, Role: accTextRole, Name: label, Enabled: true, Box: item.box, Parent: -1})
+			}
 		case checkboxNode, switchNode:
 			t := item.node.value.(Toggle)
 			add(accElement{
