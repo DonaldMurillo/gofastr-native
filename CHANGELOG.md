@@ -107,7 +107,15 @@ This repository holds two Go modules, tagged separately:
   silence. Gain, mute and solo ramp over 10 ms; play, pause and seek fade
   over 5 ms. `Position` follows an output's `Clock` so a playhead matches
   what is heard. `Peaks` keeps a min/max per 256 frames for waveform drawing.
-  No sound output is included yet.
+- `device/audio/multitrack/ebitenout` plays a mixer through Ebitengine audio
+  (Core Audio on macOS, WASAPI on Windows, no cgo) and drives its `Position`.
+  Ebitengine opens the device once its game loop runs, so audio starts with a
+  window. Adds `github.com/ebitengine/oto/v3` (Apache-2.0) and
+  `github.com/jfreymuth/pulse` (MIT). A mixer takes one output at a time.
+  Windows: NOT RUN.
+- `examples/stems/cmd/playstems` plays WAV stems in a small window with
+  keyboard transport, mute, solo and gain. `-check 4s` plays muted and
+  reports playhead drift against the wall clock.
 
 ## v0.2.0 (2026-12-02)
 
