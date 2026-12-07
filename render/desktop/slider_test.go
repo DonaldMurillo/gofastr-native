@@ -53,6 +53,8 @@ func TestSliderFocusableOnlyWhenItCanChange(t *testing.T) {
 		"empty":     {Min: 1, Max: 1, Change: change},
 		"reversed":  {Min: 1, Max: 0, Change: change},
 		"NaN bound": {Max: math.NaN(), Change: change},
+		"infinite":  {Min: math.Inf(-1), Max: 1, Change: change},
+		"unbounded": {Max: math.Inf(1), Change: change},
 	} {
 		if placedSlider(t, r).focusable() {
 			t.Errorf("%s: focusable", name)

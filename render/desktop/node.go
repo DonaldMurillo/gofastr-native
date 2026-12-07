@@ -173,7 +173,8 @@ func Draw(key string, surface Surface) Node {
 // above zero rounds values to a multiple of Step above Min, so the slider
 // reaches Max only when Step divides the range; otherwise any value is
 // allowed. Arrow keys move by such a Step, and otherwise by a twentieth of
-// the range. A range with Max not above Min, or a NaN bound, is disabled.
+// the range. A range with Max not above Min, or a bound that is NaN or
+// infinite, is disabled.
 type Range struct {
 	Label           string
 	Value, Min, Max float64
