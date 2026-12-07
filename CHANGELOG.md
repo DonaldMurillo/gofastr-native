@@ -43,6 +43,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Changed
 
+- Requires gofastr v0.99.0 and Go 1.27.4. GoFastr v0.99.0's default
+  Content-Security-Policy requires Trusted Types, so a page that keeps it
+  throws when a script hands a plain string to `innerHTML` or another HTML or
+  script sink. The WebView renderer's live refresh now passes the screen
+  markup it reads again through the runtime's `gofastr` policy, and
+  `internal/repocheck` runs GoFastr's Trusted Types sink check over every
+  JavaScript file in the repository. The policy is not widened: no other
+  policy name is allowed. Hosts that set their own `ContentSecurityPolicy`
+  (`render/webview/webhost`, the Notes screens and Capture examples) send it
+  unchanged, without Trusted Types.
 - Android `run` and `dev` print the fix for a device adb lists as
   `unauthorized`, `offline` or `no permissions`, and explain the
   install failures with a known cause (signing key mismatch, version
