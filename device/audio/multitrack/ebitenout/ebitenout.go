@@ -10,7 +10,6 @@
 package ebitenout
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2/audio"
@@ -30,16 +29,22 @@ type Output struct {
 }
 
 // Open starts streaming m and makes m.Position follow what the device has
-// played. The mixer stays paused until m.Play. Close stops the stream.
+// played. The mixer stays paused until m.Play. A mixer takes one output at a
+// time; Close stops the stream so another can open.
 func Open(m *multitrack.Mixer) (*Output, error) {
-	ctx := audio.CurrentContext()
+	ctx, rate := audio.CurrentContext(), 0
+	if ctx != nil {
+		rate = ctx.SampleRate()
+	}
+	if err := claim(m, rate); err != nil {
+		return nil, err
+	}
 	if ctx == nil {
 		ctx = audio.NewContext(m.SampleRate())
-	} else if ctx.SampleRate() != m.SampleRate() {
-		return nil, fmt.Errorf("ebitenout: the audio context runs at %d Hz, but the tracks are %d Hz", ctx.SampleRate(), m.SampleRate())
 	}
 	player, err := ctx.NewPlayerF32(m)
 	if err != nil {
+		release(m)
 		return nil, err
 	}
 	player.SetBufferSize(BufferSize)
@@ -51,12 +56,14 @@ func Open(m *multitrack.Mixer) (*Output, error) {
 
 // Played returns the frames the device has played since Open.
 func (o *Output) Played() int64 {
-	return int64(o.player.Position()) * o.rate / int64(time.Second)
+	return frames(o.player.Position(), o.rate)
 }
 
 // Close stops the stream. The mixer keeps its position and reports mixed
 // frames until another output opens.
 func (o *Output) Close() error {
 	o.mixer.SetClock(nil)
-	return o.player.Close()
+	err := o.player.Close()
+	release(o.mixer)
+	return err
 }
