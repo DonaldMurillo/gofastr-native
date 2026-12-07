@@ -100,6 +100,14 @@ This repository holds two Go modules, tagged separately:
   time per frame at 120 Hz on an Apple silicon Mac
   (`GOFASTR_DESKTOP_GPU_TEST=1 go test ./render/desktop/waveform`).
 - `desktop.RunInstrumented` builds on macOS.
+- `device/audio/multitrack` plays several 16-bit PCM WAV tracks of one
+  recording in sync. The mixer is pure Go and needs no sound device in tests.
+  It mixes to stereo float32, keeps tracks in memory as int16 (about 53 MB
+  per five-minute stereo track at 44.1 kHz), and pads shorter tracks with
+  silence. Gain, mute and solo ramp over 10 ms; play, pause and seek fade
+  over 5 ms. `Position` follows an output's `Clock` so a playhead matches
+  what is heard. `Peaks` keeps a min/max per 256 frames for waveform drawing.
+  No sound output is included yet.
 
 ## v0.2.0 (2026-12-02)
 
