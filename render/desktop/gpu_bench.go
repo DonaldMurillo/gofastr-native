@@ -1,3 +1,5 @@
+//go:build windows || darwin
+
 package desktop
 
 import (
@@ -10,7 +12,7 @@ import (
 )
 
 // FrameTiming carries the CPU timestamps of one rendered frame of the
-// DirectX game loop. UpdateStart and UpdateEnd bracket the game's Update
+// GPU game loop. UpdateStart and UpdateEnd bracket the game's Update
 // callback (view refresh, scene layout, input polling). DrawStart and
 // DrawEnd bracket the Draw callback, which records the frame's GPU
 // commands. DrawEnd does not mean the GPU finished: presentation happens
@@ -90,7 +92,7 @@ func (g *benchGame) Draw(screen *ebiten.Image) {
 	g.onFrame(timing, screen)
 }
 
-// RunInstrumented opens the DirectX window like Run and reports every
+// RunInstrumented opens the GPU window like Run and reports every
 // rendered frame's CPU timestamps, plus the frame's back buffer, to onFrame.
 // Returning true from onFrame closes the window; canceling ctx does too.
 // onFrame runs on the game thread between Draw and the driver's present
