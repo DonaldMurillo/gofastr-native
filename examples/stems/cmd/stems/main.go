@@ -1,5 +1,3 @@
-//go:build darwin || windows
-
 // Command stems plays WAV stems of one recording in sync in a desktop
 // window: a waveform per track with a shared playhead, mute and solo
 // toggles, a gain slider, and click or drag on any waveform to seek. It
@@ -8,7 +6,7 @@
 //	stems vocals.wav drums.wav bass.wav other.wav
 //
 // -muted starts playing with every track muted, to watch the playhead
-// without sound.
+// without sound. Sound output and the window need macOS or Windows.
 package main
 
 import (
@@ -62,7 +60,7 @@ func run(paths []string, muted bool) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	updates := make(chan struct{}, 1)
-	go player.tick(ctx, updates)
+	go player.tick(ctx, updates, time.Second/5)
 	// The desktop renderer must run on the main goroutine on macOS.
 	return desktop.Run(ctx, player.view, updates)
 }
@@ -90,16 +88,23 @@ func load(paths []string) (*player, error) {
 	return &player{mixer: mixer, waves: waves}, nil
 }
 
-// tick refreshes the time readout, and stops the animation when playback
-// reaches the end on its own.
-func (p *player) tick(ctx context.Context, updates chan<- struct{}) {
-	ticker := time.NewTicker(time.Second / 5)
+// tick refreshes the time readout while playing, and once more when
+// playback stops, so the view stops animating when it reaches the end on
+// its own. Input rebuilds the view while paused.
+func (p *player) tick(ctx context.Context, updates chan<- struct{}, every time.Duration) {
+	ticker := time.NewTicker(every)
 	defer ticker.Stop()
+	was := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			playing := p.mixer.Playing()
+			if !playing && !was {
+				continue
+			}
+			was = playing
 			select {
 			case updates <- struct{}{}:
 			default:
@@ -116,8 +121,10 @@ func (p *player) seek(fraction float64) {
 	p.mixer.SetPosition(int64(fraction * float64(p.mixer.Frames())))
 }
 
+// clock formats frames as minutes and seconds to a tenth.
 func (p *player) clock(frames int64) string {
 	d := time.Duration(frames) * time.Second / time.Duration(p.mixer.SampleRate())
+	d = d.Round(time.Second / 10)
 	return fmt.Sprintf("%d:%04.1f", int(d.Minutes()), (d % time.Minute).Seconds())
 }
 

@@ -69,7 +69,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | [`examples/chordharp`](examples/chordharp) | A chord harp with sound, as a terminal app and as an Android and iOS app that share one Go synthesizer. |
 | [`examples/capture`](examples/capture) | Android video capture with GPS, camera direction, recordings and live WHIP streaming, on the native renderer (keeps running in the background) and the WebView renderer. |
 | [`examples/dashcam`](examples/dashcam) | A dash cam on Android: loop recording in short files, locks on impact or by hand, and a list of locked clips. |
-| [`examples/stems`](examples/stems) | A macOS and Windows stem player: per-track waveforms with a shared playhead, mute, solo, gain and seek. |
+| [`examples/stems`](examples/stems) | A stem player for macOS (Windows builds, not yet run): per-track waveforms with a shared playhead, mute, solo, gain and seek. |
 | [`examples/logexplorer`](examples/logexplorer) | A Windows and macOS log viewer that tests a paused viewport and selected record during live replay. |
 
 ## Layout

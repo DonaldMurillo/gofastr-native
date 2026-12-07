@@ -150,7 +150,9 @@ playhead and time readout advanced 1.6 s across two screenshots taken about
 1.5 s apart. A synthetic click sent through the OS accessibility API did not
 reach the window, which exposes no accessibility tree on macOS. Seeking with a
 real mouse, and mute, solo and gain changes heard through speakers, are NOT
-RUN; unit tests cover their routing.
+RUN. Unit tests cover the waveform's press and drag seeks, the slider's
+click, drag and keys, and the command's seek math, time readout and update
+ticks.
 
 ## External presentation prototype
 
