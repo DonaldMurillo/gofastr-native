@@ -92,7 +92,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 
 ## The gofastr version
 
-`go.mod` requires gofastr v0.96.0. The module uses gofastr's public API only:
+`go.mod` requires gofastr v0.99.0. The module uses gofastr's public API only:
 Go's `internal/` rule goes by import path, so this repository sees exactly
 what any other app sees. When it needs something the framework does not
 expose, the fix goes into gofastr as a public seam, not a copy here.
