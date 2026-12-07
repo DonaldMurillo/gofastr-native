@@ -8,7 +8,7 @@
 // Space plays or pauses. Left and Right seek 5 s, Home returns to the
 // start, and a click seeks to that point of the window's width. Keys 1-9
 // mute a track; with Shift they solo it. Minus and Equals lower and raise
-// the gain of the last track you muted or soloed.
+// the gain of the last track you muted or soloed by 0.1.
 //
 // -check 3s plays every track muted for three seconds, prints how far the
 // playhead moved against the wall clock, and exits. It checks the device
@@ -108,9 +108,9 @@ func (p *player) Update() error {
 	case inpututil.IsKeyJustPressed(ebiten.KeyHome):
 		m.SetPosition(0)
 	case inpututil.IsKeyJustPressed(ebiten.KeyMinus):
-		m.SetGain(p.selected, m.Gain(p.selected)/1.25)
+		m.SetGain(p.selected, m.Gain(p.selected)-0.1)
 	case inpututil.IsKeyJustPressed(ebiten.KeyEqual):
-		m.SetGain(p.selected, m.Gain(p.selected)*1.25)
+		m.SetGain(p.selected, m.Gain(p.selected)+0.1)
 	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft):
 		x, _ := ebiten.CursorPosition()
 		width, _ := ebiten.WindowSize()
