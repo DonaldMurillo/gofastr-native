@@ -77,7 +77,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 |---|---|
 | `nativeui/` | Screens and actions defined in Go, routing, and the runtime that coordinates drafts and actions. |
 | `behavior/` | Editor checkpoints and draft storage that do not depend on a renderer. |
-| `device/` | Typed requests for device services: `audio`, `contacts`, `deviceinfo`, `files`, `notifications`, `photos`, `securestore`, `sharein`, `sharing`, `widgets`. |
+| `device/` | Typed requests for device services: `audio` (and `audio/multitrack`, synced multi-track playback), `contacts`, `deviceinfo`, `files`, `notifications`, `photos`, `securestore`, `sharein`, `sharing`, `widgets`. |
 | `extension/` | The API for libraries that add a screen component or a device adapter, with the built-in `media` and `photos` extensions. |
 | `render/ios/`, `render/android/` | The native renderers: UIKit (Swift) and Android (Java), compiled into the app without Xcode or Gradle. |
 | `render/webview/` | The WebView renderer for the same definitions, with its component styles in `render/webview/mobileui`. |
