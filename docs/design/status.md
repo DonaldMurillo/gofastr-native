@@ -122,7 +122,8 @@ The Notes desktop command still needs Windows for its single-instance lock.
 Views can add a `Draw` surface that takes pointer press, drag and release
 events, a `Slider`, and `View.Animate` for per-frame redraws. Unit tests
 drive surface events, slider click, drag and keys, and the animate frame mode
-without a window. With `GOFASTR_DESKTOP_GPU_TEST=1`, the `waveform` package
+without a window. Most build only for macOS and Windows; CI runs them on
+macOS. With `GOFASTR_DESKTOP_GPU_TEST=1`, the `waveform` package
 animated eight 55,000-bucket waveforms for 300 frames on the same Mac:
 Update+Draw p99 was 2.9-3.3 ms, and frames arrived every 8.3 ms (120 Hz).
 Drawing one rectangle per pixel column was fast enough, so waveforms are not

@@ -69,6 +69,9 @@ func (w *Wave) Columns(width int) [][2]float32 {
 	w.width = width
 	w.columns = make([][2]float32, max(0, width))
 	n := w.summary.Len()
+	if n <= 0 {
+		return w.columns
+	}
 	for x := range w.columns {
 		from := x * n / width
 		to := max(from+1, (x+1)*n/width)
