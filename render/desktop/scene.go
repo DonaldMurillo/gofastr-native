@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"image"
+	"math"
 )
 
 type controlState struct {
@@ -331,7 +332,7 @@ func (p placedNode) focusable() bool {
 		return p.node.value.(Menu).focusable()
 	case sliderNode:
 		r := p.node.value.(Range)
-		return r.Change != nil && !r.Disabled && r.Max > r.Min
+		return r.Change != nil && !r.Disabled && r.Max > r.Min && !math.IsInf(r.Min, 0) && !math.IsInf(r.Max, 0)
 	}
 	return false
 }

@@ -104,29 +104,31 @@ func TestSliderClickDragAndKeys(t *testing.T) {
 }
 
 func TestSliderKeysWithoutAStep(t *testing.T) {
-	value := 0.5
-	window, err := newGPUWindow(t.Context(), func() View {
-		return View{Content: Slider("s", Range{Value: value, Max: 2, Change: func(v float64) { value = v }})}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	window.scene.layout(image.Pt(400, 200))
-	window.scene.focus = "s"
-	for _, step := range []struct {
-		keys keyEvents
-		want float64
-	}{
-		{keyEvents{right: true}, 0.6},
-		{keyEvents{up: true}, 0.7},
-		{keyEvents{down: true}, 0.6},
-		{keyEvents{left: true}, 0.5},
-		{keyEvents{end: true}, 2},
-		{keyEvents{home: true}, 0},
-	} {
-		window.handleKeys(step.keys)
-		if math.Abs(value-step.want) > 1e-9 {
-			t.Fatalf("%+v: value %v, want %v", step.keys, value, step.want)
+	for _, step := range []float64{0, math.Inf(1), math.NaN()} {
+		value := 0.5
+		window, err := newGPUWindow(t.Context(), func() View {
+			return View{Content: Slider("s", Range{Value: value, Max: 2, Step: step, Change: func(v float64) { value = v }})}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		window.scene.layout(image.Pt(400, 200))
+		window.scene.focus = "s"
+		for _, press := range []struct {
+			keys keyEvents
+			want float64
+		}{
+			{keyEvents{right: true}, 0.6},
+			{keyEvents{up: true}, 0.7},
+			{keyEvents{down: true}, 0.6},
+			{keyEvents{left: true}, 0.5},
+			{keyEvents{end: true}, 2},
+			{keyEvents{home: true}, 0},
+		} {
+			window.handleKeys(press.keys)
+			if math.Abs(value-press.want) > 1e-9 {
+				t.Fatalf("Step %v, %+v: value %v, want %v", step, press.keys, value, press.want)
+			}
 		}
 	}
 }
@@ -158,12 +160,12 @@ func TestFirstFrameTakesTheViewsFrameMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
-	window.drewFrame()
+	window.Draw(ebiten.NewImage(400, 300))
 	if ebiten.FPSMode() != ebiten.FPSModeVsyncOn {
 		t.Fatal("a view that starts animating does not animate")
 	}
 	window.current.Animate = false
-	window.drewFrame()
+	window.Draw(ebiten.NewImage(400, 300))
 	if ebiten.FPSMode() != ebiten.FPSModeVsyncOn {
 		t.Fatal("later frames changed the frame mode")
 	}
