@@ -6,7 +6,7 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
 
-## Unreleased
+## v0.3.0 (2026-12-07)
 
 ### Phone apps (`gofastr-native`)
 
@@ -72,6 +72,15 @@ This repository holds two Go modules, tagged separately:
 - Native Android photo capture now requests `CAMERA` before launching the
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
+- Dependency updates: `pion/webrtc/v4` v4.2.29, `pion/interceptor` v0.1.53,
+  and `golang.org/x/image`, `x/mod`, `x/sys` and `x/text`. `chromedp` stays at
+  v0.15.1.
+
+Tested with Go tests, the WebView Node tests, iOS simulator UI tests for the
+ARKit fixture scene, and Android emulator runs where an entry says so. An
+API 30 emulator ran Place → Cancel for Android AR; on API 34 ARCore could not
+open the emulator camera. `android-device`, `share` and AR had no physical
+phone run: nothing in this release ran on a physical phone.
 
 ### Desktop apps (`gofastr-native`)
 
@@ -119,6 +128,24 @@ This repository holds two Go modules, tagged separately:
 - `examples/stems/cmd/stems` plays WAV stems in a desktop window: a waveform
   per track with a shared playhead, Mute and Solo checkboxes, a Gain slider,
   and seeking by pressing or dragging a waveform.
+
+#### Internal
+
+- CI vets the root module for macOS and Windows from Linux, runs the audio
+  tests under the race detector, and runs `go test ./render/desktop/...` on a
+  macOS runner. Dependabot opens weekly updates for Go modules and Actions.
+
+Tested on an Apple silicon Mac: the macOS renderer, Log Explorer, the
+waveform benchmark above, `playstems -check 4s` with four 316 s 16-bit stereo
+stems (playhead drift -4 ms over 3.4 s), and `stems` drawing four waveforms
+with a moving playhead. NOT RUN: any Windows run of the audio output or the
+stems examples, listening for clicks on speakers, seeking with a real mouse
+in `stems`, VoiceOver, and IME text entry on macOS.
+
+### Terminal apps (`tui`)
+
+- No API changes. Requires `golang.org/x/image` v0.48.0 and
+  `golang.org/x/sys` v0.50.0.
 
 ## v0.2.0 (2026-12-02)
 
