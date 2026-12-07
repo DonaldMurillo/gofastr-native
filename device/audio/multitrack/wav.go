@@ -52,10 +52,15 @@ func LoadWAV(path string) (*Track, error) {
 const (
 	formatPCM        = 1
 	formatExtensible = 0xfffe
-	// maxSamples bounds one track to about 3.4 hours of 44.1 kHz stereo
-	// (2 GiB of int16), so a corrupt size field cannot exhaust memory.
-	maxSamples = 1 << 30
+	// maxReserve is how many samples are allocated before any are read
+	// (2 MiB). A larger data chunk grows as it is read, so a size field
+	// larger than the file costs no memory.
+	maxReserve = 1 << 20
 )
+
+// maxSamples bounds one track to about 3.4 hours of 44.1 kHz stereo (2 GiB
+// of int16). It is a variable so tests can lower it.
+var maxSamples int64 = 1 << 30
 
 // ReadWAV reads a RIFF WAVE stream holding 16-bit PCM with one or two
 // channels. Chunks other than "fmt " and "data" are skipped.
@@ -124,15 +129,11 @@ func readFormat(r io.Reader, size int64, track *Track) error {
 }
 
 func readSamples(r io.Reader, size int64, track *Track) error {
-	count := size / 2
-	count -= count % int64(track.Channels)
-	reserve := count
-	if count > maxSamples {
-		// Streaming writers may leave the size at its maximum. Read what is
-		// there, up to the limit, without reserving it in advance.
-		count, reserve = maxSamples, 0
-	}
-	samples := make([]int16, 0, reserve)
+	// Streaming writers may leave the size at its maximum, and recorders
+	// that stop early leave it too large: read what is there, up to the
+	// limit.
+	count := min(size/2, maxSamples)
+	samples := make([]int16, 0, min(count, maxReserve))
 	buffer := make([]byte, 1<<16)
 	for int64(len(samples)) < count {
 		want := min(int64(len(buffer)), (count-int64(len(samples)))*2)
@@ -141,11 +142,10 @@ func readSamples(r io.Reader, size int64, track *Track) error {
 			samples = append(samples, int16(binary.LittleEndian.Uint16(buffer[i:])))
 		}
 		if err != nil {
-			// Recorders that stop early leave the size field too large; keep
-			// the whole frames that were written.
 			break
 		}
 	}
+	// Keep whole frames only.
 	samples = samples[:len(samples)-len(samples)%track.Channels]
 	if len(samples) == 0 {
 		return errors.New("multitrack: WAV file has no samples")
