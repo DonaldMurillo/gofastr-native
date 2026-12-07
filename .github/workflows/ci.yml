@@ -56,6 +56,11 @@ jobs:
       - name: go test
         run: go test -count=1 ./...
 
+      # The mixer's locks are checked by tests that need the race detector.
+      - name: go test -race (audio)
+        if: matrix.module == '.'
+        run: go test -race -count=1 ./device/audio/...
+
       - name: WebView node tests
         if: matrix.module == '.'
         run: node --test render/webview/*.test.cjs
