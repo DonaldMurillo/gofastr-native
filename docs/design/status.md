@@ -100,6 +100,16 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## Desktop multi-track audio
+
+`device/audio/multitrack` mixes 16-bit WAV stems in memory with one shared
+playhead. Unit tests check that two tracks stay sample-aligned through seeks
+and pauses, that gain, mute, solo, play, pause and seek changes stay within a
+10 ms ramp, that solo and mute select what is heard, that `Position` follows
+a buffered output's clock, also one attached after mixing has started, and
+that malformed WAV headers are rejected without large allocations. No sound
+output is included yet.
+
 ## External presentation prototype
 
 The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,

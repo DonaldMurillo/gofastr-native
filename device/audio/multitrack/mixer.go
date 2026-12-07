@@ -12,16 +12,16 @@ import (
 // MaxGain is the highest per-track gain, about +12 dB.
 const MaxGain = 4
 
-// Clock reports how many output frames a device has played since it
-// started reading from the mixer. Outputs that buffer audio provide one so
-// Position reports what is heard rather than what was last mixed.
+// Clock reports how many output frames a device has played since it was
+// passed to SetClock. Outputs that buffer audio provide one so Position
+// reports what is heard rather than what was last mixed.
 type Clock interface {
 	Played() int64
 }
 
 // Mixer mixes tracks of equal sample rate to interleaved stereo float32.
-// Control methods are safe to call from any goroutine while one output
-// goroutine calls Render or Read.
+// All methods are safe to call from any goroutine. Each Render or Read call
+// advances playback, so normally one output calls them.
 type Mixer struct {
 	rate     int
 	frames   int64
@@ -41,8 +41,10 @@ type Mixer struct {
 	fade     float32 // transport fade for play, pause and seek
 	gainStep float32
 	fadeStep float32
-	scratch  []float32
 	moving   bool // whether the last output frame advanced the playhead
+
+	readMu  sync.Mutex
+	scratch []float32
 
 	historyMu sync.Mutex
 	history   [historySize]segment
@@ -57,7 +59,12 @@ type control struct {
 	solo atomic.Bool
 }
 
-type clockHolder struct{ Clock }
+// clockHolder pairs a clock with the output frame count when it was set,
+// since the clock counts from zero.
+type clockHolder struct {
+	Clock
+	base int64
+}
 
 // segment maps output frames to track frames from out onward: the playhead
 // is at frame at output frame out and advances one frame per output frame
@@ -74,9 +81,6 @@ const historySize = 128
 // silence to the longest one, since stem separators can differ by a few
 // frames.
 func New(tracks ...*Track) (*Mixer, error) {
-	if len(tracks) == 0 {
-		return nil, errors.New("multitrack: no tracks")
-	}
 	m := &Mixer{
 		tracks: tracks, controls: make([]control, len(tracks)),
 		gains: make([]float32, len(tracks)), targets: make([]float32, len(tracks)),
@@ -95,7 +99,8 @@ func New(tracks ...*Track) (*Mixer, error) {
 		m.gains[i] = 1
 	}
 	if m.rate <= 0 {
-		return nil, errors.New("multitrack: invalid sample rate")
+		// Also the case with no tracks.
+		return nil, errors.New("multitrack: no tracks or invalid sample rate")
 	}
 	// A full gain change takes 10 ms; play, pause and seek fade over 5 ms.
 	m.gainStep = 100 / float32(m.rate)
@@ -118,13 +123,16 @@ func (m *Mixer) Tracks() int { return len(m.tracks) }
 // Track returns track i.
 func (m *Mixer) Track(i int) *Track { return m.tracks[i] }
 
-// SetClock makes Position follow c. Pass nil to report mixed frames.
+// SetClock makes Position follow c, which counts from the output frames
+// mixed so far. Pass nil to report mixed frames.
 func (m *Mixer) SetClock(c Clock) {
 	if c == nil {
 		m.clock.Store(nil)
 		return
 	}
-	m.clock.Store(&clockHolder{c})
+	m.renderMu.Lock()
+	defer m.renderMu.Unlock()
+	m.clock.Store(&clockHolder{Clock: c, base: m.out})
 }
 
 // Play starts or resumes playback. At the end it starts again from zero.
@@ -203,7 +211,7 @@ func (m *Mixer) Position() int64 {
 	if holder == nil {
 		return m.rendered
 	}
-	played := holder.Played()
+	played := holder.base + holder.Played()
 	if played < m.jump.out {
 		// The output has not reached the last seek yet; show its target
 		// rather than the frames before it.
@@ -317,19 +325,15 @@ func (m *Mixer) Render(dst []float32) {
 
 // Read implements io.Reader for outputs that take a byte stream: little-
 // endian float32, two channels. It fills whole frames and never returns an
-// error, so the stream does not end while paused. Only one goroutine may
-// call Read or Render.
+// error, so the stream does not end while paused.
 func (m *Mixer) Read(p []byte) (int, error) {
 	n := len(p) / 8 * 2
-	if n == 0 {
-		return 0, nil
-	}
-	m.renderMu.Lock()
+	m.readMu.Lock()
+	defer m.readMu.Unlock()
 	if cap(m.scratch) < n {
 		m.scratch = make([]float32, n)
 	}
 	buffer := m.scratch[:n]
-	m.renderMu.Unlock()
 	m.Render(buffer)
 	for i, s := range buffer {
 		binary.LittleEndian.PutUint32(p[4*i:], math.Float32bits(s))
