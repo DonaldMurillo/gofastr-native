@@ -23,4 +23,4 @@ Shift+1-9 solo it, and - and = change its gain. `-check 4s` plays muted and
 prints playhead drift against the wall clock.
 
 The tracks must be 16-bit PCM WAV at one sample rate. They are held in
-memory as int16: about 56 MB per five-minute stereo track at 44.1 kHz.
+memory as int16: about 53 MB per five-minute stereo track at 44.1 kHz.

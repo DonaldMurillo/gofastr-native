@@ -94,23 +94,32 @@ func load(paths []string) (*player, error) {
 func (p *player) tick(ctx context.Context, updates chan<- struct{}, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	was := false
+	var t ticks
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			playing := p.mixer.Playing()
-			if !playing && !was {
+			if !t.update(p.mixer.Playing()) {
 				continue
 			}
-			was = playing
 			select {
 			case updates <- struct{}{}:
 			default:
 			}
 		}
 	}
+}
+
+// ticks decides which ticks refresh the view.
+type ticks struct{ was bool }
+
+// update reports whether a tick refreshes the view: every tick while
+// playing, and the first after playback stops.
+func (t *ticks) update(playing bool) bool {
+	send := playing || t.was
+	t.was = playing
+	return send
 }
 
 func (p *player) fraction() float64 {
