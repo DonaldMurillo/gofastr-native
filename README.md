@@ -42,7 +42,7 @@ go tool gofastr-native dev --platform android-emu --renderer native --pkg ./hell
 for whatever is missing. `init` creates a module with Go screens, a private
 item store, durable drafts, tests, and the CLI pinned as a `go tool`. It
 never writes into an existing directory. Run from this checkout, the new
-`go.mod` uses it through a `replace`; pass `--native v0.2.0` to require the
+`go.mod` uses it through a `replace`; pass `--native v0.3.0` to require the
 release instead. `dev`
 rebuilds, reinstalls and restarts the app after each change; it is not hot
 reload. Use `--platform ios-sim` for the iOS simulator.
