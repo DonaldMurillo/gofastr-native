@@ -1,3 +1,5 @@
+//go:build windows || darwin
+
 package desktop
 
 import (
@@ -201,7 +203,7 @@ func (w *gpuWindow) inputKeys() bool {
 		return false
 	}
 	just := inpututil.IsKeyJustPressed
-	ctrl, shift := ebiten.IsKeyPressed(ebiten.KeyControl), ebiten.IsKeyPressed(ebiten.KeyShift)
+	ctrl, shift := ebiten.IsKeyPressed(shortcutKey), ebiten.IsKeyPressed(ebiten.KeyShift)
 	b := item.state.edit
 	start, end := b.selection()
 	restart := func() { w.confirmInput() }
