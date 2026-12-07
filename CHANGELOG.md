@@ -43,6 +43,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Changed
 
+- Requires gofastr v0.99.0 and Go 1.27.4. GoFastr v0.99.0's default
+  Content-Security-Policy requires Trusted Types, so a page that keeps it
+  throws when a script hands a plain string to `innerHTML` or another HTML or
+  script sink. The WebView renderer's live refresh now passes the screen
+  markup it reads again through the runtime's `gofastr` policy, and
+  `internal/repocheck` runs GoFastr's Trusted Types sink check over every
+  JavaScript file in the repository. The policy is not widened: no other
+  policy name is allowed. Hosts that set their own `ContentSecurityPolicy`
+  (`render/webview/webhost`, the Notes screens and Capture examples) send it
+  unchanged, without Trusted Types.
 - Android `run` and `dev` print the fix for a device adb lists as
   `unauthorized`, `offline` or `no permissions`, and explain the
   install failures with a known cause (signing key mismatch, version
@@ -62,6 +72,34 @@ This repository holds two Go modules, tagged separately:
 - Native Android photo capture now requests `CAMERA` before launching the
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
+
+### Desktop apps (`gofastr-native`)
+
+#### Added
+
+- The `render/desktop` GPU renderer runs on macOS with Metal. Copy, cut,
+  paste and select all use Cmd, and the clipboard goes through `pbcopy` and
+  `pbpaste`, so no cgo is needed. Call `Run` or `App.Run` from the main
+  goroutine. Not on macOS: VoiceOver, the Win32 native controls
+  (`Host.NativeControls` returns an error) and a native menu bar. Input
+  method (IME) text entry on macOS: NOT RUN. Log Explorer runs on macOS.
+  `GOFASTR_DESKTOP_GPU_TEST=1` runs a Metal window check there.
+- `desktop.Draw(key, Surface)`: a custom-drawn node that also receives
+  pointer press, drag and release events in local coordinates, keeping
+  them through a drag that leaves it.
+- `desktop.Slider(key, Range)`: a horizontal slider with an optional label,
+  step rounding, click and drag, and arrow, Home and End keys. Windows UI
+  Automation exposes it with the slider control type; the RangeValue
+  pattern is not implemented.
+- `View.Animate` redraws every display refresh while true, so paint
+  callbacks can follow moving state such as a playhead without rebuilding
+  the view.
+- `render/desktop/waveform` draws a min/max summary with a playhead as a
+  Surface and seeks on press and drag. Eight 55,000-bucket waveforms with a
+  moving playhead measured 2.4-2.5 ms p50 and 2.9-3.3 ms p99 Update+Draw CPU
+  time per frame at 120 Hz on an Apple silicon Mac
+  (`GOFASTR_DESKTOP_GPU_TEST=1 go test ./render/desktop/waveform`).
+- `desktop.RunInstrumented` builds on macOS.
 
 ## v0.2.0 (2026-12-02)
 

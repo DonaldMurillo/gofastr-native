@@ -100,6 +100,36 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## macOS desktop renderer
+
+The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
+draws with Metal, uses Cmd for copy, cut, paste and select all, and copies
+and pastes through `pbcopy` and `pbpaste`. The opt-in
+`GOFASTR_DESKTOP_GPU_TEST=1` check opened a real Metal window on an Apple
+silicon Mac with a Retina display: the back buffer matched the window at the
+display scale, the custom paint node and the selected-row indicator read back
+from the buffer, and the paused table kept its viewport while 20,000 rows
+arrived. Log Explorer ran and drew sharp text at 2x. A clipboard round trip of
+non-ASCII text without `LANG` set passed.
+
+Not on macOS: VoiceOver (the window exposes no accessibility tree), the
+Win32 native-control renderer (`Host.NativeControls` returns an error), a
+native menu bar, and Mac text-editing shortcuts beyond Cmd+A/C/X/V
+(Option and Cmd arrows). Text entry with a real input method (Japanese,
+Chinese) is NOT RUN; Ebitengine's macOS text input is used but untested here.
+The Notes desktop command still needs Windows for its single-instance lock.
+
+Views can add a `Draw` surface that takes pointer press, drag and release
+events, a `Slider`, and `View.Animate` for per-frame redraws. Unit tests
+drive surface events, slider click, drag and keys, and the animate frame mode
+without a window. Most build only for macOS and Windows; CI runs them on
+macOS. With `GOFASTR_DESKTOP_GPU_TEST=1`, the `waveform` package
+animated eight 55,000-bucket waveforms for 300 frames on the same Mac:
+Update+Draw p99 was 2.9-3.3 ms, and frames arrived every 8.3 ms (120 Hz).
+Drawing one rectangle per pixel column was fast enough, so waveforms are not
+cached as textures. The slider's UI Automation RangeValue pattern and a
+Windows run of these controls are NOT RUN.
+
 ## External presentation prototype
 
 The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
@@ -199,7 +229,11 @@ audio or cut segments on Android. There is no iOS adapter.
 
 The WebView renderer live-refreshes screens without a collection too: a data
 change reads the screen's markup again and swaps it into place, keeping
-mounted components, focus and scroll.
+mounted components, focus and scroll. The markup it reads goes through the
+runtime's `gofastr` Trusted Types policy, as GoFastr v0.99.0's default CSP
+requires; that path is checked statically by `internal/repocheck`, and has
+not been run under a Trusted Types CSP, because the WebView renderer's hosts
+send their own CSP without one.
 
 Native Android implements the same [location](../location.md) contract with
 `LocationManager`, opted in with `--location`: status without a prompt,

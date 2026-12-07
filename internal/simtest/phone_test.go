@@ -436,14 +436,19 @@ func runPhone(t *testing.T, android bool) {
 		})()`, mustJSON(selector), mustJSON(value)), nil)
 	}
 	// A native POST form with a file: the shape WebKit drops the body of
-	// and Android drops every body of.
+	// and Android drops every body of. Built with DOM methods: the page's
+	// CSP requires Trusted Types, so a raw innerHTML string throws.
 	const nativeFormJS = `(() => {
 	  const f = document.createElement('form');
 	  f.method = 'post'; f.action = '/sim/echo'; f.enctype = 'multipart/form-data';
-	  f.innerHTML = '<input name="title" value="from a native form"><input type="file" name="attachment">';
+	  const title = document.createElement('input');
+	  title.name = 'title'; title.value = 'from a native form';
+	  const attachment = document.createElement('input');
+	  attachment.type = 'file'; attachment.name = 'attachment';
 	  const dt = new DataTransfer();
 	  dt.items.add(new File(['file bytes'], 'a.txt', { type: 'text/plain' }));
-	  f.querySelector('input[type=file]').files = dt.files;
+	  attachment.files = dt.files;
+	  f.append(title, attachment);
 	  document.body.appendChild(f);
 	  f.requestSubmit();
 	})()`

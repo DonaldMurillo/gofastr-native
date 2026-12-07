@@ -1,5 +1,5 @@
-github.com/DonaldMurillo/gofastr v0.96.0 h1:KgR9uY1LbjL8N/wg03tyitn3sPMJ3Dl1hPEhHdIkkIM=
-github.com/DonaldMurillo/gofastr v0.96.0/go.mod h1:5hknDCLXRRc29eTarGW8A8JcxiO+GFoIM6nqhRnfxQQ=
+github.com/DonaldMurillo/gofastr v0.99.0 h1:MRqIOgJ2xJO+NHRabcHqKnKQBh6D40EgejDveeUNGmw=
+github.com/DonaldMurillo/gofastr v0.99.0/go.mod h1:HMnFwmODTrucf22HxMhqINFNzdjZPYd+7Cd3jqjCASA=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
 golang.org/x/image v0.48.0 h1:1AvuPcuoOTJpA7s4VZ5umrb90T3So0rkB/bSGmxkxik=
