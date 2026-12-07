@@ -86,8 +86,8 @@ func TestReadWAV(t *testing.T) {
 	dataFirst = append(append(dataFirst[:12:12], dataFirst[36:]...), dataFirst[12:36]...)
 	bad["data first"] = dataFirst
 	for name, file := range bad {
-		if _, err := ReadWAV(bytes.NewReader(file)); err == nil {
-			t.Errorf("%s: accepted", name)
+		if track, err := ReadWAV(bytes.NewReader(file)); err == nil || track != nil {
+			t.Errorf("%s: got %v, %v; want only an error", name, track, err)
 		}
 	}
 }
@@ -368,6 +368,9 @@ func TestControlsAreSafeDuringRender(t *testing.T) {
 		m.SetSolo(i%2, i%7 == 0)
 		if i%50 == 0 {
 			m.SetPosition(int64(i * 13))
+		}
+		if i%10 == 0 {
+			m.SetClock(&fakeClock{played: int64(i)})
 		}
 		if i%2 == 0 {
 			m.Play()

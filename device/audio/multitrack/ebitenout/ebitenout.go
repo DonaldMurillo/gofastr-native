@@ -26,6 +26,7 @@ type Output struct {
 	mixer  *multitrack.Mixer
 	player *audio.Player
 	rate   int64
+	lease  *lease
 }
 
 // Open starts streaming m and makes m.Position follow what the device has
@@ -36,7 +37,8 @@ func Open(m *multitrack.Mixer) (*Output, error) {
 	if ctx != nil {
 		rate = ctx.SampleRate()
 	}
-	if err := claim(m, rate); err != nil {
+	lease, err := claim(m, rate)
+	if err != nil {
 		return nil, err
 	}
 	if ctx == nil {
@@ -44,11 +46,11 @@ func Open(m *multitrack.Mixer) (*Output, error) {
 	}
 	player, err := ctx.NewPlayerF32(m)
 	if err != nil {
-		release(m)
+		lease.end(func() error { return nil })
 		return nil, err
 	}
 	player.SetBufferSize(BufferSize)
-	o := &Output{mixer: m, player: player, rate: int64(m.SampleRate())}
+	o := &Output{mixer: m, player: player, rate: int64(m.SampleRate()), lease: lease}
 	m.SetClock(o)
 	player.Play()
 	return o, nil
@@ -60,10 +62,10 @@ func (o *Output) Played() int64 {
 }
 
 // Close stops the stream. The mixer keeps its position and reports mixed
-// frames until another output opens.
+// frames until another output opens. Later calls do nothing.
 func (o *Output) Close() error {
-	o.mixer.SetClock(nil)
-	err := o.player.Close()
-	release(o.mixer)
-	return err
+	return o.lease.end(func() error {
+		o.mixer.SetClock(nil)
+		return o.player.Close()
+	})
 }

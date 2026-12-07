@@ -90,7 +90,10 @@ func ReadWAV(r io.Reader) (*Track, error) {
 			if !haveFormat {
 				return nil, errors.New("multitrack: WAV data chunk comes before its format")
 			}
-			return track, readSamples(r, size, track)
+			if err := readSamples(r, size, track); err != nil {
+				return nil, err
+			}
+			return track, nil
 		default:
 			if _, err := io.CopyN(io.Discard, r, size+size&1); err != nil {
 				return nil, fmt.Errorf("multitrack: truncated %q chunk", id)
