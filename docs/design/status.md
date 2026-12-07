@@ -100,6 +100,18 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## Desktop multi-track audio
+
+`device/audio/multitrack` mixes 16-bit WAV stems in memory with one shared
+playhead. Unit tests check that two tracks stay sample-aligned through seeks
+and pauses, that gain, mute, solo, play, pause and seek changes stay within a
+10 ms ramp, and that `Position` follows a buffered output's clock.
+`ebitenout` streams the mixer through Ebitengine audio (oto). On an Apple
+silicon Mac, `playstems -check 4s` played four 316 s 16-bit stereo stems
+muted: the device started 572 ms after launch, and the playhead moved
+3.438 s in 3.442 s of wall time. Listening for clicks on real speakers and
+any Windows run are NOT RUN.
+
 ## External presentation prototype
 
 The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
