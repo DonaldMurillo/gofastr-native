@@ -63,6 +63,19 @@ This repository holds two Go modules, tagged separately:
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
 
+### Desktop apps (`gofastr-native`)
+
+#### Added
+
+- `device/audio/multitrack` plays several 16-bit PCM WAV tracks of one
+  recording in sync. The mixer is pure Go and needs no sound device in tests.
+  It mixes to stereo float32, keeps tracks in memory as int16 (about 56 MB
+  per five-minute stereo track at 44.1 kHz), and pads shorter tracks with
+  silence. Gain, mute and solo ramp over 10 ms; play, pause and seek fade
+  over 5 ms. `Position` follows an output's `Clock` so a playhead matches
+  what is heard. `Peaks` keeps a min/max per 256 frames for waveform drawing.
+  No sound output is included yet.
+
 ## v0.2.0 (2026-12-02)
 
 v0.1.0 was prepared but never tagged, so this is the first release after
