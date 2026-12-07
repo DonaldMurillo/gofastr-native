@@ -100,6 +100,25 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## macOS desktop renderer
+
+The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
+draws with Metal, uses Cmd for copy, cut, paste and select all, and copies
+and pastes through `pbcopy` and `pbpaste`. The opt-in
+`GOFASTR_DESKTOP_GPU_TEST=1` check opened a real Metal window on an Apple
+silicon Mac with a Retina display: the back buffer matched the window at the
+display scale, the custom paint node and the selected-row indicator read back
+from the buffer, and the paused table kept its viewport while 20,000 rows
+arrived. Log Explorer ran and drew sharp text at 2x. A clipboard round trip of
+non-ASCII text without `LANG` set passed.
+
+Not on macOS: VoiceOver (the window exposes no accessibility tree), the
+Win32 native-control renderer (`Host.NativeControls` returns an error), a
+native menu bar, and Mac text-editing shortcuts beyond Cmd+A/C/X/V
+(Option and Cmd arrows). Text entry with a real input method (Japanese,
+Chinese) is NOT RUN; Ebitengine's macOS text input is used but untested here.
+The Notes desktop command still needs Windows for its single-instance lock.
+
 ## External presentation prototype
 
 The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
