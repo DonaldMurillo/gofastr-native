@@ -3,6 +3,7 @@ package waveform
 import (
 	"image"
 	"image/color"
+	"math"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/render/desktop"
@@ -98,5 +99,49 @@ func TestPressAndDragSeek(t *testing.T) {
 	}
 	if New(&ramp{n: 10}).Surface(Options{}).Pointer != nil {
 		t.Fatal("a waveform without Seek takes pointer input")
+	}
+}
+
+// strict is a slice-backed summary that, like most real ones, indexes its
+// buckets directly and fails on spans outside them.
+type strict []float32
+
+func (s strict) Len() int { return len(s) }
+func (s strict) Range(from, to int) (lo, hi float32) {
+	if from < 0 || to > len(s) || from >= to {
+		panic("span outside the summary")
+	}
+	for _, v := range s[from:to] {
+		lo, hi = min(lo, -v), max(hi, v)
+	}
+	return lo, hi
+}
+
+func TestColumnsOfAnEmptySummary(t *testing.T) {
+	columns := New(strict{}).Columns(50)
+	if len(columns) != 50 || columns[0] != [2]float32{} {
+		t.Fatalf("columns %v", columns[:1])
+	}
+}
+
+func TestEachWideColumnCoversItsBucket(t *testing.T) {
+	summary := strict{0.1, 0.2, 0.3, 0.4}
+	columns := New(summary).Columns(10)
+	for x, column := range columns {
+		if want := summary[x*4/10]; column[1] != want {
+			t.Fatalf("column %d = %v, want bucket %d (%v)", x, column, x*4/10, want)
+		}
+	}
+}
+
+func TestOddInputsDoNotSeekOrDrawOutside(t *testing.T) {
+	if clamp(math.NaN()) != 0 {
+		t.Fatal("NaN not clamped")
+	}
+	called := false
+	surface := New(strict{1}).Surface(Options{Seek: func(float64) { called = true }})
+	surface.Pointer(desktop.PointerEvent{Phase: desktop.PointerDown, At: image.Pt(5, 5)})
+	if called {
+		t.Fatal("a zero-size surface seeked")
 	}
 }

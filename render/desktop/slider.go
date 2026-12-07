@@ -49,7 +49,7 @@ func (w *gpuWindow) slideTo(item placedNode, x int) {
 func (w *gpuWindow) sliderKeys(item placedNode, ev keyEvents) {
 	r := item.node.value.(Range)
 	step := r.Step
-	if step <= 0 {
+	if step <= 0 || math.IsInf(step, 1) {
 		step = (r.Max - r.Min) / 20
 	}
 	switch {
