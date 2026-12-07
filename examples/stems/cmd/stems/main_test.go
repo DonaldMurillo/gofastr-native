@@ -73,7 +73,6 @@ func TestTickOnlyWhilePlaying(t *testing.T) {
 		t.Fatal("no update while playing")
 	}
 	p.mixer.Pause()
-	// One more update after stopping, then none.
 	deadline := time.After(time.Second)
 	for drained := false; !drained; {
 		select {
@@ -82,6 +81,22 @@ func TestTickOnlyWhilePlaying(t *testing.T) {
 			drained = true
 		case <-deadline:
 			t.Fatal("updates continued after pausing")
+		}
+	}
+}
+
+func TestTicksRefreshOnceAfterPlaybackStops(t *testing.T) {
+	var ticks ticks
+	for i, c := range []struct{ playing, want bool }{
+		{false, false},
+		{true, true},
+		{true, true},
+		{false, true}, // the view stops animating
+		{false, false},
+		{false, false},
+	} {
+		if got := ticks.update(c.playing); got != c.want {
+			t.Fatalf("tick %d (playing %v): update %v, want %v", i, c.playing, got, c.want)
 		}
 	}
 }
