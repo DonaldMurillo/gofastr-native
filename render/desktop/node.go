@@ -162,14 +162,18 @@ type Surface struct {
 }
 
 // Draw makes a keyed Surface node. The surface keeps receiving drag and
-// release events after a press, until the button is released.
+// release events after a press, until the button is released. If the press
+// removes the surface or opens a dialog, the drag ends without a release
+// event.
 func Draw(key string, surface Surface) Node {
 	return Node{kind: surfaceNode, key: key, value: surface}
 }
 
-// Range is a controlled slider value between Min and Max. Step rounds
-// values to a multiple of Step above Min; zero allows any value. Arrow keys
-// move by Step, or by a twentieth of the range when Step is zero.
+// Range is a controlled slider value between Min and Max. A finite Step
+// above zero rounds values to a multiple of Step above Min, so the slider
+// reaches Max only when Step divides the range; otherwise any value is
+// allowed. Arrow keys move by such a Step, and otherwise by a twentieth of
+// the range. A range with Max not above Min, or a NaN bound, is disabled.
 type Range struct {
 	Label           string
 	Value, Min, Max float64
@@ -195,10 +199,13 @@ func (n Node) Padding(pixels int) Node { n.padding = max(0, pixels); return n }
 
 // sliderValue clamps v to the range and rounds it to the step.
 func sliderValue(r Range, v float64) float64 {
+	if math.IsNaN(r.Min) || math.IsNaN(r.Max) {
+		return 0
+	}
 	if math.IsNaN(v) {
 		v = r.Min
 	}
-	if r.Step > 0 {
+	if r.Step > 0 && !math.IsInf(r.Step, 1) {
 		v = r.Min + math.Round((v-r.Min)/r.Step)*r.Step
 	}
 	return max(r.Min, min(r.Max, v))

@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"image"
+	"math"
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -102,13 +103,71 @@ func TestSliderClickDragAndKeys(t *testing.T) {
 	}
 }
 
-func TestSliderValueSnapsAndClamps(t *testing.T) {
-	r := Range{Min: -1, Max: 1, Step: 0.5}
-	for in, want := range map[float64]float64{-3: -1, -0.3: -0.5, 0.2: 0, 0.8: 1, 9: 1} {
-		if got := sliderValue(r, in); got != want {
-			t.Errorf("sliderValue(%v) = %v, want %v", in, got, want)
+func TestSliderKeysWithoutAStep(t *testing.T) {
+	value := 0.5
+	window, err := newGPUWindow(t.Context(), func() View {
+		return View{Content: Slider("s", Range{Value: value, Max: 2, Change: func(v float64) { value = v }})}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	window.scene.layout(image.Pt(400, 200))
+	window.scene.focus = "s"
+	for _, step := range []struct {
+		keys keyEvents
+		want float64
+	}{
+		{keyEvents{right: true}, 0.6},
+		{keyEvents{up: true}, 0.7},
+		{keyEvents{down: true}, 0.6},
+		{keyEvents{left: true}, 0.5},
+		{keyEvents{end: true}, 2},
+		{keyEvents{home: true}, 0},
+	} {
+		window.handleKeys(step.keys)
+		if math.Abs(value-step.want) > 1e-9 {
+			t.Fatalf("%+v: value %v, want %v", step.keys, value, step.want)
 		}
 	}
+}
+
+func TestSliderDisabledWhileFocusedIgnoresKeys(t *testing.T) {
+	value, disabled := 0.5, false
+	window, err := newGPUWindow(t.Context(), func() View {
+		return View{Content: Slider("s", Range{Value: value, Max: 1, Disabled: disabled, Change: func(v float64) { value = v }})}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	window.scene.layout(image.Pt(400, 200))
+	window.scene.focus = "s"
+	disabled = true
+	window.refresh()
+	window.scene.focus = "s"
+	for _, keys := range []keyEvents{{home: true}, {end: true}, {left: true}, {right: true}} {
+		window.handleKeys(keys)
+	}
+	if value != 0.5 {
+		t.Fatalf("a disabled slider changed to %v", value)
+	}
+}
+
+func TestFirstFrameTakesTheViewsFrameMode(t *testing.T) {
+	window, err := newGPUWindow(t.Context(), func() View { return View{Animate: true, Content: Text("x")} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
+	window.drewFrame()
+	if ebiten.FPSMode() != ebiten.FPSModeVsyncOn {
+		t.Fatal("a view that starts animating does not animate")
+	}
+	window.current.Animate = false
+	window.drewFrame()
+	if ebiten.FPSMode() != ebiten.FPSModeVsyncOn {
+		t.Fatal("later frames changed the frame mode")
+	}
+	ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
 }
 
 func TestAnimateSwitchesFrameMode(t *testing.T) {
