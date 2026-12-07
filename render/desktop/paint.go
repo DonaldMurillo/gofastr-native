@@ -80,9 +80,15 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	if item, ok := w.scene.find(w.openMenu); ok {
 		w.drawMenuItems(p, item)
 	}
+	w.drewFrame()
+}
+
+// drewFrame runs after each frame. After the first, the window leaves the
+// default frame mode, which presents the initial workspace even if the OS
+// delivered no input, for the view's own.
+func (w *gpuWindow) drewFrame() {
 	if w.firstFrame {
 		w.firstFrame = false
-		// Present the initial workspace even if the OS delivered no input.
 		w.setAnimating(w.current.Animate)
 	}
 }
