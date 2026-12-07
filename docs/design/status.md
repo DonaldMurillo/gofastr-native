@@ -119,6 +119,7 @@ native menu bar, and Mac text-editing shortcuts beyond Cmd+A/C/X/V
 Chinese) is NOT RUN; Ebitengine's macOS text input is used but untested here.
 The Notes desktop command still needs Windows for its single-instance lock.
 
+## External presentation prototype
 
 The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
 route-only callout navigation and purpose-gated when-in-use location. Go validation,
