@@ -1,3 +1,5 @@
+//go:build windows || darwin
+
 package desktop
 
 import (
@@ -5,7 +7,6 @@ import (
 	"errors"
 	"image"
 	"math"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -80,7 +81,7 @@ func runGPUWindow(window *gpuWindow, updates <-chan struct{}, game ebiten.Game) 
 		<-stopped
 	}()
 	return ebiten.RunGameWithOptions(game, &ebiten.RunGameOptions{
-		GraphicsLibrary: ebiten.GraphicsLibraryDirectX,
+		GraphicsLibrary: graphicsLibrary,
 	})
 }
 
@@ -463,7 +464,7 @@ func (w *gpuWindow) keyboard() {
 		home: just(ebiten.KeyHome), end: just(ebiten.KeyEnd),
 		pageUp: just(ebiten.KeyPageUp), pageDown: just(ebiten.KeyPageDown),
 		enter: just(ebiten.KeyEnter), space: just(ebiten.KeySpace),
-		controlC: just(ebiten.KeyC) && ebiten.IsKeyPressed(ebiten.KeyControl),
+		controlC: just(ebiten.KeyC) && ebiten.IsKeyPressed(shortcutKey),
 	})
 }
 
@@ -634,11 +635,6 @@ func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 	}
 }
 
-var (
-	getForeground = user32.NewProc("GetForegroundWindow")
-	getWindowPID  = user32.NewProc("GetWindowThreadProcessId")
-)
-
 func (w *gpuWindow) copyMessage(value string) {
 	if value == "" {
 		return
@@ -647,7 +643,7 @@ func (w *gpuWindow) copyMessage(value string) {
 }
 
 func (w *gpuWindow) copyText(value string) bool {
-	if copyForeground(value, os.Getpid()) {
+	if writeClipboardText(value) {
 		w.status = "Message copied"
 		return true
 	} else {
