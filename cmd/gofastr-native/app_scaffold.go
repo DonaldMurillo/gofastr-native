@@ -129,7 +129,7 @@ func resolveNativeSource(r *runner, flagValue string) (nativeSource, error) {
 		if semver.IsValid(flagValue) && semver.Canonical(flagValue) == flagValue || module.IsPseudoVersion(flagValue) {
 			return nativeSource{version: flagValue, origin: "--native version"}, nil
 		}
-		return nativeSource{}, fmt.Errorf("--native %q: want a gofastr-native checkout directory or a module version such as v0.1.0", flagValue)
+		return nativeSource{}, fmt.Errorf("--native %q: want a gofastr-native checkout directory or a module version such as v0.3.0", flagValue)
 	}
 	out, err := readOnlyOutput(r, "find the gofastr-native module this CLI belongs to", "go", "list", "-m", "-json", nativeModulePath)
 	if err == nil {
