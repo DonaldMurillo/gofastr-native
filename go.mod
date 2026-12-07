@@ -8,10 +8,10 @@
 // development against a gofastr checkout, see go.work.example.
 module github.com/DonaldMurillo/gofastr-native
 
-go 1.27.3
+go 1.27.4
 
 require (
-	github.com/DonaldMurillo/gofastr v0.96.0
+	github.com/DonaldMurillo/gofastr v0.99.0
 	github.com/chromedp/cdproto v0.0.0-20260321001828-e3e3800016bc
 	github.com/chromedp/chromedp v0.15.1
 	github.com/go-text/typesetting v0.3.5
@@ -37,9 +37,9 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/gobwas/httphead v0.1.0 // indirect
-	github.com/gobwas/pool v0.2.1 // indirect
-	github.com/gobwas/ws v1.4.0 // indirect
+	github.com/gobwas/ws v1.5.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	github.com/lib/pq v1.12.3 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/pion/datachannel v1.6.3 // indirect
