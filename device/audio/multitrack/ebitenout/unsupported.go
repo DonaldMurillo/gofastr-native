@@ -11,8 +11,9 @@ import (
 // Output streams a mixer to the default sound device.
 type Output struct{}
 
-// Open reports that this platform has no output yet. Linux would need
-// Ebitengine's cgo ALSA backend.
+// Open reports that this platform has no output yet. Ebitengine's audio
+// (oto) reaches PulseAudio or ALSA on Linux without cgo, but Ebitengine
+// opens the device from its game loop, and its Linux window needs cgo.
 func Open(*multitrack.Mixer) (*Output, error) {
 	return nil, errors.New("ebitenout: sound output is available on macOS and Windows")
 }

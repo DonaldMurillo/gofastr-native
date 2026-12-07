@@ -135,7 +135,9 @@ Windows run of these controls are NOT RUN.
 `device/audio/multitrack` mixes 16-bit WAV stems in memory with one shared
 playhead. Unit tests check that two tracks stay sample-aligned through seeks
 and pauses, that gain, mute, solo, play, pause and seek changes stay within a
-10 ms ramp, and that `Position` follows a buffered output's clock.
+10 ms ramp, that solo and mute select what is heard, that `Position` follows
+a buffered output's clock, also one attached after mixing has started, and
+that malformed WAV headers are rejected without large allocations.
 `ebitenout` streams the mixer through Ebitengine audio (oto). On an Apple
 silicon Mac, `playstems -check 4s` played four 316 s 16-bit stereo stems
 muted: the device started 572 ms after launch, and the playhead moved
