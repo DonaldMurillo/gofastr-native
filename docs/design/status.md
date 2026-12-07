@@ -199,7 +199,11 @@ audio or cut segments on Android. There is no iOS adapter.
 
 The WebView renderer live-refreshes screens without a collection too: a data
 change reads the screen's markup again and swaps it into place, keeping
-mounted components, focus and scroll.
+mounted components, focus and scroll. The markup it reads goes through the
+runtime's `gofastr` Trusted Types policy, as GoFastr v0.99.0's default CSP
+requires; that path is checked statically by `internal/repocheck`, and has
+not been run under a Trusted Types CSP, because the WebView renderer's hosts
+send their own CSP without one.
 
 Native Android implements the same [location](../location.md) contract with
 `LocationManager`, opted in with `--location`: status without a prompt,

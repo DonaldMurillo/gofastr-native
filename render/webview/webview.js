@@ -357,7 +357,11 @@
         }
         const answer = await fetch(route, { signal, credentials: 'same-origin', headers: { Accept: 'text/html' } });
         if (!answer.ok) throw new Error('The screen could not be read again.');
-        const next = new DOMParser().parseFromString(await answer.text(), 'text/html').querySelector('[data-gfw-screen]');
+        // The answer is this origin's own server-rendered screen. Under the
+        // default Trusted Types CSP it reaches the parser through the
+        // runtime's policy, as the runtime's own page swaps do.
+        const html = await answer.text();
+        const next = new DOMParser().parseFromString(runtime?._html?.(html) ?? html, 'text/html').querySelector('[data-gfw-screen]');
         let config;
         try { config = JSON.parse(next?.dataset.gfwConfig); } catch (_) {}
         const form = next?.querySelector('[data-gfw-form]');
