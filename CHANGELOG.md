@@ -63,6 +63,18 @@ This repository holds two Go modules, tagged separately:
   system camera if the app declares the permission and it is not granted.
   Photo capture in apps that do not declare `CAMERA` does not request it.
 
+### Desktop apps (`gofastr-native`)
+
+#### Added
+
+- The `render/desktop` GPU renderer runs on macOS with Metal. Copy, cut,
+  paste and select all use Cmd, and the clipboard goes through `pbcopy` and
+  `pbpaste`, so no cgo is needed. Call `Run` or `App.Run` from the main
+  goroutine. Not on macOS: VoiceOver, the Win32 native controls
+  (`Host.NativeControls` returns an error) and a native menu bar. Input
+  method (IME) text entry on macOS: NOT RUN. Log Explorer runs on macOS.
+  `GOFASTR_DESKTOP_GPU_TEST=1` runs a Metal window check there.
+
 ## v0.2.0 (2026-12-02)
 
 v0.1.0 was prepared but never tagged, so this is the first release after
