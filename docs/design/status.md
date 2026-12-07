@@ -107,12 +107,13 @@ playhead. Unit tests check that two tracks stay sample-aligned through seeks
 and pauses, that gain, mute, solo, play, pause and seek changes stay within a
 10 ms ramp, that solo and mute select what is heard, that `Position` follows
 a buffered output's clock, also one attached after mixing has started, and
-that malformed WAV headers are rejected without large allocations.
-`ebitenout` streams the mixer through Ebitengine audio (oto). On an Apple
-silicon Mac, `playstems -check 4s` played four 316 s 16-bit stereo stems
-muted: the device started 572 ms after launch, and the playhead moved
-3.438 s in 3.442 s of wall time. Listening for clicks on real speakers and
-any Windows run are NOT RUN.
+that malformed WAV headers are rejected without large allocations. Some of
+the mixer's locks are checked only by the race detector, which CI runs for
+`device/audio`. `ebitenout` streams the mixer through Ebitengine audio (oto).
+On an Apple silicon Mac, `playstems -check 4s` played four 316 s 16-bit
+stereo stems muted: the device started 572 ms after launch, and the playhead
+moved 3.438 s in 3.442 s of wall time. Listening for clicks on real speakers
+and any Windows run are NOT RUN.
 
 ## External presentation prototype
 
