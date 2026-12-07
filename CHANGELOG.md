@@ -116,6 +116,9 @@ This repository holds two Go modules, tagged separately:
 - `examples/stems/cmd/playstems` plays WAV stems in a small window with
   keyboard transport, mute, solo and gain. `-check 4s` plays muted and
   reports playhead drift against the wall clock.
+- `examples/stems/cmd/stems` plays WAV stems in a desktop window: a waveform
+  per track with a shared playhead, Mute and Solo checkboxes, a Gain slider,
+  and seeking by pressing or dragging a waveform.
 
 ## v0.2.0 (2026-12-02)
 

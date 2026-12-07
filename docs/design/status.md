@@ -145,6 +145,16 @@ stereo stems muted: the device started 572 ms after launch, and the playhead
 moved 3.438 s in 3.442 s of wall time. Listening for clicks on real speakers
 and any Windows run are NOT RUN.
 
+`examples/stems` puts the mixer and the desktop renderer together. On the
+same Mac, `stems -muted` loaded four 316 s stems and drew four waveforms. The
+playhead and time readout advanced 1.6 s across two screenshots taken about
+1.5 s apart. A synthetic click sent through the OS accessibility API did not
+reach the window, which exposes no accessibility tree on macOS. Seeking with a
+real mouse, and mute, solo and gain changes heard through speakers, are NOT
+RUN. Unit tests cover the waveform's press and drag seeks, the slider's
+click, drag and keys, and the command's seek math, time readout and update
+ticks.
+
 ## External presentation prototype
 
 The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
