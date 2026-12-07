@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"os"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -86,3 +87,12 @@ func fillClipboardBlock(block uintptr, data []uint16) error {
 	var written uintptr
 	return windows.WriteProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&data[0])), uintptr(len(data))*2, &written)
 }
+
+var (
+	getForeground = user32.NewProc("GetForegroundWindow")
+	getWindowPID  = user32.NewProc("GetWindowThreadProcessId")
+)
+
+// writeClipboardText copies text while this process owns the foreground
+// window.
+func writeClipboardText(text string) bool { return copyForeground(text, os.Getpid()) }

@@ -67,6 +67,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The `render/desktop` GPU renderer runs on macOS with Metal. Copy, cut,
+  paste and select all use Cmd, and the clipboard goes through `pbcopy` and
+  `pbpaste`, so no cgo is needed. Call `Run` or `App.Run` from the main
+  goroutine. Not on macOS: VoiceOver, the Win32 native controls
+  (`Host.NativeControls` returns an error) and a native menu bar. Input
+  method (IME) text entry on macOS: NOT RUN. Log Explorer runs on macOS.
+  `GOFASTR_DESKTOP_GPU_TEST=1` runs a Metal window check there.
 - `device/audio/multitrack` plays several 16-bit PCM WAV tracks of one
   recording in sync. The mixer is pure Go and needs no sound device in tests.
   It mixes to stereo float32, keeps tracks in memory as int16 (about 53 MB

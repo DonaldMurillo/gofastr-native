@@ -69,7 +69,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | [`examples/chordharp`](examples/chordharp) | A chord harp with sound, as a terminal app and as an Android and iOS app that share one Go synthesizer. |
 | [`examples/capture`](examples/capture) | Android video capture with GPS, camera direction, recordings and live WHIP streaming, on the native renderer (keeps running in the background) and the WebView renderer. |
 | [`examples/dashcam`](examples/dashcam) | A dash cam on Android: loop recording in short files, locks on impact or by hand, and a list of locked clips. |
-| [`examples/logexplorer`](examples/logexplorer) | A Windows log viewer that tests a paused viewport and selected record during live replay. |
+| [`examples/logexplorer`](examples/logexplorer) | A Windows and macOS log viewer that tests a paused viewport and selected record during live replay. |
 
 ## Layout
 
@@ -81,7 +81,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `extension/` | The API for libraries that add a screen component or a device adapter, with the built-in `media` and `photos` extensions. |
 | `render/ios/`, `render/android/` | The native renderers: UIKit (Swift) and Android (Java), compiled into the app without Xcode or Gradle. |
 | `render/webview/` | The WebView renderer for the same definitions, with its component styles in `render/webview/mobileui`. |
-| `render/desktop/` | A GoFastr desktop host with composable Go views, custom GPU drawing, and optional Windows controls. |
+| `render/desktop/` | A GoFastr desktop host for Windows and macOS with composable Go views, custom GPU drawing, and optional Windows controls. |
 | `mobilehost/` | Runs a GoFastr app inside the phone app's process, with the native bridge (`bridge.js`). |
 | `cmd/gofastr-native/` | The CLI: `doctor`, `init`, `dev`, `build`, `run`, `inspect`, `extension`. |
 | `tui/` | The terminal UI library, a separate module. |
