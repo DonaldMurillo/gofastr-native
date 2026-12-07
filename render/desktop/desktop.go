@@ -17,6 +17,12 @@ type View struct {
 	Table   Table
 	Detail  Detail
 	Status  string
+	// Animate redraws every display refresh while true, for content that
+	// moves without new data, such as a playhead. Paint callbacks then run
+	// each frame; the view function still runs only after input or an
+	// update. While false, the window draws only when something changes.
+	// The native-control renderer (Host.NativeControls) ignores it.
+	Animate bool
 }
 
 type Button struct {
@@ -60,6 +66,10 @@ type Detail struct {
 // Run opens a window until it closes or ctx is canceled. The renderer calls
 // view and its actions on the window thread. updates coalesces data-change
 // notifications from workers and may be nil for static views.
+//
+// The GPU renderer runs on Windows and macOS. On macOS, Run (or the App.Run
+// that calls Host.Run) must be called from the main goroutine, and one
+// window can be open per process.
 func Run(ctx context.Context, view func() View, updates <-chan struct{}) error {
 	return run(ctx, view, updates)
 }

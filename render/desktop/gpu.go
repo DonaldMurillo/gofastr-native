@@ -1,3 +1,5 @@
+//go:build windows || darwin
+
 package desktop
 
 import (
@@ -5,7 +7,6 @@ import (
 	"errors"
 	"image"
 	"math"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,7 @@ type gpuWindow struct {
 	firstFrame        bool
 	drag              string
 	dragOffset        int
+	dragPoint         image.Point // last pointer position sent to a dragged surface or slider
 	openChoice        string
 	openMenu          string
 	status            string
@@ -80,7 +82,7 @@ func runGPUWindow(window *gpuWindow, updates <-chan struct{}, game ebiten.Game) 
 		<-stopped
 	}()
 	return ebiten.RunGameWithOptions(game, &ebiten.RunGameOptions{
-		GraphicsLibrary: ebiten.GraphicsLibraryDirectX,
+		GraphicsLibrary: graphicsLibrary,
 	})
 }
 
@@ -134,6 +136,16 @@ func (w *gpuWindow) watch(updates <-chan struct{}, done <-chan struct{}, stopped
 	}
 }
 
+// setAnimating draws every vsync while animating and otherwise only when
+// input or an update schedules a frame.
+func (w *gpuWindow) setAnimating(animate bool) {
+	if animate {
+		ebiten.SetFPSMode(ebiten.FPSModeVsyncOn)
+	} else {
+		ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
+	}
+}
+
 func (w *gpuWindow) Layout(width, height int) (int, int) {
 	return max(1, width), max(1, height)
 }
@@ -183,6 +195,9 @@ func (w *gpuWindow) refresh() {
 	}
 	if w.current.Title != next.Title {
 		ebiten.SetWindowTitle(next.Title)
+	}
+	if w.current.Animate != next.Animate && !w.firstFrame {
+		w.setAnimating(next.Animate)
 	}
 	if next.Content.kind != emptyNode || w.current.Status != next.Status {
 		w.status = ""
@@ -256,11 +271,43 @@ func (w *gpuWindow) pointer(point image.Point) {
 	if ebiten.CursorShape() != cursor {
 		ebiten.SetCursorShape(cursor)
 	}
-	if !ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft) {
+	w.button(point, ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft), inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft))
+	if hit.node.kind == tableNode && w.openChoice == "" && w.openMenu == "" {
+		_, delta := ebiten.Wheel()
+		hit.state.wheel -= delta * 3
+		steps := int(hit.state.wheel)
+		hit.state.wheel -= float64(steps)
+		hit.state.viewport.scroll(steps)
+	}
+	if hit.isText() && w.openChoice == "" && w.openMenu == "" {
+		_, delta := ebiten.Wheel()
+		b := hit.state.edit
+		b.scrollLine = max(0, min(len(b.lines)-visibleTextLines(hit), b.scrollLine-int(delta*3)))
+	}
+}
+
+// button routes the left mouse button: drags of the control that took the
+// press, its release, and new presses. It reads no input itself, so tests
+// can drive it.
+func (w *gpuWindow) button(point image.Point, pressed, justPressed bool) {
+	drag, dragging := w.scene.find(w.drag)
+	if !pressed {
+		if dragging && drag.node.kind == surfaceNode {
+			w.surfacePointer(drag, PointerUp, point)
+		}
 		w.drag = ""
 		dragging = false
 	}
 	switch {
+	case dragging && drag.node.kind == surfaceNode:
+		if point != w.dragPoint {
+			w.surfacePointer(drag, PointerDrag, point)
+		}
+	case dragging && drag.node.kind == sliderNode:
+		if point != w.dragPoint {
+			w.dragPoint = point
+			w.slideTo(drag, point.X)
+		}
 	case dragging && drag.node.kind == splitNode:
 		x := point.X - drag.split.Min.X - w.dragOffset
 		ratio := clampSplit(x * 100 / max(1, drag.split.Dx()-drag.box.Dx()))
@@ -273,20 +320,8 @@ func (w *gpuWindow) pointer(point image.Point) {
 	case dragging && drag.isText():
 		drag.state.edit.move(w.textPosition(drag, point), true)
 		w.revealCaret(drag)
-	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft):
+	case justPressed:
 		w.click(point)
-	}
-	if hit.node.kind == tableNode && w.openChoice == "" && w.openMenu == "" {
-		_, delta := ebiten.Wheel()
-		hit.state.wheel -= delta * 3
-		steps := int(hit.state.wheel)
-		hit.state.wheel -= float64(steps)
-		hit.state.viewport.scroll(steps)
-	}
-	if hit.isText() && w.openChoice == "" && w.openMenu == "" {
-		_, delta := ebiten.Wheel()
-		b := hit.state.edit
-		b.scrollLine = max(0, min(len(b.lines)-visibleTextLines(hit), b.scrollLine-int(delta*3)))
 	}
 }
 
@@ -368,6 +403,18 @@ func (w *gpuWindow) click(point image.Point) {
 		}
 	case checkboxNode, switchNode:
 		w.pressToggle(item)
+	case surfaceNode:
+		if item.node.value.(Surface).Pointer != nil {
+			w.drag = item.node.key
+			w.surfacePointer(item, PointerDown, point)
+		}
+	case sliderNode:
+		if item.focusable() {
+			w.scene.focus = item.node.key
+			w.drag = item.node.key
+			w.dragPoint = point
+			w.slideTo(item, point.X)
+		}
 	case tabsNode:
 		for i := range item.node.value.(Tabs).Labels {
 			if point.In(tabSegment(item, i)) {
@@ -463,7 +510,7 @@ func (w *gpuWindow) keyboard() {
 		home: just(ebiten.KeyHome), end: just(ebiten.KeyEnd),
 		pageUp: just(ebiten.KeyPageUp), pageDown: just(ebiten.KeyPageDown),
 		enter: just(ebiten.KeyEnter), space: just(ebiten.KeySpace),
-		controlC: just(ebiten.KeyC) && ebiten.IsKeyPressed(ebiten.KeyControl),
+		controlC: just(ebiten.KeyC) && ebiten.IsKeyPressed(shortcutKey),
 	})
 }
 
@@ -527,6 +574,8 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 		if activate {
 			w.pressToggle(item)
 		}
+	case sliderNode:
+		w.sliderKeys(item, ev)
 	}
 }
 
@@ -634,11 +683,6 @@ func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 	}
 }
 
-var (
-	getForeground = user32.NewProc("GetForegroundWindow")
-	getWindowPID  = user32.NewProc("GetWindowThreadProcessId")
-)
-
 func (w *gpuWindow) copyMessage(value string) {
 	if value == "" {
 		return
@@ -647,7 +691,7 @@ func (w *gpuWindow) copyMessage(value string) {
 }
 
 func (w *gpuWindow) copyText(value string) bool {
-	if copyForeground(value, os.Getpid()) {
+	if writeClipboardText(value) {
 		w.status = "Message copied"
 		return true
 	} else {

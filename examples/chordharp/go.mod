@@ -3,7 +3,7 @@
 // does not depend on.
 module github.com/DonaldMurillo/gofastr-native/examples/chordharp
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/DonaldMurillo/gofastr-native v0.0.0
@@ -12,7 +12,7 @@ require (
 )
 
 require (
-	github.com/DonaldMurillo/gofastr v0.96.0 // indirect
+	github.com/DonaldMurillo/gofastr v0.99.0 // indirect
 	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect
 	golang.org/x/mod v0.43.0 // indirect

@@ -51,6 +51,14 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # The desktop renderer and audio output build only for macOS and
+      # Windows. Neither needs cgo, so vet both from Linux.
+      - name: go vet (macOS, Windows)
+        if: matrix.module == '.'
+        run: |
+          GOOS=darwin CGO_ENABLED=0 go vet ./...
+          GOOS=windows CGO_ENABLED=0 go vet ./...
+
       # In the root module this includes internal/repocheck (see RELEASING.md)
       # and the Chromium phone-simulator tests, which use the runner's Chrome.
       - name: go test
@@ -59,3 +67,23 @@ jobs:
       - name: WebView node tests
         if: matrix.module == '.'
         run: node --test render/webview/*.test.cjs
+
+  macos:
+    # Runs the desktop renderer's tests, which build only for macOS and
+    # Windows. They need no window.
+    name: macOS desktop
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -count=1 ./render/desktop/...
