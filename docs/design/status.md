@@ -107,8 +107,9 @@ playhead. Unit tests check that two tracks stay sample-aligned through seeks
 and pauses, that gain, mute, solo, play, pause and seek changes stay within a
 10 ms ramp, that solo and mute select what is heard, that `Position` follows
 a buffered output's clock, also one attached after mixing has started, and
-that malformed WAV headers are rejected without large allocations. No sound
-output is included yet.
+that malformed WAV headers are rejected without large allocations. Some of
+the mixer's locks are checked only by the race detector, which CI runs for
+`device/audio`. No sound output is included yet.
 
 ## External presentation prototype
 

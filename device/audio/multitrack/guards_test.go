@@ -234,24 +234,31 @@ func TestClockSetAfterMixingCountsFromThen(t *testing.T) {
 }
 
 func TestConcurrentReadsDoNotShareABuffer(t *testing.T) {
-	m, _ := New(constant(rate, 16384), constant(rate, 16384))
+	// Frame i of a coded track holds 1+i%20000, so each Read must return
+	// consecutive values; another reader's frames in the buffer break the run.
+	m, _ := New(coded(rate*4, 2, 1))
 	m.Play()
+	render(m, rate/50) // past the fade-in
 	done := make(chan struct{})
-	for range 2 {
+	for range 4 {
 		go func() {
 			defer func() { done <- struct{}{} }()
 			p := make([]byte, 8*256)
-			for range 200 {
+			for range 150 {
 				m.Read(p)
-				for i := 0; i < len(p); i += 4 {
-					if s := math.Float32frombits(binary.LittleEndian.Uint32(p[i:])); s < 0 || s > 1 {
-						t.Errorf("sample %v", s)
+				previous := -1
+				for i := 0; i < len(p); i += 8 {
+					v := int(math.Round(float64(math.Float32frombits(binary.LittleEndian.Uint32(p[i:]))) * 32768))
+					if previous >= 0 && v != previous+1 && !(previous == 20000 && v == 1) {
+						t.Errorf("%d after %d: a Read returned frames from two places", v, previous)
 						return
 					}
+					previous = v
 				}
 			}
 		}()
 	}
-	<-done
-	<-done
+	for range 4 {
+		<-done
+	}
 }
