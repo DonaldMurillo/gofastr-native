@@ -90,6 +90,20 @@ This repository holds two Go modules, tagged separately:
   time per frame at 120 Hz on an Apple silicon Mac
   (`GOFASTR_DESKTOP_GPU_TEST=1 go test ./render/desktop/waveform`).
 - `desktop.RunInstrumented` builds on macOS.
+- `device/audio/multitrack` plays several 16-bit PCM WAV tracks of one
+  recording in sync. The mixer is pure Go and needs no sound device in tests.
+  It mixes to stereo float32, keeps tracks in memory as int16 (about 56 MB
+  per five-minute stereo track at 44.1 kHz), and pads shorter tracks with
+  silence. Gain, mute and solo ramp over 10 ms; play, pause and seek fade
+  over 5 ms. `Position` follows an output's `Clock` so a playhead matches
+  what is heard. `Peaks` keeps a min/max per 256 frames for waveform drawing.
+- `device/audio/multitrack/ebitenout` plays a mixer through Ebitengine audio
+  (Core Audio on macOS, WASAPI on Windows, no cgo) and drives its `Position`.
+  Ebitengine opens the device once its game loop runs, so audio starts with a
+  window. Adds `github.com/ebitengine/oto/v3` (Apache-2.0). Windows: NOT RUN.
+- `examples/stems/cmd/playstems` plays WAV stems in a small window with
+  keyboard transport, mute, solo and gain. `-check 4s` plays muted and
+  reports playhead drift against the wall clock.
 
 ## v0.2.0 (2026-12-02)
 
