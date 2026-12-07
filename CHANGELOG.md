@@ -74,6 +74,22 @@ This repository holds two Go modules, tagged separately:
   (`Host.NativeControls` returns an error) and a native menu bar. Input
   method (IME) text entry on macOS: NOT RUN. Log Explorer runs on macOS.
   `GOFASTR_DESKTOP_GPU_TEST=1` runs a Metal window check there.
+- `desktop.Draw(key, Surface)`: a custom-drawn node that also receives
+  pointer press, drag and release events in local coordinates, keeping
+  them through a drag that leaves it.
+- `desktop.Slider(key, Range)`: a horizontal slider with an optional label,
+  step rounding, click and drag, and arrow, Home and End keys. Windows UI
+  Automation exposes it with the slider control type; the RangeValue
+  pattern is not implemented.
+- `View.Animate` redraws every display refresh while true, so paint
+  callbacks can follow moving state such as a playhead without rebuilding
+  the view.
+- `render/desktop/waveform` draws a min/max summary with a playhead as a
+  Surface and seeks on press and drag. Eight 55,000-bucket waveforms with a
+  moving playhead measured 2.4-2.5 ms p50 and 2.9-3.3 ms p99 Update+Draw CPU
+  time per frame at 120 Hz on an Apple silicon Mac
+  (`GOFASTR_DESKTOP_GPU_TEST=1 go test ./render/desktop/waveform`).
+- `desktop.RunInstrumented` builds on macOS.
 
 ## v0.2.0 (2026-12-02)
 

@@ -80,10 +80,16 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	if item, ok := w.scene.find(w.openMenu); ok {
 		w.drawMenuItems(p, item)
 	}
+	w.drewFrame()
+}
+
+// drewFrame runs after each frame. After the first, the window leaves the
+// default frame mode, which presents the initial workspace even if the OS
+// delivered no input, for the view's own.
+func (w *gpuWindow) drewFrame() {
 	if w.firstFrame {
 		w.firstFrame = false
-		// Present the initial workspace even if the OS delivered no input.
-		ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
+		w.setAnimating(w.current.Animate)
 	}
 }
 
@@ -129,6 +135,12 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		if draw := node.value.(func(Canvas)); draw != nil {
 			draw(gpuCanvas{p, box, w.paintTheme.body})
 		}
+	case surfaceNode:
+		if draw := node.value.(Surface).Paint; draw != nil {
+			draw(gpuCanvas{p, box, w.paintTheme.body})
+		}
+	case sliderNode:
+		w.drawSlider(p, item, focus)
 	}
 }
 

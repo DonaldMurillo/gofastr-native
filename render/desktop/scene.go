@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"image"
+	"math"
 )
 
 type controlState struct {
@@ -44,7 +45,7 @@ func (s *scene) set(root Node) error {
 	var visit func(Node) error
 	visit = func(node Node) error {
 		switch node.kind {
-		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode:
+		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode:
 			if node.key == "" {
 				return fmt.Errorf("desktop: interactive nodes require a key")
 			}
@@ -271,7 +272,7 @@ func (n Node) request(horizontal bool) int {
 			return 80
 		}
 		return 58
-	case checkboxNode, switchNode:
+	case checkboxNode, switchNode, sliderNode:
 		return 30
 	}
 	return 0
@@ -329,6 +330,9 @@ func (p placedNode) focusable() bool {
 		return t.Change != nil && len(t.Labels) > 0
 	case menuNode:
 		return p.node.value.(Menu).focusable()
+	case sliderNode:
+		r := p.node.value.(Range)
+		return r.Change != nil && !r.Disabled && r.Max > r.Min && !math.IsInf(r.Min, 0) && !math.IsInf(r.Max, 0)
 	}
 	return false
 }

@@ -17,6 +17,12 @@ type View struct {
 	Table   Table
 	Detail  Detail
 	Status  string
+	// Animate redraws every display refresh while true, for content that
+	// moves without new data, such as a playhead. Paint callbacks then run
+	// each frame; the view function still runs only after input or an
+	// update. While false, the window draws only when something changes.
+	// The native-control renderer (Host.NativeControls) ignores it.
+	Animate bool
 }
 
 type Button struct {
