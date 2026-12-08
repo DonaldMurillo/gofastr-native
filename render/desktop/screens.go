@@ -235,7 +235,18 @@ func (w *screens) build() View {
 	if title == "" {
 		title = w.app.Name
 	}
-	return View{Title: title, Content: content, Focus: w.focusRequest(frame)}
+	return View{Title: title, Content: content, Focus: w.focusRequest(frame), Close: w.close}
+}
+
+// close lets the window close once every open form may be left: the
+// person keeps or discards unsaved changes first, or keeps editing and
+// the window stays open. A second request while the question is open
+// waits for its answer.
+func (w *screens) close(proceed func()) {
+	if w.asking != nil {
+		return
+	}
+	w.controller.Close(proceed)
 }
 
 // focusRequest is, once, the key of a newly shown form's empty title, so
@@ -422,7 +433,7 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 				label += " · " + row.Detail
 			}
 			index := i
-			nodes = append(nodes, Checkbox(fmt.Sprintf("%s-pick-%d", key, i), Toggle{Label: label, Checked: slices.Contains(list.Chosen, i), Disabled: !row.Enabled || !row.Selectable,
+			nodes = append(nodes, Checkbox(fmt.Sprintf("%s-pick-%d", key, i), Toggle{Label: label, Checked: slices.Contains(list.Chosen, i), Disabled: !row.Selectable,
 				Change: func(on bool) { w.controller.Select(level, toggled(list.Chosen, index, on)) }}))
 		}
 	default:
@@ -473,7 +484,8 @@ func (w *screens) filterNodes(p nativeframe.PaneView) []Node {
 	return nodes
 }
 
-// choiceNode is a select box over a field's options.
+// choiceNode is a select box over a field's options. A disabled field's
+// box takes no input.
 func (w *screens) choiceNode(key string, field nativeframe.FieldView, change func(string)) Node {
 	labels := make([]string, len(field.Options))
 	selected := -1
@@ -484,11 +496,15 @@ func (w *screens) choiceNode(key string, field nativeframe.FieldView, change fun
 		}
 	}
 	options := field.Options
-	return SelectBox(key, Choice{Options: labels, Selected: selected, Change: func(i int) {
-		if i >= 0 && i < len(options) && !options[i].Disabled {
-			change(options[i].Value)
+	choice := Choice{Options: labels, Selected: selected}
+	if !field.Disabled {
+		choice.Change = func(i int) {
+			if i >= 0 && i < len(options) && !options[i].Disabled {
+				change(options[i].Value)
+			}
 		}
-	}})
+	}
+	return SelectBox(key, choice)
 }
 
 func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {

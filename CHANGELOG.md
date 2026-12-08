@@ -100,7 +100,9 @@ This repository holds two Go modules, tagged separately:
   modal dialogs. `nativeui` accepts `gpu` as a renderer name in `hello`.
   `desktop.Paragraph` draws wrapped read-only text, `Dialog.Focus`
   names the control a dialog focuses when it opens, and `View.Focus`
-  moves the focus to a control once, such as a new note's title. See
+  moves the focus to a control once, such as a new note's title.
+  `View.Close` lets the view keep the window open, so closing with
+  unsaved changes asks first. See
   [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
@@ -110,6 +112,7 @@ This repository holds two Go modules, tagged separately:
 
 - In a wide Win32 window, the first note saved into an empty list closed
   instead of staying open beside the list.
+- `nativeframe.Controller.Edit` changed a field the app marked disabled.
 - The GPU toolkit centers a single-line input's text in its box, exposes
   a dialog's title to UI Automation once instead of twice, and asks
   Windows for a dark title bar to match its dark theme.

@@ -26,14 +26,16 @@ type gpuWindow struct {
 	deviceScale       dpiScale
 	layoutSize        image.Point
 	firstFrame        bool
-	drag              string
-	dragOffset        int
-	dragPoint         image.Point // last pointer position sent to a dragged surface or slider
-	openChoice        string
-	openMenu          string
-	status            string
-	err               error
-	text              gpuTextInput
+	// closing is set once the view lets the window close.
+	closing    bool
+	drag       string
+	dragOffset int
+	dragPoint  image.Point // last pointer position sent to a dragged surface or slider
+	openChoice string
+	openMenu   string
+	status     string
+	err        error
+	text       gpuTextInput
 }
 
 func run(ctx context.Context, view func() View, updates <-chan struct{}) error {
@@ -239,13 +241,35 @@ func (w *gpuWindow) refresh() {
 	}
 }
 
+// closeRequested reports whether the window closes now. A request goes
+// to the view's Close when it has one, and the window closes once Close
+// lets it, at once or on a later frame.
+func (w *gpuWindow) closeRequested(asked bool) bool {
+	if asked && !w.closing {
+		if w.current.Close == nil {
+			return true
+		}
+		later := false
+		w.current.Close(func() {
+			w.closing = true
+			if later {
+				// Ask for the frame that closes the window.
+				w.dirty.Store(true)
+				ebiten.ScheduleFrame()
+			}
+		})
+		later = true
+	}
+	return w.closing
+}
+
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
 			w.accessibilityClose()
 		}
 	}()
-	if w.ctx.Err() != nil || ebiten.IsWindowBeingClosed() {
+	if w.ctx.Err() != nil || w.closeRequested(ebiten.IsWindowBeingClosed()) {
 		w.confirmInput()
 		return ebiten.Termination
 	}
