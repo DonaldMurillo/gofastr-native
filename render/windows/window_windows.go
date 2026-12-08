@@ -79,6 +79,8 @@ type pane struct {
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
 	cue    string
+	// searchRoute is the screen whose search the box holds.
+	searchRoute string
 	// filter opens the Filter menu; loadMore reads the next page.
 	filter, loadMore *button
 	// selecting is set while a selection change waits to be read.
@@ -759,7 +761,7 @@ func (w *window) updatePane(p *pane, view PaneView) {
 	list := view.List
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
-	w.updateListControls(p, list, reset)
+	w.updateListControls(p, list)
 	if list == nil {
 		visible(p.list, false)
 		visible(p.empty, false)
@@ -1281,6 +1283,9 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 			break
 		}
 		if n.Code == nmClick {
+			if p.view.List.Multiple {
+				break // a click selects; Enter or a double-click opens
+			}
 			if p.index == 0 && w.masterDetail() {
 				break // selecting the row already opened it
 			}

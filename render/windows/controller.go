@@ -971,7 +971,9 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	previous := s.picked
 	s.picked = ids
 	switch {
-	case len(ids) == 1 && rows[slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] })].Destination != "":
+	// One row opens beside the list. A narrow window keeps the list, so
+	// more rows can be picked; Enter or a double-click opens one.
+	case len(ids) == 1 && c.wide && rows[slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] })].Destination != "":
 		c.OpenRow(level, slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] }))
 	case len(ids) > 1 && level+1 < c.mainLen():
 		c.leaveFrom(level+1, func() {
