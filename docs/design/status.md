@@ -267,7 +267,9 @@ sheet: the message, the choices as buttons with the cancel choice last,
 and a single choice as radio buttons. A disabled choice or option is
 greyed out, and an option's detail follows its label. A destructive choice
 is never the default button; the cancel choice is when the first choice is
-destructive. A multiple choice opens a small dialog of check boxes
+destructive. One gap remains: when every choice is destructive or
+disabled and there is no way out, a task dialog still makes its first
+button the default, because a task dialog always has one. A multiple choice opens a small dialog of check boxes
 instead, since a task dialog has none. The answer goes back with
 `respond`. If the runtime refuses it (`validation` or `stale`), the dialog
 opens again with the reason in its footer and the person's picks kept.
@@ -326,6 +328,22 @@ of these guards fails a test: a destructive default, the page reset, the
 selection maximum, sending only the query values, the sheet's draft
 question, focus and newer typing staying in the search box, and a click
 in a narrow window only selecting.
+
+A code review then found four more controller bugs, fixed with tests that
+fail without the fix:
+- A row clicked while an action opened a sheet closed the sheet as soon
+  as it appeared. Rows under a sheet now stay shut.
+- Selecting several rows while the detail's own action ran closed the
+  detail under that action. The selection now waits for the reply, and
+  the detail stays open if the reply opens a sheet over it.
+- One row selected in a list inside a sheet opened that row in the sheet,
+  so a second row could not be added.
+- In a narrow window, saving a sheet that names a saved item closed the
+  detail under the sheet.
+
+A search that fires while the keep-or-discard question is open now waits
+for the answer, so the list the person chose a row from is not replaced
+under them.
 
 ## macOS native renderer (AppKit)
 

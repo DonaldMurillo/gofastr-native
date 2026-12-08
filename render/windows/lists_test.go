@@ -299,3 +299,112 @@ func TestSheets(t *testing.T) {
 		t.Fatalf("dismiss: depth %d, sheetAt %d, prompts %d, alerts %v, status %q, top %q", c.Depth(), c.sheetAt, len(surface.prompts), surface.alerts, c.Frame(true).Status, c.stack[len(c.stack)-1].screen.Route)
 	}
 }
+
+func TestRowChosenWhileASheetOpensStaysShut(t *testing.T) {
+	_, c, surface, q := queued(t)
+	c.Frame(true)
+	c.OpenTab(2)
+	q.drain(t)
+	c.Action(0, "sheet")
+	c.OpenRow(0, 0) // clicked while the action runs
+	q.drain(t)
+	if c.sheetAt != 1 || c.Depth() != 2 || c.stack[1].screen.Route != "/sheet" {
+		t.Fatalf("sheetAt %d, depth %d, top %q", c.sheetAt, c.Depth(), c.stack[len(c.stack)-1].screen.Route)
+	}
+	c.OpenRow(0, 1) // the window under the sheet
+	q.drain(t)
+	if c.sheetAt != 1 || c.Depth() != 2 || len(surface.prompts) != 0 {
+		t.Fatalf("a row under the sheet: sheetAt %d, depth %d", c.sheetAt, c.Depth())
+	}
+}
+
+func TestSelectingSeveralWaitsForTheDetailsAction(t *testing.T) {
+	_, c, surface, q := queued(t)
+	c.Frame(true)
+	c.OpenTab(2)
+	q.drain(t)
+	c.Select(0, []int{0})
+	q.drain(t)
+	if c.Depth() != 2 || c.stack[1].screen.Route != "/row/r1" {
+		t.Fatalf("one row: depth %d", c.Depth())
+	}
+	c.Action(1, "sheet")
+	c.Select(0, []int{0, 1}) // while the detail's action runs
+	if c.Depth() != 2 {
+		t.Fatal("the detail closed under its own action")
+	}
+	q.drain(t)
+	if c.sheetAt != 2 || c.stack[1].screen.Route != "/row/r1" || len(surface.alerts) != 0 {
+		t.Fatalf("sheetAt %d, depth %d, alerts %v", c.sheetAt, c.Depth(), surface.alerts)
+	}
+	// Without an action in flight the detail closes once the queued
+	// selection runs.
+	c.CloseSheet()
+	q.drain(t)
+	c.Select(0, []int{1})
+	q.drain(t)
+	c.Select(0, []int{0, 1})
+	q.drain(t)
+	if c.Depth() != 1 || c.Frame(true).Placeholder != "2 items selected" {
+		t.Fatalf("two rows: depth %d", c.Depth())
+	}
+}
+
+func TestOneRowSelectedInASheetKeepsTheList(t *testing.T) {
+	_, c, _ := started(t)
+	rowsTab(t, c)
+	c.Frame(true)
+	c.Action(0, "sheet")
+	c.Action(1, "list")
+	if c.Depth() != 3 || c.stack[2].screen.Route != "/rows" {
+		t.Fatalf("rows in the sheet: depth %d", c.Depth())
+	}
+	c.Select(2, []int{0})
+	c.Select(2, []int{0, 1})
+	if c.Depth() != 3 || !slices.Equal(c.stack[2].picked, []string{"r1", "r2"}) {
+		t.Fatalf("depth %d, picked %v", c.Depth(), c.stack[2].picked)
+	}
+}
+
+func TestSavedSheetKeepsTheDetailInANarrowWindow(t *testing.T) {
+	_, c, surface := started(t)
+	rowsTab(t, c)
+	c.Frame(false)
+	c.OpenRow(0, 0)
+	c.Action(1, "sheet")
+	c.Edit(2, "name", "Shelf")
+	c.Action(2, "save")
+	if c.Frame(false).Sheet != nil || c.Depth() != 2 || c.stack[1].screen.Route != "/row/r1" {
+		t.Fatalf("narrow: depth %d, top %q, status %q, alerts %v, sheet %+v", c.Depth(), c.stack[len(c.stack)-1].screen.Route, c.Frame(false).Status, surface.alerts, c.Frame(false).Sheet)
+	}
+	// A wide window opens the saved item beside the list.
+	c.Frame(true)
+	c.Action(1, "sheet")
+	c.Edit(2, "name", "Shelf")
+	c.Action(2, "save")
+	if c.Depth() != 2 || c.stack[1].screen.Route != "/row/r2" {
+		t.Fatalf("wide: depth %d, top %q", c.Depth(), c.stack[len(c.stack)-1].screen.Route)
+	}
+}
+
+func TestSearchWaitsForTheLeavePrompt(t *testing.T) {
+	f, c, surface := started(t)
+	rowsTab(t, c)
+	c.Action(0, "sheet")
+	c.Edit(1, "name", "Errands")
+	c.Search(0, "Row 4")
+	before, during := len(f.queries), -1
+	surface.asking = func() {
+		surface.fire() // the search timer runs inside the prompt
+		during = len(f.queries)
+	}
+	surface.answer = "discard"
+	c.CloseSheet()
+	if during != before {
+		t.Fatalf("searched while the prompt was open: %d opens", during-before)
+	}
+	list := c.Frame(false).Panes[0].List
+	if c.sheetAt >= 0 || len(f.queries) != before+1 || !slices.Equal(titles(list), []string{"Row 4"}) {
+		t.Fatalf("after the prompt: sheetAt %d, opens %d, rows %v", c.sheetAt, len(f.queries)-before, titles(list))
+	}
+}

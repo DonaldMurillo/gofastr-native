@@ -143,6 +143,10 @@ type Controller struct {
 	sheetAt int
 	// cancelSearch stops a search waiting for typing to pause.
 	cancelSearch func()
+	// asking is set while the person decides whether to keep or discard
+	// a form's changes. Searches wait, since they would replace the list
+	// the choice was made from.
+	asking bool
 
 	// Commands run in the order they were sent, one at a time.
 	order   sync.Mutex
@@ -399,6 +403,9 @@ func (c *Controller) OpenRow(level, index int) {
 			}
 		}
 		return
+	}
+	if c.sheetAt >= 0 && level < c.sheetAt {
+		return // the sheet is modal
 	}
 	if blocked(s.screen) != "" {
 		return
@@ -723,9 +730,10 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 		c.endSheet(func() {
 			c.status = announced
 			// savedLevel may close a clean detail to make room, so it
-			// runs only when there is a saved screen to show.
+			// runs only when there is a saved screen to show, beside a
+			// list in a wide window.
 			level := -1
-			if saved != "" {
+			if saved != "" && c.wide {
 				level = c.savedLevel()
 			}
 			c.reloadShowing(saved, level)
@@ -894,7 +902,7 @@ func (c *Controller) Query(level int, key, value string) {
 // requery opens list s again with its pending query and puts the new
 // instance in its place. While busy it waits for finish.
 func (c *Controller) requery(s *session) {
-	if c.busy || s.pending == nil {
+	if c.busy || c.asking || s.pending == nil {
 		return
 	}
 	sent := maps.Clone(s.pending)
@@ -971,22 +979,40 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	previous := s.picked
 	s.picked = ids
 	switch {
-	// One row opens beside the list. A narrow window keeps the list, so
-	// more rows can be picked; Enter or a double-click opens one.
-	case len(ids) == 1 && c.wide && rows[slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] })].Destination != "":
+	// One row opens beside the list. A narrow window or a sheet keeps
+	// the list, so more rows can be picked; Enter or a double-click
+	// opens one.
+	case len(ids) == 1 && c.wide && level < c.mainLen() && rows[slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] })].Destination != "":
 		c.OpenRow(level, slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] }))
 	case len(ids) > 1 && level+1 < c.mainLen():
-		c.leaveFrom(level+1, func() {
-			c.closeFrom(level + 1)
-			c.surface.Changed()
-		}, func() {
-			s.picked = previous
-			c.surface.Changed()
-		})
+		c.closeBeside(level, s, previous)
 	default:
 		c.surface.Changed()
 	}
 	return true
+}
+
+// closeBeside closes the screen beside list s at level once several of
+// its rows are selected. While an action runs it waits, so the screen
+// the action belongs to stays open until the reply, and stays open if
+// that reply opens a sheet over it.
+func (c *Controller) closeBeside(level int, s *session, previous []string) {
+	if c.busy {
+		c.waiting = func() {
+			if c.at(level) == s && len(s.picked) > 1 && c.sheetAt < 0 && level+1 < c.mainLen() {
+				c.closeBeside(level, s, previous)
+			}
+		}
+		c.surface.Changed()
+		return
+	}
+	c.leaveFrom(level+1, func() {
+		c.closeFrom(level + 1)
+		c.surface.Changed()
+	}, func() {
+		s.picked = previous
+		c.surface.Changed()
+	})
 }
 
 // reload reads the screens on view again, since an action or a closed
@@ -1089,10 +1115,13 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 		}
 		if reply.Editor.CanLeave {
 			proceed()
+			c.flushQueries()
 			return
 		}
 		c.surface.Changed()
+		c.asking = true
 		c.surface.Ask(leavePrompt(s.screen.Form), func(choice string) {
+			c.asking = false
 			if choice != "keep" && choice != "discard" {
 				cancelled()
 				return
@@ -1121,6 +1150,7 @@ func (c *Controller) choose(s *session, choice string, proceed, cancelled func()
 		}
 		s.editor = editor
 		proceed()
+		c.flushQueries()
 	})
 }
 
@@ -1130,6 +1160,7 @@ func (c *Controller) staying(cancelled func()) func() {
 	return func() {
 		c.waiting = nil
 		cancelled()
+		c.flushQueries()
 	}
 }
 
@@ -1303,9 +1334,13 @@ func (c *Controller) finish(status string) {
 		c.waiting = nil
 		next()
 	}
-	// A query set while busy opens now.
+	c.flushQueries()
+}
+
+// flushQueries opens the queries set while busy or asking.
+func (c *Controller) flushQueries() {
 	for _, s := range c.stack {
-		if c.busy {
+		if c.busy || c.asking {
 			break
 		}
 		if s.pending != nil {
