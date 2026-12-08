@@ -156,6 +156,31 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 		t.Fatalf("Back button: depth %d", w.controller.Depth())
 	}
 
+	// A double-click is a click, which opens the row, then an activate,
+	// which must not open a row of whatever list the click left showing.
+	// Going back in between stands in for a pushed screen with a list.
+	listNotify(w, list, nmClick, 0)
+	pump(t, w)
+	if w.controller.Depth() != 2 {
+		t.Fatalf("click: depth %d, want 2", w.controller.Depth())
+	}
+	w.controller.Back()
+	pump(t, w)
+	listNotify(w, list, lvnItemActivate, 1)
+	pump(t, w)
+	if w.controller.Depth() != 1 {
+		t.Fatalf("the activate after a click opened a row: depth %d", w.controller.Depth())
+	}
+	// An activate on its own, from the keyboard or accessibility, opens.
+	w.panes[0].clicked = time.Time{}
+	listNotify(w, list, lvnItemActivate, 1)
+	pump(t, w)
+	if w.controller.Depth() != 2 {
+		t.Fatalf("activate: depth %d, want 2", w.controller.Depth())
+	}
+	w.controller.Back()
+	pump(t, w)
+
 	// Choosing a tab replaces the stack.
 	send(nav, lbSetCurSel, 1, 0)
 	send(w.hwnd, wmCommand, uintptr(lbnSelChange)<<16, nav)
@@ -200,6 +225,12 @@ func selectListRow(list uintptr, row int) {
 func focusRow(list uintptr, row int) {
 	set := listItem{State: lvisFocused, StateMask: lvisFocused}
 	sendPtr(list, lvmSetItemState, uintptr(row), unsafe.Pointer(&set))
+}
+
+// listNotify sends the list view's WM_NOTIFY for code on row.
+func listNotify(w *window, list uintptr, code int32, row int32) {
+	n := itemActivate{Header: notification{From: list, Code: code}, Item: row}
+	sendPtr(w.hwnd, wmNotify, 0, unsafe.Pointer(&n))
 }
 
 func resizeEP(w *window, width, height int) {

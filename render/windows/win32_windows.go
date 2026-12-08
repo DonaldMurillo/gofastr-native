@@ -9,6 +9,7 @@ import (
 // Win32 messages, styles and notification codes used by the window.
 const (
 	wmDestroy         = 0x0002
+	wmQuit            = 0x0012
 	wmSize            = 0x0005
 	wmPaint           = 0x000f
 	wmClose           = 0x0010
@@ -149,6 +150,7 @@ var (
 	getWindowRect       = user32.NewProc("GetWindowRect")
 	setWindowText       = user32.NewProc("SetWindowTextW")
 	getWindowText       = user32.NewProc("GetWindowTextW")
+	getDoubleClickTime  = user32.NewProc("GetDoubleClickTime")
 	getWindowTextLength = user32.NewProc("GetWindowTextLengthW")
 	invalidateRect      = user32.NewProc("InvalidateRect")
 	redrawWindow        = user32.NewProc("RedrawWindow")

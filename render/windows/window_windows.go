@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -66,6 +67,10 @@ type pane struct {
 	shown                                                            bool
 	bounds                                                           rect
 	hotRow                                                           int
+	// clicked is when a click last opened a row. The list view follows
+	// a double-click with LVN_ITEMACTIVATE, which must not open a second
+	// row from the screen the click already showed.
+	clicked time.Time
 }
 
 // window is the app's top-level window.
@@ -176,6 +181,10 @@ func newWindow(app App) (*window, error) {
 	w.makeBrushes()
 	if err := w.createControls(); err != nil {
 		w.destroy()
+		// destroy posted WM_QUIT; take it off the queue so the error
+		// message box Main shows next stays open.
+		var msg message
+		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
 		return nil, err
 	}
 	w.applyTheme()
@@ -1021,9 +1030,18 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		}
 	case nmClick, lvnItemActivate:
 		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
-		if activate.Item >= 0 && !(p.index == 0 && w.masterDetail() && n.Code == nmClick) {
-			w.controller.OpenRow(p.view.Level, int(activate.Item))
+		if activate.Item < 0 {
+			break
 		}
+		if n.Code == nmClick {
+			if p.index == 0 && w.masterDetail() {
+				break // selecting the row already opened it
+			}
+			p.clicked = time.Now()
+		} else if doubleClick, _, _ := getDoubleClickTime.Call(); time.Since(p.clicked) <= time.Duration(doubleClick)*time.Millisecond {
+			break // the second half of a double-click
+		}
+		w.controller.OpenRow(p.view.Level, int(activate.Item))
 	}
 	return 0
 }
@@ -1165,11 +1183,7 @@ func (w *window) destroy() {
 			deleteObject.Call(brush)
 		}
 	}
-	for _, p := range w.panes {
-		if p != nil && p.images != 0 {
-			imageListDestroy.Call(p.images)
-		}
-	}
+	// Each list view destroys its own image list (no LVS_SHAREIMAGELISTS).
 	if active == w {
 		active = nil
 	}
