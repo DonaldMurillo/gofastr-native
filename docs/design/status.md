@@ -275,8 +275,9 @@ is never the default button; the cancel choice is when the first choice is
 destructive. When every choice is destructive or disabled and there is
 no way out, the presentation opens in a dialog built in memory instead
 of a task dialog, since a task dialog always has a default button: its
-options are radio buttons, no button is the default, and the focus
-starts on the dialog, so Enter answers nothing. A multiple choice opens
+options are radio buttons in one group, no button is the default, and
+the focus starts off the buttons, on the first option when there is
+one, so Enter answers nothing. A multiple choice opens
 that dialog with check boxes, since a task dialog has none. Its buttons
 wrap to more rows when they do not fit one, three to a row. The answer goes back with
 `respond`. If the runtime refuses it (`validation` or `stale`), the dialog
