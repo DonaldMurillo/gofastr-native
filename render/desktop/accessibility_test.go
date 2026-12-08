@@ -48,6 +48,15 @@ func TestAccSnapshotHidesControlsBehindModal(t *testing.T) {
 	if !cancel.Focused || cancel.Name != "Keep editing" {
 		t.Fatalf("modal should expose its safe default with focus: %+v", cancel)
 	}
+	headings := 0
+	for _, e := range snap.Elements {
+		if e.Role == accHeadingRole && e.Name == "Discard draft?" {
+			headings++
+		}
+	}
+	if headings != 1 {
+		t.Fatalf("the dialog title is exposed %d times, want once", headings)
+	}
 }
 
 func TestAccSnapshotTracksTabSelectionAndOpenMenu(t *testing.T) {

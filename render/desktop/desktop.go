@@ -17,6 +17,17 @@ type View struct {
 	Table   Table
 	Detail  Detail
 	Status  string
+	// Focus names a control to move the keyboard focus to, such as the
+	// first field of a form that just opened. The focus moves when Focus
+	// changes from the previous view's; while it stays the same, the focus
+	// moves only as the person moves it. A control behind an open dialog
+	// is not focused. The native-control renderer ignores it.
+	Focus string
+	// Close, when set, runs when the person asks to close the window,
+	// instead of closing it: call close to let the window close, or leave
+	// it open by not calling it. It runs on the window's thread. The
+	// native-control renderer ignores it.
+	Close func(close func())
 	// Animate redraws every display refresh while true, for content that
 	// moves without new data, such as a playhead. Paint callbacks then run
 	// each frame; the view function still runs only after input or an

@@ -516,10 +516,15 @@ func (c *Controller) Close(proceed func()) {
 	c.leaveFrom(0, proceed, c.surface.Changed)
 }
 
-// Edit records a change to field key of the form at level.
+// Edit records a change to field key of the form at level. A disabled
+// field keeps its value.
 func (c *Controller) Edit(level int, key string, value string) {
 	s := c.at(level)
 	if s == nil || !s.isForm() {
+		return
+	}
+	fields := s.screen.Form.Fields
+	if i := slices.IndexFunc(fields, func(f nativeui.Field) bool { return f.Key == key }); i < 0 || fields[i].Disabled {
 		return
 	}
 	if old, ok := s.values[key]; !ok || old == value {
@@ -790,8 +795,9 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			c.status = announced
 			c.closeFrom(target + 1)
 			// Beside a list, a saved item stays open as the item it now
-			// is, with its row selected.
-			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.navigable(c.stack[target].screen) {
+			// is, with its row selected. The list is checked once it is
+			// read again: the first item saved gives an empty list a row.
+			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.stack[target].screen.List != nil {
 				c.reloadShowing(saved.Route, target)
 				return
 			}
@@ -814,7 +820,7 @@ func (c *Controller) reloadShowing(saved string, level int) {
 	}
 	c.reload(func() {
 		parent := c.at(level)
-		if parent == nil || level != c.mainLen()-1 {
+		if parent == nil || level != c.mainLen()-1 || !c.navigable(parent.screen) {
 			c.finish(c.status)
 			return
 		}
@@ -822,6 +828,12 @@ func (c *Controller) reloadShowing(saved string, level int) {
 		c.begin(c.status)
 		c.open(saved, nil, func(fresh *session) {
 			fresh.row, fresh.destination = rowFor(parent, saved), saved
+			// In a list with multiple selection, one picked row is the
+			// row that is open, as picking one opens it. Several picked
+			// rows stay picked.
+			if list := parent.screen.List; list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
+				parent.picked = []string{list.Rows[fresh.row].ID}
+			}
 			c.replaceAbove(level, serial, fresh)
 			c.finish(c.status)
 		}, c.openFailed)

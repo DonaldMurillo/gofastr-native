@@ -35,10 +35,16 @@ func (p placedNode) editBox() image.Rectangle {
 
 func (p placedNode) textClip() image.Rectangle {
 	box := p.editBox()
-	return image.Rectangle{
+	clip := image.Rectangle{
 		Min: box.Min.Add(image.Pt(8, 4)),
 		Max: box.Max.Sub(image.Pt(8, 4)),
 	}
+	// A single-line input centers its one line in the box.
+	if p.node.kind == inputNode && clip.Dy() > textLineHeight {
+		clip.Min.Y += (clip.Dy() - textLineHeight) / 2
+		clip.Max.Y = clip.Min.Y + textLineHeight
+	}
+	return clip
 }
 
 func visibleTextLines(item placedNode) int { return max(1, item.textClip().Dy()/textLineHeight) }
