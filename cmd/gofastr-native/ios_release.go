@@ -266,6 +266,10 @@ func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep 
 		}
 	}
 	execute := func(name string, args ...string) ([]byte, error) {
+		if name == "codesign" {
+			// codesign -d writes its report (TeamIdentifier=...) to stderr.
+			return r.combinedOutputBytes("self-check: "+name, name, args...)
+		}
 		return r.outputBytes("self-check: "+name, nil, name, args...)
 	}
 	for _, c := range inspectDeviceApp(deviceDoctorOptions{app: appDir, scheme: a.URLScheme}, map[string]bool{}, devices, execute, time.Now()) {
@@ -398,10 +402,10 @@ func runIOSDevice(r *runner, a app, ipa string, opts runOpts) error {
 		}
 		found := false
 		for _, d := range devices {
-			found = found || usableDevice(d, device)
+			found = found || installableDevice(d, device)
 		}
 		if !found {
-			return fmt.Errorf("device %q is not a connected, paired iPhone with Developer Mode on (check: gofastr-native doctor --platform ios-device --device %s)", device, device)
+			return fmt.Errorf("device %q is not a paired physical iPhone with Developer Mode on (check: gofastr-native doctor --platform ios-device --device %s)", device, device)
 		}
 	}
 	check := shellJoin("xcrun", []string{"devicectl", "device", "info", "apps", "--device", device, "--bundle-id", a.ID})
