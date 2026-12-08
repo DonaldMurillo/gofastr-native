@@ -346,7 +346,14 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var connection = ""
     private var contentSession: MacSession?
     private var detailStack: [MacSession] = []
-    private var busy = false
+    /// One request at a time. When it finishes, a request kept meanwhile
+    /// runs, after the finished one's own follow-up has started.
+    private var busy = false {
+        didSet {
+            if oldValue && !busy { DispatchQueue.main.async { self.runWaiting() } }
+        }
+    }
+    private var waiting: (() -> Void)?
     private var closing = false
 
     public init(backend: GofastrMacBackend) {
@@ -483,7 +490,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Opens a screen instance. A failure goes to failed as a message.
     private func open(_ route: String, failed: @escaping (String) -> Void, done: @escaping (MacSession) -> Void) {
-        guard !busy else { return }
+        guard !busy else {
+            // A row or tab chosen while a request runs is kept, the latest
+            // one only, and opened when the request finishes.
+            waiting = { [weak self] in self?.open(route, failed: failed, done: done) }
+            return
+        }
         busy = true
         command(["kind": "open", "route": route, "values": [String: String]()]) { result in
             self.busy = false
@@ -498,6 +510,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Runs the request kept while busy, once nothing else is running.
+    private func runWaiting() {
+        guard !busy, let next = waiting else { return }
+        waiting = nil
+        next()
     }
 
     private func close(_ session: MacSession) {
@@ -525,8 +544,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         window.subtitle = screen.prompt ?? ""
         content.show(session)
         // A screen without a list has nothing to open beside it: it takes
-        // the content column alone.
-        detailItem.isCollapsed = screen.list == nil
+        // the content column alone, unless it has opened something there.
+        detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
         content.select(route: detailStack.first?.screen.route)
         refreshToolbar()
     }
@@ -540,6 +559,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         } else {
             detail.placeholder("No Selection")
         }
+        // A list-less screen hides the detail column until it opens
+        // something there.
+        detailItem.isCollapsed = stack.isEmpty && contentSession?.screen.list == nil
         content.select(route: stack.first?.screen.route)
         refreshToolbar()
     }
