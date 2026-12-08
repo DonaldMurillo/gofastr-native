@@ -432,8 +432,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   --platform ios-device` built, signed, installed and launched
   `examples/chordharp` on an iPhone with iOS 27.2.1, connected over the
   local network after USB pairing. `devicectl` reported the install outcome
-  `success` and the launch. Whether the app then drew its screen and played
-  sound on the phone was not checked: NOT RUN. Before this, two bugs stopped
+  `success` and the launch. After the scene-lifecycle fix below, the
+  phone's owner saw Chord Harp open and run on the phone; whether it played
+  sound: NOT RUN. Before this, two bugs stopped
   every device run: the signing self-check read `codesign -d` from stdout
   (it reports on stderr), and `run` required an open tunnel that `devicectl
   list devices` does not report for an idle phone.
@@ -445,12 +446,27 @@ and recovers retired live reads without replaying writes or replacing inputs.
   API 35 emulator by its AVD name. A physical Android phone: NOT RUN. A
   paired iPhone that `devicectl` cannot reach is taken to report no
   `transportType`; that case was not observed: NOT RUN.
+- Build history and `gofastr-devices`. `run` recorded Chord Harp builds
+  for the iPhone (with the development profile's team, expiry and device
+  list), the iOS 26.5 simulator and an API 35 emulator. On one Mac the
+  window listed all three devices and the app on the iPhone. Driven
+  through the window's model against the real devices, it uninstalled
+  Chord Harp, installed the latest build from the history, and launched it
+  on the iPhone over the local network, the simulator and the emulator, and
+  read the app's log on the simulator and the emulator. An iPhone that
+  `devicectl` had not reached for a while once answered the app list with
+  success and no apps; the list is now read a second time when it is empty
+  or fails. Pressing the window's buttons with the mouse was checked for
+  the tabs, Refresh and selecting an app; the action buttons were pressed
+  through the model, not the mouse. A physical Android phone, an expired
+  or App Store profile on a real build, and accessibility of the window:
+  NOT RUN.
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
   crashed at launch on the iOS 27.2.1 iPhone (`EXC_BREAKPOINT` in
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the
   phone's crash reports). With the scene delegate it launched and was still
-  running a few seconds later with no new crash report; its screen and sound
-  on the phone: NOT RUN. On the iOS 26.5 simulator, Chord Harp and the
+  running a few seconds later with no new crash report, and its owner saw it
+  run; its sound on the phone: NOT RUN. On the iOS 26.5 simulator, Chord Harp and the
   WebView Notes host drew their first screens, and native Notes opened a
   note from a deep link while running and from a cold launch, and restored
   an unsaved draft after Home and a relaunch. One warm deep link sent right

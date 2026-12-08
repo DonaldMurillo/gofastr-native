@@ -10,6 +10,21 @@ This repository holds two Go modules, tagged separately:
 
 ### Phone apps (`gofastr-native`)
 
+#### Added
+
+- `build` and `run` record each finished build in a local history
+  (`builds.jsonl` in the user configuration directory; set
+  `GOFASTR_NATIVE_HISTORY` to another path or `off`): app, version,
+  platform, artifact path, size and SHA-256, the device, and for iPhone
+  builds the signing team and provisioning profile. History starts with
+  builds made by this version. See
+  [the devices window and build history](docs/running-on-devices.md#the-devices-window-and-build-history).
+- `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
+  devices, simulators and emulators this computer reaches, the apps on
+  each, and the build history, and launches, installs (the latest fitting
+  build), uninstalls (after asking) and reads the log of an app.
+  `internal/devicekit` gains `Launch`, `Install`, `Uninstall` and `Logs`.
+
 #### Fixed
 
 - iOS apps built with Xcode 27 (the iOS 27 SDK) crashed at launch on iOS 27

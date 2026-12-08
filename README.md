@@ -49,6 +49,9 @@ reload. Use `--platform ios-sim` for the iOS simulator.
 
 See [getting started](docs/getting-started.md) and
 [running on a simulator, emulator or device](docs/running-on-devices.md).
+On macOS, `go run ./cmd/gofastr-devices` opens a window with the devices
+this computer reaches, the apps on them and the builds you made, and
+launches, installs, uninstalls and reads the log of an app.
 
 ## Try the terminal library
 
@@ -85,6 +88,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `render/desktop/` | A GoFastr desktop host for Windows and macOS with composable Go views, custom GPU drawing, and optional Windows controls. |
 | `mobilehost/` | Runs a GoFastr app inside the phone app's process, with the native bridge (`bridge.js`). |
 | `cmd/gofastr-native/` | The CLI: `doctor`, `init`, `dev`, `build`, `run`, `inspect`, `extension`. |
+| `cmd/gofastr-devices/` | A macOS window over devices, installed apps and the build history. |
 | `tui/` | The terminal UI library, a separate module. |
 | `internal/` | Private file helpers, the Chromium phone simulator used by tests (`browsersim`), the integration tests that drive it (`simtest`), and the repository checks (`repocheck`, and the `release` command that checks and publishes versions). |
 | `scripts/` | Android emulator smoke tests. |
