@@ -93,3 +93,15 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		t.Fatal("oversized hello accepted")
 	}
 }
+
+func TestNegotiateAcceptsAppKit(t *testing.T) {
+	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+	}})
+	if err != nil || contract.Renderer != "appkit" {
+		t.Fatalf("contract %+v, err %v", contract, err)
+	}
+	if !traceRenderer("appkit") || traceRenderer("gtk") {
+		t.Fatal("trace renderer names do not match negotiation")
+	}
+}

@@ -332,7 +332,7 @@ func (runtime *Runtime) traceEvent(command Command, reply Reply, scratch *traceS
 }
 
 func traceRenderer(renderer string) bool {
-	return renderer == "uikit" || renderer == "android" || renderer == "webview"
+	return knownRenderer(renderer)
 }
 
 // traceCause keeps only a definition's registered pattern and fixed part and
