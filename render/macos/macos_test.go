@@ -75,8 +75,10 @@ let asked = try decodeReply(#"{"version":1,"presentationId":"p9","response":{"ve
 expect(asked.presentationId == "p9", "presentation identity")
 let question = asked.response!.presentation!
 expect(macAlertChoices(question).map(\.id) == ["apply", "cancel"], "the action is the default button and Cancel comes last")
+expect(!macAlertHasDefault(macAlertChoices(question)), "Return never confirms a destructive choice")
 let open = try decodeReply(#"{"version":1,"response":{"version":1,"presentation":{"id":"tag","kind":"dialog","title":"Tag","choices":[{"id":"apply","label":"Apply"}],"selection":{"options":[{"id":"none","label":"No tag"},{"id":"work","label":"Work","detail":"Job","disabled":true}],"selected":[],"multiple":false,"min":1,"max":1},"dismissible":true}}}"#).response!.presentation!
 expect(macAlertChoices(open).map(\.id) == ["apply", ""], "a dismissible question without Cancel gets one")
+expect(macAlertHasDefault(macAlertChoices(open)), "Return answers with a plain choice")
 expect(open.selection?.single == true && open.selection?.options[1].disabled == true, "one tag at a time")
 expect(macSelectionValue([]) == "[]", "an empty selection")
 let menu = macFilterMenu(queriedList, values: listSession.values)
@@ -142,6 +144,29 @@ listPane.show(listSession)
 expect(listPane.selectedRows.map(\.id) == ["b"], "a new list starts with the rows it names selected")
 listPane.show(MacSession(instance: "q2", screen: queried, editor: nil))
 expect(listPane.selectedRows.map(\.id) == ["b"], "a reload keeps the selection")
+// A context menu acts on the row it was opened on, even after a reload
+// moves that row, and on nothing once the row is gone.
+func trashList(_ ids: [String]) throws -> MacScreen {
+    let rows = ids.map { #"{"id":""# + $0 + #"","title":""# + $0 + #"","destination":"/notes/"# + $0 + #"","trailingActions":[{"id":"trash","label":"Move to Trash","role":"destructive"}]}"# }
+    return try decodeReply(#"{"version":1,"screen":{"route":"/","title":"Notes","list":{"rows":["# + rows.joined(separator: ",") + "]}}}").screen!
+}
+expect(macRowKey(try trashList(["a"]).list!.rows[0]) == "id:a", "a row is known by its ID")
+let menuPane = MacPaneController(column: .content)
+menuPane.view.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+var trashed: [String] = []
+menuPane.onRowAction = { row, action in trashed.append(row.id! + ":" + action.id) }
+menuPane.show(MacSession(instance: "m1", screen: try trashList(["a", "b", "c"]), editor: nil))
+menuPane.select(route: "/notes/b")
+let rowMenu = NSMenu()
+menuPane.menuNeedsUpdate(rowMenu)
+let trashIndex = rowMenu.items.firstIndex { $0.title == "Move to Trash" }!
+menuPane.show(MacSession(instance: "m2", screen: try trashList(["c", "a", "b"]), editor: nil))
+rowMenu.performActionForItem(at: trashIndex)
+expect(trashed == ["b:trash"], "the menu's row is found by ID after a reload")
+menuPane.show(MacSession(instance: "m3", screen: try trashList(["c", "a"]), editor: nil))
+rowMenu.performActionForItem(at: trashIndex)
+expect(trashed == ["b:trash"], "a row that is gone gets no action")
+
 let sheetController = MacSheetController()
 sheetController.configure(MacSession(instance: "s1", screen: try decodeReply(#"{"version":1,"screen":{"route":"/about","title":"About","text":"Hi","actions":[{"id":"close","label":"Done","primary":true}]}}"#).screen!, editor: nil), canGoBack: true)
 sheetController.pane.show(session)

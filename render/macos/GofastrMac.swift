@@ -105,6 +105,13 @@ struct MacOptions: Decodable {
 /// A presentation's buttons in NSAlert order: the first is the default,
 /// at the trailing edge, and a cancel choice comes last. A dismissible
 /// presentation without one gets Cancel, answered with no choice.
+/// Whether Return may answer with the first choice: not when it is
+/// destructive or disabled.
+func macAlertHasDefault(_ choices: [MacChoice]) -> Bool {
+    guard let first = choices.first else { return false }
+    return first.role != "destructive" && first.disabled != true
+}
+
 func macAlertChoices(_ presentation: MacPresentation) -> [MacChoice] {
     let cancels = presentation.choices.filter { $0.role == "cancel" }
     var choices = presentation.choices.filter { $0.role != "cancel" } + cancels
@@ -385,6 +392,15 @@ func macFilterMenu(_ list: MacList?, values: [String: String]) -> [MacFilterSect
     }
 }
 
+/// A row's identity for a menu that may outlive the list it was opened
+/// on: its ID, or failing that its destination. A row with neither has no
+/// stable identity and gets no menu.
+func macRowKey(_ row: MacRow) -> String? {
+    if let id = row.id, !id.isEmpty { return "id:" + id }
+    if let destination = row.destination, !destination.isEmpty { return "to:" + destination }
+    return nil
+}
+
 /// The selection value an action carries: the selected row IDs as JSON.
 func macSelectionValue(_ ids: [String]) -> String {
     (try? JSONEncoder().encode(ids.sorted())).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
@@ -447,6 +463,10 @@ final class MacSession {
     /// Edits made since the runtime last acknowledged a checkpoint.
     var changed = false
     var checkpoint: DispatchWorkItem?
+    /// A list's search, filter or page change on its way to Go. It joins
+    /// values only as the reopened screen's own values, so a failed read
+    /// leaves the list, its Filter menu and its actions as they were.
+    var pendingQuery: [String: String] = [:]
 
     init(instance: String, screen: MacScreen, editor: MacEditor?) {
         self.instance = instance
@@ -819,12 +839,17 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// or the next page. A search or filter starts from the first page.
     private func requery(_ column: MacColumn, key: String, value: String) {
         guard let session = session(column), let list = session.screen.list else { return }
-        session.values.merge(macQuery(list, current: session.values, changing: key, to: value)) { $1 }
+        let current = session.values.merging(session.pendingQuery) { $1 }
+        session.pendingQuery.merge(macQuery(list, current: current, changing: key, to: value)) { $1 }
         let route = session.screen.route
         // A newer search typed while this one waits replaces it, and the
         // values are read when it is sent; the result goes to whichever
         // screen of the same list is showing by then.
-        open(route, values: { self.listQuery(session) }, failed: { self.fail(MacFailure(message: $0)) }) { fresh in
+        open(route, values: { list.queryValues(session.values).merging(session.pendingQuery) { $1 } }, failed: { message in
+            session.pendingQuery = [:]
+            if let pane = self.pane(session) { pane.show(session) }
+            self.fail(MacFailure(message: message))
+        }) { fresh in
             switch column {
             case .content:
                 guard self.contentSession?.screen.route == route else { return self.close(fresh) }
@@ -891,10 +916,25 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
-    /// Cancel or Escape: a form with changes asks first.
+    /// Cancel or Escape: each form in the sheet with changes asks first.
     private func cancelSheet() {
         guard !busy else { return }
-        leave(sheetStack.last, { self.endSheet() }, cancelled: {})
+        leaveSheet({ self.endSheet() }, cancelled: {})
+    }
+
+    /// Leaves every screen in the sheet, top first. A form further down
+    /// with unsaved changes is brought to the top before it asks.
+    /// below limits the search to screens not yet asked about: a kept draft
+    /// is still unsaved, and must not be asked about twice.
+    private func leaveSheet(below limit: Int? = nil, _ proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        let end = min(limit ?? sheetStack.count, sheetStack.count)
+        guard let index = sheetStack[..<end].lastIndex(where: { $0.dirty }) else { return proceed() }
+        if index < sheetStack.count - 1 {
+            for above in sheetStack[(index + 1)...] { close(above) }
+            sheetStack.removeSubrange((index + 1)...)
+            showSheet()
+        }
+        leave(sheetStack[index], { self.leaveSheet(below: index, proceed, cancelled: cancelled) }, cancelled: cancelled)
     }
 
     /// Takes the sheet down and closes its screens.
@@ -954,13 +994,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Leaves an editor in a sheet, then the detail editor, then a form in
     /// the content column.
     private func leaveAll(_ proceed: @escaping () -> Void, cancelled: @escaping () -> Void = {}) {
-        leave(sheetStack.last, {
+        leaveSheet({
             self.leave(self.detailStack.last, { self.leave(self.contentSession, proceed, cancelled: cancelled) }, cancelled: cancelled)
         }, cancelled: cancelled)
     }
 
     private var anyDirty: Bool {
-        sheetStack.last?.dirty == true || detailStack.last?.dirty == true || contentSession?.dirty == true
+        sheetStack.contains { $0.dirty } || detailStack.last?.dirty == true || contentSession?.dirty == true
     }
 
     /// The window an alert attaches to: the sheet when one is up.
@@ -1123,7 +1163,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Presentations
 
     /// Shows a presentation as an alert on the window, or on its sheet.
-    private func ask(_ presentation: MacPresentation, id: String, note: String?, session: MacSession, column: MacColumn, values: [String: String]) {
+    private func ask(_ presentation: MacPresentation, id: String, note: String?, picked: [String]? = nil,
+                     session: MacSession, column: MacColumn, values: [String: String]) {
         let alert = NSAlert()
         alert.messageText = presentation.title
         alert.informativeText = [presentation.message, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -1135,13 +1176,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             if choice.role == "destructive" { button.hasDestructiveAction = true }
             if choice.role == "cancel" { button.keyEquivalent = "\u{1b}" }
         }
+        // Return never confirms a destructive choice: it has to be clicked.
+        if !macAlertHasDefault(choices) { alert.buttons.first?.keyEquivalent = "" }
         var boxes: [(id: String, button: NSButton)] = []
         if let selection = presentation.selection, !selection.options.isEmpty {
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 6
-            let chosen = Set(selection.selected ?? [])
+            let chosen = Set(picked ?? selection.selected ?? [])
             for option in selection.options {
                 let button = selection.single
                     ? NSButton(radioButtonWithTitle: option.label, target: self, action: #selector(radioChosen(_:)))
@@ -1177,7 +1220,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 switch error.code {
                 case "validation", "stale":
                     // The answer was refused: ask again, saying why.
-                    return self.ask(presentation, id: id, note: error.message, session: session, column: column, values: values)
+                    return self.ask(presentation, id: id, note: error.message, picked: selected, session: session, column: column, values: values)
                 case "unknown", "internal", "pending":
                     break
                 default:
@@ -1233,6 +1276,18 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             } else {
                 setDetail(rest)
                 reloadContent()
+            }
+        case .reload where column == .sheet:
+            // A list in a sheet shows what the action changed, and so does
+            // the list under the sheet.
+            reloadContent {
+                guard !session.isForm, session.screen.list != nil, self.sheetStack.last === session else { return }
+                self.open(session.screen.route, values: { self.listQuery(session) }, failed: { _ in }) { fresh in
+                    guard self.sheetStack.last === session else { return self.close(fresh) }
+                    self.sheetStack[self.sheetStack.count - 1] = fresh
+                    self.close(session)
+                    self.showSheet()
+                }
             }
         case .pop(.content), .reload:
             if column == .detail, !session.isForm, detailStack.last === session {

@@ -377,18 +377,21 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         onOpen?(rows[table.selectedRow])
     }
 
+    // The menu names its row by identity, not position: the list can reload
+    // while the menu is open, and an action must not land on whichever row
+    // took the old one's place.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let index = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-        guard rows.indices.contains(index) else { return }
+        guard rows.indices.contains(index), let key = macRowKey(rows[index]) else { return }
         let row = rows[index]
         if row.opens {
-            menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "").representedObject = index
+            menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "").representedObject = key
             if !row.rowActions.isEmpty { menu.addItem(.separator()) }
         }
         for action in row.rowActions {
             let item = menu.addItem(withTitle: action.label, action: #selector(menuAction(_:)), keyEquivalent: "")
-            item.representedObject = [index, action.id] as [Any]
+            item.representedObject = [key, action.id]
             if action.role == "destructive" {
                 item.attributedTitle = NSAttributedString(string: action.label, attributes: [.foregroundColor: NSColor.systemRed])
             }
@@ -396,15 +399,20 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         for item in menu.items { item.target = self }
     }
 
+    /// The row the menu was opened on, if the list still has it.
+    private func row(_ key: String) -> MacRow? {
+        rows.first { macRowKey($0) == key }
+    }
+
     @objc private func menuOpen(_ sender: NSMenuItem) {
-        guard let index = sender.representedObject as? Int, rows.indices.contains(index) else { return }
-        onOpen?(rows[index])
+        guard let key = sender.representedObject as? String, let row = row(key), row.opens else { return }
+        onOpen?(row)
     }
 
     @objc private func menuAction(_ sender: NSMenuItem) {
-        guard let pair = sender.representedObject as? [Any], let index = pair.first as? Int, let id = pair.last as? String,
-              rows.indices.contains(index), let action = rows[index].rowActions.first(where: { $0.id == id }) else { return }
-        onRowAction?(rows[index], action)
+        guard let pair = sender.representedObject as? [String], pair.count == 2, let row = row(pair[0]),
+              let action = row.rowActions.first(where: { $0.id == pair[1] }) else { return }
+        onRowAction?(row, action)
     }
 }
 

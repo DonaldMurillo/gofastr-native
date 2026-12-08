@@ -88,3 +88,53 @@ func TestMacOSHostTemplates(t *testing.T) {
 		}
 	}
 }
+
+func TestMacOSBuildRefusesOtherHosts(t *testing.T) {
+	saved := macHostOS
+	macHostOS = "linux"
+	defer func() { macHostOS = saved }()
+	var out bytes.Buffer
+	r := &runner{ctx: context.Background(), out: &out}
+	_, err := buildMacOS(r, app{}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "builds only on macOS") {
+		t.Fatalf("a Linux host was not refused: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("steps ran before the refusal:\n%s", out.String())
+	}
+}
+
+func TestMacOSSlice(t *testing.T) {
+	xcf := filepath.Join(t.TempDir(), "Notes.xcframework")
+	if _, err := macOSSlice(xcf, "Notes"); err == nil {
+		t.Fatal("an xcframework without a macOS slice was accepted")
+	}
+	first := filepath.Join(xcf, "macos-arm64_x86_64", "Notes.framework")
+	if err := os.MkdirAll(first, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if slice, err := macOSSlice(xcf, "Notes"); err != nil || slice != filepath.Dir(first) {
+		t.Fatalf("slice = %q, %v; want %q", slice, err, filepath.Dir(first))
+	}
+	if err := os.MkdirAll(filepath.Join(xcf, "macos-arm64", "Notes.framework"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := macOSSlice(xcf, "Notes"); err == nil {
+		t.Fatal("two macOS slices were accepted")
+	}
+}
+
+func TestMacOSRunRefusesScreenshot(t *testing.T) {
+	var out bytes.Buffer
+	r := &runner{ctx: context.Background(), out: &out, dryRun: true}
+	err := runMacOS(r, app{Name: "Notes", Exe: "Notes"}, "Notes.app", runOpts{screenshot: "shot.png"})
+	if err == nil || !strings.Contains(err.Error(), "--screenshot") {
+		t.Fatalf("--screenshot was not refused: %v", err)
+	}
+	if strings.Contains(out.String(), "open") {
+		t.Errorf("the app was opened before the refusal:\n%s", out.String())
+	}
+	if err := runMacOS(r, app{Name: "Notes", Exe: "Notes"}, "Notes.app", runOpts{}); err != nil {
+		t.Fatalf("run without --screenshot: %v", err)
+	}
+}
