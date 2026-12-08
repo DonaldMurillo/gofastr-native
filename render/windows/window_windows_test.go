@@ -108,8 +108,11 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	// Selecting a row, as a click or arrow key does, opens it beside the list.
 	selectListRow(list, 1)
 	pump(t, w)
-	if w.controller.Depth() != 2 || windowText(p1.heading) != "Note" || !shown(p1.text) || !strings.Contains(windowText(p1.text), "Title: Trip") {
-		t.Fatalf("detail pane: depth %d, heading %q, text %q", w.controller.Depth(), windowText(p1.heading), windowText(p1.text))
+	if w.controller.Depth() != 2 || windowText(p1.heading) != "Note" || p1.form == nil {
+		t.Fatalf("detail pane: depth %d, heading %q", w.controller.Depth(), windowText(p1.heading))
+	}
+	if title := control(t, p1, "title"); windowText(title) != "Trip" || !shown(title) {
+		t.Fatalf("title field %q", windowText(title))
 	}
 	if !shown(p1.primary.hwnd) || windowText(p1.primary.hwnd) != "Done" || w.defaultButton() != p1.primary {
 		t.Fatalf("primary button: shown %v, label %q", shown(p1.primary.hwnd), windowText(p1.primary.hwnd))
@@ -117,16 +120,20 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	if id := send(w.hwnd, dmGetDefID, 0, 0); id&0xffff != uintptr(p1.primary.id) || id>>16 != 0x534b {
 		t.Errorf("DM_GETDEFID = %#x, want the Done button", id)
 	}
-	if !strings.Contains(windowText(w.status), "Editing is not available") {
-		t.Errorf("status %q", windowText(w.status))
-	}
 
-	// Done runs the action; its pop and announcement come back.
+	// Done runs the action. Beside the list the saved note stays open,
+	// its row selected, and the announcement shows.
 	send(w.hwnd, wmCommand, uintptr(p1.primary.id), p1.primary.hwnd)
 	pump(t, w)
-	if len(f.saved) != 1 || w.controller.Depth() != 1 || windowText(w.status) != "Note saved" || shown(p1.heading) {
+	if len(f.saved) != 1 || w.controller.Depth() != 2 || windowText(w.status) != "Note saved" || !shown(p1.heading) {
 		t.Fatalf("after Done: saved %d, depth %d, status %q", len(f.saved), w.controller.Depth(), windowText(w.status))
 	}
+	if selected := int(int32(send(list, lvmGetNextItem, ^uintptr(0), lvisSelected))); selected != 1 {
+		t.Errorf("selected row %d after saving", selected)
+	}
+	selectListRow(list, -1)
+	w.controller.Back()
+	pump(t, w)
 
 	// A narrow window falls back to push navigation with Back.
 	resizeEP(w, 560, 600)
@@ -209,6 +216,155 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	}
 }
 
+// TestWindowRequiredPickerSubmitsWhatItShows applies a form whose required
+// date is empty. The picker shows today, and the action submits it.
+func TestWindowRequiredPickerSubmitsWhatItShows(t *testing.T) {
+	f, w, _ := setup(t)
+	w.controller.OpenTab(1)
+	pump(t, w)
+	w.controller.Action(0, "rename")
+	pump(t, w)
+	var p *pane
+	for _, candidate := range w.panes {
+		if candidate != nil && candidate.form != nil && candidate.shown {
+			p = candidate
+		}
+	}
+	if p == nil {
+		t.Fatal("the rename form did not open")
+	}
+	control(t, p, "since")
+	if w.fieldValue(p.form.fields[1]) == "" {
+		t.Fatal("the required picker shows no date")
+	}
+	if w.controller.stack[len(w.controller.stack)-1].dirty() {
+		t.Error("the picker's default made the form dirty before any action")
+	}
+	shownValue := w.fieldValue(p.form.fields[1])
+	send(w.hwnd, wmCommand, uintptr(p.primary.id), p.primary.hwnd)
+	pump(t, w)
+	if f.applied == nil || f.applied["since"] != shownValue {
+		t.Fatalf("applied %v, the picker showed %q", f.applied, shownValue)
+	}
+	w.close()
+}
+
+// TestWindowFormsEditAndLeave types into native controls and checks that
+// the edits reach the runtime, the details group opens, errors show beside
+// their fields, and leaving asks first.
+func TestWindowFormsEditAndLeave(t *testing.T) {
+	f, w, list := setup(t)
+	p1 := w.panes[1]
+	var asked []LeavePrompt
+	answer := ""
+	w.ask = func(prompt LeavePrompt) string {
+		asked = append(asked, prompt)
+		return answer
+	}
+
+	selectListRow(list, 0)
+	pump(t, w)
+	title, body := control(t, p1, "title"), control(t, p1, "body")
+	if windowText(body) != "first\r\nsecond" || focused() != body {
+		t.Errorf("body %q, focused on the body %v", windowText(body), focused() == body)
+	}
+	// The details group starts closed.
+	pinned, tag, day := control(t, p1, "pinned"), control(t, p1, "tag"), control(t, p1, "day")
+	if p1.form.details == nil || !shown(p1.form.details.hwnd) || shown(pinned) || shown(tag) || shown(day) {
+		t.Fatalf("details group: shown %v", shown(pinned))
+	}
+	send(w.hwnd, wmCommand, uintptr(p1.form.details.id), p1.form.details.hwnd)
+	if !p1.form.open || !shown(pinned) || !shown(tag) || !shown(day) || !shown(control(t, p1, "hour")) {
+		t.Fatal("the details group did not open")
+	}
+
+	// Typing, a check box and a drop-down reach the runtime.
+	setText(title, "Groceries for Sunday")
+	typeText(body, "eggs\r\nflour")
+	send(pinned, 0x00f5, 0, 0) // BM_CLICK
+	send(tag, cbSetCurSel, 0, 0)
+	send(w.hwnd, wmCommand, uintptr(cbnSelChange)<<16, tag)
+	pump(t, w)
+	s := w.controller.stack[1]
+	if s.values["title"] != "Groceries for Sunday" || s.values["body"] != "eggs\nflour" || s.values["pinned"] != "true" || s.values["tag"] != "" || !s.dirty() {
+		t.Fatalf("buffer %v", s.values)
+	}
+	if got := windowText(p1.form.status); got != "Unsaved changes, draft kept" {
+		t.Errorf("form status %q", got)
+	}
+
+	// Choosing another note asks; keeping editing stays.
+	selectListRow(list, 1)
+	pump(t, w)
+	if len(asked) != 1 || asked[0].KeepDraft != "Keep Draft" || w.controller.stack[1] != s || windowText(title) != "Groceries for Sunday" {
+		t.Fatalf("keep editing: asked %d", len(asked))
+	}
+	if selected := int(int32(send(list, lvmGetNextItem, ^uintptr(0), lvisSelected))); selected != 0 {
+		t.Errorf("the list should select the open note again, not row %d", selected)
+	}
+	// Discarding moves on.
+	answer = "discard"
+	selectListRow(list, 1)
+	pump(t, w)
+	if len(asked) != 2 || windowText(control(t, p1, "title")) != "Trip" {
+		t.Fatalf("discard: asked %d, title %q", len(asked), windowText(control(t, p1, "title")))
+	}
+
+	// A new note with a short title shows the error beside the title.
+	send(w.hwnd, wmCommand, uintptr(w.panes[0].commands[0].id), w.panes[0].commands[0].hwnd) // New note
+	pump(t, w)
+	title = control(t, p1, "title")
+	if focused() != title {
+		t.Error("a new note should focus its empty title")
+	}
+	setText(title, "x")
+	send(w.hwnd, wmCommand, uintptr(p1.primary.id), p1.primary.hwnd)
+	pump(t, w)
+	problem := p1.form.fields[0].problem
+	if windowText(problem) != "Use at least two characters." || !shown(problem) || len(f.saved) != 0 {
+		t.Fatalf("validation: %q shown %v", windowText(problem), shown(problem))
+	}
+	setText(title, "Packing")
+	// WM_SETTEXT, as a UI Automation client sends, gives a multiline
+	// edit no change notification; Done still saves what it shows.
+	setText(control(t, p1, "body"), "boots")
+	send(w.hwnd, wmCommand, uintptr(p1.primary.id), p1.primary.hwnd)
+	pump(t, w)
+	if len(f.saved) != 1 || w.controller.stack[1].screen.Route != "/notes/10" || shown(problem) || f.saved[0]["body"] != "boots" {
+		t.Fatalf("saved new note: %v, route %q", f.saved, w.controller.stack[1].screen.Route)
+	}
+
+	// Closing with unsaved changes asks too; keeping the draft closes.
+	typeText(control(t, p1, "body"), "socks")
+	answer = "keep"
+	send(w.hwnd, wmClose, 0, 0)
+	pump(t, w)
+	if len(asked) != 3 || !f.stopped || active != nil {
+		t.Fatalf("close: asked %d, stopped %v", len(asked), f.stopped)
+	}
+}
+
+// typeText replaces an edit's text the way typing does, so a multiline
+// edit sends EN_CHANGE (it does not for WM_SETTEXT).
+func typeText(edit uintptr, text string) {
+	send(edit, 0x00b1, 0, ^uintptr(0))                   // EM_SETSEL: all
+	sendPtr(edit, 0x00c2, 1, unsafe.Pointer(wide(text))) // EM_REPLACESEL, undoable
+}
+
+// control returns the control for field key in p's form.
+func control(t *testing.T, p *pane, key string) uintptr {
+	t.Helper()
+	if p.form != nil {
+		for _, c := range p.form.fields {
+			if c.field.Key == key {
+				return c.control
+			}
+		}
+	}
+	t.Fatalf("no %s field", key)
+	return 0
+}
+
 func setup(t *testing.T) (*fixture, *window, uintptr) {
 	f, w := openFixtureWindow(t)
 	if !w.wideNow {
@@ -218,6 +374,11 @@ func setup(t *testing.T) (*fixture, *window, uintptr) {
 }
 
 func selectListRow(list uintptr, row int) {
+	if row < 0 {
+		clear := listItem{StateMask: lvisSelected}
+		sendPtr(list, lvmSetItemState, ^uintptr(0), unsafe.Pointer(&clear))
+		return
+	}
 	set := listItem{State: lvisSelected | lvisFocused, StateMask: lvisSelected | lvisFocused}
 	sendPtr(list, lvmSetItemState, uintptr(row), unsafe.Pointer(&set))
 }

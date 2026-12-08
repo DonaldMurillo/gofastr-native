@@ -77,8 +77,12 @@ func TestWindowsHostSource(t *testing.T) {
 			t.Errorf("generated main does not import %s", want)
 		}
 	}
-	if !bytes.Contains(source, []byte(`Name:     "Notes \"Desk\""`)) {
+	if !bytes.Contains(source, []byte(`Name:    "Notes \"Desk\""`)) {
 		t.Errorf("app name is not a quoted Go string:\n%s", source)
+	}
+	// Every screen opens through the runtime's command protocol.
+	if !bytes.Contains(source, []byte("Command: app.Command")) || bytes.Contains(source, []byte("Render")) {
+		t.Errorf("the generated main should pass Command, not Render:\n%s", source)
 	}
 	var overlay struct{ Replace map[string]string }
 	encoded, err := os.ReadFile(filepath.Join(work, "overlay.json"))

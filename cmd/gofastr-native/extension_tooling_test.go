@@ -404,6 +404,7 @@ func TestCheckBindExportsReadsPlatformAndCgoFiles(t *testing.T) {
 		"b/stop.go":          "package b\n\nfunc Stop() error { return nil }\nfunc Root() string { return \"/\" }\n",
 		"b/start_android.go": "package b\n\nfunc Start(string) error { return nil }\n",
 		"b/start_ios.go":     "package b\n\nfunc Start(string) error { return nil }\n",
+		"b/start_windows.go": "package b\n\nfunc Start(string) error { return nil }\n",
 		"b/render.go":        "package b\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc Render(string, string) (string, error) { return \"\", nil }\nfunc Dispatch(string, string, string) (string, error) { return \"\", nil }\n",
 	}
 	for name, content := range files {
@@ -424,6 +425,10 @@ func TestCheckBindExportsReadsPlatformAndCgoFiles(t *testing.T) {
 	}
 	if err := checkBindExports(runner, "./b", "webview", "", "android"); err == nil || !strings.Contains(err.Error(), "pass --renderer native") {
 		t.Errorf("webview: %v", err)
+	}
+	// The Windows host calls Command, which this package lacks.
+	if err := checkBindExports(runner, "./b", "win32", "", "windows"); err == nil || !strings.Contains(err.Error(), "does not export Command") || strings.Contains(err.Error(), "pass --renderer") {
+		t.Errorf("win32: %v", err)
 	}
 }
 

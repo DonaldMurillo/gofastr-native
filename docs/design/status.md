@@ -103,8 +103,8 @@ an enabled Windows IME is NOT RUN.
 ## Windows native renderer
 
 `render/windows` draws `nativeui` screens with Win32 controls in the app's
-own process. This is step 1 of the [desktop renderers](desktop-renderers.md)
-plan. `build --platform windows --renderer native` writes `<Exe>.exe`, and
+own process. This is steps 1 and 2 of the
+[desktop renderers](desktop-renderers.md) plan. `build --platform windows --renderer native` writes `<Exe>.exe`, and
 `run` starts it.
 
 The window has a navigation pane for `Tabs` and a heading and prompt for
@@ -112,14 +112,32 @@ each screen. Actions with an icon are icon buttons: Segoe Fluent Icons, or
 Segoe MDL2 Assets on Windows 10. The rest go in a More options menu. A
 primary action without an icon is an accent button, and Enter runs the
 primary action. `List` rows draw a title line and a detail line in the
-secondary text color. `Text`, and a form's values until forms land, show as
-read-only text. A list whose rows open screens sits beside the open row's
+secondary text color. `Text` shows as read-only text. A list whose rows open screens sits beside the open row's
 screen when the window is at least 840 effective pixels wide beside the
 navigation pane. A narrower window pushes screens, and Back, Alt+Left, the
-Browser Back key and the mouse back button return. Actions call `Dispatch`
-and follow push, sheet (shown as a push), pop, dismiss and the announcement.
-A result that needs sharing, files, a presentation or a device service
-reports that this window cannot do it yet.
+Browser Back key and the mouse back button return. Every screen opens
+through the runtime's command protocol: `hello` names the renderer `win32`
+and offers navigation, editor, drafts and announcements. Actions follow
+push, sheet (shown as a push), pop, dismiss and the announcement. A result
+that needs sharing, files, a presentation or a device service reports that
+this window cannot do it yet.
+
+Forms use native controls: an edit for `text`, a multiline edit for
+`multiline`, a check box for `toggle`, a drop-down list for `select`, and
+date and time pickers for `date` and `time` (with a check box when the
+value is optional). Labels sit in a column. A `document` form shows its
+title and body full width, and its other fields in a collapsible group
+named by the form ("Note details" in Notes). Each edit raises the screen's
+revision, and the buffer is checkpointed 250 ms after typing stops. Leaving
+a form with unsaved changes (another row or tab, Back, or closing the
+window) sends `leave`. If the runtime cannot leave it, a task dialog asks
+with the form's own words: Keep Draft, Discard and Keep Editing, or only
+Discard and Keep Editing when the form keeps no draft. An action sends
+`action` and then `complete`. If the revision moved meanwhile or the reply
+is stale, it asks `complete` once more and then reports that the result
+could not be confirmed, keeping the newer typing. Validation errors show
+under their fields. A saved new item stays open with its row selected. A
+row or tab chosen while a request runs opens after it.
 
 Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
 150% scaling, in dark app mode:
@@ -149,25 +167,67 @@ Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
   [`fixture-dark.png`](../../render/windows/testdata/fixture-dark.png) with
   the palette forced, without changing the system setting.
 
+Forms and drafts were checked on the same PC by building
+`examples/notes/notesnative` and driving it through the native UI
+Automation client (`UIAutomationCore` through a type library import; the
+managed client in Windows PowerShell 5.1 sees every control as a pane):
+
+- New note opened an empty form with the title focused. Setting the title
+  and body through the value pattern, toggling Pinned and choosing the
+  Work tag, then invoking Done saved the note. It stayed open as the saved
+  note, its row was selected, and the status read "Note saved". The first
+  attempt saved an empty body, because a multiline edit sends no change
+  notification for `WM_SETTEXT`. The window now reads its fields before
+  each action and navigation, and `TestWindowFormsEditAndLeave` covers it.
+- Note details expanded and collapsed, and its button's name read "Note
+  details, expanded" and "Note details, collapsed". Pinned (check box), Tag
+  (combo box), Reminder date and Reminder time had those names.
+- After editing a note's title, selecting another row showed the task
+  dialog "Keep your draft?" with Keep Draft (the default), Discard Changes
+  and Keep Editing. Keep Editing kept the edit and the row. Discard Changes
+  opened the other note, and the edited one kept its saved title. Keep
+  Draft opened the other note; reopening the edited note showed the draft
+  title and "Unsaved draft restored".
+- Closing the window with that draft asked the same question. Keep Draft
+  exited the process, and after a relaunch the note opened with its draft
+  restored. Closing again, Keep Editing left the window open, and Discard
+  Changes exited. After another relaunch the note showed its saved title.
+- Unit tests cover the decisions against the real `nativeui` runtime: the
+  checkpoint delay, each leave choice, a form without a draft, quitting and
+  relaunching with a draft, a moved revision during `complete`, typing
+  while a leave is in flight (the form stays open), a pop from the list
+  beside a dirty form (it asks first), rows that move when the list is read
+  again, Keep Editing dropping a row or tab chosen meanwhile, a stale editor
+  message, validation errors, and a busy window keeping the latest open. A window
+  test applies a form whose required date is empty and checks that the
+  date the picker shows is the one submitted.
+
 NOT RUN:
 
-- Forms, drafts, search, filters, selection, paging, sheets as dialogs,
-  presentations, file pickers and live updates. These are steps 2 and 3.
-- A screen reader (Narrator or NVDA), a UI Automation client pass, and a
-  full Tab-order keyboard pass. The managed UI Automation client in Windows
-  PowerShell 5.1 saw every control as a pane, so the checks above used MSAA.
+- Search, filters, selection, paging, sheets as dialogs, presentations,
+  file pickers and live updates. These are step 3.
+- A screen reader (Narrator or NVDA) and a full Tab-order keyboard pass.
+  The UI Automation checks above read names and states; they are not a
+  screen reader pass.
+- A stale `complete` in the live app. The unit test makes the revision
+  move; the Notes run did not.
 - A DPI change from moving the window between monitors with different
   scales. Both monitors here run at 150%.
 - Windows 11: Mica in the title bar, Segoe Fluent Icons and Segoe UI
   Variable. This PC runs Windows 10, so the window used Segoe MDL2 Assets
   and Segoe UI and has no Mica.
-- Switching the system app mode while the app runs, and high contrast.
+- Switching the system app mode while the app runs, and high contrast,
+  including the form controls.
 - Windows on Arm and 386 builds, and Authenticode signing.
 
-Known gaps: the navigation pane has no accessible name. Announcements appear
-in the status line but are not raised as UI Automation notifications.
-Disabled rows draw in the secondary color but MSAA does not report them as
-unavailable.
+Known gaps: announcements appear in the status line but are not raised as
+UI Automation notifications. Disabled rows draw in the secondary color but
+MSAA does not report them as unavailable. In dark mode the date and time
+pickers stay light, since the Win32 date picker has no dark theme. The
+check box a date picker shows for an optional value has no accessible name.
+The window does not disable a form while a request runs. Typing after a
+leave is approved but before the next screen opens is lost when the form
+closes. The macOS renderer has the same gap.
 
 ## macOS native renderer (AppKit)
 
@@ -758,9 +818,9 @@ Windows and GTK 4 on Linux over the same `nativeui` screens, is in
 [desktop renderers](desktop-renderers.md). macOS builds and runs, with forms and
 drafts, sheets, presentations, search, filters, paging and multiple
 selection (see [macOS native renderer](#macos-native-renderer-appkit)).
-Windows step 1 builds and runs (see
+Windows steps 1 and 2 build and run, with forms and drafts (see
 [Windows native renderer](#windows-native-renderer)); next for it are
-forms and drafts. `--platform linux` is accepted and stops with "not built
+sheets, presentations, search, filters, paging and selection. `--platform linux` is accepted and stops with "not built
 yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
