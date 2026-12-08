@@ -134,6 +134,12 @@ This repository holds two Go modules, tagged separately:
   blocks Xcode 27 still writes, so it keeps working when a later Xcode drops
   them. `doctor --platform ios-device` prints each device as `kind=`,
   `paired=` and `tunnel=` instead of `pairing=`.
+- The Windows renderer's controller and screen mapping moved to
+  `render/nativeframe`, so other desktop renderers can draw the same
+  frames. `nativeframe.NewController` takes a `Renderer` (its name in
+  `hello`, a label for messages, and its capabilities), and frames carry
+  `nativeui.Icon` values in place of Segoe glyphs; `render/windows` maps
+  them. `windows.App` is now an alias of `nativeframe.App`.
 
 ## v0.3.0 (2026-12-07)
 

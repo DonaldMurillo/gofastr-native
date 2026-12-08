@@ -1,4 +1,4 @@
-package windows
+package nativeframe
 
 import (
 	"crypto/rand"
@@ -22,8 +22,8 @@ const CheckpointDelay = 250 * time.Millisecond
 // results, so a word typed quickly is one query.
 const SearchDelay = 300 * time.Millisecond
 
-// Surface is what the controller needs from a window. The Win32 window
-// implements it; tests use a recorder.
+// Surface is what the controller needs from a window. Each renderer's
+// window implements it; tests use a recorder.
 type Surface interface {
 	// Changed asks the window to draw the controller's current Frame.
 	Changed()
@@ -124,6 +124,7 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 // Controller keeps the navigation stack, talks to the runtime and turns
 // screens into frames. Call its methods only on the window's thread.
 type Controller struct {
+	renderer   Renderer
 	app        App
 	surface    Surface
 	run        Runner
@@ -163,9 +164,10 @@ type Controller struct {
 	calls sync.WaitGroup
 }
 
-// NewController returns a controller that draws into surface.
-func NewController(app App, surface Surface, run Runner) *Controller {
-	c := &Controller{app: app, surface: surface, sheetAt: -1}
+// NewController returns a controller for app that draws into surface,
+// a window of renderer.
+func NewController(renderer Renderer, app App, surface Surface, run Runner) *Controller {
+	c := &Controller{renderer: renderer, app: app, surface: surface, sheetAt: -1}
 	c.turn = sync.NewCond(&c.order)
 	c.run = func(work func() func()) {
 		c.calls.Add(1)
@@ -197,7 +199,7 @@ func (c *Controller) Start(dataDir string) {
 }
 
 func (c *Controller) hello(root string) {
-	hello := &nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: RendererName, Capabilities: maps.Clone(advertised)}
+	hello := &nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: c.renderer.Name, Capabilities: maps.Clone(c.renderer.Capabilities)}
 	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
 			c.startFailed(message)
@@ -242,6 +244,31 @@ func (c *Controller) Shutdown() error {
 // Busy reports whether a request is in flight.
 func (c *Controller) Busy() bool { return c.busy }
 
+// ScreenState describes one open screen, for tests and diagnostics.
+type ScreenState struct {
+	Route string
+	// Instance is the runtime's instance of the screen; it changes when
+	// the screen is opened again.
+	Instance string
+	// Values are the screen's values; for a form, its live buffer.
+	Values map[string]string
+	// Dirty reports unsaved edits, typed or restored from a draft.
+	Dirty bool
+	// Picked are the selected row IDs of a list with multiple selection,
+	// sorted.
+	Picked []string
+}
+
+// State describes the screen at level of the navigation stack; ok is
+// false when none is open there.
+func (c *Controller) State(level int) (state ScreenState, ok bool) {
+	s := c.at(level)
+	if s == nil {
+		return ScreenState{}, false
+	}
+	return ScreenState{Route: s.screen.Route, Instance: s.instance, Values: maps.Clone(s.values), Dirty: s.dirty(), Picked: slices.Clone(s.picked)}, true
+}
+
 // Depth is the number of screens on the navigation stack.
 func (c *Controller) Depth() int { return len(c.stack) }
 
@@ -261,19 +288,19 @@ func (c *Controller) Frame(wide bool) Frame {
 		frame.Title = top.screen.Title
 	}
 	for i, tab := range top.screen.Tabs {
-		frame.Tabs = append(frame.Tabs, TabView{ID: tab.ID, Label: tab.Label, Glyph: Glyphs[tab.Icon]})
+		frame.Tabs = append(frame.Tabs, TabView{ID: tab.ID, Label: tab.Label, Icon: tab.Icon})
 		if tab.ID == top.screen.ActiveTab {
 			frame.ActiveTab = i
 		}
 	}
 	switch {
-	case wide && navigable(top.screen):
+	case wide && c.navigable(top.screen):
 		frame.Panes = []PaneView{c.pane(n-1, -1)}
 		frame.Placeholder = "Select an item to see it here."
 		if picked := len(top.picked); picked > 1 {
 			frame.Placeholder = fmt.Sprintf("%d items selected", picked)
 		}
-	case wide && n >= 2 && navigable(c.stack[n-2].screen):
+	case wide && n >= 2 && c.navigable(c.stack[n-2].screen):
 		frame.Panes = []PaneView{c.pane(n-2, top.row), c.pane(n-1, -1)}
 		frame.Panes[1].CanGoBack = false
 	default:
@@ -305,7 +332,7 @@ func (c *Controller) mainLen() int {
 
 func (c *Controller) pane(level, selected int) PaneView {
 	s := c.stack[level]
-	pane := MapScreen(s.screen)
+	pane := c.renderer.MapScreen(s.screen)
 	pane.Level = level
 	pane.Key = fmt.Sprint(s.serial)
 	pane.CanGoBack = level > 0
@@ -352,8 +379,8 @@ func (c *Controller) pane(level, selected int) PaneView {
 
 // navigable reports whether a screen's list opens screens of its own, so
 // it can sit beside them in master-detail.
-func navigable(screen nativeui.Screen) bool {
-	if screen.List == nil || screen.Form != nil || blocked(screen) != "" {
+func (c *Controller) navigable(screen nativeui.Screen) bool {
+	if screen.List == nil || screen.Form != nil || c.renderer.blocked(screen) != "" {
 		return false
 	}
 	for _, row := range screen.List.Rows {
@@ -407,7 +434,7 @@ func (c *Controller) OpenRow(level, index int) {
 	if c.sheetAt >= 0 && level < c.sheetAt {
 		return // the sheet is modal
 	}
-	if blocked(s.screen) != "" {
+	if c.renderer.blocked(s.screen) != "" {
 		return
 	}
 	row := s.screen.List.Rows[index]
@@ -528,7 +555,7 @@ func (c *Controller) checkpoint(s *session) {
 // Action runs action id on the screen at level and follows its result.
 func (c *Controller) Action(level int, id string) {
 	s := c.at(level)
-	if s == nil || c.busy || blocked(s.screen) != "" || !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
+	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" || !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
 		return
 	}
 	s.stopCheckpoint()
@@ -764,7 +791,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			c.closeFrom(target + 1)
 			// Beside a list, a saved item stays open as the item it now
 			// is, with its row selected.
-			if saved := response.Saved; saved != nil && c.sheetAt < 0 && navigable(c.stack[target].screen) {
+			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.navigable(c.stack[target].screen) {
 				c.reloadShowing(saved.Route, target)
 				return
 			}
@@ -808,9 +835,9 @@ func (c *Controller) reloadShowing(saved string, level int) {
 func (c *Controller) savedLevel() int {
 	n := c.mainLen()
 	switch {
-	case n >= 1 && navigable(c.stack[n-1].screen):
+	case n >= 1 && c.navigable(c.stack[n-1].screen):
 		return n - 1
-	case n >= 2 && navigable(c.stack[n-2].screen) && !c.stack[n-1].dirty():
+	case n >= 2 && c.navigable(c.stack[n-2].screen) && !c.stack[n-1].dirty():
 		c.closeFrom(n - 1)
 		return n - 2
 	}

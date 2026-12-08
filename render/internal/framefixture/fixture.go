@@ -1,4 +1,6 @@
-package windows
+// Package framefixture is a small nativeui app for the desktop renderers'
+// tests. It runs on the real runtime.
+package framefixture
 
 import (
 	"context"
@@ -10,31 +12,30 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
-// fixture is a small nativeui app: a tabbed list of notes, a note editor
+// Fixture is a small nativeui app: a tabbed list of notes, a note editor
 // with a draft and a details group, a settings screen with a form that has
 // no draft, and a screen needing a capability this renderer lacks. It runs
 // on the real runtime, with drafts in the data directory Start receives.
-type fixture struct {
+type Fixture struct {
 	app     *nativeui.App
 	runtime *nativeui.Runtime
-	started bool
-	stopped bool
-	applied map[string]string
-	// queries are the values each /rows open received; counted is the
-	// selection Count received; answers are presentation results.
-	queries []map[string]string
-	counted string
-	answers []nativeui.PresentationResult
-	saved   []map[string]string
-	notes   map[string]string // id to title
-	order   []string
-	next    int
+	Started bool
+	Stopped bool
+	Applied map[string]string
+	// Queries are the values each /rows open received; Counted is the
+	// selection Count received; Answers are presentation results.
+	Queries []map[string]string
+	Counted string
+	Answers []nativeui.PresentationResult
+	Saved   []map[string]string
+	Notes   map[string]string // id to title
+	Order   []string
+	Next    int
 }
 
 var fixtureTabs = []nativeui.Tab{
@@ -43,9 +44,10 @@ var fixtureTabs = []nativeui.Tab{
 	{ID: "rows", Label: "Rows", Route: "/rows"},
 }
 
-func newFixture(t *testing.T) *fixture {
+// New returns the fixture app; t fails if it does not build.
+func New(t testing.TB) *Fixture {
 	t.Helper()
-	f := &fixture{notes: map[string]string{"1": "Groceries", "2": "Trip"}, order: []string{"1", "2"}, next: 10}
+	f := &Fixture{Notes: map[string]string{"1": "Groceries", "2": "Trip"}, Order: []string{"1", "2"}, Next: 10}
 	tabbed := func(active string, screen nativeui.Screen) nativeui.Screen {
 		screen.Tabs, screen.ActiveTab = fixtureTabs, active
 		return screen
@@ -53,8 +55,8 @@ func newFixture(t *testing.T) *fixture {
 	app, err := nativeui.New("/",
 		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			rows := []nativeui.Row{}
-			for _, id := range f.order {
-				row := nativeui.Row{ID: id, Title: f.notes[id], Subtitle: "Body", Destination: "/notes/" + id}
+			for _, id := range f.Order {
+				row := nativeui.Row{ID: id, Title: f.Notes[id], Subtitle: "Body", Destination: "/notes/" + id}
 				if id == "1" {
 					row.Metadata = "Pinned"
 				}
@@ -68,7 +70,7 @@ func newFixture(t *testing.T) *fixture {
 					{ID: "share", Label: "Share list"},
 					{ID: "broken", Label: "Fail"},
 				},
-				List: &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.order)), Rows: rows}}), nil
+				List: &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}}), nil
 		}, Actions: map[string]nativeui.Handle{
 			"new": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/notes/new"}}, nil
@@ -85,7 +87,7 @@ func newFixture(t *testing.T) *fixture {
 		}},
 		nativeui.Route{Path: "/notes/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
 			id := request.Params["id"]
-			title, ok := f.notes[id]
+			title, ok := f.Notes[id]
 			if !ok && id != "new" {
 				return nativeui.Screen{}, errors.New("no such note")
 			}
@@ -98,7 +100,7 @@ func newFixture(t *testing.T) *fixture {
 					{Key: "tag", Label: "Tag", Value: "work", Kind: "select", Style: "detail", Options: []nativeui.Option{{Value: "", Label: "No tag"}, {Value: "work", Label: "Work"}}},
 					{Key: "day", Label: "Reminder date", Value: "", Kind: "date", Style: "detail"},
 					{Key: "hour", Label: "Reminder time", Value: "", Kind: "time", Style: "detail"},
-				}, Draft: &nativeui.Draft{Key: "fixture.note." + id, Changed: "Unsaved changes, draft kept", Restored: "Draft restored",
+				}, Draft: &nativeui.Draft{Key: "Fixture.note." + id, Changed: "Unsaved changes, draft kept", Restored: "Draft restored",
 					Title: "Keep this draft?", Message: "Your note has unsaved changes.", KeepEditing: "Keep Editing", KeepDraft: "Keep Draft", Discard: "Discard"}}}), nil
 		}, Actions: map[string]nativeui.Handle{
 			"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
@@ -108,14 +110,14 @@ func newFixture(t *testing.T) *fixture {
 				}
 				id := request.Params["id"]
 				if id == "new" {
-					id = fmt.Sprint(f.next)
-					f.next++
-					f.order = append(f.order, id)
+					id = fmt.Sprint(f.Next)
+					f.Next++
+					f.Order = append(f.Order, id)
 				}
-				f.notes[id] = title
-				f.saved = append(f.saved, request.Values)
+				f.Notes[id] = title
+				f.Saved = append(f.Saved, request.Values)
 				return nativeui.Result{Announcement: "Note saved", Navigation: &nativeui.Navigation{Kind: "pop"},
-					Saved: &nativeui.SavedState{Route: "/notes/" + id, Values: request.Values, DraftKey: "fixture.note." + id}}, nil
+					Saved: &nativeui.SavedState{Route: "/notes/" + id, Values: request.Values, DraftKey: "Fixture.note." + id}}, nil
 			},
 			"copy": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Announcement: "Copied"}, nil
@@ -124,7 +126,7 @@ func newFixture(t *testing.T) *fixture {
 			// rows change order when it is read again.
 			"top": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				id := request.Params["id"]
-				f.order = append([]string{id}, slices.DeleteFunc(slices.Clone(f.order), func(other string) bool { return other == id })...)
+				f.Order = append([]string{id}, slices.DeleteFunc(slices.Clone(f.Order), func(other string) bool { return other == id })...)
 				return nativeui.Result{Announcement: "Moved to top"}, nil
 			},
 		}},
@@ -146,7 +148,7 @@ func newFixture(t *testing.T) *fixture {
 					{Key: "since", Label: "In use since", Kind: "date", Required: true}}}}), nil
 		}, Actions: map[string]nativeui.Handle{
 			"apply": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-				f.applied = request.Values
+				f.Applied = request.Values
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
 			},
 		}},
@@ -154,8 +156,8 @@ func newFixture(t *testing.T) *fixture {
 		// its Done pops back to Settings.
 		nativeui.Route{Path: "/archive", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			rows := []nativeui.Row{}
-			for _, id := range f.order {
-				rows = append(rows, nativeui.Row{ID: id, Title: f.notes[id], Destination: "/notes/" + id})
+			for _, id := range f.Order {
+				rows = append(rows, nativeui.Row{ID: id, Title: f.Notes[id], Destination: "/notes/" + id})
 			}
 			return tabbed("settings", nativeui.Screen{Title: "Archive", Actions: []nativeui.Action{{ID: "done", Label: "Done"}},
 				List: &nativeui.List{Rows: rows}}), nil
@@ -168,7 +170,7 @@ func newFixture(t *testing.T) *fixture {
 		// of up to two rows. Row 5 is disabled.
 		nativeui.Route{Path: "/rows", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
 			query, parity, page := request.Values["q"], request.Values["parity"], request.Values["page"]
-			f.queries = append(f.queries, maps.Clone(request.Values))
+			f.Queries = append(f.Queries, maps.Clone(request.Values))
 			var rows []nativeui.Row
 			for i := 1; i <= 6; i++ {
 				title := fmt.Sprint("Row ", i)
@@ -193,7 +195,7 @@ func newFixture(t *testing.T) *fixture {
 					Selection: &nativeui.Selection{Key: "picked", Selected: []string{}, Maximum: 2}, Rows: rows}}), nil
 		}, Actions: map[string]nativeui.Handle{
 			"count": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-				f.counted = request.Values["picked"]
+				f.Counted = request.Values["picked"]
 				return nativeui.Result{Announcement: "Counted"}, nil
 			},
 			"ask": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -211,11 +213,11 @@ func newFixture(t *testing.T) *fixture {
 			},
 		}, Presentations: map[string]nativeui.Respond{
 			"confirm": func(_ context.Context, _ nativeui.Request, result nativeui.PresentationResult) (nativeui.Result, error) {
-				f.answers = append(f.answers, result)
+				f.Answers = append(f.Answers, result)
 				return nativeui.Result{Announcement: "Deleted"}, nil
 			},
 			"colors": func(_ context.Context, _ nativeui.Request, result nativeui.PresentationResult) (nativeui.Result, error) {
-				f.answers = append(f.answers, result)
+				f.Answers = append(f.Answers, result)
 				return nativeui.Result{Announcement: "Colors chosen"}, nil
 			},
 		}},
@@ -241,10 +243,10 @@ func newFixture(t *testing.T) *fixture {
 			},
 			"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"},
-					Saved: &nativeui.SavedState{Route: "/row/r2", Values: request.Values, DraftKey: "fixture.sheet"}}, nil
+					Saved: &nativeui.SavedState{Route: "/row/r2", Values: request.Values, DraftKey: "Fixture.sheet"}}, nil
 			},
 			"done": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-				f.applied = request.Values
+				f.Applied = request.Values
 				return nativeui.Result{Announcement: "List created", Navigation: &nativeui.Navigation{Kind: "dismiss"}}, nil
 			},
 		}},
@@ -270,101 +272,25 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-// App returns the functions a generated main package would pass. Start
-// opens the runtime with drafts kept under dataDir, as the Notes example
-// does, so a second fixture on the same directory restores them.
-func (f *fixture) App() App {
-	ctx := context.Background()
-	return App{
-		Name: "Fixture", ID: "dev.example.fixture",
-		Start: func(dataDir string) error {
-			drafts, err := behavior.NewFileDraftStore(filepath.Join(dataDir, "drafts"))
-			if err != nil {
-				return err
-			}
-			f.runtime, err = nativeui.NewRuntime(f.app, nativeui.RuntimeOptions{Drafts: drafts})
-			f.started = err == nil
-			return err
-		},
-		Stop: func() error { f.stopped = true; return nil },
-		Root: f.app.Root,
-		Command: func(payload string) (string, error) {
-			return f.runtime.CommandJSON(ctx, payload)
-		},
+// Start opens the runtime with drafts kept under dataDir, as the Notes
+// example does, so a second Fixture on the same directory restores them.
+func (f *Fixture) Start(dataDir string) error {
+	drafts, err := behavior.NewFileDraftStore(filepath.Join(dataDir, "drafts"))
+	if err != nil {
+		return err
 	}
+	f.runtime, err = nativeui.NewRuntime(f.app, nativeui.RuntimeOptions{Drafts: drafts})
+	f.Started = err == nil
+	return err
 }
 
-// recorder is a Surface that keeps what the controller asked for. Prompts
-// are answered with answer; timers wait for fire.
-type recorder struct {
-	changes int
-	alerts  []string
-	prompts []LeavePrompt
-	answer  string
-	timers  []*fakeTimer
-	// presented are the presentations shown; choose answers each one,
-	// or cancels with "" when nil.
-	// asking runs while a leave prompt is open, as window messages do
-	// in its modal loop.
-	asking    func()
-	presented []PresentView
-	choose    func(PresentView) (string, []string)
+// Stop records that the app was stopped.
+func (f *Fixture) Stop() error { f.Stopped = true; return nil }
+
+// Root is the app's first route.
+func (f *Fixture) Root() string { return f.app.Root() }
+
+// Command runs one command of the runtime's protocol.
+func (f *Fixture) Command(payload string) (string, error) {
+	return f.runtime.CommandJSON(context.Background(), payload)
 }
-
-func (r *recorder) Present(view PresentView, answer func(string, []string)) {
-	r.presented = append(r.presented, view)
-	if r.choose == nil {
-		answer("", nil)
-		return
-	}
-	answer(r.choose(view))
-}
-
-type fakeTimer struct {
-	delay time.Duration
-	run   func()
-	done  bool
-}
-
-func (r *recorder) Changed()             { r.changes++ }
-func (r *recorder) Alert(message string) { r.alerts = append(r.alerts, message) }
-
-func (r *recorder) Ask(prompt LeavePrompt, answer func(string)) {
-	r.prompts = append(r.prompts, prompt)
-	if r.asking != nil {
-		r.asking()
-	}
-	answer(r.answer)
-}
-
-func (r *recorder) After(delay time.Duration, run func()) func() {
-	timer := &fakeTimer{delay: delay, run: run}
-	r.timers = append(r.timers, timer)
-	return func() { timer.done = true }
-}
-
-// pending counts timers that have neither run nor been cancelled.
-func (r *recorder) pending() int {
-	n := 0
-	for _, timer := range r.timers {
-		if !timer.done {
-			n++
-		}
-	}
-	return n
-}
-
-// fire runs every pending timer.
-func (r *recorder) fire() {
-	for _, timer := range r.timers {
-		if !timer.done {
-			timer.done = true
-			timer.run()
-		}
-	}
-}
-
-// inline runs backend work at once, on the caller's goroutine.
-func inline(work func() func()) { work()() }
-
-var errStart = errors.New("disk full")

@@ -1,13 +1,13 @@
-// Package windows is the native Windows renderer for nativeui screens. It
-// draws each screen with Win32 common controls and calls the app package's
-// Start, Stop, Root and Command functions in the same process. Every screen
-// is opened through the runtime's command protocol (docs/mobile-runtime.md),
-// which owns form editing and drafts.
+// Package nativeframe turns nativeui screens into frames for desktop
+// renderers. Its Controller keeps the navigation stack, talks to the
+// runtime's command protocol (docs/mobile-runtime.md), which owns form
+// editing and drafts, and describes what a window shows as a Frame. A
+// renderer draws frames and reports what the person does; it makes no
+// protocol calls of its own.
 //
-// The screen-to-control mapping and the controller have no Win32 calls, so
-// they are tested on every operating system. The window itself is in
-// window_windows.go.
-package windows
+// Nothing here draws or calls an operating system, so it is tested on
+// every operating system. render/windows draws frames with Win32 controls.
+package nativeframe
 
 import (
 	"errors"
@@ -22,7 +22,8 @@ import (
 type App struct {
 	// Name is the window title shown before the first screen arrives.
 	Name string
-	// ID names the per-user data directory, %LOCALAPPDATA%\<ID>.
+	// ID names the per-user data directory, such as %LOCALAPPDATA%\<ID>
+	// on Windows.
 	ID string
 
 	Start   func(dataDir string) error
@@ -31,25 +32,23 @@ type App struct {
 	Command func(payload string) (string, error)
 }
 
-func (app App) validate() error {
+// Validate reports a missing function.
+func (app App) Validate() error {
 	if app.Start == nil || app.Stop == nil || app.Root == nil || app.Command == nil {
-		return errors.New("windows: App needs Start, Stop, Root and Command")
+		return errors.New("App needs Start, Stop, Root and Command")
 	}
 	return nil
 }
 
-// RendererName is the name this renderer gives in the runtime's hello.
-const RendererName = "win32"
-
-// advertised lists the capabilities this renderer provides. The runtime
-// refuses to open a screen that requires anything else.
-var advertised = map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+// Renderer describes the renderer drawing the frames.
+type Renderer struct {
+	// Name is the renderer's name in the runtime's hello, such as "win32".
+	Name string
+	// Label names it in messages: "the <Label> renderer".
+	Label string
+	// Capabilities are what the renderer provides. The runtime refuses
+	// to open a screen that requires anything else.
+	Capabilities map[nativeui.Capability]nativeui.Support
 }
 
 // Frame is everything the window draws at one moment.
@@ -83,7 +82,7 @@ type SheetView struct {
 type TabView struct {
 	ID    string
 	Label string
-	Glyph rune // 0 when the tab has no icon
+	Icon  nativeui.Icon // "" when the tab has no icon
 }
 
 // PaneView is one screen mapped to controls.
@@ -129,7 +128,7 @@ func (p PaneView) Default() string {
 type ActionView struct {
 	ID      string
 	Label   string
-	Glyph   rune
+	Icon    nativeui.Icon // "" when the action has no icon
 	Primary bool
 }
 
@@ -215,40 +214,17 @@ type OptionView struct {
 	Disabled bool
 }
 
-// Glyphs map nativeui icons to code points shared by Segoe Fluent Icons
-// and Segoe MDL2 Assets.
-var Glyphs = map[nativeui.Icon]rune{
-	nativeui.IconCompose:  0xE70F, // Edit
-	nativeui.IconInfo:     0xE946, // Info
-	nativeui.IconShare:    0xE72D, // Share
-	nativeui.IconFile:     0xE8A5, // Document
-	nativeui.IconPhoto:    0xE91B, // Photo
-	nativeui.IconAudio:    0xE8D6, // Audio
-	nativeui.IconNotes:    0xE70B, // QuickNote
-	nativeui.IconSettings: 0xE713, // Setting
-	nativeui.IconRefresh:  0xE72C, // Refresh
-	nativeui.IconDevice:   0xE8EA, // CellPhone
-	nativeui.IconBuild:    0xE7B8, // Package
-}
-
-// Glyphs the window draws for its own buttons.
-const (
-	GlyphBack   rune = 0xE72B
-	GlyphMore   rune = 0xE712
-	GlyphFilter rune = 0xE71C
-)
-
 // MapScreen maps one screen to a pane.
-func MapScreen(screen nativeui.Screen) PaneView {
+func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
 	pane := PaneView{Heading: screen.Title, Prompt: screen.Prompt, LargeTitle: screen.LargeTitle}
-	if reason := blocked(screen); reason != "" {
+	if reason := r.blocked(screen); reason != "" {
 		pane.Text = reason
 		return pane
 	}
 	for _, action := range screen.Actions {
-		view := ActionView{ID: action.ID, Label: action.Label, Glyph: Glyphs[action.Icon], Primary: action.Primary}
+		view := ActionView{ID: action.ID, Label: action.Label, Icon: action.Icon, Primary: action.Primary}
 		switch {
-		case view.Glyph != 0:
+		case view.Icon != "":
 			pane.Commands = append(pane.Commands, view)
 		case action.Primary && pane.Primary == nil:
 			pane.Primary = &view
@@ -305,10 +281,10 @@ func MapScreen(screen nativeui.Screen) PaneView {
 }
 
 // blocked explains why a screen cannot be drawn, or returns "".
-func blocked(screen nativeui.Screen) string {
+func (r Renderer) blocked(screen nativeui.Screen) string {
 	for _, requirement := range screen.Requires {
-		if advertised[requirement.Capability] != nativeui.SupportAvailable {
-			return "This screen needs " + string(requirement.Capability) + ", which the Windows renderer does not provide yet."
+		if r.Capabilities[requirement.Capability] != nativeui.SupportAvailable {
+			return "This screen needs " + string(requirement.Capability) + ", which the " + r.Label + " renderer does not provide yet."
 		}
 	}
 	return ""
@@ -524,7 +500,7 @@ func presentView(p nativeui.Presentation, warning string, picked []string) Prese
 		case view.Cancellable:
 			view.Default = slices.IndexFunc(view.Buttons, func(b ChoiceView) bool { return b.ID == view.Cancel && !b.Destructive })
 		}
-		// Windows dialogs always have a default button, so with no safe
+		// Desktop dialogs always have a default button, so with no safe
 		// way out the first safe choice is it. A destructive choice never
 		// is.
 		if view.Default < 0 {
