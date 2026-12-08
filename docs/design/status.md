@@ -133,7 +133,9 @@ Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
   Settings. About Notes opened as a pushed screen, and its Done closed it.
   The More options menu listed the screen's eight text actions in dark
   colors, and its Behaviors item opened Behaviors. Closing the window ran
-  `Stop`, and the process exited. The checks drove the window through MSAA
+  `Stop`, and the process exited. Opening the app and closing it with
+  `WM_CLOSE` five more times exited with code 0 each time and left no
+  application error in the event log. The checks drove the window through MSAA
   (`oleacc`) and posted key messages, and captured it with `PrintWindow`.
   [`notes-dark.png`](../../render/windows/testdata/notes-dark.png) is the
   master-detail capture.
@@ -641,8 +643,10 @@ Desktop native renderers: the plan, AppKit on macOS, Win32 controls on
 Windows and GTK 4 on Linux over the same `nativeui` screens, is in
 [desktop renderers](desktop-renderers.md). macOS builds and runs, with forms and
 drafts (see [macOS native renderer](#macos-native-renderer-appkit)); next
-for it are sheets and search. `--platform windows` and `linux`
-are accepted and stop with "not built yet".
+for it are sheets and search. Windows step 1 builds and runs (see
+[Windows native renderer](#windows-native-renderer)); next for it are
+forms and drafts. `--platform linux` is accepted and stops with "not built
+yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only
