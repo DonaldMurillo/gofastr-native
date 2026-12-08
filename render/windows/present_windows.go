@@ -202,9 +202,11 @@ var taskDialogCallback = windows.NewCallback(func(hwnd, msg, wparam, lparam, dat
 })
 
 // checkDialog shows a presentation as a dialog built in memory: a check
-// box per option for a multiple choice, otherwise radio buttons. With no
-// default button, the focus starts on the dialog itself, so Enter
-// answers nothing until the person picks a button.
+// box per option for a multiple choice, otherwise radio buttons in one
+// group, a single tab stop that arrow keys move within. With no default
+// button the focus starts off the buttons, on the first option when
+// there is one, so Enter answers nothing until the person picks a
+// button.
 func (w *window) checkDialog(state *presentState) (string, []string) {
 	view := state.view
 	state.checked = make([]bool, len(view.Options))
@@ -239,9 +241,9 @@ func (w *window) checkDialog(state *presentState) (string, []string) {
 	for i, option := range view.Options {
 		style := uint32(bsAutoCheckBox | bsMultiline | bsTop | wsTabStop)
 		if !view.Multiple {
-			style = bsAutoRadioButton | bsMultiline | bsTop | wsTabStop
+			style = bsAutoRadioButton | bsMultiline | bsTop
 			if i == 0 {
-				style |= wsGroup
+				style |= wsGroup | wsTabStop
 			}
 		}
 		if option.Disabled {
@@ -304,15 +306,15 @@ var checkDialogProc = windows.NewCallback(func(hwnd, msg, wparam, lparam uintptr
 				send(item, bmSetCheckDialog, 1, 0)
 			}
 		}
-		focusSelf := state.view.Default < 0
-		if !focusSelf {
+		noDefault := state.view.Default < 0
+		if !noDefault {
 			send(hwnd, dmSetDefID, uintptr(idChoice+state.view.Default), 0)
 		}
 		// Center over the window that asked, as a task dialog does.
 		over, area := screenRect(state.owner), screenRect(hwnd)
 		x, y := int(over.Left)+(over.width()-area.width())/2, int(over.Top)+(over.height()-area.height())/2
 		setWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, 0x0001|0x0004|0x0010) // NOSIZE|NOZORDER|NOACTIVATE
-		if focusSelf {
+		if noDefault {
 			setFocus.Call(hwnd)
 			return 0 // the focus is set
 		}
