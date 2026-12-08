@@ -19,6 +19,11 @@ This repository holds two Go modules, tagged separately:
   builds the signing team and provisioning profile. History starts with
   builds made by this version. See
   [the devices window and build history](docs/running-on-devices.md#the-devices-window-and-build-history).
+- `build` and `run` accept `--platform macos`, `windows` and `linux` with
+  `--renderer native`, writing to `dist/desktop/<platform>`; each stops
+  with "not built yet" until its renderer lands. Phone-only flags and
+  release flags are refused for them. See
+  [desktop renderers](docs/design/desktop-renderers.md).
 - `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
   devices, simulators and emulators this computer reaches, the apps on
   each, and the build history, and launches, installs (the latest fitting
