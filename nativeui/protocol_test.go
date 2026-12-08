@@ -117,6 +117,15 @@ func TestNegotiateAcceptsGPU(t *testing.T) {
 	}
 }
 
+func TestNegotiateAcceptsGTK(t *testing.T) {
+	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "gtk", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityAnnouncement: SupportAvailable,
+	}})
+	if err != nil || contract.Renderer != "gtk" || !traceRenderer("gtk") {
+		t.Fatalf("contract %+v, err %v", contract, err)
+	}
+}
+
 func TestNegotiateAcceptsAppKit(t *testing.T) {
 	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{
 		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
@@ -124,7 +133,7 @@ func TestNegotiateAcceptsAppKit(t *testing.T) {
 	if err != nil || contract.Renderer != "appkit" {
 		t.Fatalf("contract %+v, err %v", contract, err)
 	}
-	if !traceRenderer("appkit") || traceRenderer("gtk") {
+	if !traceRenderer("appkit") || traceRenderer("qt") {
 		t.Fatal("trace renderer names do not match negotiation")
 	}
 }
