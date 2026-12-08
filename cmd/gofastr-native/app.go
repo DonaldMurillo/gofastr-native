@@ -44,6 +44,7 @@ const (
 	androidHost        = "appassets.androidplatform.net"
 	androidOrigin      = "https://" + androidHost
 	minIOS             = "16.0" // NSLock.withLock, WKWebView.isInspectable checks
+	minMacOS           = "14.0" // NSApplication.activate, unified toolbar items
 	minSDK             = 24
 	defaultCameraUsage = "Use the camera when you choose to take a photo."
 )
@@ -65,6 +66,7 @@ type app struct {
 
 	VersionCode int
 	MinOS       string
+	MacMinOS    string // LSMinimumSystemVersion of a macOS build
 	MinSDK      int
 	TargetSDK   int
 
@@ -184,6 +186,7 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 		Build:       "1",
 		VersionCode: 1,
 		MinOS:       minIOS,
+		MacMinOS:    minMacOS,
 		MinSDK:      minSDK,
 		TargetSDK:   minSDK,
 		CameraUsage: defaultCameraUsage,
