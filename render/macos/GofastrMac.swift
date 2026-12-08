@@ -327,6 +327,9 @@ func macSymbol(_ icon: String?) -> String? {
     case "audio": return "waveform"
     case "notes": return "note.text"
     case "settings": return "gearshape"
+    case "refresh": return "arrow.clockwise"
+    case "device": return "iphone"
+    case "build": return "shippingbox"
     default: return nil
     }
 }

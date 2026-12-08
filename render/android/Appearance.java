@@ -159,6 +159,12 @@ final class Appearance {
                 case "photo":
                     canvas.drawRoundRect(3,3,21,21,3,3,paint); canvas.drawCircle(8,8,1.5f,paint);
                     line(canvas, 4,18, 10,12, 14,16, 17,12, 21,16); break;
+                case "refresh":
+                    canvas.drawArc(5,5,19,19,-60,300,false,paint); line(canvas, 15,3, 18,6.5f, 14,9); break;
+                case "device":
+                    canvas.drawRoundRect(7,2,17,22,2.5f,2.5f,paint); line(canvas, 11,18.5f, 13,18.5f); break;
+                case "build":
+                    line(canvas, 3,8, 12,3, 21,8, 21,17, 12,22, 3,17, 3,8); line(canvas, 3,8, 12,13, 21,8); line(canvas, 12,13, 12,22); break;
                 case "audio":
                     line(canvas, 4,10, 4,14); line(canvas, 8,6, 8,18); line(canvas, 12,3, 12,21);
                     line(canvas, 16,7, 16,17); line(canvas, 20,10, 20,14); break;

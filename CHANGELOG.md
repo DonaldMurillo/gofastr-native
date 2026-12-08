@@ -52,6 +52,18 @@ This repository holds two Go modules, tagged separately:
   each, and the build history, and launches, installs (the latest fitting
   build), uninstalls (after asking) and reads the log of an app.
   `internal/devicekit` gains `Launch`, `Install`, `Uninstall` and `Logs`.
+- `cmd/gofastr-devices/devicesnative`, the same companion as a `nativeui`
+  app, so each desktop renderer draws it natively. It has Devices and
+  Builds tabs, a searchable app list per device, an app screen with
+  Launch, Install, Show Log and Uninstall…, and a dialog that installs a
+  build on a device it fits, with the devices it does not fit disabled and
+  the reason shown. Build it with
+  `build --platform macos --renderer native --pkg ./cmd/gofastr-devices/devicesnative`.
+- `nativeui` adds the `refresh`, `device` and `build` icons, drawn on iOS,
+  Android, macOS and Windows. Action icons are checked against the same
+  list as tab icons.
+- The macOS renderer opens a row when accessibility presses it, and puts a
+  row's metadata at its trailing edge.
 
 #### Fixed
 
