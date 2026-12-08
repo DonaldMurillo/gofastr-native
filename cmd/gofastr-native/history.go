@@ -51,6 +51,9 @@ func historyRecord(sub, platform string, a app, artifact, device string, now tim
 		rec.App = filepath.Join(filepath.Dir(abs), a.Exe+".app")
 		rec.Signing = embeddedSigning(rec.App)
 	}
+	if path := rec.Installable(); path != "" {
+		rec.Stamp, _ = buildhistory.Stamp(path)
+	}
 	return rec, nil
 }
 

@@ -245,7 +245,8 @@ go run ./cmd/gofastr-devices
   on the chosen device. A build does not install where it cannot run: an
   iPhone build whose profile does not list the phone or has expired, an
   App Store build, an Android App Bundle, a build for another platform, or
-  one whose files are gone.
+  one whose files are gone or were replaced by a later build at the same
+  path (each record keeps the build's modification time).
 
 The window reads devices every 15 seconds and the history every 2 seconds
 when it changes; actions run one at a time and never block the window.

@@ -62,10 +62,10 @@ func TestLiveActions(t *testing.T) {
 
 	button(t, w.View(), "Uninstall…").Press()
 	w.mu.Lock()
-	a := *w.confirm
+	pending := *w.confirm
 	w.confirm = nil
 	w.mu.Unlock()
-	w.uninstall(w.selected(), a)
+	w.uninstall(pending.device, pending.app)
 	w.wait()
 	if pick() {
 		t.Fatalf("still listed after uninstall: %s", w.View().Status)
