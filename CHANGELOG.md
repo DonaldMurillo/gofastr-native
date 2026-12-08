@@ -25,6 +25,15 @@ This repository holds two Go modules, tagged separately:
   commands (now `go tool gofastr-native`) build again; `go run` of the CLI
   from that module failed on a missing `go.sum` entry.
 
+#### Changed
+
+- The CLI reads devices through the new `internal/devicekit` package, which
+  also lists simulators, Android devices and the apps on each. It reads
+  Xcode 27's `devicectl` `properties` block, falling back to the deprecated
+  blocks Xcode 27 still writes, so it keeps working when a later Xcode drops
+  them. `doctor --platform ios-device` prints each device as `kind=`,
+  `paired=` and `tunnel=` instead of `pairing=`.
+
 ## v0.3.0 (2026-12-07)
 
 ### Phone apps (`gofastr-native`)

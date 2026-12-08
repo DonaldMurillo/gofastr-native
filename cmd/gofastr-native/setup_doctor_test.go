@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // fakeAndroidSDK lays out the files findAndroidSDK looks for. The files
@@ -95,7 +97,7 @@ func (p *doctorProbe) run(name string, args ...string) (string, error) {
 		return p.javac + "\n", nil
 	case base == "adb" && p.adb != "" && len(args) == 1 && args[0] == "devices":
 		return p.adb, nil
-	case base == "adb" && len(args) == 4 && args[0] == "-s" && args[2] == "shell" && args[3] == emulatorProbe:
+	case base == "adb" && len(args) == 4 && args[0] == "-s" && args[2] == "shell" && args[3] == devicekit.EmulatorProbe:
 		if out, ok := p.getprop[args[1]]; ok {
 			return out, nil
 		}
