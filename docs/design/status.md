@@ -144,9 +144,9 @@ across reloads. A `sheet` navigation opens a window sheet with its own
 stack, Back, and buttons at the bottom: the primary action is the default
 button, a form gets Cancel and a screen without actions Close, and Escape
 cancels (asking first when a form has unsaved changes). Pop goes back in
-the sheet; dismiss ends it and reloads the list. Presentations
-(`presentation/v1`) are alert sheets: the first non-cancel choice is the
-default button, cancel choices take Escape, destructive ones are marked,
+the sheet; dismiss ends it and reloads the list. The renderer advertises
+`sheets/v1`. Presentations (`presentation/v1`) are alert sheets: the
+first non-cancel choice is the default button, cancel choices take Escape, destructive ones are marked,
 and an option list is radio buttons or checkboxes. An answer Go refuses
 asks again with the reason.
 
