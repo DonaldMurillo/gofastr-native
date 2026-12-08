@@ -1,8 +1,9 @@
 # Desktop renderers
 
-Status: macOS steps 1 to 3 and Windows step 1 are built; see
-[status](status.md#macos-native-renderer-appkit) and
-[status](status.md#windows-native-renderer). `--platform linux` is
+Status: macOS steps 1 to 3, Windows step 1 and the macOS web host are
+built; see [status](status.md#macos-native-renderer-appkit),
+[status](status.md#windows-native-renderer) and
+[status](status.md#macos-web-host-wkwebview). `--platform linux` is
 accepted by `build` and `run` and stops with "not built yet".
 
 ## Goal
@@ -180,4 +181,4 @@ a Linux desktop or under WSLg, and the status entry says which.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
    on macOS).
-5. Web, then GPU.
+5. Web (macOS built: `--platform macos --renderer webview`), then GPU.
