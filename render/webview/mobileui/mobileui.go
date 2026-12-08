@@ -23,14 +23,30 @@ type Platform string
 const (
 	IOS     Platform = "ios"
 	Android Platform = "android"
+	// MacOS is the Mac web host's presentation: tabs in a sidebar, a
+	// toolbar instead of a navigation bar, and Mac control sizes.
+	MacOS Platform = "macos"
 )
 
 // Validate refuses unsupported presentation modes.
 func (platform Platform) Validate() error {
-	if platform != IOS && platform != Android {
+	if platform != IOS && platform != Android && platform != MacOS {
 		return fmt.Errorf("mobileui: unsupported platform %q", platform)
 	}
 	return nil
+}
+
+// ForGOOS is the presentation for a host built for goos (runtime.GOOS):
+// Android on android, the Mac's on darwin, and iOS otherwise. An iOS build
+// reports "ios", not "darwin".
+func ForGOOS(goos string) Platform {
+	switch goos {
+	case "android":
+		return Android
+	case "darwin":
+		return MacOS
+	}
+	return IOS
 }
 
 //go:embed mobile.css
@@ -54,6 +70,18 @@ func Theme(platform Platform) style.Theme {
 			TextMuted: "#625d6b", Primary: "#6750a4", PrimaryFg: "#ffffff", Border: "#ded8e4",
 			Dark: &theme.Overrides{Background: "#141218", Surface: "#211f26", SurfaceSoft: "#2b2930", Text: "#e6e0e9",
 				TextMuted: "#cac4d0", Primary: "#d0bcff", PrimaryFg: "#381e72", Border: "#49454f"},
+		})
+	}
+	if platform == MacOS {
+		// The Mac's window, content and control colors, with the default
+		// blue accent. In dark mode the accent is lighter than the system's
+		// #0a84ff and filled controls use dark ink, so both text on the
+		// accent and the accent as text pass WCAG AA.
+		return theme.Default(theme.Overrides{
+			Background: "#f5f5f7", Surface: "#ffffff", SurfaceSoft: "#ebebed", Text: "#1d1d1f",
+			TextMuted: "#6e6e73", Primary: "#0064e1", PrimaryFg: "#ffffff", Border: "#d2d2d7",
+			Dark: &theme.Overrides{Background: "#1e1e1e", Surface: "#282828", SurfaceSoft: "#323234", Text: "#f5f5f7",
+				TextMuted: "#a1a1a6", Primary: "#4da3ff", PrimaryFg: "#00203f", Border: "#3a3a3c"},
 		})
 	}
 	return theme.Default(theme.Overrides{
@@ -106,7 +134,9 @@ func Screen(page Page, children ...render.HTML) render.HTML {
 	for _, item := range page.Actions {
 		buttons = append(buttons, action(item, "gfm-nav-action"))
 	}
-	if page.Primary.Label != "" && (page.Platform == IOS || page.Editor) {
+	// The primary action sits in the bar on iOS and in the Mac's toolbar;
+	// Android shows it as a floating button.
+	if page.Primary.Label != "" && (page.Platform != Android || page.Editor) {
 		buttons = append(buttons, action(page.Primary, "gfm-nav-action"))
 	}
 	trailing := render.Tag("div", map[string]string{"class": "gfm-nav-actions"}, buttons...)

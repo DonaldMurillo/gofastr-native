@@ -71,8 +71,13 @@ This repository holds two Go modules, tagged separately:
   a WebView app's pages in a WKWebView window, served by the Go app in
   the same process as on iOS. Links to the web open in the browser, file
   inputs open the Open panel, and development builds allow the Web
-  Inspector. The pages keep their phone layout for now. See
+  Inspector. See
   [status](docs/design/status.md#macos-web-host-wkwebview).
+- `mobileui.MacOS`, the web pages' Mac presentation: tabs in a sidebar, a
+  toolbar, Mac type and control sizes, hover feedback and the system
+  focus ring, with a blue accent that passes WCAG AA in light and dark
+  mode. `mobileui.ForGOOS` picks the presentation for a build's
+  `runtime.GOOS`; the Notes and Capture examples use it.
 - `nativeui` adds the `refresh`, `device` and `build` icons, drawn on iOS,
   Android, macOS and Windows. Action icons are checked against the same
   list as tab icons.
