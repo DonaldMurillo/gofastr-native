@@ -652,6 +652,20 @@ and recovers retired live reads without replaying writes or replacing inputs.
   through the model, not the mouse. A physical Android phone, an expired
   or App Store profile on a real build, and accessibility of the window:
   NOT RUN.
+- `cmd/gofastr-devices/devicesnative`, the companion as a `nativeui` app.
+  Its screens are tested through the runtime's command protocol against a
+  fake device source: listing devices and their state, searching apps,
+  installing the latest fitting build, the uninstall question and the
+  return to the list, installing a build on a chosen device with unfit
+  devices disabled, the newest 500 log lines, and an iPhone's missing log.
+  Built for macOS and driven through accessibility on one Mac: the device
+  list showed a paired iPhone and a shut-down simulator, the iPhone's app
+  list opened, an app's screen showed Launch and a More menu with Install
+  and Uninstall…, the uninstall question had no default button and
+  Escape cancelled it, and the Builds tab showed Mac and Windows builds
+  with their sizes. Launch, install and uninstall on a device from this
+  app, any simulator or emulator, and the Windows renderer drawing it: NOT
+  RUN.
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
   crashed at launch on the iOS 27.2.1 iPhone (`EXC_BREAKPOINT` in
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the
