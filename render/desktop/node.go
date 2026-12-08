@@ -31,6 +31,7 @@ const (
 	dialogNode
 	surfaceNode
 	sliderNode
+	paragraphNode
 )
 
 // Node is a value that describes part of a desktop view. Build a new tree
@@ -71,9 +72,14 @@ func Panel(child Node) Node {
 	return Node{kind: panelNode, children: []Node{child}}
 }
 
-func Text(value string) Node    { return Node{kind: textNode, value: value} }
-func Heading(value string) Node { return Node{kind: headingNode, value: value} }
-func Status(value string) Node  { return Node{kind: statusNode, value: value} }
+func Text(value string) Node { return Node{kind: textNode, value: value} }
+
+// Paragraph draws read-only text wrapped to its width, line by line, and
+// cuts it off at the bottom of its box. Its height is flexible; give it a
+// Height inside a dialog, which sizes to its content.
+func Paragraph(value string) Node { return Node{kind: paragraphNode, value: value} }
+func Heading(value string) Node   { return Node{kind: headingNode, value: value} }
+func Status(value string) Node    { return Node{kind: statusNode, value: value} }
 
 func PushButton(key string, button Button) Node {
 	return Node{kind: buttonNode, key: key, value: button}
