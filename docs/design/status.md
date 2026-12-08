@@ -272,10 +272,12 @@ sheet: the message, the choices as buttons with the cancel choice last,
 and a single choice as radio buttons. A disabled choice or option is
 greyed out, and an option's detail follows its label. A destructive choice
 is never the default button; the cancel choice is when the first choice is
-destructive. One gap remains: when every choice is destructive or
-disabled and there is no way out, a task dialog still makes its first
-button the default, because a task dialog always has one. A multiple choice opens a small dialog of check boxes
-instead, since a task dialog has none. The answer goes back with
+destructive. When every choice is destructive or disabled and there is
+no way out, the presentation opens in a dialog built in memory instead
+of a task dialog, since a task dialog always has a default button: its
+options are radio buttons, no button is the default, and the focus
+starts on the dialog, so Enter answers nothing. A multiple choice opens
+that dialog with check boxes, since a task dialog has none. The answer goes back with
 `respond`. If the runtime refuses it (`validation` or `stale`), the dialog
 opens again with the reason in its footer and the person's picks kept.
 
