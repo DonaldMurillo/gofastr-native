@@ -62,4 +62,5 @@ own guide in [`tui/README.md`](../tui/README.md).
 
 [`design/`](design/) holds the [project status](design/status.md), the
 roadmap, plans, cross-renderer contracts and the implementation log. They record why things are the way they are and are
-not needed to build an app.
+not needed to build an app. [Desktop renderers](design/desktop-renderers.md)
+is the plan for native macOS, Windows and Linux apps.

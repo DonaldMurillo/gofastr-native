@@ -213,6 +213,9 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	dir := c.out
 	if dir == "" {
 		dir = filepath.Join("dist", "mobile", c.platform)
+		if desktopPlatform(c.platform) {
+			dir = filepath.Join("dist", "desktop", c.platform)
+		}
 		if o.release() {
 			dir += "-release"
 		}
