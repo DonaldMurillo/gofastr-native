@@ -271,11 +271,14 @@ func macInitialValues(_ form: MacForm, editor: MacEditor?) -> [String: String] {
 /// form's own status.
 func macFormStatus(_ form: MacForm, editor: MacEditor?, changed: Bool) -> String? {
     if let message = editor?.message, !message.isEmpty { return message }
+    // A form without a draft (a text box to speak, say) has no draft state
+    // to report.
+    guard let draft = form.draft else { return form.status }
     let dirty = changed || editor?.dirty == true
-    if dirty && editor?.restored == true, let restored = form.draft?.restored { return restored }
+    if dirty && editor?.restored == true, let restored = draft.restored { return restored }
     if dirty {
         if !changed && editor?.draftStored == false { return "Draft recovery is unavailable. Save before leaving." }
-        return form.draft?.changed ?? "Unsaved changes"
+        return draft.changed ?? "Unsaved changes"
     }
     return form.status
 }
@@ -290,7 +293,7 @@ struct MacLeavePrompt: Equatable {
 
     init(_ draft: MacDraft?) {
         func pick(_ value: String?, _ fallback: String) -> String { (value?.isEmpty == false ? value : nil) ?? fallback }
-        title = pick(draft?.title, "Keep your changes?")
+        title = pick(draft?.title, "Discard your changes?")
         message = pick(draft?.message, "Your changes haven’t been saved.")
         keepDraft = pick(draft?.keepDraft, "Keep Draft")
         keepEditing = pick(draft?.keepEditing, "Keep Editing")
@@ -400,7 +403,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         content.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .content) }
         detail.onOpen = { [weak self] row in self?.push(row) }
         detail.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .detail) }
-        detail.onFieldChange = { [weak self] key, value in self?.edit(key, value) }
+        detail.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .detail) }
+        content.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .content) }
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
@@ -431,9 +435,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
-        guard detailStack.last?.dirty == true else { return .terminateNow }
-        leaveDetail({ NSApp.reply(toApplicationShouldTerminate: true) },
-                    cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
+        guard detailStack.last?.dirty == true || contentSession?.dirty == true else { return .terminateNow }
+        leaveAll({ NSApp.reply(toApplicationShouldTerminate: true) },
+                 cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
         return .terminateLater
     }
 
@@ -567,7 +571,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func openTab(_ tab: MacTab) {
-        leaveDetail({
+        leaveAll({
             self.open(tab.route, failed: { self.fail(MacFailure(message: $0)) }) { session in
                 self.setDetail([])
                 self.showContent(session)
@@ -606,7 +610,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Opens the list again after a change, keeping the selection.
     private func reloadContent(then next: @escaping () -> Void = {}) {
-        guard let route = contentSession?.screen.route else { return next() }
+        // Only a list is reloaded: reopening a form would drop its buffer.
+        guard let route = contentSession?.screen.route, contentSession?.isForm != true else { return next() }
         open(route, failed: { _ in next() }) {
             self.showContent($0)
             next()
@@ -615,12 +620,19 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     // MARK: Editing
 
-    private func edit(_ key: String, _ value: String) {
-        guard let session = detailStack.last, session.isForm, session.values[key] != value else { return }
+    /// The pane showing session, if it is on screen.
+    private func pane(_ session: MacSession) -> MacPaneController? {
+        if detailStack.last === session { return detail }
+        if contentSession === session { return content }
+        return nil
+    }
+
+    private func edit(_ key: String, _ value: String, in column: MacColumn) {
+        guard let session = session(column), session.isForm, session.values[key] != value else { return }
         session.values[key] = value
         session.revision += 1
         session.changed = true
-        detail.showStatus(session)
+        pane(session)?.showStatus(session)
         session.checkpoint?.cancel()
         // Go sees the buffer at most four times a second, not per keystroke.
         let work = DispatchWorkItem { [weak self, weak session] in
@@ -639,7 +651,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                   reply.revision == session.revision else { return }
             session.editor = editor
             if revision == session.revision { session.changed = false }
-            if self.detailStack.last === session { self.detail.showStatus(session) }
+            self.pane(session)?.showStatus(session)
         }
     }
 
@@ -647,7 +659,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// may: at once when it has no unsaved changes, or after the person
     /// keeps or discards them. cancelled runs when they keep editing.
     private func leaveDetail(_ proceed: @escaping () -> Void, cancelled: @escaping () -> Void = {}) {
-        guard let top = detailStack.last, top.dirty else { return proceed() }
+        leave(detailStack.last, proceed, cancelled: cancelled)
+    }
+
+    /// Leaves the detail editor, then a form in the content column.
+    private func leaveAll(_ proceed: @escaping () -> Void, cancelled: @escaping () -> Void = {}) {
+        leave(detailStack.last, { self.leave(self.contentSession, proceed, cancelled: cancelled) }, cancelled: cancelled)
+    }
+
+    private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        guard let top = session, top.dirty else { return proceed() }
         guard !busy else { return cancelled() }
         top.checkpoint?.cancel()
         top.revision += 1
@@ -674,20 +695,25 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let alert = NSAlert()
         alert.messageText = words.title
         alert.informativeText = words.message
-        alert.addButton(withTitle: words.keepDraft)
+        // A form without a draft has nothing to keep: only stay or discard.
+        var choices: [String] = []
+        if session.screen.form?.draft != nil {
+            alert.addButton(withTitle: words.keepDraft)
+            choices.append("keep")
+        }
         alert.addButton(withTitle: words.keepEditing).keyEquivalent = "\u{1b}"
-        let discard = alert.addButton(withTitle: words.discard)
-        discard.hasDestructiveAction = true
+        choices.append("")
+        alert.addButton(withTitle: words.discard).hasDestructiveAction = true
+        choices.append("discard")
         alert.beginSheetModal(for: window) { answer in
-            switch answer {
-            case .alertFirstButtonReturn: self.leave(session, choice: "keep", proceed: proceed, cancelled: cancelled)
-            case .alertThirdButtonReturn: self.leave(session, choice: "discard", proceed: proceed, cancelled: cancelled)
-            default: cancelled()
-            }
+            let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            let choice = choices.indices.contains(index) ? choices[index] : ""
+            if choice.isEmpty { return cancelled() }
+            self.choose(session, choice, proceed: proceed, cancelled: cancelled)
         }
     }
 
-    private func leave(_ session: MacSession, choice: String, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+    private func choose(_ session: MacSession, _ choice: String, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         session.revision += 1
         busy = true
         send(session, "leave", extra: ["choice": choice]) { result in
@@ -732,16 +758,25 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Reads an action's settled result. The action itself never runs twice.
     private func complete(_ request: String, session: MacSession, column: MacColumn, retries: Int) {
+        let sent = session.revision
         send(session, "complete", extra: ["requestId": request]) { result in
             guard case .success(let reply) = result else {
                 self.busy = false
                 return self.report(MacActionError(code: "unknown", message: "The outcome is unconfirmed. It was not retried; check what was saved.", fields: nil),
                                    in: session, column: column)
             }
-            if reply.error?.code == "stale", retries > 0 {
+            // An edit made while the request ran makes this reply describe
+            // an older buffer. Asking again settles the result against the
+            // newest one, so newer edits are neither reverted nor closed.
+            let outdated = reply.error?.code == "stale" || (reply.error == nil && session.revision != sent)
+            if outdated, retries > 0 {
                 return self.complete(request, session: session, column: column, retries: retries - 1)
             }
             self.busy = false
+            if outdated {
+                return self.report(MacActionError(code: "unknown", message: "The result could not be confirmed for your newest edits. They are kept; check what was saved.", fields: nil),
+                                   in: session, column: column)
+            }
             if let editor = reply.editor { session.editor = editor }
             if let error = reply.error { return self.report(error, in: session, column: column) }
             guard let response = reply.response else { return }
@@ -752,12 +787,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 // normalized; newer typing is never replaced.
                 if !editor.dirty {
                     session.values = session.values.merging(editor.values) { $1 }
-                    if self.detailStack.last === session { self.detail.setValues(session.values) }
+                    self.pane(session)?.setValues(session.values)
                 }
-                if self.detailStack.last === session {
-                    self.detail.showErrors([:])
-                    self.detail.showStatus(session)
-                }
+                self.pane(session)?.showErrors([:])
+                self.pane(session)?.showStatus(session)
             }
             if let announcement = response.announcement, !announcement.isEmpty {
                 NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
@@ -806,8 +839,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Shows a failed action: beside a form's fields, or as an alert.
     private func report(_ error: MacActionError, in session: MacSession, column: MacColumn) {
-        if session.isForm, column == .detail, detailStack.last === session {
-            detail.showErrors(session.editor?.fields ?? error.fields ?? [:])
+        if session.isForm, let pane = pane(session) {
+            pane.showErrors(session.editor?.fields ?? error.fields ?? [:])
             notify(session, error.message)
         } else {
             fail(error)
@@ -816,8 +849,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Shows message under the open form, or as an alert.
     private func notify(_ session: MacSession, _ message: String) {
-        if session.isForm, detailStack.last === session {
-            detail.showMessage(message)
+        if session.isForm, let pane = pane(session) {
+            pane.showMessage(message)
             NSAccessibility.post(element: window as Any, notification: .announcementRequested,
                                  userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         } else {
@@ -954,8 +987,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Window
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !closing, detailStack.last?.dirty == true else { return true }
-        leaveDetail {
+        guard !closing, detailStack.last?.dirty == true || contentSession?.dirty == true else { return true }
+        leaveAll {
             self.closing = true
             self.setDetail([])
             self.window.close()

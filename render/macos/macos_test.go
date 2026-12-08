@@ -75,6 +75,11 @@ expect(!clean.dirty, "an untouched form is clean")
 expect(clean.status == nil, "no status without one")
 clean.changed = true
 expect(clean.status == "Unsaved changes · draft kept", "changed status")
+let plain = try decodeReply(#"{"version":1,"instance":"p1","screen":{"route":"/","title":"Speech","form":{"status":"Ready","fields":[{"key":"text","label":"Text","value":"Hi","kind":"multiline"}]}}}"#)
+let speech = MacSession(instance: "p1", screen: plain.screen!, editor: nil)
+speech.changed = true
+expect(speech.dirty && speech.status == "Ready", "a form without a draft keeps its own status")
+expect(MacLeavePrompt(nil).title == "Discard your changes?", "a prompt without a draft asks to discard")
 expect(MacLeavePrompt(form.draft).keepDraft == "Keep Draft" && MacLeavePrompt(nil).discard == "Discard Changes", "leave prompt words")
 expect(session.screen.hasUndrawnContent, "components are not drawn yet")
 

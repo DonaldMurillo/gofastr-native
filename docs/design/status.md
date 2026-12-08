@@ -123,7 +123,10 @@ form (a note) shows its title and text full width and its other fields in
 a disclosure section. Edits are checkpointed to Go 250 ms after typing
 stops. Leaving a form with unsaved changes (choosing another row or tab,
 Back, closing the window, quitting) asks with the form's own Keep Draft,
-Keep Editing and Discard words, as a window sheet. A saved new item stays
+Keep Editing and Discard words, as a window sheet; a form without a draft
+offers only Keep Editing and Discard. An edit made while a save runs is
+kept: the result is read again for the newest buffer. Forms work in either
+column, including an app whose root screen is a form. A saved new item stays
 open beside the list and is selected there. File previews, images,
 attachments and extension components are not drawn yet; a screen with
 them says so.
@@ -146,6 +149,9 @@ in dark mode, driven through the accessibility API:
 - Quitting with that draft asked first; Keep Draft quit, and after a
   relaunch the note opened with the draft restored.
 - Note details opened, and the Pinned switch changed.
+- `examples/speech/speechnative`, whose root screen is a form: an edit to
+  its text reached the form, and quitting asked to discard it with only
+  Keep Editing and Discard.
 
 A Swift test compiles the renderer and checks decoding, the column
 decisions, the toolbar split, the SF Symbol names, restored draft values,
