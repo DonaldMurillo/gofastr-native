@@ -8,6 +8,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // Form controls. Each field is a native control: an edit, a multiline
@@ -66,11 +68,11 @@ var (
 
 // fieldControl is one field's controls.
 type fieldControl struct {
-	field   FieldView
+	field   nativeframe.FieldView
 	label   uintptr // the label in the label column; 0 for a document's title and body
 	control uintptr
 	problem uintptr // the field's error message
-	options []OptionView
+	options []nativeframe.OptionView
 	// full marks a document's title or body, drawn full width.
 	full bool
 }
@@ -79,7 +81,7 @@ type fieldControl struct {
 type formControls struct {
 	key     string
 	version int
-	view    FormView
+	view    nativeframe.FormView
 	fields  []*fieldControl
 	details *button // opens and closes a document's detail fields
 	open    bool
@@ -94,7 +96,7 @@ type systemTime struct {
 
 // updateForm shows view in p, creating its controls when a different form
 // arrives and writing values only when the form's version changes.
-func (w *window) updateForm(p *pane, view *FormView) {
+func (w *window) updateForm(p *pane, view *nativeframe.FormView) {
 	if view == nil {
 		w.removeForm(p)
 		return
@@ -130,17 +132,17 @@ func (w *window) updateForm(p *pane, view *FormView) {
 	f.view = *view
 }
 
-func fieldOf(view *FormView, key string) FieldView {
+func fieldOf(view *nativeframe.FormView, key string) nativeframe.FieldView {
 	for _, field := range view.Fields {
 		if field.Key == key {
 			return field
 		}
 	}
-	return FieldView{}
+	return nativeframe.FieldView{}
 }
 
 // createForm creates view's controls in tab order after the pane's text.
-func (w *window) createForm(p *pane, view FormView) *formControls {
+func (w *window) createForm(p *pane, view nativeframe.FormView) *formControls {
 	f := &formControls{key: view.Key, view: view}
 	after := p.text
 	add := func(hwnd uintptr) uintptr {
@@ -150,7 +152,7 @@ func (w *window) createForm(p *pane, view FormView) *formControls {
 		}
 		return hwnd
 	}
-	field := func(spec FieldView) {
+	field := func(spec nativeframe.FieldView) {
 		c := &fieldControl{field: spec, full: view.Document && (spec.Title || (spec.Kind == "multiline" && !spec.Detail))}
 		if !c.full {
 			style := uintptr(ssNoPrefix)
@@ -169,7 +171,7 @@ func (w *window) createForm(p *pane, view FormView) *formControls {
 		}
 		f.fields = append(f.fields, c)
 	}
-	var details []FieldView
+	var details []nativeframe.FieldView
 	for _, spec := range view.Fields {
 		if spec.Detail {
 			details = append(details, spec)
@@ -511,7 +513,7 @@ func (w *window) edited(p *pane, c *fieldControl) {
 // that it has not seen. A multiline edit control sends no change
 // notification when its text is set with WM_SETTEXT, which is how UI
 // Automation clients such as voice control set a value.
-func (w *window) act() *Controller {
+func (w *window) act() *nativeframe.Controller {
 	w.readFields(false)
 	return w.controller
 }
@@ -519,7 +521,7 @@ func (w *window) act() *Controller {
 // acting is act before an action. It also records the date or time a
 // required picker shows for an empty value, so the action submits what
 // the person sees. Leaving does not, so an untouched form stays clean.
-func (w *window) acting() *Controller {
+func (w *window) acting() *nativeframe.Controller {
 	w.readFields(true)
 	return w.controller
 }

@@ -1,10 +1,13 @@
 package windows
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // Main runs app in a window until the window closes and returns the
@@ -23,8 +26,8 @@ func Main(app App) int {
 // Run opens the window, starts the app with its data in DataDir(app.ID)
 // and returns when the window closes, after the app's Stop.
 func Run(app App) error {
-	if err := app.validate(); err != nil {
-		return err
+	if err := app.Validate(); err != nil {
+		return fmt.Errorf("windows: %w", err)
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -36,7 +39,7 @@ func Run(app App) error {
 	if err != nil {
 		return err
 	}
-	w.controller = NewController(app, w, w.runner)
+	w.controller = nativeframe.NewController(renderer, app, w, w.runner)
 	w.update()
 	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
 	w.controller.Start(dir)

@@ -8,6 +8,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // Presentations: a task dialog for alerts, confirmations and single
@@ -56,15 +58,15 @@ const (
 var presenting *presentState
 
 type presentState struct {
-	view    PresentView
-	choices []ChoiceView // the buttons, in order
-	checked []bool       // the options, for the check box dialog
-	owner   uintptr      // the window the check box dialog centers over
+	view    nativeframe.PresentView
+	choices []nativeframe.ChoiceView // the buttons, in order
+	checked []bool                   // the options, for the check box dialog
+	owner   uintptr                  // the window the check box dialog centers over
 }
 
 // Present shows view and calls answer with the chosen button and the
 // selected options.
-func (w *window) Present(view PresentView, answer func(choice string, selected []string)) {
+func (w *window) Present(view nativeframe.PresentView, answer func(choice string, selected []string)) {
 	if w.present != nil {
 		answer(w.present(view))
 		return

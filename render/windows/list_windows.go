@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"strings"
 	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // A list's query controls: a search box and a Filter button above the
@@ -42,7 +44,7 @@ func (w *window) createListControls(p *pane) uintptr {
 // updateListControls shows the query controls a list has. While the
 // search box has focus it is written only for another screen, so a
 // query's reply never replaces newer typing.
-func (w *window) updateListControls(p *pane, list *ListView) {
+func (w *window) updateListControls(p *pane, list *nativeframe.ListView) {
 	search := list != nil && list.Search != nil
 	visible(p.search, search)
 	if search {
@@ -109,7 +111,7 @@ func (w *window) listCommand(control uintptr, code uint16) bool {
 // filterMenu lists a list's filters: a submenu of options for each
 // select, a check item for each toggle. Item IDs encode the filter and
 // the option.
-func filterMenuItems(list *ListView) [][]filterItem {
+func filterMenuItems(list *nativeframe.ListView) [][]filterItem {
 	var menus [][]filterItem
 	for i, filter := range list.Filters {
 		var items []filterItem
@@ -133,7 +135,7 @@ type filterItem struct {
 }
 
 // filterChoice turns a chosen menu item into the filter key and value.
-func filterChoice(list *ListView, id int) (key, value string, ok bool) {
+func filterChoice(list *nativeframe.ListView, id int) (key, value string, ok bool) {
 	i, j := id/filterMenuStride, id%filterMenuStride-1
 	if id <= 0 || i >= len(list.Filters) || j < 0 {
 		return "", "", false

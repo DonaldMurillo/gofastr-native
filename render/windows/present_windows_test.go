@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 var (
@@ -39,9 +41,9 @@ func inDialog(act func(dialog uintptr)) {
 // shows it, and the chosen radio button is the answer.
 func TestTaskDialogAnswers(t *testing.T) {
 	_, w, _ := setup(t)
-	view := PresentView{Title: "Install", Message: "Choose a device.", Warning: "Choose a device first.",
-		Buttons: []ChoiceView{{ID: "install", Label: "Install"}, {ID: "", Label: "Cancel"}}, Default: 0, Cancellable: true,
-		Options: []SelectionView{{ID: "a", Label: "Phone"}, {ID: "b", Label: "Tablet"}, {ID: "c", Label: "Watch · Offline", Disabled: true}}}
+	view := nativeframe.PresentView{Title: "Install", Message: "Choose a device.", Warning: "Choose a device first.",
+		Buttons: []nativeframe.ChoiceView{{ID: "install", Label: "Install"}, {ID: "", Label: "Cancel"}}, Default: 0, Cancellable: true,
+		Options: []nativeframe.SelectionView{{ID: "a", Label: "Phone"}, {ID: "b", Label: "Tablet"}, {ID: "c", Label: "Watch · Offline", Disabled: true}}}
 	inDialog(func(d uintptr) {
 		postMessage.Call(d, 0x0400+110, uintptr(idOption+1), 0) // TDM_CLICK_RADIO_BUTTON
 		postMessage.Call(d, 0x0400+102, uintptr(idChoice), 0)   // TDM_CLICK_BUTTON
@@ -57,9 +59,9 @@ func TestTaskDialogAnswers(t *testing.T) {
 // Several options show as check boxes; the checked ones are the answer.
 func TestCheckDialogAnswers(t *testing.T) {
 	_, w, _ := setup(t)
-	view := PresentView{Title: "Colors", Warning: "Pick at most two.", Multiple: true, Picked: []string{"red"},
-		Buttons: []ChoiceView{{ID: "ok", Label: "Choose"}, {ID: "", Label: "Cancel"}}, Default: 0, Cancellable: true,
-		Options: []SelectionView{{ID: "red", Label: "Red"}, {ID: "green", Label: "Green"}, {ID: "gray", Label: "Gray", Disabled: true}}}
+	view := nativeframe.PresentView{Title: "Colors", Warning: "Pick at most two.", Multiple: true, Picked: []string{"red"},
+		Buttons: []nativeframe.ChoiceView{{ID: "ok", Label: "Choose"}, {ID: "", Label: "Cancel"}}, Default: 0, Cancellable: true,
+		Options: []nativeframe.SelectionView{{ID: "red", Label: "Red"}, {ID: "green", Label: "Green"}, {ID: "gray", Label: "Gray", Disabled: true}}}
 	inDialog(func(d uintptr) {
 		green, _, _ := getDlgItem.Call(d, uintptr(idOption+1))
 		send(green, bmSetCheckDialog, 1, 0)
