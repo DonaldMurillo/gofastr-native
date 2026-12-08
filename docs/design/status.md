@@ -588,6 +588,12 @@ on macOS.
 - The first note saved into an empty list stays open beside it. The
   controller now checks for a list to open it beside after reading the
   list again, so this also changed in the Win32 window.
+- Closing the window with unsaved changes asks first, through the new
+  `View.Close`, as the Win32 window does; Keep Editing leaves it open.
+- A row that can join a multiple selection gets a check box even when
+  it opens nothing. A disabled select field takes no input, and
+  `nativeframe.Controller.Edit` ignores edits to a disabled field in
+  either window.
 - A single-line input centers its text in the box. A dialog's title is
   exposed to UI Automation once; it was exposed twice. On Windows the
   window asks for a dark title bar.

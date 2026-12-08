@@ -516,10 +516,15 @@ func (c *Controller) Close(proceed func()) {
 	c.leaveFrom(0, proceed, c.surface.Changed)
 }
 
-// Edit records a change to field key of the form at level.
+// Edit records a change to field key of the form at level. A disabled
+// field keeps its value.
 func (c *Controller) Edit(level int, key string, value string) {
 	s := c.at(level)
 	if s == nil || !s.isForm() {
+		return
+	}
+	fields := s.screen.Form.Fields
+	if i := slices.IndexFunc(fields, func(f nativeui.Field) bool { return f.Key == key }); i < 0 || fields[i].Disabled {
 		return
 	}
 	if old, ok := s.values[key]; !ok || old == value {
