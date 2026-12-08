@@ -259,12 +259,12 @@ func (w *screens) frameNode(frame nativeframe.Frame) Node {
 	var body Node
 	switch {
 	case len(frame.Panes) >= 2:
-		body = Split("panes", 36, w.paneNode(frame.Panes[0]), w.paneNode(frame.Panes[1]))
+		body = Split("panes", 36, w.paneNode(frame.Panes[0], true), w.paneNode(frame.Panes[1], false))
 	case len(frame.Panes) == 1 && frame.Placeholder != "":
 		placeholder := VStack(0, append(append([]Node{{}}, textLines(frame.Placeholder)...), Node{})...).Padding(24)
-		body = Split("panes", 36, w.paneNode(frame.Panes[0]), Panel(placeholder))
+		body = Split("panes", 36, w.paneNode(frame.Panes[0], true), Panel(placeholder))
 	case len(frame.Panes) == 1:
-		body = w.paneNode(frame.Panes[0])
+		body = w.paneNode(frame.Panes[0], false)
 	}
 	main := VStack(0, body, Status(frame.Status))
 	if len(frame.Tabs) == 0 {
@@ -278,16 +278,22 @@ func (w *screens) frameNode(frame nativeframe.Frame) Node {
 }
 
 // paneNode draws one screen of the window: a toolbar with Back, the
-// heading and the actions, then the screen's content.
-func (w *screens) paneNode(p nativeframe.PaneView) Node {
+// heading and the actions, then the screen's content. In the narrow list
+// pane of a split the actions go on a row of their own under the heading.
+func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 	key := paneKey(p)
 	bar := []Node{}
 	if p.CanGoBack {
 		bar = append(bar, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
 	}
 	bar = append(bar, Heading(p.Heading))
-	bar = append(bar, w.actionNodes(p)...)
-	return VStack(8, append([]Node{HStack(8, bar...).Height(44)}, w.bodyNodes(p, false)...)...).Padding(12)
+	rows := []Node{}
+	if actions := w.actionNodes(p); narrow && len(actions) > 0 {
+		rows = append(rows, HStack(8, bar...).Height(44), HStack(8, append(actions, Node{})...).Height(34))
+	} else {
+		rows = append(rows, HStack(8, append(bar, actions...)...).Height(44))
+	}
+	return VStack(8, append(rows, w.bodyNodes(p, false, narrow)...)...).Padding(12)
 }
 
 // actionNodes are a pane's actions as buttons, with the actions that have
@@ -314,7 +320,7 @@ func (w *screens) actionNodes(p nativeframe.PaneView) []Node {
 
 // bodyNodes are a screen's content under its toolbar. In a sheet the
 // flexible parts get a fixed height, since a dialog sizes to its content.
-func (w *screens) bodyNodes(p nativeframe.PaneView, sheet bool) []Node {
+func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	var nodes []Node
 	nodes = append(nodes, textLines(p.Prompt)...)
 	nodes = append(nodes, textLines(p.Notice)...)
@@ -329,7 +335,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet bool) []Node {
 		nodes = append(nodes, text)
 	}
 	if p.List != nil {
-		nodes = append(nodes, w.listNodes(p, sheet)...)
+		nodes = append(nodes, w.listNodes(p, sheet, narrow)...)
 	}
 	if p.Form != nil {
 		nodes = append(nodes, w.formNodes(p, sheet)...)
@@ -344,7 +350,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet bool) []Node {
 	return nodes
 }
 
-func (w *screens) listNodes(p nativeframe.PaneView, sheet bool) []Node {
+func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	key, level, list := paneKey(p), p.Level, p.List
 	var nodes []Node
 	if search := list.Search; search != nil {
@@ -357,7 +363,17 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet bool) []Node {
 			w.controller.Search(level, text)
 		}}).Height(40))
 	}
-	if filters := w.filterNodes(p); len(filters) > 0 {
+	// Filters sit side by side, or one a row in a narrow pane.
+	switch filters := w.filterNodes(p); {
+	case len(filters) == 0:
+	case narrow:
+		nodes = append(nodes, filters...)
+	default:
+		for i := range filters {
+			if filters[i].width == 0 { // a select box; a check box fits its label
+				filters[i] = filters[i].Width(180)
+			}
+		}
 		nodes = append(nodes, HStack(8, append(filters, Node{})...).Height(34))
 	}
 	nodes = append(nodes, textLines(list.Header)...)
@@ -418,7 +434,7 @@ func (w *screens) filterNodes(p nativeframe.PaneView) []Node {
 			nodes = append(nodes, Checkbox(key+"-filter-"+filter.Key, Toggle{Label: filter.Label, Checked: filter.Value == "true", Disabled: filter.Disabled,
 				Change: func(on bool) { w.controller.Query(level, filter.Key, strconv.FormatBool(on)) }}).Width(buttonWidth(filter.Label)+24))
 		default:
-			nodes = append(nodes, w.choiceNode(key+"-filter-"+filter.Key, filter, func(value string) { w.controller.Query(level, filter.Key, value) }).Width(180))
+			nodes = append(nodes, w.choiceNode(key+"-filter-"+filter.Key, filter, func(value string) { w.controller.Query(level, filter.Key, value) }))
 		}
 	}
 	return nodes
@@ -502,7 +518,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 func (w *screens) sheetDialog(sheet nativeframe.SheetView) Dialog {
 	p := sheet.Pane
 	key, level := paneKey(p), p.Level
-	content := w.bodyNodes(p, true)
+	content := w.bodyNodes(p, true, false)
 	var row []Node
 	if p.CanGoBack {
 		row = append(row, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
@@ -556,7 +572,11 @@ func (w *screens) presentDialog(p *screensPresent) Dialog {
 		buttons = append(buttons, PushButton(fmt.Sprintf("present-choice-%d", i), Button{Label: choice.Label, Disabled: choice.Disabled, Press: func() { answer(id) }}).Width(buttonWidth(choice.Label)))
 	}
 	content = append(content, HStack(8, buttons...).Height(34))
-	return Dialog{Title: view.Title, Content: VStack(8, content...), Width: 460, OnCancel: func() {
+	focus := ""
+	if view.Default >= 0 {
+		focus = fmt.Sprintf("present-choice-%d", view.Default)
+	}
+	return Dialog{Title: view.Title, Content: VStack(8, content...), Width: 460, Focus: focus, OnCancel: func() {
 		if view.Cancellable {
 			answer(view.Cancel)
 		}
@@ -579,7 +599,12 @@ func (w *screens) askDialog(a *screensAsk) Dialog {
 	if a.prompt.KeepDraft != "" {
 		buttons = append(buttons, PushButton("ask-keep", Button{Label: a.prompt.KeepDraft, Press: answer("keep")}).Width(buttonWidth(a.prompt.KeepDraft)))
 	}
-	return Dialog{Title: a.prompt.Title, Content: VStack(8, append(textLines(a.prompt.Message), HStack(8, buttons...).Height(34))...), Width: 460, OnCancel: answer("")}
+	// Focus starts on a safe choice, never on Discard.
+	focus := "ask-stay"
+	if a.prompt.KeepDraft != "" {
+		focus = "ask-keep"
+	}
+	return Dialog{Title: a.prompt.Title, Content: VStack(8, append(textLines(a.prompt.Message), HStack(8, buttons...).Height(34))...), Width: 460, OnCancel: answer(""), Focus: focus}
 }
 
 // multilines counts a form's multiline fields. A lone one takes the
