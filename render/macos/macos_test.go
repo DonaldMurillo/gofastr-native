@@ -40,7 +40,7 @@ expect(layout.buttons.map { $0.id } == ["new", "about", "save"], "actions with i
 expect(layout.more.map { $0.id } == ["archive"], "the rest go in More")
 expect(macSymbol("compose") == "square.and.pencil", "compose symbol")
 expect(macSymbol("unknown") == nil, "unknown icons have no symbol")
-for icon in ["compose", "info", "share", "file", "photo", "audio", "notes", "settings"] {
+for icon in ["compose", "info", "share", "file", "photo", "audio", "notes", "settings", "refresh", "device", "build"] {
     expect(NSImage(systemSymbolName: macSymbol(icon)!, accessibilityDescription: nil) != nil, "symbol for " + icon)
 }
 

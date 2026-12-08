@@ -65,6 +65,10 @@ const (
 	IconAudio    Icon = "audio"
 	IconNotes    Icon = "notes"
 	IconSettings Icon = "settings"
+	// Desktop tools: reading a list again, a phone or simulator, a build.
+	IconRefresh Icon = "refresh"
+	IconDevice  Icon = "device"
+	IconBuild   Icon = "build"
 )
 
 // List uses platform list, search and refresh controls.

@@ -337,6 +337,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = (tableView.makeView(withIdentifier: MacRowView.identifier, owner: self) as? MacRowView) ?? MacRowView()
         cell.configure(rows[row])
+        // VoiceOver's press (VO-Space) opens the row, as Return does. The
+        // row is found by identity when pressed, not by its old position.
+        let key = macRowKey(rows[row])
+        cell.onPress = { [weak self] in
+            guard let self, let key, let row = self.rows.first(where: { macRowKey($0) == key }), row.opens else { return false }
+            self.onOpen?(row)
+            return true
+        }
         return cell
     }
 
@@ -433,6 +441,7 @@ final class MacTableView: NSTableView {
 /// metadata at the trailing edge.
 final class MacRowView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("GofastrRow")
+    var onPress: (() -> Bool)?
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
@@ -469,9 +478,13 @@ final class MacRowView: NSTableCellView {
         text.spacing = 1
         text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         text.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        // The text takes the spare width, so the metadata sits at the
+        // trailing edge.
+        text.setHuggingPriority(.defaultLow, for: .horizontal)
         let line = NSStackView(views: [icon, text, metadata])
         line.orientation = .horizontal
         line.alignment = .centerY
+        line.distribution = .fill
         line.spacing = 10
         line.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
@@ -485,6 +498,8 @@ final class MacRowView: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func accessibilityPerformPress() -> Bool { onPress?() ?? false }
 
     func configure(_ row: MacRow) {
         title.stringValue = row.title
