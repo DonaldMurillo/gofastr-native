@@ -1,7 +1,7 @@
 # Desktop renderers
 
-Status: macOS steps 1 to 3, Windows steps 1 and 2 and the macOS web host
-are built; see [status](status.md#macos-native-renderer-appkit),
+Status: macOS and Windows steps 1 to 3 and the macOS web host are
+built; see [status](status.md#macos-native-renderer-appkit),
 [status](status.md#windows-native-renderer) and
 [status](status.md#macos-web-host-wkwebview). `--platform linux` is
 accepted by `build` and `run` and stops with "not built yet".
@@ -107,7 +107,10 @@ same techniques for DPI and theming.
 | `List` | List view in report mode, virtual (`LVS_OWNERDATA`), drawn two lines a row; beside the open row's screen when the window is wide enough, otherwise push |
 | `Form` fields | Edit (multiline for `multiline`), check box, drop-down combo box, date and time pickers (`DTS_SHOWNONE` for optional values); labels in a column; a document's details in a collapsible group |
 | Leaving a dirty form | A task dialog with the form's Keep Draft, Discard and Keep Editing words |
-| Sheets | Modal dialogs (step 3; a push until then) |
+| List queries | A search box above the list, a Filter button whose menu holds the select and toggle filters, and a Load More button below the list |
+| Multiple selection | The list view without `LVS_SINGLESEL`, held to the selection's maximum; the detail pane shows the count |
+| Sheets | An owned modal window over the disabled main window, with a bottom row of Back, the actions, the primary action (the default) and Cancel or Close; Escape cancels |
+| Presentations | A task dialog: the choices as buttons and a single choice as radio buttons; a destructive choice is never the default. A multiple choice is a small dialog of check boxes, since a task dialog has none |
 
 Toolbars (`TOOLBARCLASSNAME`) were not used for actions: a toolbar is
 one Tab stop with arrow keys inside, and buttons keep the Tab order the
@@ -179,10 +182,10 @@ a Linux desktop or under WSLg, and the status entry says which.
    - macOS: build pipeline and a window drawing the Notes example's
      list, navigation, title, actions and tabs (built); then forms and
      drafts (built); then sheets and search (built).
-   - Windows: the same three steps.
+   - Windows: the same three steps (built).
    - Linux: the same, after Windows.
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
-   on macOS).
+   on macOS and Windows).
 5. Web (macOS built: `--platform macos --renderer webview`), then GPU.

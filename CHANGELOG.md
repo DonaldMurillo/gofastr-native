@@ -55,6 +55,14 @@ This repository holds two Go modules, tagged separately:
   group. A saved new item stays open and selected. `nativeui` accepts
   `win32` as a renderer name in `hello`, and `render/windows.App` takes
   `Command` in place of `Render` and `Dispatch`.
+- The Windows renderer draws list search (a search box), select and
+  toggle filters (a Filter menu), Load More paging and multiple selection,
+  whose row IDs go to the list's actions. `sheet` navigation opens an
+  owned modal window with a bottom button row, and presentations open as
+  task dialogs: choices as buttons, a single choice as radio buttons, a
+  multiple choice as a check box dialog. A destructive choice is never
+  the default. `cmd/gofastr-devices/devicesnative` builds and runs on
+  Windows with `--renderer native`.
 - `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
   devices, simulators and emulators this computer reaches, the apps on
   each, and the build history, and launches, installs (the latest fitting

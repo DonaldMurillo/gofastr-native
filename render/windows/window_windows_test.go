@@ -89,7 +89,7 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	if got := windowText(w.hwnd); got != "Notes - Fixture" {
 		t.Errorf("caption %q", got)
 	}
-	if count := send(nav, lbGetCountProc, 0, 0); count != 2 || send(nav, lbGetCurSel, 0, 0) != 0 || !shown(nav) {
+	if count := send(nav, lbGetCountProc, 0, 0); count != 3 || send(nav, lbGetCurSel, 0, 0) != 0 || !shown(nav) {
 		t.Errorf("navigation pane: %d tabs, selection %d", count, send(nav, lbGetCurSel, 0, 0))
 	}
 	if count := send(list, lvmGetItemCount, 0, 0); count != 3 {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,11 @@ type fixture struct {
 	started bool
 	stopped bool
 	applied map[string]string
+	// queries are the values each /rows open received; counted is the
+	// selection Count received; answers are presentation results.
+	queries []map[string]string
+	counted string
+	answers []nativeui.PresentationResult
 	saved   []map[string]string
 	notes   map[string]string // id to title
 	order   []string
@@ -33,6 +40,7 @@ type fixture struct {
 var fixtureTabs = []nativeui.Tab{
 	{ID: "notes", Label: "Notes", Route: "/", Icon: nativeui.IconNotes},
 	{ID: "settings", Label: "Settings", Route: "/settings", Icon: nativeui.IconSettings},
+	{ID: "rows", Label: "Rows", Route: "/rows"},
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -156,6 +164,101 @@ func newFixture(t *testing.T) *fixture {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
 			},
 		}},
+		// /rows has a search, a filter, pages of two rows, and selection
+		// of up to two rows. Row 5 is disabled.
+		nativeui.Route{Path: "/rows", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+			query, parity, page := request.Values["q"], request.Values["parity"], request.Values["page"]
+			f.queries = append(f.queries, maps.Clone(request.Values))
+			var rows []nativeui.Row
+			for i := 1; i <= 6; i++ {
+				title := fmt.Sprint("Row ", i)
+				if !strings.Contains(title, query) || (parity == "even" && i%2 != 0) {
+					continue
+				}
+				rows = append(rows, nativeui.Row{ID: fmt.Sprint("r", i), Title: title, Destination: fmt.Sprint("/row/r", i), Disabled: i == 5})
+			}
+			shown := 2
+			if page != "" {
+				shown, _ = strconv.Atoi(page)
+			}
+			next := ""
+			if len(rows) > shown {
+				rows, next = rows[:shown], fmt.Sprint(shown+2)
+			}
+			return tabbed("rows", nativeui.Screen{Title: "Rows", Values: map[string]string{"q": query, "parity": parity, "page": page},
+				Actions: []nativeui.Action{{ID: "count", Label: "Count"}, {ID: "ask", Label: "Delete"}, {ID: "pick", Label: "Colors"}, {ID: "sheet", Label: "Open sheet"}},
+				List: &nativeui.List{SearchKey: "q", SearchPlaceholder: "Search rows",
+					Filters:   []nativeui.Field{{Key: "parity", Label: "Show", Kind: "select", Value: parity, Options: []nativeui.Option{{Value: "", Label: "All rows"}, {Value: "even", Label: "Even rows"}}}},
+					Paging:    &nativeui.Paging{Key: "page", Next: next, Label: "Load more"},
+					Selection: &nativeui.Selection{Key: "picked", Selected: []string{}, Maximum: 2}, Rows: rows}}), nil
+		}, Actions: map[string]nativeui.Handle{
+			"count": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				f.counted = request.Values["picked"]
+				return nativeui.Result{Announcement: "Counted"}, nil
+			},
+			"ask": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Presentation: &nativeui.Presentation{ID: "confirm", Kind: nativeui.PresentationConfirmation, Title: "Delete the rows?",
+					Choices: []nativeui.PresentationChoice{{ID: "delete", Label: "Delete", Role: "destructive"}, {ID: "keep", Label: "Keep", Role: "cancel"}}, Dismissible: true}}, nil
+			},
+			"pick": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Presentation: &nativeui.Presentation{ID: "colors", Kind: nativeui.PresentationDialog, Title: "Colors",
+					Choices: []nativeui.PresentationChoice{{ID: "ok", Label: "OK"}}, Dismissible: true,
+					Selection: &nativeui.Selection{Options: []nativeui.SelectionOption{{ID: "red", Label: "Red"}, {ID: "green", Label: "Green"}, {ID: "gray", Label: "Gray", Detail: "Out of stock", Disabled: true}},
+						Selected: []string{}, Multiple: true, Min: 1, Max: 2}}}, nil
+			},
+			"sheet": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "sheet", Route: "/sheet"}}, nil
+			},
+		}, Presentations: map[string]nativeui.Respond{
+			"confirm": func(_ context.Context, _ nativeui.Request, result nativeui.PresentationResult) (nativeui.Result, error) {
+				f.answers = append(f.answers, result)
+				return nativeui.Result{Announcement: "Deleted"}, nil
+			},
+			"colors": func(_ context.Context, _ nativeui.Request, result nativeui.PresentationResult) (nativeui.Result, error) {
+				f.answers = append(f.answers, result)
+				return nativeui.Result{Announcement: "Colors chosen"}, nil
+			},
+		}},
+		nativeui.Route{Path: "/row/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+			return tabbed("rows", nativeui.Screen{Title: "Row " + request.Params["id"], Text: "One row.", Actions: []nativeui.Action{{ID: "sheet", Label: "Open sheet"}}}), nil
+		}, Actions: map[string]nativeui.Handle{
+			"sheet": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "sheet", Route: "/sheet"}}, nil
+			},
+		}},
+		// /sheet is a form shown in a sheet. Next pushes a second screen
+		// inside the sheet; Done dismisses it.
+		nativeui.Route{Path: "/sheet", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "New list",
+				Actions: []nativeui.Action{{ID: "next", Label: "Next"}, {ID: "list", Label: "Rows"}, {ID: "save", Label: "Save as row 2", Commit: true}, {ID: "done", Label: "Create", Primary: true, Commit: true}},
+				Form:    &nativeui.Form{Fields: []nativeui.Field{{Key: "name", Label: "Name", Kind: "text"}}}}, nil
+		}, Actions: map[string]nativeui.Handle{
+			"next": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/sheet/more"}}, nil
+			},
+			"list": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/rows"}}, nil
+			},
+			"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"},
+					Saved: &nativeui.SavedState{Route: "/row/r2", Values: request.Values, DraftKey: "fixture.sheet"}}, nil
+			},
+			"done": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				f.applied = request.Values
+				return nativeui.Result{Announcement: "List created", Navigation: &nativeui.Navigation{Kind: "dismiss"}}, nil
+			},
+		}},
+		nativeui.Route{Path: "/sheet/more", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "More", Text: "A second screen in the sheet.",
+				Actions: []nativeui.Action{{ID: "back", Label: "Back to the form"}, {ID: "close", Label: "Close all"}}}, nil
+		}, Actions: map[string]nativeui.Handle{
+			"back": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
+			},
+			"close": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"}}, nil
+			},
+		}},
 		nativeui.Route{Path: "/needs", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Camera", Text: "Point at a code.", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityCamera}}}, nil
 		}},
@@ -199,6 +302,22 @@ type recorder struct {
 	prompts []LeavePrompt
 	answer  string
 	timers  []*fakeTimer
+	// presented are the presentations shown; choose answers each one,
+	// or cancels with "" when nil.
+	// asking runs while a leave prompt is open, as window messages do
+	// in its modal loop.
+	asking    func()
+	presented []PresentView
+	choose    func(PresentView) (string, []string)
+}
+
+func (r *recorder) Present(view PresentView, answer func(string, []string)) {
+	r.presented = append(r.presented, view)
+	if r.choose == nil {
+		answer("", nil)
+		return
+	}
+	answer(r.choose(view))
 }
 
 type fakeTimer struct {
@@ -212,6 +331,9 @@ func (r *recorder) Alert(message string) { r.alerts = append(r.alerts, message) 
 
 func (r *recorder) Ask(prompt LeavePrompt, answer func(string)) {
 	r.prompts = append(r.prompts, prompt)
+	if r.asking != nil {
+		r.asking()
+	}
 	answer(r.answer)
 }
 

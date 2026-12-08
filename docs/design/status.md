@@ -103,7 +103,7 @@ an enabled Windows IME is NOT RUN.
 ## Windows native renderer
 
 `render/windows` draws `nativeui` screens with Win32 controls in the app's
-own process. This is steps 1 and 2 of the
+own process. This is steps 1 to 3 of the
 [desktop renderers](desktop-renderers.md) plan. `build --platform windows --renderer native` writes `<Exe>.exe`, and
 `run` starts it.
 
@@ -117,10 +117,10 @@ screen when the window is at least 840 effective pixels wide beside the
 navigation pane. A narrower window pushes screens, and Back, Alt+Left, the
 Browser Back key and the mouse back button return. Every screen opens
 through the runtime's command protocol: `hello` names the renderer `win32`
-and offers navigation, editor, drafts and announcements. Actions follow
-push, sheet (shown as a push), pop, dismiss and the announcement. A result
-that needs sharing, files, a presentation or a device service reports that
-this window cannot do it yet.
+and offers navigation, editor, drafts, announcements, presentations and
+sheets. Actions follow push, sheet, pop, dismiss and the announcement. A
+result that needs sharing, files or a device service reports that this
+window cannot do it yet.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -204,8 +204,9 @@ managed client in Windows PowerShell 5.1 sees every control as a pane):
 
 NOT RUN:
 
-- Search, filters, selection, paging, sheets as dialogs, presentations,
-  file pickers and live updates. These are step 3.
+- File pickers, `Refreshable` lists and `Live` updates. The window does
+  not offer them yet; the macOS renderer does not either.
+- A physical phone in the devices app. Only the emulator was used.
 - A screen reader (Narrator or NVDA) and a full Tab-order keyboard pass.
   The UI Automation checks above read names and states; they are not a
   screen reader pass.
@@ -227,7 +228,122 @@ pickers stay light, since the Win32 date picker has no dark theme. The
 check box a date picker shows for an optional value has no accessible name.
 The window does not disable a form while a request runs. Typing after a
 leave is approved but before the next screen opens is lost when the form
-closes. The macOS renderer has the same gap.
+closes. The macOS renderer has the same gap. The task dialog and the
+check box dialog stay light in dark mode. The check box dialog does not
+stop a pick past the maximum; the runtime refuses it, and its reason
+("behavior: choose the required number of options") is the runtime's
+wording.
+
+### Sheets, search and presentations (step 3)
+
+A list with a `SearchKey` has a search box above it, with the list's
+placeholder as its cue banner and accessible name. Typing searches 300 ms
+after it stops. Select and toggle `Filters` sit in a menu behind a Filter
+button. `Paging` shows a Load More button below the list, disabled while a
+page loads. A query change opens the list's route again with only its
+query values (the filters, the search and the page key), from the first
+page unless Load More asked for the next one. A newer query replaces one
+still in flight, and a query asked while an action runs waits for it. A
+list with a `Selection` lets the person select several rows, up to its
+`Maximum`; one more shows "You can select up to N items." and keeps the
+selection. The list's actions send the selected row IDs as a sorted JSON
+array under the selection's key, and the selection survives the list being
+read again. In a wide window one selected row opens beside the list as
+before, and several show "N items selected" there. In a narrow window a
+click only selects, so more rows can be added; Enter or a double-click
+opens a row. While the search box has focus, a reply for the same list
+does not overwrite newer typing.
+
+`sheet` navigation opens an owned modal window over the app's window,
+which is disabled until it closes. The sheet's screens push and pop inside
+it. Its actions move to a bottom row: Back on the left, then the actions,
+the primary action (the default button) and Cancel for a form or Close
+otherwise. Escape, Cancel and the window's close button leave the sheet
+with the same draft question as anywhere else. Dismissing it returns to
+the screen that opened it.
+
+A result's `Presentation` opens a task dialog owned by the window or the
+sheet: the message, the choices as buttons with the cancel choice last,
+and a single choice as radio buttons. A disabled choice or option is
+greyed out, and an option's detail follows its label. A destructive choice
+is never the default button; the cancel choice is when the first choice is
+destructive. One gap remains: when every choice is destructive or
+disabled and there is no way out, a task dialog still makes its first
+button the default, because a task dialog always has one. A multiple choice opens a small dialog of check boxes
+instead, since a task dialog has none. The answer goes back with
+`respond`. If the runtime refuses it (`validation` or `stale`), the dialog
+opens again with the reason in its footer and the person's picks kept.
+
+Checked on the same PC by building `examples/gallery/gallerynative` and
+`cmd/gofastr-devices/devicesnative` with `build --platform windows
+--renderer native` and driving them through the UI Automation client:
+
+- Search, filter and page (gallery). Typing "Row 1" in the search box
+  showed the ten matching rows and hid Load More. Clearing it and invoking
+  Load More showed 40 rows. Choosing Even rows in the Filter menu then
+  showed 20 even rows: the first page again.
+- Selection (gallery). Adding three rows to the selection showed "3 items
+  selected"; a fourth stayed unselected with "You can select up to 3
+  items." Count answered "3 of 3 selected." and the three rows stayed
+  selected after the list was read again.
+- Presentations (gallery). The confirmation's focus and default were on
+  Cancel, and Delete answered "You chose delete." The menu showed its
+  unavailable choice disabled. Single selection showed four radio buttons
+  with Blue picked and Gray disabled; picking Green answered "Selected:
+  green." Multiple selection showed check boxes with Gray disabled. Red and
+  Green answered "Selected: green, red." Three picks and Enter brought the
+  dialog back with the runtime's reason and the three picks kept, and
+  Escape cancelled it.
+- Sheet and dismiss (gallery). Open sheet showed the sheet window titled
+  "Sheet" over the disabled window, with Dismiss (the default) and Close.
+  Dismiss closed it and returned to the screen that opened it, and the
+  window was enabled again. Escape closed a second one.
+- Devices (devices app). Refresh read the device list again (none at
+  first). After an API 34 emulator started, the relaunched app listed it.
+  Builds searched by name kept focus in the search box and showed "No
+  builds match." for a name with none. On an Android build of Notes,
+  Install… opened the device dialog; Install with no device picked came
+  back with the runtime's reason in the footer, and picking the emulator
+  installed it ("Installed Notesnative 0.1.0 (1) on Pixel_5_API_34.", and
+  `adb shell pm list packages` listed it). The emulator's app list
+  searched to Notesnative. Uninstall… asked with Cancel as the default;
+  Cancel left the app installed, and Uninstall removed it and returned to
+  the app list.
+
+The live runs found four bugs, now fixed with tests: the task dialog's
+warning icon was passed as a pointer instead of `MAKEINTRESOURCE(-1)`, and
+re-asking after a refused answer crashed the app; radio buttons were never
+disabled (`TDM_ENABLE_RADIO_BUTTON` had the wrong message number); search
+results moved focus out of the search box; and closing a sheet without a
+saved screen closed the detail that opened it. `TestTaskDialogAnswers` and
+`TestCheckDialogAnswers` answer the real dialogs from a second goroutine.
+
+Unit and window tests cover the controller and the window against the
+real runtime: the search delay, a newer query replacing one in flight,
+Load More then a filter starting from the first page, the selection
+maximum and the JSON array an action receives, several rows beside an open
+detail, the default button for each kind of choice, a refused answer asked
+again, and a sheet's own stack, Cancel, Create and Dismiss. Breaking each
+of these guards fails a test: a destructive default, the page reset, the
+selection maximum, sending only the query values, the sheet's draft
+question, focus and newer typing staying in the search box, and a click
+in a narrow window only selecting.
+
+A code review then found four more controller bugs, fixed with tests that
+fail without the fix:
+- A row clicked while an action opened a sheet closed the sheet as soon
+  as it appeared. Rows under a sheet now stay shut.
+- Selecting several rows while the detail's own action ran closed the
+  detail under that action. The selection now waits for the reply, and
+  the detail stays open if the reply opens a sheet over it.
+- One row selected in a list inside a sheet opened that row in the sheet,
+  so a second row could not be added.
+- In a narrow window, saving a sheet that names a saved item closed the
+  detail under the sheet.
+
+A search that fires while the keep-or-discard question is open now waits
+for the answer, so the list the person chose a row from is not replaced
+under them.
 
 ## macOS native renderer (AppKit)
 
@@ -773,8 +889,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   and Uninstall…, the uninstall question had no default button and
   Escape cancelled it, and the Builds tab showed Mac and Windows builds
   with their sizes. Launch, install and uninstall on a device from this
-  app, any simulator or emulator, and the Windows renderer drawing it: NOT
-  RUN.
+  app on macOS, and any simulator or emulator from the Mac: NOT RUN. The
+  Windows renderer drew it and installed and uninstalled a build on an
+  Android emulator (see [Windows native renderer](#windows-native-renderer)).
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
   crashed at launch on the iOS 27.2.1 iPhone (`EXC_BREAKPOINT` in
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the
@@ -826,10 +943,9 @@ Windows and GTK 4 on Linux over the same `nativeui` screens, is in
 [desktop renderers](desktop-renderers.md). macOS builds and runs, with forms and
 drafts, sheets, presentations, search, filters, paging and multiple
 selection (see [macOS native renderer](#macos-native-renderer-appkit)).
-Windows steps 1 and 2 build and run, with forms and drafts (see
-[Windows native renderer](#windows-native-renderer)); next for it are
-sheets, presentations, search, filters, paging and selection. `--platform linux` is accepted and stops with "not built
-yet".
+Windows builds and runs the same three steps (see
+[Windows native renderer](#windows-native-renderer)). `--platform linux`
+is accepted and stops with "not built yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only
