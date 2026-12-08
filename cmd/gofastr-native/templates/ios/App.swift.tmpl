@@ -15,21 +15,36 @@ private let appOrigin = "{{.Origin}}"
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    // Kept here rather than on the scene delegate, so a scene iOS
+    // disconnects and reconnects gets the same web view back.
     var window: UIWindow?
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         GofastrCompiledExtensions.install()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = GoWebViewController()
-        window.makeKeyAndVisible()
-        self.window = window
         return true
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
         var err: NSError?
         _ = {{.Prefix}}Stop(&err)
+    }
+}
+
+// iOS 27 SDK apps must use the scene lifecycle: Info.plist names this class.
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene, let app = UIApplication.shared.delegate as? AppDelegate else { return }
+        let window = app.window ?? UIWindow(windowScene: scene)
+        window.windowScene = scene
+        if window.rootViewController == nil {
+            window.rootViewController = GoWebViewController()
+        }
+        window.makeKeyAndVisible()
+        app.window = window
+        self.window = window
     }
 }
 

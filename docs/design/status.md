@@ -445,6 +445,20 @@ and recovers retired live reads without replaying writes or replacing inputs.
   API 35 emulator by its AVD name. A physical Android phone: NOT RUN. A
   paired iPhone that `devicectl` cannot reach is taken to report no
   `transportType`; that case was not observed: NOT RUN.
+- The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
+  crashed at launch on the iOS 27.2.1 iPhone (`EXC_BREAKPOINT` in
+  `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the
+  phone's crash reports). With the scene delegate it launched and was still
+  running a few seconds later with no new crash report; its screen and sound
+  on the phone: NOT RUN. On the iOS 26.5 simulator, Chord Harp and the
+  WebView Notes host drew their first screens, and native Notes opened a
+  note from a deep link while running and from a cold launch, and restored
+  an unsaved draft after Home and a relaunch. One warm deep link sent right
+  after accepting the "Open in" prompt left the list showing; it did not
+  happen again. The backend now starts from `didFinishLaunching`, so a
+  launch in the background for a refresh task, which connects no scene,
+  still starts it before the refresh runs. A scene that iOS disconnects and
+  reconnects, and a background-refresh launch: NOT RUN.
 - Extension Swift written for adapter API 2, including the UIKit service
   extension dispatch (`GofastrServiceExtensions.swift`) and the generated
   service adapter: not compiled, since no macOS run followed the change. The

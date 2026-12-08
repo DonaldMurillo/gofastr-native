@@ -87,12 +87,16 @@ public func openURL(_ url: URL) -> Bool
 public func checkpoint()
 ```
 
-Keep the renderer strongly retained for the application lifetime. After the
-existing `window = renderer.makeWindow()`, forward a custom-scheme cold launch
-URL immediately with `renderer.openURL(url)`. For warm delivery, the parent's
-`application(_:open:options:)` should first enforce its explicit configured
-scheme allowlist, then return `renderer.openURL(url)`. Scene-based hosts should
-forward their allowlisted `UIOpenURLContext.url` through the same method. The
+Keep the renderer strongly retained for the application lifetime. Apps built
+with the iOS 27 SDK must use the scene lifecycle: the generated host creates
+the window in its `UIWindowSceneDelegate` with `renderer.makeWindow(scene:)`,
+forwards each allowlisted `UIOpenURLContext.url` from the connection options
+(cold launch) and from `scene(_:openURLContexts:)` (warm delivery) with
+`renderer.openURL(url)`, and calls `renderer.checkpoint()` from
+`sceneDidEnterBackground`. When iOS reconnects a scene it disconnected,
+`makeWindow(scene:)` moves the existing window to it rather than starting the
+backend again. `makeWindow()` remains for hosts without scenes, which iOS
+stops at launch once they are built with the iOS 27 SDK. The
 parent owns `CFBundleURLTypes`/`--url-scheme` and delegate/scene glue; no bootstrap
 or application-specific code is added here.
 

@@ -53,7 +53,7 @@ func TestBundledGoNativeRenderer(t *testing.T) {
 		}
 		swift = append(swift, content...)
 	}
-	for _, expected := range []string{"import UIKit", "public struct GofastrNativeBackend", "public final class GofastrNativeRenderer", "UINavigationController", "UITextView", "UIActivityViewController", "keyboardLayoutGuide", "adjustsFontForContentSizeCategory", "try self.backend.render(route, payload)", "try self.backend.dispatch(route, action, payload)", "host.backend.start(directory)", "host.backend.root()", "host.backend.stop()"} {
+	for _, expected := range []string{"import UIKit", "public struct GofastrNativeBackend", "public final class GofastrNativeRenderer", "UINavigationController", "UITextView", "UIActivityViewController", "keyboardLayoutGuide", "adjustsFontForContentSizeCategory", "try self.backend.render(route, payload)", "try self.backend.dispatch(route, action, payload)", "backend.start(directory)", "host.backend.root()", "host.backend.stop()"} {
 		if !bytes.Contains(swift, []byte(expected)) {
 			t.Errorf("native renderer lacks %s", expected)
 		}
@@ -102,10 +102,10 @@ func TestNativeBindingBootstrap(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Count(swift, []byte("\n")) > 60 || len(swift) > 4096 {
+			if bytes.Count(swift, []byte("\n")) > 75 || len(swift) > 4096 {
 				t.Fatal("the native bootstrap must contain binding and app entry wiring only")
 			}
-			for _, expected := range []string{"import " + application.Prefix, "@main", "GofastrNativeRenderer(backend: GofastrNativeBackend(", "renderer.makeWindow()", "renderer.stop()", "throw error"} {
+			for _, expected := range []string{"import " + application.Prefix, "@main", "GofastrNativeRenderer(backend: GofastrNativeBackend(", "UIWindowSceneDelegate", "renderer.makeWindow(scene: scene)", "renderer.stop()", "throw error"} {
 				if !bytes.Contains(swift, []byte(expected)) {
 					t.Errorf("bootstrap lacks %s", expected)
 				}

@@ -22,19 +22,21 @@ func TestURLSchemePackagingIsOptIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Contains(swift, []byte("applicationDidEnterBackground")) || !bytes.Contains(swift, []byte("renderer.checkpoint()")) {
+		if !bytes.Contains(swift, []byte("sceneDidEnterBackground")) || !bytes.Contains(swift, []byte("renderer.checkpoint()")) {
 			t.Fatal("native lifecycle does not checkpoint Go-backed editor state")
 		}
 		if bytes.Contains(plist, []byte("CFBundleURLTypes")) != (scheme != "") || bytes.Contains(swift, []byte("renderer.openURL(url)")) != (scheme != "") {
 			t.Fatalf("deep-link registration is not opt-in for %q", scheme)
 		}
 		if scheme != "" {
-			for _, expected := range []string{"options?[.url]", "guard url.scheme == \"" + scheme + "\"", "renderer.openURL(url)"} {
+			// A scene-based app gets a cold-launch URL in the connection
+			// options and a later one in scene(_:openURLContexts:).
+			for _, expected := range []string{"options.urlContexts", "openURLContexts", "guard url.scheme == \"" + scheme + "\"", "renderer.openURL(url)"} {
 				if !bytes.Contains(swift, []byte(expected)) {
 					t.Fatalf("deep-link bootstrap lacks %s", expected)
 				}
 			}
-			if !bytes.Contains(plist, []byte("<string>"+scheme+"</string>")) || bytes.Count(swift, []byte("\n")) > 75 {
+			if !bytes.Contains(plist, []byte("<string>"+scheme+"</string>")) || bytes.Count(swift, []byte("\n")) > 85 {
 				t.Fatal("deep-link packaging lost its scheme or introduced screen behavior into bootstrap")
 			}
 		}
@@ -150,5 +152,65 @@ func TestInspectRecognizesOpenURLCapability(t *testing.T) {
 		if got := profile.Caps["open-url/v1"]; got != want {
 			t.Fatalf("%s profile open-url/v1 = %q, want %q", profile.Name, got, want)
 		}
+	}
+}
+
+// Apps built with the iOS 27 SDK stop at launch unless they use the scene
+// lifecycle. The built-in hosts declare their scene delegate; a custom host
+// template supplies its own Info.plist entries and delegate.
+func TestIOSSceneLifecycle(t *testing.T) {
+	for _, renderer := range []string{"native", ""} {
+		application := nativeApp(t)
+		application.Renderer = renderer
+		swift, err := render("templates/ios/App.swift.tmpl", application)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if renderer == "" {
+			swift, err = templates.ReadFile("templates/ios/App.swift.tmpl")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, expected := range []string{"final class SceneDelegate: UIResponder, UIWindowSceneDelegate", "willConnectTo session: UISceneSession", "UIWindow(windowScene: scene)"} {
+			if renderer == "native" && expected == "UIWindow(windowScene: scene)" {
+				expected = "renderer.makeWindow(scene: scene)"
+			}
+			if !bytes.Contains(swift, []byte(expected)) {
+				t.Errorf("%q host lacks %s", renderer, expected)
+			}
+		}
+		if renderer == "native" {
+			launch := bytes.Index(swift, []byte("didFinishLaunchingWithOptions"))
+			start := bytes.Index(swift, []byte("renderer.start()"))
+			scene := bytes.Index(swift, []byte("final class SceneDelegate"))
+			if launch < 0 || start < launch || start > scene {
+				t.Error("the native host must start the backend in didFinishLaunching, where a background launch without a scene still runs")
+			}
+		}
+		if bytes.Contains(swift, []byte("UIScreen.main")) {
+			t.Errorf("%q host still sizes a window from UIScreen.main", renderer)
+		}
+		plist, err := render("templates/ios/Info.plist.tmpl", application)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wellFormed(t, "scene Info.plist", plist)
+		for _, expected := range []string{"<key>UIApplicationSceneManifest</key>", "<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>", "<string>GofastrHost.SceneDelegate</string>", "<key>UIWindowSceneSessionRoleApplication</key>"} {
+			if !bytes.Contains(plist, []byte(expected)) {
+				t.Errorf("Info.plist lacks %s", expected)
+			}
+		}
+	}
+	// A custom host cannot add Info.plist keys, so it gets the manifest too
+	// and must define SceneDelegate.
+	custom := nativeApp(t)
+	custom.HostTemplate = "custom/App.swift.tmpl"
+	plist, err := render("templates/ios/Info.plist.tmpl", custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(plist, []byte("<string>GofastrHost.SceneDelegate</string>")) {
+		t.Error("a custom host template has no scene manifest")
 	}
 }
