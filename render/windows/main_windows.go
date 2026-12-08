@@ -1,0 +1,55 @@
+package windows
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"unsafe"
+)
+
+// Main runs app in a window until the window closes and returns the
+// process exit code. A generated main package calls it.
+func Main(app App) int {
+	if err := Run(app); err != nil {
+		title, text := wide(app.Name), wide(err.Error())
+		messageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x10) // MB_ICONERROR
+		runtime.KeepAlive(title)
+		runtime.KeepAlive(text)
+		return 1
+	}
+	return 0
+}
+
+// Run opens the window, starts the app with its data in DataDir(app.ID)
+// and returns when the window closes, after the app's Stop.
+func Run(app App) error {
+	if err := app.validate(); err != nil {
+		return err
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	dir, err := DataDir(app.ID)
+	if err != nil {
+		return err
+	}
+	w, err := newWindow(app)
+	if err != nil {
+		return err
+	}
+	w.controller = NewController(app, w, w.runner)
+	w.update()
+	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
+	w.controller.Start(dir)
+	return w.loop()
+}
+
+// DataDir is the app's private data directory, %LOCALAPPDATA%\<id>,
+// created if missing.
+func DataDir(id string) (string, error) {
+	root, err := os.UserCacheDir() // %LOCALAPPDATA% on Windows
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, id)
+	return dir, os.MkdirAll(dir, 0o700)
+}
