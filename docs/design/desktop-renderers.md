@@ -194,4 +194,5 @@ a Linux desktop or under WSLg, and the status entry says which.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
    on macOS and Windows).
-5. Web (macOS built: `--platform macos --renderer webview`), then GPU.
+5. Web (macOS built: `--platform macos --renderer webview`), then GPU
+   (`desktop.RunScreens` built; `build --renderer gpu` next).

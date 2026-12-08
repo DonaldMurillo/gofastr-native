@@ -385,6 +385,10 @@ func TestSavedSheetKeepsTheDetailInANarrowWindow(t *testing.T) {
 	if c.Depth() != 2 || c.stack[1].screen.Route != "/row/r2" {
 		t.Fatalf("wide: depth %d, top %q", c.Depth(), c.stack[len(c.stack)-1].screen.Route)
 	}
+	// Its row is picked, as picking one row opens it.
+	if !slices.Equal(c.stack[0].picked, []string{"r2"}) || !slices.Equal(c.Frame(true).Panes[0].List.Chosen, []int{1}) {
+		t.Fatalf("the saved row is not picked: %v", c.stack[0].picked)
+	}
 }
 
 func TestSearchWaitsForTheLeavePrompt(t *testing.T) {

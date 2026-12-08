@@ -551,6 +551,131 @@ Drawing one rectangle per pixel column was fast enough, so waveforms are not
 cached as textures. The slider's UI Automation RangeValue pattern and a
 Windows run of these controls are NOT RUN.
 
+## nativeui screens in the GPU window
+
+`desktop.RunScreens` opens a GPU window (`render/desktop`) that draws a
+`nativeui` app's screens from the same `render/nativeframe` frames the
+Win32 window draws, so it has the same navigation, drafts, sheets,
+search and presentations. It names itself `gpu` in the runtime's
+`hello`, which `nativeui` accepts, and keeps the app's data in
+`%LOCALAPPDATA%\<ID>` on Windows and `~/Library/Application Support/<ID>`
+on macOS.
+
+- Tabs are a tab strip. Each screen has a toolbar with Back, its
+  heading and its actions. Actions with an icon are buttons, the rest
+  are in a More menu, and the primary action comes last.
+- A list beside the selected item is a split view. A list with
+  multiple selection shows check boxes, since arrow keys in a table
+  select rows. Search, select and toggle filters, and Load More work as
+  on Windows. Typing in the search box is kept until the results for it
+  arrive.
+- Form fields are text inputs, text areas, switches and select boxes.
+  Date and time fields are text inputs showing `YYYY-MM-DD` and `HH:MM`.
+- Sheets, the keep-or-discard question, presentations and alerts are
+  modal dialogs. Escape cancels a sheet, keeps editing, and answers a
+  dismissible presentation with its cancel choice.
+- `desktop.Paragraph` is new: read-only text wrapped to its width. It is
+  used for a screen's text. `Dialog.Focus` names the control a dialog
+  focuses when it opens: the keep-or-discard question opens on Keep
+  Draft or Keep Editing, never Discard, and a presentation on its
+  default choice.
+- In the list pane of a split, the actions go on a row under the
+  heading and the filters one a row, so the heading is not squeezed
+  out.
+- New note focuses the empty Title, as the Win32 window does, through
+  the new `View.Focus`. Opening a saved note leaves the focus on the
+  list.
+- The first note saved into an empty list stays open beside it. The
+  controller now checks for a list to open it beside after reading the
+  list again, so this also changed in the Win32 window. In a list with
+  multiple selection, a saved item opened beside the list is also its
+  picked row, unless several rows are picked, as picking one row opens
+  it.
+- Closing the window with unsaved changes asks first, through the new
+  `View.Close`, as the Win32 window does; Keep Editing leaves it open.
+- A row that can join a multiple selection gets a check box even when
+  it opens nothing. A disabled select field takes no input, and
+  `nativeframe.Controller.Edit` ignores edits to a disabled field in
+  either window.
+- Text in inputs and text areas sits in the middle of each line, with
+  the font's line box centered on it, and a single-line input centers
+  its line in the box. A dialog's title is exposed to UI Automation
+  once; it was exposed twice. On Windows the window asks for a dark
+  title bar and repaints its caption, since Windows 10 otherwise draws
+  the new colours only after the window is next activated.
+
+Unit tests lay the window out without a GPU and drive it over the test
+app the Win32 tests use: tabs, rows and actions, editing a note and the
+leave question, saving, search with filters and Load More, multiple
+selection, a sheet's Cancel and Create, presentations and alerts.
+Breaking the kept search typing fails a test.
+
+Checked on an Apple silicon Mac by running the Notes example in the
+window and driving it with key events sent to its process:
+- The tabs, toolbar, search box, filters and the empty list showed.
+  Typing "milk" in the search box showed "No matching notes in this
+  view."
+- New note opened the form, which fit the window. A typed title and
+  Enter saved it ("Note saved"), and the list showed it beside the
+  placeholder. Its check box opened the note beside the list.
+- Editing the title, then choosing the Files tab, asked "Keep your
+  draft?" with focus on Keep Draft. Space kept the draft and opened
+  Files. After a relaunch the note showed "Unsaved draft restored".
+- About Notes opened as a dialog with its text wrapped, and Escape
+  closed it.
+- One launch, the first after building, stayed at "Starting…"; it did
+  not happen again in later launches, six of them from fresh data.
+
+Checked on Windows by running the Notes example in the window and
+driving it through UI Automation, on the build before the fixes above:
+- The list, the Notes, Files and Settings tabs, the toolbar, the search
+  box and the filters showed.
+- A new note's title and body, then Done, showed "Note saved" and added
+  the row. Selecting the row opened the note beside the list.
+- Changing the title, then picking Files, asked "Keep your draft?".
+  Discard Changes moved to Files and the note kept its saved title.
+- About Notes opened a dialog, and Escape closed it.
+- "Packing" narrowed two notes to one. Typing "Groceries" with a pause
+  mid-word, so results arrived during typing, kept every keystroke.
+- Closing the window exited the app.
+
+That run found the problems fixed above: focus on Discard, the list
+pane losing its heading and a filter, text at the top of inputs, focus
+left on the tab strip after New note, the first note closing, the
+duplicate dialog titles and the light title bar.
+
+Rechecked on Windows 10 at an earlier commit of the fixes, through UI
+Automation: New note focused the empty Title and typing landed in it;
+each dialog title appeared once as a heading; the keep-or-discard
+question opened on Keep Draft; the list pane beside a note kept its
+heading and all three filters; the first note saved into an empty list
+stayed open beside it in both the GPU and Win32 windows. That run found
+the three problems fixed last: the title bar turned dark only after the
+window was activated again, input text sat a few pixels high, and the
+saved note's row was not picked.
+
+A third run on the same PC, with every fix above, passed all of it:
+- The title bar was dark in the first capture after launch.
+- Capital letters in the Reminder date, Search and Title inputs sat at
+  most 2 screen pixels above the box's centre; in the run before they
+  sat 7 above.
+- The first note saved into an empty list stayed open beside it with
+  its check box on. The Win32 window selected and highlighted its row.
+- Closing the window with an edited title asked "Keep your draft?"
+  with focus on Keep Draft. Keep Editing left the window open with the
+  edit, a second close asked again, and Discard Changes exited.
+
+NOT RUN: a screen reader and a real input method. On
+macOS key events typed only with key codes; characters sent without one
+did not reach Ebitengine's text input.
+
+Known gaps: the GPU window does not scroll, so a long form or a long
+list with multiple selection is cut off at the bottom. Screens are
+always drawn in the wide layout. Buttons are sized from their label's
+length, not measured. Icons are not drawn. A list with multiple
+selection draws its rows as check boxes, with no highlight beyond the
+check. Inputs use the toolkit's monospaced font.
+
 ## Desktop multi-track audio
 
 `device/audio/multitrack` mixes 16-bit WAV stems in memory with one shared

@@ -107,6 +107,16 @@ func TestNegotiateAcceptsWin32(t *testing.T) {
 	}
 }
 
+func TestNegotiateAcceptsGPU(t *testing.T) {
+	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "gpu", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+		CapabilityDrafts: SupportAvailable, CapabilityAnnouncement: SupportAvailable,
+	}})
+	if err != nil || contract.Renderer != "gpu" || !traceRenderer("gpu") {
+		t.Fatalf("contract %+v, err %v", contract, err)
+	}
+}
+
 func TestNegotiateAcceptsAppKit(t *testing.T) {
 	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{
 		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
