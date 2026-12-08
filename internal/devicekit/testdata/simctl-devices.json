@@ -1,0 +1,18 @@
+{
+ "devices": {
+  "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+   {
+    "dataPath": "/Users/you/Library/Developer/CoreSimulator/Devices/00000000-0000-4000-8000-000000000002/data",
+    "dataPathSize": 1,
+    "logPath": "/Users/you/Library/Logs/CoreSimulator/00000000-0000-4000-8000-000000000002",
+    "udid": "00000000-0000-4000-8000-000000000002",
+    "lastUsedAt": "2026-12-08T14:48:22Z",
+    "isAvailable": true,
+    "logPathSize": 1,
+    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+    "state": "Booted",
+    "name": "iPhone 17 Pro"
+   }
+  ]
+ }
+}

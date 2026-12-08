@@ -50,7 +50,14 @@ The actual gate only reads:
   selection requires a physical iPhone with paired/connected CoreDevice state,
   Developer Mode enabled and DDI services available. `--device` can select an
   exact CoreDevice identifier or UDID (including an authorized iPad), never a
-  fuzzy name. Unknown/unavailable states fail closed.
+  fuzzy name. Unknown/unavailable states fail closed. Xcode 27 adds a
+  `properties` block and marks the older `*Properties` blocks deprecated;
+  each field is read from `properties` first and from the older blocks
+  otherwise, so Xcode 15 through 27 reports read the same. DDI availability
+  is only in the older `deviceProperties`. A phone that no tool is using
+  reports its tunnel as disconnected and DDI as unavailable, so this gate
+  fails for it until something opens the tunnel, for example `xcrun
+  devicectl device info details --device <id>` with the phone unlocked.
 - Bounded existing `Info.plist`, physical `iPhoneOS` platform and an arm64
   Mach-O executable, existing `codesign --verify --deep --strict`, and a
   non-ad-hoc team signature. Existing provisioning is decoded with `security
