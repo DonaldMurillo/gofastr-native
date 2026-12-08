@@ -14,6 +14,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -191,11 +192,22 @@ type Controller struct {
 	// first if it succeeded. Both are read by Shutdown.
 	startDone  chan struct{}
 	appStarted atomic.Bool
+	// calls counts backend calls scheduled and not yet returned, so
+	// Shutdown never stops the app under an accepted action.
+	calls sync.WaitGroup
 }
 
 // NewController returns a controller that draws into surface.
 func NewController(app App, surface Surface, run Runner) *Controller {
-	return &Controller{app: app, surface: surface, run: run}
+	c := &Controller{app: app, surface: surface}
+	c.run = func(work func() func()) {
+		c.calls.Add(1)
+		run(func() func() {
+			defer c.calls.Done()
+			return work()
+		})
+	}
+	return c
 }
 
 // Start runs the app's Start in dataDir, then opens the root route.
@@ -234,13 +246,14 @@ func (c *Controller) Start(dataDir string) {
 // Started reports whether the first screen is showing.
 func (c *Controller) Started() bool { return c.started }
 
-// Shutdown waits for a Start in progress, then runs the app's Stop if
-// Start succeeded. Call it once, when the window closes.
+// Shutdown waits for a Start in progress and for every backend call
+// already scheduled, then runs the app's Stop if Start succeeded. Call it
+// once, when the window closes.
 func (c *Controller) Shutdown() error {
 	if c.startDone == nil {
 		return nil
 	}
-	<-c.startDone
+	c.calls.Wait()
 	if !c.appStarted.Load() {
 		return nil
 	}
