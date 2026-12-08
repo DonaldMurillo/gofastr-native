@@ -12,6 +12,19 @@ This repository holds two Go modules, tagged separately:
 
 #### Fixed
 
+- iOS apps built with Xcode 27 (the iOS 27 SDK) crashed at launch on iOS 27
+  with `EXC_BREAKPOINT` in
+  `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`: iOS 27
+  requires the UIScene lifecycle from apps built with its SDK. The generated
+  `Info.plist` now declares `UIApplicationSceneManifest`, and both built-in
+  hosts create their window in a `SceneDelegate`; deep links arrive through
+  the scene's connection options and `scene(_:openURLContexts:)`, and the
+  native host checkpoints from `sceneDidEnterBackground`. The UIKit renderer
+  adds `makeWindow(scene:)`, which reuses its window when iOS reconnects a
+  scene, and `start()`, which the native host calls from
+  `didFinishLaunching` so a background launch without a scene (a refresh
+  task) still starts the Go backend first. A `--host-template` host must now
+  define `SceneDelegate`.
 - `build` and `run --platform ios-device` failed every correctly signed
   build with "self-check non-ad-hoc team signature failed": the self-check
   read `codesign -d` from stdout, and `codesign` prints `TeamIdentifier=`

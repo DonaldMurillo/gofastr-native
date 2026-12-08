@@ -6,14 +6,16 @@ new dependencies, new GoFastr core behavior, or native Android support.
 
 ## Lifecycle and parent glue
 
-`GofastrNativeRenderer.makeWindow()` installs UIApplication notification observers:
+`GofastrNativeRenderer.makeWindow(scene:)` (and the older `makeWindow()`)
+installs UIApplication notification observers, which UIKit also posts in
+scene-based apps:
 
 - will-resign-active and did-enter-background call `suspend()`;
 - did-become-active calls `resume()`;
 - will-terminate calls the existing asynchronous `checkpoint()` as best effort.
 
-The existing generated AppDelegate remains compatible without a required template
-change. Parent-owned entry glue can explicitly call `renderer.suspend()` from
+The generated host uses the scene lifecycle (required for the iOS 27 SDK)
+and checkpoints from `sceneDidEnterBackground`. Parent-owned entry glue can explicitly call `renderer.suspend()` from
 `applicationDidEnterBackground` and `renderer.resume()` from
 `applicationDidBecomeActive`; a scene-based host can use its corresponding scene
 callbacks for the renderer it owns. Keep this glue-only: no storage, retry, or
