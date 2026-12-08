@@ -582,6 +582,15 @@ on macOS.
 - In the list pane of a split, the actions go on a row under the
   heading and the filters one a row, so the heading is not squeezed
   out.
+- New note focuses the empty Title, as the Win32 window does, through
+  the new `View.Focus`. Opening a saved note leaves the focus on the
+  list.
+- The first note saved into an empty list stays open beside it. The
+  controller now checks for a list to open it beside after reading the
+  list again, so this also changed in the Win32 window.
+- A single-line input centers its text in the box. A dialog's title is
+  exposed to UI Automation once; it was exposed twice. On Windows the
+  window asks for a dark title bar.
 
 Unit tests lay the window out without a GPU and drive it over the test
 app the Win32 tests use: tabs, rows and actions, editing a note and the
@@ -605,14 +614,35 @@ window and driving it with key events sent to its process:
 - One launch, the first after building, stayed at "Starting…"; it did
   not happen again in later launches, six of them from fresh data.
 
-NOT RUN: Windows, a screen reader, and a real input method. Key events
-typed only with key codes; characters sent without one did not reach
-Ebitengine's text input.
+Checked on Windows by running the Notes example in the window and
+driving it through UI Automation, on the build before the fixes above:
+- The list, the Notes, Files and Settings tabs, the toolbar, the search
+  box and the filters showed.
+- A new note's title and body, then Done, showed "Note saved" and added
+  the row. Selecting the row opened the note beside the list.
+- Changing the title, then picking Files, asked "Keep your draft?".
+  Discard Changes moved to Files and the note kept its saved title.
+- About Notes opened a dialog, and Escape closed it.
+- "Packing" narrowed two notes to one. Typing "Groceries" with a pause
+  mid-word, so results arrived during typing, kept every keystroke.
+- Closing the window exited the app.
+
+That run found the problems fixed above: focus on Discard, the list
+pane losing its heading and a filter, text at the top of inputs, focus
+left on the tab strip after New note, the first note closing, the
+duplicate dialog titles and the light title bar.
+
+NOT RUN: the fixes above on Windows (they pass the unit tests and a
+Windows cross-compile), a screen reader, and a real input method. On
+macOS key events typed only with key codes; characters sent without one
+did not reach Ebitengine's text input.
 
 Known gaps: the GPU window does not scroll, so a long form or a long
 list with multiple selection is cut off at the bottom. Screens are
 always drawn in the wide layout. Buttons are sized from their label's
-length, not measured. Icons are not drawn.
+length, not measured. Icons are not drawn. A list with multiple
+selection draws its rows as check boxes, and the row whose item is open
+has no highlight. Inputs use the toolkit's monospaced font.
 
 ## Desktop multi-track audio
 

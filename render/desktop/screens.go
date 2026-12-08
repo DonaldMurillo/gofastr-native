@@ -94,6 +94,9 @@ type screens struct {
 	alerts     []string
 	asking     *screensAsk
 	presenting *screensPresent
+	// shown is the key of the screen that last took the focus request: the
+	// sheet's screen, or the last pane's.
+	shown string
 	// typed is the search text typed into a list's search box, by the
 	// list's route, until the list shows results for it. A redraw before
 	// then keeps the newer typing.
@@ -232,7 +235,37 @@ func (w *screens) build() View {
 	if title == "" {
 		title = w.app.Name
 	}
-	return View{Title: title, Content: content}
+	return View{Title: title, Content: content, Focus: w.focusRequest(frame)}
+}
+
+// focusRequest is, once, the key of a newly shown form's empty title, so
+// typing a new note starts in its title as it does in the Win32 window.
+// Opening a saved note leaves the focus where it was, such as on the list
+// the note was picked from.
+func (w *screens) focusRequest(frame nativeframe.Frame) string {
+	var p nativeframe.PaneView
+	switch {
+	case frame.Sheet != nil:
+		p = frame.Sheet.Pane
+	case len(frame.Panes) > 0:
+		p = frame.Panes[len(frame.Panes)-1]
+	default:
+		w.shown = ""
+		return ""
+	}
+	if p.Key == w.shown {
+		return ""
+	}
+	w.shown = p.Key
+	if p.Form == nil {
+		return ""
+	}
+	for _, field := range p.Form.Fields {
+		if field.Title && field.Value == "" && !field.Disabled && field.Kind != "multiline" {
+			return paneKey(p) + "-field-" + field.Key
+		}
+	}
+	return ""
 }
 
 // forgetTyped drops typed search text once its list shows results for it,

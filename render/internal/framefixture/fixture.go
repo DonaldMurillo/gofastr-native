@@ -36,6 +36,9 @@ type Fixture struct {
 	Notes   map[string]string // id to title
 	Order   []string
 	Next    int
+	// NoArchived leaves the disabled Archived row out of the notes list,
+	// so a list without notes has no rows.
+	NoArchived bool
 }
 
 var fixtureTabs = []nativeui.Tab{
@@ -62,7 +65,9 @@ func New(t testing.TB) *Fixture {
 				}
 				rows = append(rows, row)
 			}
-			rows = append(rows, nativeui.Row{ID: "x", Title: "Archived", Disabled: true, Destination: "/notes/x"})
+			if !f.NoArchived {
+				rows = append(rows, nativeui.Row{ID: "x", Title: "Archived", Disabled: true, Destination: "/notes/x"})
+			}
 			return tabbed("notes", nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true,
 				Actions: []nativeui.Action{
 					{ID: "new", Label: "New note", Icon: nativeui.IconCompose},

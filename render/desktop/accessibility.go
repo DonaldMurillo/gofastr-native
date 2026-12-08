@@ -273,8 +273,6 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			add(accElement{Role: accTextRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case splitNode:
 			add(accElement{Role: accSplitterRole, Name: "Splitter", Enabled: true, Box: item.box, Parent: -1})
-		case dialogNode:
-			add(accElement{Role: accHeadingRole, Name: item.node.value.(Dialog).Title, Enabled: true, Box: item.split, Parent: -1})
 		}
 	}
 	snap.hash()

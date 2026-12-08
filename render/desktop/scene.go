@@ -93,6 +93,24 @@ func (s *scene) set(root Node) error {
 	return nil
 }
 
+// request focuses the control with key when it is laid out, can take
+// focus and is not behind a dialog. It reports whether the focus moved.
+func (s *scene) request(key string) bool {
+	item, found := s.find(key)
+	if !found || !item.focusable() {
+		return false
+	}
+	layer := ""
+	if dialog, ok := s.topDialog(); ok {
+		layer = dialog.node.key
+	}
+	if item.dialog != layer {
+		return false
+	}
+	s.focus = key
+	return true
+}
+
 func (s *scene) layout(size image.Point) {
 	if s.size == size && !s.dirty {
 		return
