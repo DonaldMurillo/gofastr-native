@@ -662,6 +662,13 @@ but its content drew again only on a later key event once it was in
 front, and letters reached it only once it was the active app. The
 earlier "Starting…" stall may be the same.
 
+On a Windows 10 PC, `build --platform windows --renderer gpu` built the
+Notes example's `Notesnative.exe`, linked with `-H=windowsgui`, and
+`run` started it and returned. No console window opened. The list
+showed, a saved note went to `%LOCALAPPDATA%\dev.gofastr.notesnative`,
+created on the first save, and the title-bar close button exited the
+app.
+
 Rechecked on Windows 10 at an earlier commit of the fixes, through UI
 Automation: New note focused the empty Title and typing landed in it;
 each dialog title appeared once as a heading; the keep-or-discard
