@@ -436,6 +436,11 @@ func (s *screens) installLatest(ctx context.Context, d devicekit.Device, a devic
 }
 
 func (s *screens) install(ctx context.Context, d devicekit.Device, rec buildhistory.Record) (nativeui.Result, error) {
+	// Checked again here: a dialog may have stayed open while a later build
+	// replaced this one at the same path.
+	if good, why := Compatible(rec, d, s.now()); !good {
+		return nativeui.Result{}, &nativeui.ActionError{Code: "conflict", Message: buildLabel(rec) + " does not install on " + d.Name + ": " + why + "."}
+	}
 	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
 	defer cancel()
 	if err := s.src.Install(ctx, d, rec.Installable()); err != nil {

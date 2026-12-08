@@ -1277,8 +1277,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 setDetail([])
                 reloadContent { self.show(saved) }
             } else {
+                // The screen popped to may list what the action changed,
+                // such as an app just uninstalled: read it again too.
                 setDetail(rest)
-                reloadContent()
+                reloadContent {
+                    guard let top = rest.last, !top.isForm, top.screen.list != nil, self.detailStack.last === top else { return }
+                    self.open(top.screen.route, values: { self.listQuery(top) }, failed: { _ in }) { fresh in
+                        guard self.detailStack.last === top else { return self.close(fresh) }
+                        self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
+                    }
+                }
             }
         case .reload where column == .sheet:
             // A list in a sheet shows what the action changed, and so does

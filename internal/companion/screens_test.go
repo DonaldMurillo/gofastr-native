@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -235,7 +237,11 @@ func TestUninstallAsksAndGoesBack(t *testing.T) {
 func TestBuildInstallsOnTheDeviceChosen(t *testing.T) {
 	when := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	simApp := touchApp(t, "Notes.app")
-	record := buildhistory.Record{Time: when, Command: "run", Platform: "ios-sim", ID: notes.ID, Name: "Notes", Version: "1.1", Build: 2, Artifact: simApp, Bytes: 3 << 20}
+	stamp, err := buildhistory.Stamp(simApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := buildhistory.Record{Time: when, Command: "run", Platform: "ios-sim", ID: notes.ID, Name: "Notes", Version: "1.1", Build: 2, Artifact: simApp, Bytes: 3 << 20, Stamp: stamp}
 	history := writeHistory(t, record)
 	src := &fakeSource{devices: []devicekit.Device{phone, sim}}
 	r := newRenderer(t, src, history)
@@ -260,6 +266,19 @@ func TestBuildInstallsOnTheDeviceChosen(t *testing.T) {
 	done := r.answer(build, asked, "install", []string{"SIM"}, nil)
 	if done.Error != nil || !src.took("install SIM Notes.app") || done.Response.Announcement != "Installed Notes 1.1 (2) on Sim." {
 		t.Fatalf("install: %+v, calls %q", done, src.calls)
+	}
+
+	// A later build at the same path, made while the dialog is open, is
+	// not installed in this build's name.
+	asked = r.act(build, "install", nil)
+	later := stamp.Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(simApp, "Info.plist"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	src.calls = nil
+	replaced := r.answer(build, asked, "install", []string{"SIM"}, nil)
+	if replaced.Error == nil || !strings.Contains(replaced.Error.Message, "a later build replaced it") || src.took("install SIM Notes.app") {
+		t.Fatalf("a replaced build installed: %+v, calls %q", replaced, src.calls)
 	}
 }
 
