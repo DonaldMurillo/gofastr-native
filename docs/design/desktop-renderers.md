@@ -1,8 +1,8 @@
 # Desktop renderers
 
-Status: plan. `--platform macos`, `windows` and `linux` are accepted by
-`build` and `run` and stop with "not built yet". Nothing below has been
-built or run.
+Status: macOS step 1 is built (see `status.md`). `--platform windows`
+and `linux` are accepted by `build` and `run` and stop with "not built
+yet".
 
 ## Goal
 
@@ -65,18 +65,21 @@ a single component where it is the better fit.
 Build, like the iOS pipeline with no Xcode project:
 
 1. `gomobile bind -target=macos` makes the app package an xcframework.
-2. `swiftc -target arm64-apple-macos14` (and `x86_64`, joined with
-   `lipo`) compiles the host and `render/macos` against it.
+2. `swiftc -target arm64-apple-macos14` compiles the host and
+   `render/macos` against it, for this Mac's architecture. A universal
+   build (`x86_64` too, joined with `lipo`) comes with release builds.
 3. The CLI writes the `.app` bundle and `Info.plist` and signs it ad hoc
    (`codesign -s -`). `run` opens it.
 
-First mapping:
+The window follows Apple's Human Interface Guidelines for a Mac app
+built around lists, as Mail and Notes are: a sidebar, a list, and the
+selected item beside the list rather than pushed over it.
 
 | Screen part | AppKit |
 |---|---|
-| Window and navigation | `NSWindow`; routes push in the content area, with Back in the toolbar and Cmd-[ |
-| `Title`, `Actions` | Window title, `NSToolbar` items; the primary action takes Return |
-| `Tabs` | Sidebar (`NSSplitViewController` with a source list) |
+| Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
+| `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
+| `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
 | `List` | `NSTableView`: row title and detail, search in an `NSSearchField`, row actions in a context menu, paging when scrolled to the end |
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time) |
 | `Text` | Read-only `NSTextView` |
@@ -153,8 +156,8 @@ a Linux desktop or under WSLg, and the status entry says which.
 1. This note and the CLI plumbing.
 2. In parallel, one platform per machine:
    - macOS: build pipeline and a window drawing the Notes example's
-     list, navigation, title and actions; then forms and drafts; then
-     tabs, sheets and search.
+     list, navigation, title, actions and tabs (built); then forms and
+     drafts; then sheets and search.
    - Windows: the same three steps.
    - Linux: the same, after Windows.
 3. `nativeui` additions the desktop needs, as they come up.

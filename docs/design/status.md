@@ -100,6 +100,38 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## macOS native renderer (AppKit)
+
+`build --platform macos --renderer native` turns a `nativeui` app package
+into a `.app`: `gomobile bind -target=macos`, a generated Swift host plus
+`render/macos` compiled with `swiftc` for this Mac's architecture, an
+`Info.plist`, and an ad-hoc signature. `run` opens it. Release builds,
+universal (`x86_64` plus `arm64`) builds and `--screenshot` are not
+supported yet.
+
+The renderer draws a three-column split view: tabs as a sidebar source
+list with SF Symbols, the current list, and the selected row's screen in a
+detail column with Back and Cmd-[. Toolbar actions with an icon are SF
+Symbol buttons; the others sit in a More menu. Row actions are in a
+context menu. Text screens are read-only text views. Forms, file previews,
+images, attachments and extension components are not drawn yet; such a
+screen says so instead of showing an empty pane.
+
+Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
+in dark mode: the app built, opened, and showed the Notes, Files and
+Settings tabs in the sidebar; switching to Settings showed its list;
+selecting Behaviors showed its rows in the detail column with subtitles
+wrapping to the column; About opened as text and Done closed it; New note
+showed the "cannot show yet" message for its form. These were driven
+through the accessibility API, which also showed toolbar buttons named
+by their labels (New note, About Notes, More) and sidebar rows read by
+their labels. A Swift test compiles the renderer and checks decoding, the
+column decisions, the toolbar split and the SF Symbol names.
+
+NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
+Return), row actions on real notes (the run had no notes, since creating
+one needs forms), an Intel Mac.
+
 ## macOS desktop renderer
 
 The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
@@ -507,12 +539,12 @@ and recovers retired live reads without replaying writes or replacing inputs.
 
 ## Next steps
 
-Desktop native renderers: `build` and `run` accept `--platform macos`,
-`windows` and `linux` with `--renderer native` and stop with "not built
-yet". The plan, AppKit on macOS, Win32 controls on Windows and GTK 4 on
-Linux over the same `nativeui` screens, is in
-[desktop renderers](desktop-renderers.md). Nothing in it has been built or
-run.
+Desktop native renderers: the plan, AppKit on macOS, Win32 controls on
+Windows and GTK 4 on Linux over the same `nativeui` screens, is in
+[desktop renderers](desktop-renderers.md). macOS builds and runs (see
+[macOS native renderer](#macos-native-renderer-appkit)); next for it are
+forms and drafts, then sheets and search. `--platform windows` and `linux`
+are accepted and stop with "not built yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only
