@@ -64,6 +64,12 @@ func TestDeviceReadinessDoesNotTrustCachedDevices(t *testing.T) {
 			if state == "ipad" && !usableDevice(device, device.Hardware.UDID) {
 				t.Fatal("explicit authorized iPad should be selectable")
 			}
+			// run installs through devicectl, which opens the tunnel and
+			// mounts the DDI itself, so an idle device still qualifies.
+			idle := state == "ready" || state == "unavailable" || state == "no-ddi" || state == "unknown-tunnel"
+			if installableDevice(device, "") != idle {
+				t.Fatalf("incorrect installability for %s", state)
+			}
 		})
 	}
 	for _, invalid := range []string{`{}`, `{"info":{"outcome":"failure"},"result":{"devices":[]}}`, `{"result":{"devices":[]}}`, "bad JSON"} {

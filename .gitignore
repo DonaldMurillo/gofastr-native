@@ -1,5 +1,7 @@
 # Generated build artifacts
 /dist/
+# Example modules run the CLI from their own directory
+/examples/*/dist/
 
 # Default output of go build ./cmd/gofastr-native
 /gofastr-native

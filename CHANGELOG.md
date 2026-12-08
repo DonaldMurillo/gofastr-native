@@ -6,6 +6,25 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
 
+## Unreleased
+
+### Phone apps (`gofastr-native`)
+
+#### Fixed
+
+- `build` and `run --platform ios-device` failed every correctly signed
+  build with "self-check non-ad-hoc team signature failed": the self-check
+  read `codesign -d` from stdout, and `codesign` prints `TeamIdentifier=`
+  to stderr. It now reads both.
+- `run --platform ios-device` refused a ready iPhone as "not a connected,
+  paired iPhone with Developer Mode on" unless another tool had its tunnel
+  open. It now requires a paired physical device with Developer Mode on and
+  lets `devicectl device install` open the tunnel and mount the developer
+  disk image. `doctor --platform ios-device` keeps the stricter check.
+- `examples/chordharp` lists the CLI as a module `tool`, so its README
+  commands (now `go tool gofastr-native`) build again; `go run` of the CLI
+  from that module failed on a missing `go.sum` entry.
+
 ## v0.3.0 (2026-12-07)
 
 ### Phone apps (`gofastr-native`)

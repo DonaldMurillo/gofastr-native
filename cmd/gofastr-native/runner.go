@@ -127,6 +127,25 @@ func (r *runner) outputBytes(desc string, placeholder []byte, name string, args 
 	return stdout.Bytes(), nil
 }
 
+// combinedOutputBytes runs a step and returns stdout followed by stderr,
+// for tools such as codesign -d that report on stderr. In a dry run
+// nothing runs and it returns nil.
+func (r *runner) combinedOutputBytes(desc, name string, args ...string) ([]byte, error) {
+	r.header(desc)
+	fmt.Fprintf(r.out, "    $ %s\n", shellJoin(name, args))
+	if r.dryRun {
+		return nil, nil
+	}
+	cmd := r.command(name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("step %d (%s): %w\n%s", r.step, desc, err, strings.TrimSpace(stderr.String()))
+	}
+	return append(stdout.Bytes(), stderr.Bytes()...), nil
+}
+
 // do runs an in-process step (writing a file, repacking a zip).
 func (r *runner) do(desc string, fn func() error) error {
 	r.header(desc)

@@ -59,13 +59,22 @@ func parseDeviceRecords(content []byte) ([]deviceRecord, error) {
 }
 
 func usableDevice(device deviceRecord, selection string) bool {
+	return installableDevice(device, selection) && device.Connection.Tunnel == "connected" && device.Properties.DDI
+}
+
+// installableDevice is what run needs before devicectl install: a paired
+// physical device with Developer Mode on. devicectl list devices reports
+// the tunnel as disconnected, and DDI services as unavailable, whenever no
+// tool is using the device; the install opens the tunnel and mounts the
+// developer disk image itself.
+func installableDevice(device deviceRecord, selection string) bool {
 	selected := device.Hardware.Type == "iPhone"
 	if selection != "" {
 		selected = selection == device.Identifier || selection == device.Hardware.UDID
 	}
 	return selected && device.Hardware.Platform == "iOS" && device.Hardware.Reality == "physical" &&
-		device.Hardware.UDID != "" && device.Connection.Pairing == "paired" && device.Connection.Tunnel == "connected" &&
-		device.Properties.DeveloperMode == "enabled" && device.Properties.DDI
+		device.Hardware.UDID != "" && device.Connection.Pairing == "paired" &&
+		device.Properties.DeveloperMode == "enabled"
 }
 
 func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) int {
