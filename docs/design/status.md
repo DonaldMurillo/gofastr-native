@@ -551,6 +551,56 @@ Drawing one rectangle per pixel column was fast enough, so waveforms are not
 cached as textures. The slider's UI Automation RangeValue pattern and a
 Windows run of these controls are NOT RUN.
 
+## nativeui screens in the GPU window
+
+`desktop.RunScreens` opens a GPU window (`render/desktop`) that draws a
+`nativeui` app's screens from the same `render/nativeframe` frames the
+Win32 window draws, so it has the same navigation, drafts, sheets,
+search and presentations. It names itself `gpu` in the runtime's
+`hello`, which `nativeui` accepts, and keeps the app's data in
+`%LOCALAPPDATA%\<ID>` on Windows and `~/Library/Application Support/<ID>`
+on macOS.
+
+- Tabs are a tab strip. Each screen has a toolbar with Back, its
+  heading and its actions. Actions with an icon are buttons, the rest
+  are in a More menu, and the primary action comes last.
+- A list beside the selected item is a split view. A list with
+  multiple selection shows check boxes, since arrow keys in a table
+  select rows. Search, select and toggle filters, and Load More work as
+  on Windows. Typing in the search box is kept until the results for it
+  arrive.
+- Form fields are text inputs, text areas, switches and select boxes.
+  Date and time fields are text inputs showing `YYYY-MM-DD` and `HH:MM`.
+- Sheets, the keep-or-discard question, presentations and alerts are
+  modal dialogs. Escape cancels a sheet, keeps editing, and answers a
+  dismissible presentation with its cancel choice.
+- `desktop.Paragraph` is new: read-only text wrapped to its width. It is
+  used for a screen's text.
+
+Unit tests lay the window out without a GPU and drive it over the test
+app the Win32 tests use: tabs, rows and actions, editing a note and the
+leave question, saving, search with filters and Load More, multiple
+selection, a sheet's Cancel and Create, presentations and alerts.
+Breaking the kept search typing fails a test.
+
+Checked on an Apple silicon Mac by running the Notes example in the
+window from a throwaway `main` package. The tabs, toolbar, search box,
+filters and the empty list showed. Tab and Space opened New note, whose
+form fit the window. About Notes opened as a dialog with its text
+wrapped, and Escape closed it. One launch, the first after building,
+stayed at "Starting…"; it did not happen again in six launches from
+fresh data. NOT RUN:
+- typing into the window, since injected keystrokes did not reach
+  Ebitengine's text input, though Tab and Space did;
+- Windows;
+- a screen reader;
+- `build --renderer gpu`, which the CLI does not offer yet.
+
+Known gaps: the GPU window does not scroll, so a long form or a long
+list with multiple selection is cut off at the bottom. Screens are
+always drawn in the wide layout. Buttons are sized from their label's
+length, not measured. Icons are not drawn.
+
 ## Desktop multi-track audio
 
 `device/audio/multitrack` mixes 16-bit WAV stems in memory with one shared

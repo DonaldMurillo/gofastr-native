@@ -92,6 +92,15 @@ This repository holds two Go modules, tagged separately:
 - The macOS renderer opens a row when accessibility presses it, and puts a
   row's metadata at its trailing edge.
 
+- `desktop.RunScreens` and `desktop.MainScreens` draw a `nativeui` app's
+  screens in the GPU window (`render/desktop`), from the same frames the
+  Win32 window draws: tabs, a toolbar per screen, the list beside the
+  selected item, forms, search, filters, Load More, multiple selection,
+  and sheets, presentations, alerts and the keep-or-discard question as
+  modal dialogs. `nativeui` accepts `gpu` as a renderer name in `hello`.
+  `desktop.Paragraph` draws wrapped read-only text. See
+  [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
+
 #### Fixed
 
 - On macOS, typing into a form while leaving it was on its way kept the

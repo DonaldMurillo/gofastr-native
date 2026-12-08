@@ -116,6 +116,8 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		w.drawTable(p, item, focus)
 	case detailNode:
 		w.drawDetail(p, item, focus)
+	case paragraphNode:
+		w.drawParagraph(p, item)
 	case inputNode, areaNode:
 		w.drawField(p, item, focus)
 	case checkboxNode, switchNode:
@@ -286,6 +288,20 @@ func scrollThumb(item placedNode) image.Rectangle {
 	height := min(track.Dy(), max(30, track.Dy()*v.page/v.count))
 	y := track.Min.Y + int(int64(track.Dy()-height)*int64(v.top)/int64(v.count-v.page))
 	return image.Rect(track.Min.X, y, track.Max.X, y+height)
+}
+
+func (w *gpuWindow) drawParagraph(p gpuPainter, item placedNode) {
+	box := item.box.Inset(min(2, item.box.Dx()/2))
+	y := box.Min.Y
+	for _, line := range strings.Split(strings.ReplaceAll(item.node.value.(string), "\r\n", "\n"), "\n") {
+		for _, wrapped := range wrapLine(line, w.theme.body, box.Dx()) {
+			if y+22 > box.Max.Y {
+				return
+			}
+			p.label(image.Rect(box.Min.X, y, box.Max.X, y+22), wrapped, w.paintTheme.body, textColor, 0)
+			y += 22
+		}
+	}
 }
 
 func (w *gpuWindow) drawDetail(p gpuPainter, item placedNode, focused bool) {
