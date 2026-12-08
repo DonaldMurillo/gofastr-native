@@ -1,6 +1,6 @@
 # Desktop renderers
 
-Status: macOS steps 1 and 2 are built (see `status.md`). `--platform windows`
+Status: macOS steps 1 to 3 are built (see `status.md`). `--platform windows`
 and `linux` are accepted by `build` and `run` and stop with "not built
 yet".
 
@@ -80,11 +80,11 @@ selected item beside the list rather than pushed over it.
 | Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
 | `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
-| `List` | `NSTableView`: row title and detail, search in an `NSSearchField`, row actions in a context menu, paging when scrolled to the end |
+| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. |
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
 | `Text` | Read-only `NSTextView` |
-| Sheets and confirmations | Window sheets (`beginSheet`) |
+| Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 
 ## Windows: Win32 controls
 
@@ -158,7 +158,7 @@ a Linux desktop or under WSLg, and the status entry says which.
 2. In parallel, one platform per machine:
    - macOS: build pipeline and a window drawing the Notes example's
      list, navigation, title, actions and tabs (built); then forms and
-     drafts (built); then sheets and search.
+     drafts (built); then sheets and search (built).
    - Windows: the same three steps.
    - Linux: the same, after Windows.
 3. `nativeui` additions the desktop needs, as they come up.
