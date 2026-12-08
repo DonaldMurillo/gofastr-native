@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // Provisioning profiles and signing identities for ios-device builds.
@@ -45,7 +47,7 @@ func (node provisioningNode) field(name string) provisioningNode {
 	return provisioningNode{}
 }
 
-func inspectProvisioning(content []byte, bundleID, team string, devices []deviceRecord, now time.Time) (string, error) {
+func inspectProvisioning(content []byte, bundleID, team string, devices []devicekit.Device, now time.Time) (string, error) {
 	if len(content) > 4<<20 {
 		return "oversized decoded profile", errors.New("profile exceeds 4 MiB")
 	}
@@ -70,7 +72,7 @@ func inspectProvisioning(content []byte, bundleID, team string, devices []device
 	}
 	for _, allowed := range profile.field("ProvisionedDevices").Children {
 		for _, device := range devices {
-			if allowed.XMLName.Local == "string" && allowed.Text == device.Hardware.UDID {
+			if allowed.XMLName.Local == "string" && allowed.Text == device.UDID {
 				return "unexpired until " + expiry.UTC().Format(time.RFC3339) + "; app/team match; usable device allowed", nil
 			}
 		}
