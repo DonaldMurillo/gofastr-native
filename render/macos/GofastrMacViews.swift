@@ -76,16 +76,21 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     let column: MacColumn
     private(set) var screen: MacScreen?
     var onOpen: ((MacRow) -> Void)?
+    /// The content column's selection changed, by the person.
+    var onSelectRows: (([MacRow]) -> Void)?
+    var onLoadMore: (() -> Void)?
     var onRowAction: ((MacRow, MacRowAction) -> Void)?
     var onFieldChange: ((String, String) -> Void)?
 
     private var rows: [MacRow] = []
+    private var selectedIDs: [String] = []
     private var instance: String?
     private var selecting = false
     private let heading = NSTextField(labelWithString: "")
     private let prompt = NSTextField(wrappingLabelWithString: "")
     private let header = NSTextField(labelWithString: "")
     private let footer = NSTextField(wrappingLabelWithString: "")
+    private let loadMore = NSButton(title: "Load More", target: nil, action: nil)
     private let scroll = NSScrollView()
     private let table = MacTableView()
     private let textScroll = NSTextView.scrollableTextView()
@@ -154,7 +159,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         titles.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         let headerRow = NSStackView(views: [header])
         headerRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        let footerRow = NSStackView(views: [footer])
+        loadMore.bezelStyle = .push
+        loadMore.controlSize = .small
+        loadMore.target = self
+        loadMore.action = #selector(loadMoreClicked(_:))
+        let footerRow = NSStackView(views: [footer, loadMore])
+        footerRow.orientation = .vertical
+        footerRow.alignment = .leading
+        footerRow.spacing = 6
         footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         stack = NSStackView(views: [titles, headerRow, scroll, textScroll, formSlot, footerRow])
         stack.orientation = .vertical
@@ -199,15 +211,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func show(_ session: MacSession) {
         loadViewIfNeeded()
         let screen = session.screen
-        let sameList = self.screen?.route == screen.route
-        let selected = sameList && rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].id : nil
+        let sameList = self.screen?.route == screen.route && screen.list != nil
         let sameForm = instance == session.instance && form != nil
         self.screen = screen
         instance = session.instance
         stack.isHidden = false
         // In the content column the window title already names the screen,
         // and a document's title field is its heading.
-        let titled = column == .detail && screen.form?.isDocument != true
+        let titled = column != .content && screen.form?.isDocument != true
         heading.stringValue = titled ? screen.title : ""
         prompt.stringValue = titled ? (screen.prompt ?? "") : ""
         heading.superview?.isHidden = heading.stringValue.isEmpty && prompt.stringValue.isEmpty
@@ -218,21 +229,33 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             rows = list.rows
             header.stringValue = list.header ?? ""
             footer.stringValue = list.footer ?? ""
+            footer.isHidden = footer.stringValue.isEmpty
+            let next = list.paging?.next ?? ""
+            loadMore.title = list.paging?.label?.isEmpty == false ? list.paging!.label! : "Load More"
+            loadMore.isHidden = next.isEmpty
+            loadMore.isEnabled = true
             header.superview?.isHidden = header.stringValue.isEmpty
-            footer.superview?.isHidden = footer.stringValue.isEmpty
+            footer.superview?.isHidden = footer.isHidden && loadMore.isHidden
             scroll.isHidden = false
             textScroll.isHidden = true
+            // Several rows at once only where the list takes a selection.
+            table.allowsMultipleSelection = column == .content && list.selection != nil
+            // A reload keeps the rows that are still there selected; a new
+            // list starts with the ones it names.
+            let keep = sameList ? selectedIDs : (list.selection?.selected ?? [])
             selecting = true
             table.reloadData()
-            if let selected, let index = rows.firstIndex(where: { $0.id == selected }) {
-                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            }
+            let indexes = IndexSet(rows.indices.filter { rows[$0].id.map(keep.contains) == true })
+            table.selectRowIndexes(table.allowsMultipleSelection ? indexes : IndexSet(indexes.first.map { [$0] } ?? []),
+                                   byExtendingSelection: false)
+            selectedIDs = selectedRows.compactMap(\.id)
             selecting = false
             message.stringValue = list.empty ?? ""
             message.isHidden = !rows.isEmpty || message.stringValue.isEmpty
             return
         }
         rows = []
+        selectedIDs = []
         table.reloadData()
         header.superview?.isHidden = true
         footer.superview?.isHidden = true
@@ -277,14 +300,27 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func select(route: String?) {
         loadViewIfNeeded()
         selecting = true
-        defer { selecting = false }
+        defer {
+            selectedIDs = selectedRows.compactMap(\.id)
+            selecting = false
+        }
         if let route, let index = rows.firstIndex(where: { $0.destination == route }) {
-            if table.selectedRow != index { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+            if table.selectedRowIndexes != IndexSet(integer: index) {
+                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            }
             table.scrollRowToVisible(index)
         } else {
             table.deselectAll(nil)
         }
     }
+
+    /// The selected rows, in list order.
+    var selectedRows: [MacRow] {
+        table.selectedRowIndexes.filter { rows.indices.contains($0) }.map { rows[$0] }
+    }
+
+    /// Stops a second Load More while the next page is read.
+    func pagingStarted() { loadMore.isEnabled = false }
 
     func showStatus(_ session: MacSession) {
         form?.setStatus(session.status, note: session.screen.hasUndrawnContent ? "Attachments and media are not shown on the Mac yet." : nil)
@@ -308,15 +344,31 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         rows.indices.contains(row) && rows[row].disabled != true
     }
 
-    /// In the content column, selecting a row shows it beside the list.
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        guard column == .content, !selecting, rows.indices.contains(table.selectedRow) else { return }
-        let row = rows[table.selectedRow]
-        if row.opens { onOpen?(row) }
+    /// Keeps disabled rows out of a selection, and a selection within the
+    /// list's maximum.
+    func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
+        let allowed = IndexSet(proposed.filter { rows.indices.contains($0) && rows[$0].disabled != true })
+        let maximum = screen?.list?.selection?.maximum ?? 0
+        guard maximum > 0, allowed.count > maximum, allowed.count > tableView.selectedRowIndexes.count else { return allowed }
+        NSSound.beep()
+        NSAccessibility.post(element: tableView, notification: .announcementRequested,
+                             userInfo: [.announcement: "You can select up to \(maximum) items.",
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        return tableView.selectedRowIndexes
     }
 
+    /// In the content column, selecting a row shows it beside the list.
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !selecting else { return }
+        selectedIDs = selectedRows.compactMap(\.id)
+        guard column == .content else { return }
+        onSelectRows?(selectedRows)
+    }
+
+    @objc private func loadMoreClicked(_ sender: Any?) { onLoadMore?() }
+
     @objc private func doubleClicked(_ sender: Any?) {
-        guard column == .detail, rows.indices.contains(table.clickedRow) else { return }
+        guard column != .content, rows.indices.contains(table.clickedRow) else { return }
         onOpen?(rows[table.clickedRow])
     }
 
@@ -325,18 +377,21 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         onOpen?(rows[table.selectedRow])
     }
 
+    // The menu names its row by identity, not position: the list can reload
+    // while the menu is open, and an action must not land on whichever row
+    // took the old one's place.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let index = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-        guard rows.indices.contains(index) else { return }
+        guard rows.indices.contains(index), let key = macRowKey(rows[index]) else { return }
         let row = rows[index]
         if row.opens {
-            menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "").representedObject = index
+            menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "").representedObject = key
             if !row.rowActions.isEmpty { menu.addItem(.separator()) }
         }
         for action in row.rowActions {
             let item = menu.addItem(withTitle: action.label, action: #selector(menuAction(_:)), keyEquivalent: "")
-            item.representedObject = [index, action.id] as [Any]
+            item.representedObject = [key, action.id]
             if action.role == "destructive" {
                 item.attributedTitle = NSAttributedString(string: action.label, attributes: [.foregroundColor: NSColor.systemRed])
             }
@@ -344,15 +399,20 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         for item in menu.items { item.target = self }
     }
 
+    /// The row the menu was opened on, if the list still has it.
+    private func row(_ key: String) -> MacRow? {
+        rows.first { macRowKey($0) == key }
+    }
+
     @objc private func menuOpen(_ sender: NSMenuItem) {
-        guard let index = sender.representedObject as? Int, rows.indices.contains(index) else { return }
-        onOpen?(rows[index])
+        guard let key = sender.representedObject as? String, let row = row(key), row.opens else { return }
+        onOpen?(row)
     }
 
     @objc private func menuAction(_ sender: NSMenuItem) {
-        guard let pair = sender.representedObject as? [Any], let index = pair.first as? Int, let id = pair.last as? String,
-              rows.indices.contains(index), let action = rows[index].rowActions.first(where: { $0.id == id }) else { return }
-        onRowAction?(rows[index], action)
+        guard let pair = sender.representedObject as? [String], pair.count == 2, let row = row(pair[0]),
+              let action = row.rowActions.first(where: { $0.id == pair[1] }) else { return }
+        onRowAction?(row, action)
     }
 }
 
@@ -442,4 +502,86 @@ final class MacRowView: NSTableCellView {
         title.textColor = enabled ? .labelColor : .disabledControlTextColor
         setAccessibilityLabel([row.title, row.subtitle, row.metadata].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
     }
+}
+
+// MARK: - Sheets
+
+/// A screen presented as a window sheet: its pane over a row of buttons,
+/// with the primary action as the default button. Escape cancels.
+final class MacSheetController: NSViewController {
+    let pane = MacPaneController(column: .sheet)
+    var onBack: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var onAction: ((String) -> Void)?
+    private let bar = NSStackView()
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 420))
+        addChild(pane)
+        let paneView = pane.view
+        paneView.translatesAutoresizingMaskIntoConstraints = false
+        bar.orientation = .horizontal
+        bar.spacing = 12
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(paneView)
+        root.addSubview(bar)
+        NSLayoutConstraint.activate([
+            paneView.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            paneView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            paneView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bar.topAnchor.constraint(equalTo: paneView.bottomAnchor, constant: 8),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+        ])
+        view = root
+    }
+
+    /// Lays out the buttons for the screen on top: Back at the leading
+    /// edge, then Cancel or Close, the other actions, and the primary one.
+    func configure(_ session: MacSession, canGoBack: Bool) {
+        loadViewIfNeeded()
+        for view in bar.arrangedSubviews { view.removeFromSuperview() }
+        let actions = session.screen.actions ?? []
+        if canGoBack {
+            let back = NSButton(title: "Back", target: self, action: #selector(back(_:)))
+            back.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: nil)
+            back.imagePosition = .imageLeading
+            bar.addArrangedSubview(back)
+        }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        bar.addArrangedSubview(spacer)
+        // A form can be abandoned; a screen without actions only closed.
+        if session.isForm || actions.isEmpty {
+            let cancel = NSButton(title: session.isForm ? "Cancel" : "Close", target: self, action: #selector(cancel(_:)))
+            if !session.isForm { cancel.keyEquivalent = "\r" }
+            bar.addArrangedSubview(cancel)
+        }
+        let primary = actions.firstIndex { $0.primary == true }
+        for (index, action) in actions.enumerated() where index != primary {
+            bar.addArrangedSubview(button(action))
+        }
+        if let primary {
+            let button = button(actions[primary])
+            button.keyEquivalent = "\r"
+            bar.addArrangedSubview(button)
+        }
+    }
+
+    private func button(_ action: MacAction) -> NSButton {
+        let button = NSButton(title: action.label, target: self, action: #selector(run(_:)))
+        button.identifier = NSUserInterfaceItemIdentifier(action.id)
+        return button
+    }
+
+    @objc private func run(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        onAction?(id)
+    }
+
+    @objc private func back(_ sender: Any?) { onBack?() }
+    @objc private func cancel(_ sender: Any?) { onCancel?() }
+
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
 }
