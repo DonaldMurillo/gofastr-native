@@ -164,6 +164,13 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 		t.Fatalf("settings tab: heading %q, text %q", windowText(p0.heading), windowText(p0.text))
 	}
 
+	// Long text is read back whole, so layout measures all of it.
+	long := strings.Repeat("A line of text that wraps. ", 200)
+	setText(p0.text, long)
+	if got := windowText(p0.text); got != long {
+		t.Errorf("windowText returned %d of %d characters", len(got), len(long))
+	}
+
 	// A DPI change rebuilds fonts and keeps drawing.
 	before := w.rowHeight()
 	send(w.hwnd, wmDPIChanged, uintptr(w.dpi*2)<<16|uintptr(w.dpi*2), 0)

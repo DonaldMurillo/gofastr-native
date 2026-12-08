@@ -3,6 +3,7 @@ package windows
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -258,5 +259,28 @@ func TestBadReplies(t *testing.T) {
 	}
 	if err := (App{}).validate(); err == nil {
 		t.Error("an App without functions validated")
+	}
+}
+
+func TestShutdownWaitsForScheduledCalls(t *testing.T) {
+	f := newFixture(t)
+	queued := make(chan func() func(), 4)
+	c := NewController(f.App(), &recorder{}, func(work func() func()) { queued <- work })
+	c.Start(t.TempDir())
+	(<-queued)()()
+	c.OpenRow(0, 1)
+	(<-queued)()()
+	c.Action(1, "save") // accepted, but its backend call has not started
+
+	done := make(chan error)
+	go func() { done <- c.Shutdown() }()
+	select {
+	case <-done:
+		t.Fatal("Shutdown returned before the scheduled save ran")
+	case <-time.After(50 * time.Millisecond):
+	}
+	(<-queued)()
+	if err := <-done; err != nil || len(f.saved) != 1 || !f.stopped {
+		t.Fatalf("shutdown: %v, saved %d, stopped %v", err, len(f.saved), f.stopped)
 	}
 }
