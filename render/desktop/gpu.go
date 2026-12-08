@@ -20,12 +20,14 @@ type gpuWindow struct {
 	current           View
 	dirty             atomic.Bool
 	accessibilityWake chan struct{}
-	scene             scene
-	theme             gpuTheme
-	paintTheme        gpuTheme
-	deviceScale       dpiScale
-	layoutSize        image.Point
-	firstFrame        bool
+	// uncovered asks for a frame when the window is uncovered (macOS).
+	uncovered   chan struct{}
+	scene       scene
+	theme       gpuTheme
+	paintTheme  gpuTheme
+	deviceScale dpiScale
+	layoutSize  image.Point
+	firstFrame  bool
 	// closing is set once the view lets the window close.
 	closing    bool
 	drag       string
@@ -61,6 +63,7 @@ func newGPUWindow(ctx context.Context, view func() View) (*gpuWindow, error) {
 		ctx: ctx, view: view, current: view(), theme: theme, paintTheme: theme,
 		deviceScale: 1, firstFrame: true,
 		accessibilityWake: make(chan struct{}, 1),
+		uncovered:         make(chan struct{}, 1),
 	}
 	if err := w.scene.set(workspaceContent(w.current)); err != nil {
 		return nil, err
@@ -76,6 +79,12 @@ func runGPUWindow(window *gpuWindow, updates <-chan struct{}, game ebiten.Game) 
 	ebiten.SetWindowClosingHandled(true)
 	ebiten.SetFPSMode(ebiten.FPSModeVsyncOn)
 
+	watchOcclusion(func() {
+		select {
+		case window.uncovered <- struct{}{}:
+		default:
+		}
+	})
 	done := make(chan struct{})
 	stopped := make(chan struct{})
 	go window.watch(updates, done, stopped)
@@ -88,16 +97,21 @@ func runGPUWindow(window *gpuWindow, updates <-chan struct{}, game ebiten.Game) 
 	})
 }
 
+// settleFrames is how many frames follow the frame that drew an update.
+const settleFrames = 2
+
 func (w *gpuWindow) watch(updates <-chan struct{}, done <-chan struct{}, stopped chan<- struct{}) {
 	defer close(stopped)
 	var retry *time.Ticker
 	var ticks <-chan time.Time
+	settle := 0
 	defer func() {
 		if retry != nil {
 			retry.Stop()
 		}
 	}()
 	requestFrame := func() {
+		settle = settleFrames
 		ebiten.ScheduleFrame()
 		if ticks == nil {
 			if retry == nil {
@@ -119,10 +133,19 @@ func (w *gpuWindow) watch(updates <-chan struct{}, done <-chan struct{}, stopped
 		case <-w.accessibilityWake:
 			w.dirty.Store(true)
 			requestFrame()
+		case <-w.uncovered:
+			// Draw again, so the window shows its current view.
+			w.dirty.Store(true)
+			requestFrame()
 		case <-ticks:
 			if w.dirty.Load() || w.ctx.Err() != nil {
 				// A native wakeup can be consumed before the game loop waits.
 				// Retry until Update observes the pending work.
+				ebiten.ScheduleFrame()
+			} else if settle > 0 {
+				// The first frame presented after the window was covered
+				// may not reach the screen, so a few more follow it.
+				settle--
 				ebiten.ScheduleFrame()
 			} else {
 				retry.Stop()
