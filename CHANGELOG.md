@@ -24,6 +24,13 @@ This repository holds two Go modules, tagged separately:
   with "not built yet" until its renderer lands. Phone-only flags and
   release flags are refused for them. See
   [desktop renderers](docs/design/desktop-renderers.md).
+- `render/windows` draws `nativeui` screens with Win32 controls:
+  a navigation pane for tabs, icon buttons and a More options menu for
+  actions, a virtual list beside the open row's screen in a wide window,
+  Back and Alt+Left, light and dark mode, and per-monitor DPI. Forms show
+  as read-only text for now. `build --platform windows --renderer native`
+  writes `<Exe>.exe` and `run` starts it. See
+  [status](docs/design/status.md#windows-native-renderer).
 - `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
   devices, simulators and emulators this computer reaches, the apps on
   each, and the build history, and launches, installs (the latest fitting

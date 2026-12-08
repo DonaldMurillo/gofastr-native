@@ -1,8 +1,9 @@
 # Desktop renderers
 
-Status: plan. `--platform macos`, `windows` and `linux` are accepted by
-`build` and `run` and stop with "not built yet". Nothing below has been
-built or run.
+Status: plan, with Windows step 1 built. `--platform windows` builds and
+runs `render/windows`; see [status](status.md#windows-native-renderer).
+`--platform macos` and `linux` are accepted by `build` and `run` and stop
+with "not built yet".
 
 ## Goal
 
@@ -85,24 +86,38 @@ First mapping:
 ## Windows: Win32 controls
 
 `render/windows` is written in Go and calls the app package directly in
-the same process; no gomobile, C# or C++. It uses the Win32 common
-controls (version 6, through an embedded manifest) with per-monitor DPI
-awareness, and builds on what `render/desktop` already does on Windows:
-its system-control renderer (`Host.NativeControls`) and its UI
-Automation provider. WinUI 3 was not chosen: it needs the Windows App SDK
-runtime installed beside the app and a C++ or C# projection.
+the same process; no gomobile, cgo, C# or C++. It calls Win32 through
+`golang.org/x/sys/windows`, uses the common controls version 6 through a
+manifest, and is per-monitor DPI aware (V2). WinUI 3 was not chosen: it
+needs the Windows App SDK runtime installed beside the app and a C++ or
+C# projection. It does not share code with `render/desktop`; it uses the
+same techniques for DPI and theming.
 
 | Screen part | Win32 |
 |---|---|
-| Window and navigation | Top-level window; Back button and Alt+Left |
-| `Title`, `Actions` | Window title, a toolbar (`TOOLBARCLASSNAME`) |
-| `Tabs` | A list box or tree view as a sidebar |
-| `List` | List view in report mode, virtual (`LVS_OWNERDATA`); search edit above it |
-| `Form` fields | Edit (multiline for `multiline`), check box, combo box, date and time pickers |
-| Sheets | Modal dialogs |
+| Window and navigation | Top-level window; a Back button, Alt+Left, Browser Back and the mouse back button |
+| `Title`, `Prompt` | Window caption and a heading in the pane |
+| `Actions` | Icon buttons (Segoe Fluent Icons, Segoe MDL2 Assets on Windows 10) with the label as tooltip and accessible name; a More options menu for actions without an icon; an accent button for a primary action without one |
+| `Tabs` | An owner-drawn list box as a left navigation pane |
+| `List` | List view in report mode, virtual (`LVS_OWNERDATA`), drawn two lines a row; beside the open row's screen when the window is wide enough, otherwise push |
+| `Form` fields | Edit (multiline for `multiline`), check box, combo box, date and time pickers (step 2; read-only text until then) |
+| Sheets | Modal dialogs (step 3; a push until then) |
 
-`build` makes `<Exe>.exe` with `go build -ldflags=-H=windowsgui` and a
-resource object carrying the manifest and icon.
+Toolbars (`TOOLBARCLASSNAME`) were not used for actions: a toolbar is
+one Tab stop with arrow keys inside, and buttons keep the Tab order the
+other controls use. The window follows the system light or dark app mode
+and accent color, darkens the title bar, and asks for Mica in the title
+bar on Windows 11 build 22621 and later.
+
+`build` makes `<Exe>.exe` with `go build -ldflags=-H=windowsgui` from a
+generated main package placed through `-overlay`. The go command does not
+read `.syso` files through an overlay, so the manifest is a committed
+resource object per architecture in `render/windows/manifest`, which the
+generated package imports. An app icon is not built yet.
+
+Step 2 (forms and drafts) needs the `Command` protocol, and
+`nativeui.Negotiate` accepts only the `uikit`, `android` and `webview`
+renderer names. It needs a name for this renderer first.
 
 ## Linux: GTK 4
 
