@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // The physical-device build: the simulator pipeline against the iphoneos
@@ -257,12 +259,10 @@ func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep 
 		return nil
 	}
 	app := signer.bundles[a.ID]
-	var devices []deviceRecord
+	var devices []devicekit.Device
 	if app.profile != nil {
 		for _, udid := range app.profile.Devices {
-			var d deviceRecord
-			d.Hardware.UDID = udid
-			devices = append(devices, d)
+			devices = append(devices, devicekit.Device{UDID: udid})
 		}
 	}
 	execute := func(name string, args ...string) ([]byte, error) {

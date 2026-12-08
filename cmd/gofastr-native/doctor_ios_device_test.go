@@ -10,58 +10,80 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
-func readyDevice() deviceRecord {
-	var device deviceRecord
-	device.Identifier = "core-test-device"
-	device.Hardware.UDID = "test-udid"
-	device.Hardware.Platform = "iOS"
-	device.Hardware.Reality = "physical"
-	device.Hardware.Type = "iPhone"
-	device.Connection.Pairing = "paired"
-	device.Connection.Tunnel = "connected"
-	device.Properties.DeveloperMode = "enabled"
-	device.Properties.DDI = true
-	device.Properties.Name = "Authorized test iPhone"
-	return device
+func readyDevice() devicekit.Device {
+	return devicekit.Device{
+		Platform: devicekit.IOS, Kind: devicekit.Physical, ID: "core-test-device", UDID: "test-udid",
+		Name: "Authorized test iPhone", Type: "iPhone", State: "connected", Paired: true,
+		DeveloperMode: "enabled", DDI: true, Available: true,
+	}
 }
 
-func deviceReport(devices ...deviceRecord) []byte {
-	content, _ := json.Marshal(map[string]any{"info": map[string]any{"outcome": "success"}, "result": map[string]any{"devices": devices}})
+// deviceReport writes devices as devicectl's deprecated *Properties blocks,
+// the shape every Xcode from 15 to 27 writes.
+func deviceReport(devices ...devicekit.Device) []byte {
+	var entries []map[string]any
+	for _, d := range devices {
+		pairing, reality, platform := "unpaired", "", "iOS"
+		if d.Paired {
+			pairing = "paired"
+		}
+		switch d.Kind {
+		case devicekit.Physical:
+			reality = "physical"
+		case devicekit.Simulator:
+			reality = "simulated"
+		}
+		if d.Platform != devicekit.IOS {
+			platform = string(d.Platform)
+		}
+		entries = append(entries, map[string]any{
+			"identifier":           d.ID,
+			"connectionProperties": map[string]any{"pairingState": pairing, "tunnelState": d.State},
+			"deviceProperties":     map[string]any{"name": d.Name, "developerModeStatus": d.DeveloperMode, "ddiServicesAvailable": d.DDI},
+			"hardwareProperties":   map[string]any{"udid": d.UDID, "platform": platform, "reality": reality, "deviceType": d.Type},
+		})
+	}
+	content, _ := json.Marshal(map[string]any{"info": map[string]any{"outcome": "success"}, "result": map[string]any{"devices": entries}})
 	return content
 }
 
 func TestDeviceReadinessDoesNotTrustCachedDevices(t *testing.T) {
-	for _, state := range []string{"ready", "unavailable", "disabled", "unpaired", "no-ddi", "simulator", "mac", "ipad", "unknown-tunnel"} {
+	for _, state := range []string{"ready", "unavailable", "disabled", "unpaired", "no-ddi", "simulator", "unknown-reality", "mac", "ipad", "unknown-tunnel"} {
 		t.Run(state, func(t *testing.T) {
 			device := readyDevice()
 			switch state {
 			case "unavailable":
-				device.Connection.Tunnel = "unavailable"
+				device.State = "unavailable"
 			case "disabled":
-				device.Properties.DeveloperMode = "disabled"
+				device.DeveloperMode = "disabled"
 			case "unpaired":
-				device.Connection.Pairing = "unpaired"
+				device.Paired = false
 			case "no-ddi":
-				device.Properties.DDI = false
+				device.DDI = false
 			case "simulator":
-				device.Hardware.Reality = "simulated"
+				device.Kind = devicekit.Simulator
+			case "unknown-reality":
+				device.Kind = ""
 			case "mac":
-				device.Hardware.Platform = "macOS"
+				device.Platform = "macos"
 			case "ipad":
-				device.Hardware.Type = "iPad"
+				device.Type = "iPad"
 			case "unknown-tunnel":
-				device.Connection.Tunnel = "future-state"
+				device.State = "future-state"
 			}
 			if usableDevice(device, "") != (state == "ready") {
 				t.Fatalf("incorrect readiness for %s", state)
 			}
-			if state == "ipad" && !usableDevice(device, device.Hardware.UDID) {
+			if state == "ipad" && !usableDevice(device, device.UDID) {
 				t.Fatal("explicit authorized iPad should be selectable")
 			}
 			// run installs through devicectl, which opens the tunnel and
@@ -72,16 +94,11 @@ func TestDeviceReadinessDoesNotTrustCachedDevices(t *testing.T) {
 			}
 		})
 	}
-	for _, invalid := range []string{`{}`, `{"info":{"outcome":"failure"},"result":{"devices":[]}}`, `{"result":{"devices":[]}}`, "bad JSON"} {
-		if _, err := parseDeviceRecords([]byte(invalid)); err == nil {
-			t.Fatal("accepted invalid device report", invalid)
-		}
-	}
 	device := readyDevice()
 	second := device
-	second.Identifier = "aaa"
-	devices, err := parseDeviceRecords(deviceReport(device, second))
-	if err != nil || len(devices) != 2 || devices[0].Identifier != "aaa" {
+	second.ID = "aaa"
+	devices, err := devicekit.ParseCoreDevices(deviceReport(device, second))
+	if err != nil || len(devices) != 2 || devices[0].ID != "aaa" || !reflect.DeepEqual(devices[1], device) {
 		t.Fatal(devices, err)
 	}
 	if usableDevice(device, "not-selected") {
@@ -115,7 +132,7 @@ func TestDeviceProvisioningGate(t *testing.T) {
 	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	for _, scenario := range []string{"valid", "wildcard", "expired", "wrong-app", "wrong-team", "wrong-device", "no-usable-device"} {
 		expiry, application, team, device := "2027-11-05T12:00:00Z", "TEAM.dev.example.test", "TEAM", "test-udid"
-		devices := []deviceRecord{readyDevice()}
+		devices := []devicekit.Device{readyDevice()}
 		switch scenario {
 		case "wildcard":
 			application = "TEAM.dev.example.*"
@@ -225,7 +242,7 @@ esac
 		t.Fatal("ad-hoc signature passed readiness")
 	}
 	unavailable := readyDevice()
-	unavailable.Connection.Tunnel = "unavailable"
+	unavailable.State = "unavailable"
 	if err := os.WriteFile(filepath.Join(directory, "devices.json"), deviceReport(unavailable), 0600); err != nil {
 		t.Fatal(err)
 	}
