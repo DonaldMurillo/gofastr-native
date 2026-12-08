@@ -55,8 +55,9 @@ Flags (build, run):
                 attached phone and never boot an emulator)
                 ios-device (signed iPhone build and IPA, needs a Mac, your
                 signing identity and provisioning profiles)
-                macos, windows, linux (desktop apps with --renderer native,
-                and on macOS --renderer webview too; in progress, see
+                macos, windows, linux (desktop apps with --renderer native;
+                on macOS --renderer webview too; on macOS and Windows
+                --renderer gpu, the GPU window; in progress, see
                 docs/design/desktop-renderers.md)
   --pkg         the bind package: webview uses Start, Stop, Handle, Open,
                 Bridge; native uses Start, Stop, Root, Render, Dispatch
