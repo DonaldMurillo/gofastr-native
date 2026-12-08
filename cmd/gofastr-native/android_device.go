@@ -1,10 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // adbDevice is one line of `adb devices`: a serial and its state.
@@ -19,29 +20,6 @@ type adbDevice struct {
 func (d adbDevice) ready() bool    { return d.state == "device" }
 func (d adbDevice) emulator() bool { return d.virtual || strings.HasPrefix(d.serial, "emulator-") }
 
-// emulatorProbe is the shell command whose output looksLikeEmulator reads.
-const emulatorProbe = "getprop ro.boot.qemu; getprop ro.kernel.qemu; getprop ro.hardware"
-
-// looksLikeEmulator reads emulatorProbe's output: the Android emulator sets
-// ro.boot.qemu or ro.kernel.qemu to 1, and emulators report a virtual
-// ro.hardware (goldfish, ranchu, Genymotion's vbox86, Cuttlefish).
-func looksLikeEmulator(out string) bool {
-	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		switch {
-		case i < 2 && line == "1":
-			return true
-		case i == 2:
-			switch line {
-			case "goldfish", "ranchu", "vbox86", "cutf_cvm":
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // markVirtualDevices asks each ready device whose serial does not already
 // say emulator- whether it is one. query runs adb; a failed query leaves
 // the device counted as a phone. A device that is not ready cannot be
@@ -52,7 +30,7 @@ func markVirtualDevices(devices []adbDevice, adb string, query func(name string,
 		if !d.ready() || d.emulator() {
 			continue
 		}
-		if out, err := query(adb, "-s", d.serial, "shell", emulatorProbe); err == nil && looksLikeEmulator(out) {
+		if out, err := query(adb, "-s", d.serial, "shell", devicekit.EmulatorProbe); err == nil && devicekit.LooksLikeEmulator(out) {
 			devices[i].virtual = true
 		}
 	}
@@ -66,21 +44,11 @@ func (e *deviceLookupError) Error() string { return e.err.Error() }
 func (e *deviceLookupError) Unwrap() error { return e.err }
 
 // parseADBDeviceStates reads every device line of `adb devices`, whatever
-// its state. A Linux host without udev rules reports "no permissions (...)",
-// so the state is everything after the serial.
+// its state.
 func parseADBDeviceStates(out string) []adbDevice {
 	var devices []adbDevice
-	sc := bufio.NewScanner(strings.NewReader(out))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "List of devices") || strings.HasPrefix(line, "*") {
-			continue
-		}
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		devices = append(devices, adbDevice{serial: f[0], state: strings.Join(f[1:], " ")})
+	for _, d := range devicekit.ParseADBDevices(out) {
+		devices = append(devices, adbDevice{serial: d.ID, state: d.State})
 	}
 	return devices
 }

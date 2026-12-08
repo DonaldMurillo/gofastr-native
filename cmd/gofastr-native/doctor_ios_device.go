@@ -3,63 +3,21 @@ package main
 import (
 	"debug/macho"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 type deviceDoctorOptions struct{ app, pkg, device, scheme, require string }
 
-type deviceRecord struct {
-	Identifier string `json:"identifier"`
-	Connection struct {
-		Pairing string `json:"pairingState"`
-		Tunnel  string `json:"tunnelState"`
-	} `json:"connectionProperties"`
-	Properties struct {
-		Name          string `json:"name"`
-		DeveloperMode string `json:"developerModeStatus"`
-		DDI           bool   `json:"ddiServicesAvailable"`
-	} `json:"deviceProperties"`
-	Hardware struct {
-		UDID     string `json:"udid"`
-		Platform string `json:"platform"`
-		Reality  string `json:"reality"`
-		Type     string `json:"deviceType"`
-	} `json:"hardwareProperties"`
-}
-
-func parseDeviceRecords(content []byte) ([]deviceRecord, error) {
-	if len(content) > 8<<20 {
-		return nil, errors.New("devicectl report exceeds 8 MiB")
-	}
-	var report struct {
-		Info struct {
-			Outcome string `json:"outcome"`
-		} `json:"info"`
-		Result *struct {
-			Devices []deviceRecord `json:"devices"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(content, &report); err != nil {
-		return nil, err
-	}
-	if report.Info.Outcome != "success" || report.Result == nil {
-		return nil, errors.New("devicectl did not return a successful device report")
-	}
-	devices := report.Result.Devices
-	sort.Slice(devices, func(first, second int) bool { return devices[first].Identifier < devices[second].Identifier })
-	return devices, nil
-}
-
-func usableDevice(device deviceRecord, selection string) bool {
-	return installableDevice(device, selection) && device.Connection.Tunnel == "connected" && device.Properties.DDI
+func usableDevice(device devicekit.Device, selection string) bool {
+	return installableDevice(device, selection) && device.State == "connected" && device.DDI
 }
 
 // installableDevice is what run needs before devicectl install: a paired
@@ -67,14 +25,13 @@ func usableDevice(device deviceRecord, selection string) bool {
 // the tunnel as disconnected, and DDI services as unavailable, whenever no
 // tool is using the device; the install opens the tunnel and mounts the
 // developer disk image itself.
-func installableDevice(device deviceRecord, selection string) bool {
-	selected := device.Hardware.Type == "iPhone"
+func installableDevice(device devicekit.Device, selection string) bool {
+	selected := device.Type == "iPhone"
 	if selection != "" {
-		selected = selection == device.Identifier || selection == device.Hardware.UDID
+		selected = selection == device.ID || selection == device.UDID
 	}
-	return selected && device.Hardware.Platform == "iOS" && device.Hardware.Reality == "physical" &&
-		device.Hardware.UDID != "" && device.Connection.Pairing == "paired" &&
-		device.Properties.DeveloperMode == "enabled"
+	return selected && device.Platform == devicekit.IOS && device.Kind == devicekit.Physical &&
+		device.UDID != "" && device.Paired && device.DeveloperMode == "enabled"
 }
 
 func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) int {
@@ -155,12 +112,12 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 	if err != nil {
 		checks = append(checks, check{name: "CoreDevice JSON report", got: err.Error(), fix: "run xcrun devicectl list devices; inspect Xcode/device availability manually"})
 	}
-	var usable []deviceRecord
+	var usable []devicekit.Device
 	for _, device := range devices {
 		if usableDevice(device, options.device) {
 			usable = append(usable, device)
 		}
-		fmt.Fprintf(r.out, "device %q type=%s pairing=%s tunnel=%s developerMode=%s ddi=%t\n", device.Properties.Name, device.Hardware.Type, device.Connection.Pairing, device.Connection.Tunnel, device.Properties.DeveloperMode, device.Properties.DDI)
+		fmt.Fprintf(r.out, "device %q kind=%s type=%s paired=%t tunnel=%s developerMode=%s ddi=%t\n", device.Name, device.Kind, device.Type, device.Paired, device.State, device.DeveloperMode, device.DDI)
 	}
 	checks = append(checks, check{name: "connected usable physical iPhone (or exact --device)", ok: len(usable) > 0,
 		got: fmt.Sprintf("%d usable of %d known devices; cached/unavailable entries do not qualify", len(usable), len(devices)),
@@ -196,7 +153,7 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 	return 0
 }
 
-func readDeviceReport(execute func(string, ...string) ([]byte, error)) ([]deviceRecord, error) {
+func readDeviceReport(execute func(string, ...string) ([]byte, error)) ([]devicekit.Device, error) {
 	directory, err := os.MkdirTemp("", "gofastr-device-doctor-")
 	if err != nil {
 		return nil, err
@@ -210,7 +167,7 @@ func readDeviceReport(execute func(string, ...string) ([]byte, error)) ([]device
 	if err != nil {
 		return nil, err
 	}
-	return parseDeviceRecords(content)
+	return devicekit.ParseCoreDevices(content)
 }
 
 type deviceAppInfo struct {
@@ -224,7 +181,7 @@ type deviceAppInfo struct {
 	} `json:"CFBundleURLTypes"`
 }
 
-func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, devices []deviceRecord,
+func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, devices []devicekit.Device,
 	execute func(string, ...string) ([]byte, error), now time.Time) []check {
 	if options.app == "" {
 		return []check{{name: "existing signed physical .app", got: "NOT CHECKED: --app is required for readiness", fix: "supply an existing owner-authorized signed device build; doctor does not build/sign/install"}}

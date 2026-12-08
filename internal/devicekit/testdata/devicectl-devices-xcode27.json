@@ -1,0 +1,273 @@
+{
+ "info": {
+  "arguments": [
+   "devicectl",
+   "list",
+   "devices",
+   "--json-output",
+   "/path/to/out.json"
+  ],
+  "commandType": "devicectl.list.devices",
+  "jsonVersion": 5,
+  "outcome": "success",
+  "version": "651.32"
+ },
+ "result": {
+  "devices": [
+   {
+    "_deprecationNotice": {
+     "deprecatedFields": [
+      "hardwareProperties",
+      "deviceProperties",
+      "connectionProperties"
+     ],
+     "message": "The 'hardwareProperties', 'deviceProperties', 'connectionProperties' fields are deprecated and will be removed in a future release. Use the 'properties' dictionary instead.",
+     "replacement": "properties"
+    },
+    "connectionProperties": {
+     "authenticationType": "manualPairing",
+     "isMobileDeviceOnly": false,
+     "lastConnectionDate": "2026-01-01T00:00:00.000Z",
+     "pairingState": "paired",
+     "potentialHostnames": [
+      "Test-iPhone.coredevice.local",
+      "00000000-0000-4000-8000-000000000001.coredevice.local",
+      "00008160-000000000000000A.coredevice.local"
+     ],
+     "transportType": "localNetwork",
+     "tunnelState": "disconnected",
+     "tunnelTransportProtocol": "tcp"
+    },
+    "deviceProperties": {
+     "bootState": "booted",
+     "ddiServicesAvailable": false,
+     "developerModeStatus": "enabled",
+     "hasInternalOSBuild": false,
+     "name": "Test iPhone",
+     "osBuildUpdate": "24B156",
+     "osVersionNumber": "27.2.1"
+    },
+    "hardwareProperties": {
+     "cpuType": {
+      "name": "arm64e.x1",
+      "subType": -2147483636,
+      "type": 16777228
+     },
+     "deviceType": "iPhone",
+     "ecid": 1000000000000001,
+     "hardwareModel": "V64AP",
+     "isProductionFused": true,
+     "marketingName": "iPhone 18 Pro Max",
+     "platform": "iOS",
+     "productType": "iPhone19,3",
+     "reality": "physical",
+     "serialNumber": "SERIAL0001",
+     "supportedDeviceFamilies": [
+      1
+     ],
+     "thinningProductType": "iPhone19,3",
+     "udid": "00008160-000000000000000A"
+    },
+    "identifier": "00000000-0000-4000-8000-000000000001",
+    "properties": {
+     "connection": {
+      "authenticationType": "manualPairing",
+      "lastConnectionDate": "2026-01-01T00:00:00.000Z",
+      "pairingState": "paired",
+      "state": "disconnected",
+      "transportType": "localNetwork",
+      "tunnelTransportProtocol": "tcp"
+     },
+     "hardware": {
+      "cpuType": {
+       "subtype": 18446744071562067980,
+       "type": 16777228
+      },
+      "deviceType": "iPhone",
+      "ecid": 1000000000000001,
+      "marketingName": "iPhone 18 Pro Max",
+      "platform": "iOS",
+      "productType": "iPhone19,3",
+      "reality": "physical",
+      "serialNumber": "SERIAL0001",
+      "supportedDeviceFamilies": [
+       1
+      ],
+      "thinningProductType": "iPhone19,3",
+      "udid": "00008160-000000000000000A"
+     },
+     "software": {
+      "osBuildVersions": {
+       "buildVersion": {
+        "majorLetterComponent": "B",
+        "majorNumberComponent": 24,
+        "name": "24B156",
+        "revisionVersion": {
+         "components": [
+          24,
+          2,
+          156,
+          0,
+          0
+         ],
+         "originalComponentsCount": 5,
+         "stringValue": "24.2.156.0.0"
+        },
+        "trainProgram": "iOS",
+        "updateNumberComponent": 156
+       },
+       "supplementalBuildVersion": {
+        "majorLetterComponent": "B",
+        "majorNumberComponent": 24,
+        "name": "24B156",
+        "revisionVersion": {
+         "components": [
+          24,
+          2,
+          156,
+          0,
+          0
+         ],
+         "originalComponentsCount": 5,
+         "stringValue": "24.2.156.0.0"
+        },
+        "trainProgram": "iOS",
+        "updateNumberComponent": 156
+       }
+      },
+      "osVersionNumber": {
+       "components": [
+        27,
+        2,
+        1,
+        0,
+        0
+       ],
+       "originalComponentsCount": 3,
+       "stringValue": "27.2.1"
+      }
+     },
+     "state": {
+      "bootState": "booted",
+      "developerModeStatus": {
+       "enabled": {
+        "mode": 1
+       }
+      },
+      "name": "Test iPhone"
+     }
+    },
+    "visibilityClass": "default"
+   },
+   {
+    "_deprecationNotice": {
+     "deprecatedFields": [
+      "hardwareProperties",
+      "deviceProperties",
+      "connectionProperties"
+     ],
+     "message": "The 'hardwareProperties', 'deviceProperties', 'connectionProperties' fields are deprecated and will be removed in a future release. Use the 'properties' dictionary instead.",
+     "replacement": "properties"
+    },
+    "connectionProperties": {
+     "authenticationType": "implicit",
+     "isMobileDeviceOnly": false,
+     "lastConnectionDate": "2026-01-01T00:00:00.000Z",
+     "pairingState": "paired",
+     "potentialHostnames": [],
+     "transportType": "sameMachine",
+     "tunnelState": "disconnected"
+    },
+    "deviceProperties": {
+     "bootState": "shutdown",
+     "ddiServicesAvailable": false,
+     "hasInternalOSBuild": false,
+     "name": "iPhone 17 Pro",
+     "osBuildUpdate": "23F77",
+     "osVersionNumber": "26.5",
+     "provider": "com.apple.CoreSimulator.SimulatorCoreDevicePlugin"
+    },
+    "hardwareProperties": {
+     "cpuType": {
+      "name": "arm64",
+      "subType": 0,
+      "type": 16777228
+     },
+     "deviceType": "iPhone",
+     "hardwareModel": "V53",
+     "marketingName": "iPhone 17 Pro",
+     "platform": "iOS",
+     "productType": "iPhone18,1",
+     "reality": "simulated",
+     "udid": "00000000-0000-4000-8000-000000000002"
+    },
+    "identifier": "00000000-0000-4000-8000-000000000002",
+    "properties": {
+     "connection": {
+      "authenticationType": "implicit",
+      "lastConnectionDate": "2026-01-01T00:00:00.000Z",
+      "pairingState": "paired",
+      "state": "disconnected",
+      "transportType": "sameMachine"
+     },
+     "hardware": {
+      "cpuType": {
+       "subtype": 0,
+       "type": 16777228
+      },
+      "deviceType": "iPhone",
+      "hasActionButton": true,
+      "marketingName": "iPhone 17 Pro",
+      "platform": "iOS",
+      "productType": "iPhone18,1",
+      "reality": "simulated",
+      "supportedBiometrics": [
+       "faceID"
+      ],
+      "supportsSiri": true,
+      "udid": "00000000-0000-4000-8000-000000000002"
+     },
+     "software": {
+      "osBuildVersions": {
+       "buildVersion": {
+        "majorLetterComponent": "F",
+        "majorNumberComponent": 23,
+        "name": "23F77",
+        "revisionVersion": {
+         "components": [
+          23,
+          6,
+          77,
+          0,
+          0
+         ],
+         "originalComponentsCount": 5,
+         "stringValue": "23.6.77.0.0"
+        },
+        "updateNumberComponent": 77
+       }
+      },
+      "osVersionNumber": {
+       "components": [
+        26,
+        5,
+        0,
+        0,
+        0
+       ],
+       "originalComponentsCount": 2,
+       "stringValue": "26.5"
+      }
+     },
+     "state": {
+      "bootState": "shutdown",
+      "name": "iPhone 17 Pro",
+      "preparednessState": 0,
+      "visibilityClass": "simulators"
+     }
+    },
+    "visibilityClass": "simulators"
+   }
+  ]
+ }
+}

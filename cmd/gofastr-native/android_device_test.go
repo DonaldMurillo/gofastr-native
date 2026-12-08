@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // adbListing is `adb devices` output covering the states a phone can be
@@ -238,8 +240,8 @@ func TestLooksLikeEmulator(t *testing.T) {
 		"":                      false,
 		"\n\n1\n":               false, // a hardware name of 1 is not the qemu flag
 	} {
-		if got := looksLikeEmulator(out); got != want {
-			t.Errorf("looksLikeEmulator(%q) = %v", out, got)
+		if got := devicekit.LooksLikeEmulator(out); got != want {
+			t.Errorf("LooksLikeEmulator(%q) = %v", out, got)
 		}
 	}
 }
@@ -322,7 +324,7 @@ func fakeADB(t *testing.T, sdk, devices string, getprop map[string]string, insta
 	log := filepath.Join(dir, "calls.log")
 	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" +
 		"if [ \"$1\" = devices ]; then cat '" + write("devices", "List of devices attached\n"+devices) + "'; exit 0; fi\n" +
-		"if [ \"$3\" = shell ] && [ \"$4\" = '" + emulatorProbe + "' ]; then\n  case \"$2\" in\n"
+		"if [ \"$3\" = shell ] && [ \"$4\" = '" + devicekit.EmulatorProbe + "' ]; then\n  case \"$2\" in\n"
 	i := 0
 	for serial, out := range getprop {
 		i++
