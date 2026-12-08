@@ -180,6 +180,9 @@ final class GoSchemeHandler: NSObject, WKURLSchemeHandler {
     private let queue = DispatchQueue(label: "gofastr.scheme", attributes: .concurrent)
     private let lock = NSLock()
     private var live = Set<ObjectIdentifier>()
+    // How to close each open stream, so a task WebKit stops closes its
+    // stream even while the read waits for a chunk that may never come.
+    private var closers: [ObjectIdentifier: () -> Void] = [:]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         let id = ObjectIdentifier(task)
@@ -234,31 +237,47 @@ final class GoSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
         // Calling any method on a stopped task raises; forget it.
-        lock.withLock { _ = live.remove(ObjectIdentifier(task)) }
+        let id = ObjectIdentifier(task)
+        let close = lock.withLock { () -> (() -> Void)? in
+            live.remove(id)
+            return closers.removeValue(forKey: id)
+        }
+        // Closing ends the Go request and wakes the read blocked on it.
+        if let close { queue.async(execute: close) }
     }
 
     /// SSE and other streamed bodies: pull chunks from Go and hand each
     /// to WebKit as it arrives.
     private func stream(_ task: WKURLSchemeTask, id: ObjectIdentifier, method: String, url: String, headers: String, body: Data?) {
         var err: NSError?
-        guard let s = {{.Prefix}}Open(method, url, headers, body, &err), let reqURL = task.request.url,
-              let http = HTTPURLResponse(url: reqURL, statusCode: s.status, httpVersion: "HTTP/1.1", headerFields: Self.parse(s.headers)) else {
+        guard let s = {{.Prefix}}Open(method, url, headers, body, &err) else {
             let failure: Error = err ?? URLError(.cannotLoadFromNetwork)
             finish(id) { task.didFailWithError(failure) }
             return
         }
-        guard deliver(id, { task.didReceive(http) }) else { try? s.close(); return }
+        // A task stopped while Open ran is closed here; otherwise whichever
+        // of stop and this worker takes the closer first closes the stream.
+        let close: () -> Void = { _ = try? s.close() }
+        guard lock.withLock({ () -> Bool in
+            guard live.contains(id) else { return false }
+            closers[id] = close
+            return true
+        }) else { close(); return }
+        defer { if let close = lock.withLock({ closers.removeValue(forKey: id) }) { close() } }
+        guard let reqURL = task.request.url,
+              let http = HTTPURLResponse(url: reqURL, statusCode: s.status, httpVersion: "HTTP/1.1", headerFields: Self.parse(s.headers)) else {
+            finish(id) { task.didFailWithError(URLError(.badServerResponse)) }
+            return
+        }
+        guard deliver(id, { task.didReceive(http) }) else { return }
         while true {
             let chunk: Data
             do {
                 chunk = try s.read(32 << 10)
             } catch {
-                break // io.EOF or a failure: either way the body ended
+                break // io.EOF, a failure or a close: either way the body ended
             }
-            if !chunk.isEmpty, !deliver(id, { task.didReceive(chunk) }) {
-                try? s.close()
-                return
-            }
+            if !chunk.isEmpty, !deliver(id, { task.didReceive(chunk) }) { return }
         }
         finish(id) { task.didFinish() }
     }
