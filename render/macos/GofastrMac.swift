@@ -36,6 +36,7 @@ struct MacReply: Decodable {
     let response: MacResponse?
     let editor: MacEditor?
     let error: MacActionError?
+    let presentationId: String?
 }
 
 struct MacEditor: Decodable {
@@ -64,6 +65,53 @@ struct MacResponse: Decodable {
     let navigation: MacNavigation?
     let announcement: String?
     let saved: MacSaved?
+    let presentation: MacPresentation?
+}
+
+/// A short task Go asks for: a confirmation, or a choice among options.
+struct MacPresentation: Decodable {
+    let id: String
+    let kind: String
+    let title: String
+    let message: String?
+    let choices: [MacChoice]
+    let selection: MacOptions?
+    let dismissible: Bool?
+}
+
+struct MacChoice: Decodable, Equatable {
+    let id: String
+    let label: String
+    let role: String?
+    let disabled: Bool?
+}
+
+struct MacOptions: Decodable {
+    struct Option: Decodable {
+        let id: String
+        let label: String
+        let detail: String?
+        let disabled: Bool?
+    }
+    let options: [Option]
+    let selected: [String]?
+    let multiple: Bool?
+    let max: Int?
+
+    /// One option at most: radio buttons rather than checkboxes.
+    var single: Bool { multiple != true || max == 1 }
+}
+
+/// A presentation's buttons in NSAlert order: the first is the default,
+/// at the trailing edge, and a cancel choice comes last. A dismissible
+/// presentation without one gets Cancel, answered with no choice.
+func macAlertChoices(_ presentation: MacPresentation) -> [MacChoice] {
+    let cancels = presentation.choices.filter { $0.role == "cancel" }
+    var choices = presentation.choices.filter { $0.role != "cancel" } + cancels
+    if cancels.isEmpty, presentation.dismissible == true {
+        choices.append(MacChoice(id: "", label: "Cancel", role: "cancel", disabled: false))
+    }
+    return choices
 }
 
 struct MacNavigation: Decodable {
@@ -86,6 +134,7 @@ struct MacScreen: Decodable {
     let form: MacForm?
     let tabs: [MacTab]?
     let activeTab: String?
+    let values: [String: String]?
     let filePreview: MacPresent?
     let images: [MacPresent]?
     let attachments: [MacPresent]?
@@ -121,7 +170,34 @@ struct MacList: Decodable {
     let header: String?
     let footer: String?
     let empty: String?
+    let searchKey: String?
+    let searchPlaceholder: String?
+    let filters: [MacField]?
+    let selection: MacListSelection?
+    let paging: MacPaging?
     let rows: [MacRow]
+
+    /// The keys a reload of this list carries: its search, filters and page.
+    var queryKeys: Set<String> {
+        Set((filters ?? []).map(\.key) + [searchKey, paging?.key].compactMap { $0 }.filter { !$0.isEmpty })
+    }
+
+    /// The values a reload of this list sends.
+    func queryValues(_ values: [String: String]) -> [String: String] {
+        values.filter { queryKeys.contains($0.key) }
+    }
+}
+
+struct MacListSelection: Decodable {
+    let key: String?
+    let selected: [String]?
+    let maximum: Int?
+}
+
+struct MacPaging: Decodable {
+    let key: String
+    let next: String?
+    let label: String?
 }
 
 struct MacRow: Decodable {
@@ -202,6 +278,8 @@ func decodeReply(_ json: String) throws -> MacReply {
 enum MacColumn: Equatable {
     case content
     case detail
+    /// A window sheet over both, for a task the person finishes or dismisses.
+    case sheet
 }
 
 /// What an action's result does to the columns, kept apart from AppKit so
@@ -209,6 +287,7 @@ enum MacColumn: Equatable {
 enum MacStep: Equatable {
     case show(String)
     case push(String)
+    case present(String)
     case pop(MacColumn)
     case replace(MacColumn)
     case reload
@@ -218,8 +297,10 @@ func macStep(for response: MacResponse, from column: MacColumn) -> MacStep {
     switch response.navigation?.kind {
     case "push", "sheet":
         guard let route = response.navigation?.route ?? response.screen?.route else { return .reload }
+        // A sheet opens over the window; inside a sheet it goes deeper.
+        if response.navigation?.kind == "sheet" { return column == .sheet ? .push(route) : .present(route) }
         // An action on the list opens its result beside it; an action on
-        // the detail goes deeper in the detail.
+        // the detail or a sheet goes deeper there.
         return column == .content ? .show(route) : .push(route)
     case "pop", "dismiss":
         return .pop(column)
@@ -257,6 +338,56 @@ func macToolbarLayout(_ actions: [MacAction]) -> (buttons: [MacAction], more: [M
         }
     }
     return (buttons, more)
+}
+
+/// The values a list reloads with after a search or filter change: the
+/// list's query keys from the current values, with the page reset.
+func macQuery(_ list: MacList, current: [String: String], changing key: String, to value: String) -> [String: String] {
+    var query = list.queryValues(current)
+    query[key] = value
+    if let page = list.paging?.key, page != key { query[page] = "" }
+    return query
+}
+
+/// One filter in the toolbar's Filter menu, with its choices.
+struct MacFilterSection: Equatable {
+    struct Choice: Equatable {
+        let value: String
+        let label: String
+        let chosen: Bool
+        let enabled: Bool
+    }
+    let key: String
+    let title: String
+    let choices: [Choice]
+}
+
+/// The list's filters as menu sections. A select lists its options with
+/// the current one checked; a switch is one checkable item. Other kinds
+/// are not offered in the menu.
+func macFilterMenu(_ list: MacList?, values: [String: String]) -> [MacFilterSection] {
+    (list?.filters ?? []).compactMap { field in
+        guard field.disabled != true else { return nil }
+        let current = values[field.key] ?? field.value
+        switch field.kind {
+        case "select":
+            let choices = (field.options ?? []).map {
+                MacFilterSection.Choice(value: $0.value, label: $0.label, chosen: $0.value == current, enabled: $0.disabled != true)
+            }
+            return choices.isEmpty ? nil : MacFilterSection(key: field.key, title: field.label, choices: choices)
+        case "toggle":
+            let on = current == "true"
+            return MacFilterSection(key: field.key, title: field.label,
+                                    choices: [.init(value: on ? "false" : "true", label: field.label, chosen: on, enabled: true)])
+        default:
+            return nil
+        }
+    }
+}
+
+/// The selection value an action carries: the selected row IDs as JSON.
+func macSelectionValue(_ ids: [String]) -> String {
+    (try? JSONEncoder().encode(ids.sorted())).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
 }
 
 /// The values a form opens with: its fields, then a restored draft over them.
@@ -321,7 +452,9 @@ final class MacSession {
         self.instance = instance
         self.screen = screen
         self.editor = editor
-        values = screen.form.map { macInitialValues($0, editor: editor) } ?? [:]
+        // A form edits its fields; a list keeps the values it was read
+        // with, its search and filters among them.
+        values = screen.form.map { macInitialValues($0, editor: editor) } ?? screen.values ?? [:]
     }
 
     var isForm: Bool { screen.form != nil }
@@ -349,6 +482,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var connection = ""
     private var contentSession: MacSession?
     private var detailStack: [MacSession] = []
+    private var sheetStack: [MacSession] = []
+    private var sheet: MacSheetController?
+    private var sheetWindow: NSWindow?
+    /// The count shown in the detail column while several rows are selected.
+    private var selectionShown = 0
+    private var searchItem: NSSearchToolbarItem?
+    private var searchRoute: String?
     /// One request at a time. When it finishes, a request kept meanwhile
     /// runs, after the finished one's own follow-up has started.
     private var busy = false {
@@ -400,6 +540,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
         sidebar.onSelect = { [weak self] tab in self?.openTab(tab) }
         content.onOpen = { [weak self] row in self?.select(row) }
+        content.onSelectRows = { [weak self] rows in self?.selectionChanged(rows) }
+        content.onLoadMore = { [weak self] in self?.loadMore(.content) }
+        detail.onLoadMore = { [weak self] in self?.loadMore(.detail) }
         content.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .content) }
         detail.onOpen = { [weak self] row in self?.push(row) }
         detail.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .detail) }
@@ -435,7 +578,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
-        guard detailStack.last?.dirty == true || contentSession?.dirty == true else { return .terminateNow }
+        guard anyDirty else { return .terminateNow }
         leaveAll({ NSApp.reply(toApplicationShouldTerminate: true) },
                  cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
         return .terminateLater
@@ -443,7 +586,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
-                            "announcement/v1": "available"]
+                            "announcement/v1": "available", "presentation/v1": "available"]
         command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities]]) { result in
             self.busy = false
             switch result {
@@ -493,15 +636,18 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     /// Opens a screen instance. A failure goes to failed as a message.
-    private func open(_ route: String, failed: @escaping (String) -> Void, done: @escaping (MacSession) -> Void) {
+    /// values is read when the request is sent, so a search typed while
+    /// another request runs is not lost.
+    private func open(_ route: String, values: @escaping () -> [String: String] = { [:] },
+                      failed: @escaping (String) -> Void, done: @escaping (MacSession) -> Void) {
         guard !busy else {
             // A row or tab chosen while a request runs is kept, the latest
             // one only, and opened when the request finishes.
-            waiting = { [weak self] in self?.open(route, failed: failed, done: done) }
+            waiting = { [weak self] in self?.open(route, values: values, failed: failed, done: done) }
             return
         }
         busy = true
-        command(["kind": "open", "route": route, "values": [String: String]()]) { result in
+        command(["kind": "open", "route": route, "values": values()]) { result in
             self.busy = false
             switch result {
             case .success(let reply):
@@ -550,8 +696,23 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         // A screen without a list has nothing to open beside it: it takes
         // the content column alone, unless it has opened something there.
         detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
-        content.select(route: detailStack.first?.screen.route)
+        if let open = detailStack.first {
+            content.select(route: open.screen.route)
+        } else {
+            showSelectionCount()
+        }
         refreshToolbar()
+    }
+
+    /// While several rows are selected the detail column counts them.
+    private func showSelectionCount() {
+        let count = content.selectedRows.count
+        if count > 1 {
+            detail.placeholder("\(count) Items Selected")
+        } else if selectionShown > 1 {
+            detail.placeholder("No Selection")
+        }
+        selectionShown = count > 1 ? count : 0
     }
 
     /// Replaces the detail stack, closing the screens it drops.
@@ -566,7 +727,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         // A list-less screen hides the detail column until it opens
         // something there.
         detailItem.isCollapsed = stack.isEmpty && contentSession?.screen.list == nil
-        content.select(route: stack.first?.screen.route)
+        // An emptied column keeps the list's selection, which may be
+        // several rows.
+        if let first = stack.first {
+            selectionShown = 0
+            content.select(route: first.screen.route)
+        }
         refreshToolbar()
     }
 
@@ -579,6 +745,23 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }, cancelled: {
             self.sidebar.select(self.contentSession?.screen.activeTab)
         })
+    }
+
+    /// Follows the list's selection: one row opens beside it, several are
+    /// counted there.
+    private func selectionChanged(_ rows: [MacRow]) {
+        if rows.count > 1 {
+            leaveDetail({
+                self.setDetail([])
+                self.showSelectionCount()
+            }, cancelled: {
+                self.content.select(route: self.detailStack.first?.screen.route)
+            })
+        } else if let row = rows.first {
+            select(row)
+        } else if detailStack.isEmpty {
+            showSelectionCount()
+        }
     }
 
     /// Shows a row of the list in the detail column.
@@ -604,7 +787,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     @objc func goBack(_ sender: Any?) {
-        guard detailStack.count > 1, !busy else { return }
+        guard !busy else { return }
+        if sheetWindow != nil {
+            guard sheetStack.count > 1 else { return }
+            return leave(sheetStack.last, {
+                if let top = self.sheetStack.popLast() { self.close(top) }
+                self.showSheet()
+            }, cancelled: {})
+        }
+        guard detailStack.count > 1 else { return }
         leaveDetail { self.setDetail(Array(self.detailStack.dropLast())) }
     }
 
@@ -612,16 +803,114 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func reloadContent(then next: @escaping () -> Void = {}) {
         // Only a list is reloaded: reopening a form would drop its buffer.
         guard let route = contentSession?.screen.route, contentSession?.isForm != true else { return next() }
-        open(route, failed: { _ in next() }) {
+        open(route, values: { self.listQuery(self.contentSession) }, failed: { _ in next() }) {
             self.showContent($0)
             next()
         }
+    }
+
+    /// The values a list reopens with: its search, filters and page.
+    private func listQuery(_ session: MacSession?) -> [String: String] {
+        guard let session, let list = session.screen.list else { return [:] }
+        return list.queryValues(session.values)
+    }
+
+    /// Reads a list again with one query value changed: a search, a filter
+    /// or the next page. A search or filter starts from the first page.
+    private func requery(_ column: MacColumn, key: String, value: String) {
+        guard let session = session(column), let list = session.screen.list else { return }
+        session.values.merge(macQuery(list, current: session.values, changing: key, to: value)) { $1 }
+        let route = session.screen.route
+        // A newer search typed while this one waits replaces it, and the
+        // values are read when it is sent; the result goes to whichever
+        // screen of the same list is showing by then.
+        open(route, values: { self.listQuery(session) }, failed: { self.fail(MacFailure(message: $0)) }) { fresh in
+            switch column {
+            case .content:
+                guard self.contentSession?.screen.route == route else { return self.close(fresh) }
+                self.showContent(fresh)
+            case .detail:
+                guard self.detailStack.last?.screen.route == route else { return self.close(fresh) }
+                self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
+            case .sheet:
+                guard let old = self.sheetStack.last, old.screen.route == route else { return self.close(fresh) }
+                self.sheetStack[self.sheetStack.count - 1] = fresh
+                self.close(old)
+                self.showSheet()
+            }
+        }
+    }
+
+    private func loadMore(_ column: MacColumn) {
+        guard let session = session(column), let paging = session.screen.list?.paging, let next = paging.next, !next.isEmpty else { return }
+        pane(session)?.pagingStarted()
+        requery(column, key: paging.key, value: next)
+    }
+
+    // MARK: Sheets
+
+    /// Presents route as a window sheet.
+    private func present(_ route: String) {
+        open(route, failed: { self.fail(MacFailure(message: $0)) }) { session in
+            if self.sheetWindow != nil {
+                self.sheetStack.append(session)
+                return self.showSheet()
+            }
+            let controller = MacSheetController()
+            controller.onAction = { [weak self] id in self?.perform(id, extra: [:], from: .sheet) }
+            controller.onBack = { [weak self] in self?.goBack(nil) }
+            controller.onCancel = { [weak self] in self?.cancelSheet() }
+            controller.pane.onOpen = { [weak self] row in self?.pushSheet(row) }
+            controller.pane.onLoadMore = { [weak self] in self?.loadMore(.sheet) }
+            controller.pane.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .sheet) }
+            controller.pane.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .sheet) }
+            let sheetWindow = NSWindow(contentViewController: controller)
+            sheetWindow.styleMask = [.titled, .resizable]
+            sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
+            self.sheet = controller
+            self.sheetWindow = sheetWindow
+            self.sheetStack = [session]
+            self.showSheet()
+            self.window.beginSheet(sheetWindow)
+        }
+    }
+
+    private func showSheet() {
+        guard let sheet, let top = sheetStack.last else { return }
+        sheet.pane.show(top)
+        sheet.configure(top, canGoBack: sheetStack.count > 1)
+        sheetWindow?.title = top.screen.title
+    }
+
+    private func pushSheet(_ row: MacRow) {
+        guard row.opens, let destination = row.destination else { return }
+        open(destination, failed: { self.fail(MacFailure(message: $0)) }) { session in
+            guard self.sheetWindow != nil else { return self.close(session) }
+            self.sheetStack.append(session)
+            self.showSheet()
+        }
+    }
+
+    /// Cancel or Escape: a form with changes asks first.
+    private func cancelSheet() {
+        guard !busy else { return }
+        leave(sheetStack.last, { self.endSheet() }, cancelled: {})
+    }
+
+    /// Takes the sheet down and closes its screens.
+    private func endSheet() {
+        for session in sheetStack { close(session) }
+        sheetStack = []
+        if let sheetWindow { window.endSheet(sheetWindow) }
+        sheetWindow = nil
+        sheet = nil
     }
 
     // MARK: Editing
 
     /// The pane showing session, if it is on screen.
     private func pane(_ session: MacSession) -> MacPaneController? {
+        if let sheet, sheetStack.last === session { return sheet.pane }
         if detailStack.last === session { return detail }
         if contentSession === session { return content }
         return nil
@@ -662,10 +951,20 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         leave(detailStack.last, proceed, cancelled: cancelled)
     }
 
-    /// Leaves the detail editor, then a form in the content column.
+    /// Leaves an editor in a sheet, then the detail editor, then a form in
+    /// the content column.
     private func leaveAll(_ proceed: @escaping () -> Void, cancelled: @escaping () -> Void = {}) {
-        leave(detailStack.last, { self.leave(self.contentSession, proceed, cancelled: cancelled) }, cancelled: cancelled)
+        leave(sheetStack.last, {
+            self.leave(self.detailStack.last, { self.leave(self.contentSession, proceed, cancelled: cancelled) }, cancelled: cancelled)
+        }, cancelled: cancelled)
     }
+
+    private var anyDirty: Bool {
+        sheetStack.last?.dirty == true || detailStack.last?.dirty == true || contentSession?.dirty == true
+    }
+
+    /// The window an alert attaches to: the sheet when one is up.
+    private var alertWindow: NSWindow { sheetWindow ?? window }
 
     private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         guard let top = session, top.dirty else { return proceed() }
@@ -705,7 +1004,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         choices.append("")
         alert.addButton(withTitle: words.discard).hasDestructiveAction = true
         choices.append("discard")
-        alert.beginSheetModal(for: window) { answer in
+        alert.beginSheetModal(for: alertWindow) { answer in
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index] : ""
             if choice.isEmpty { return cancelled() }
@@ -732,16 +1031,26 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Actions
 
     private func session(_ column: MacColumn) -> MacSession? {
-        column == .content ? contentSession : detailStack.last
+        switch column {
+        case .content: return contentSession
+        case .detail: return detailStack.last
+        case .sheet: return sheetStack.last
+        }
     }
 
     private func perform(_ action: String, extra: [String: String], from column: MacColumn) {
         guard let session = session(column), !busy else { return }
+        var extra = extra
+        // An action on the list acts on its selected rows.
+        if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
+            extra[key] = macSelectionValue(content.selectedRows.compactMap(\.id))
+        }
         busy = true
         session.checkpoint?.cancel()
         session.checkpoint = nil
         let request = UUID().uuidString
-        send(session, "action", extra: ["requestId": request, "action": action, "values": session.values.merging(extra) { $1 }]) { result in
+        let values = session.values.merging(extra) { $1 }
+        send(session, "action", extra: ["requestId": request, "action": action, "values": values]) { result in
             switch result {
             case .success(let reply) where reply.error != nil && reply.response == nil:
                 self.busy = false
@@ -751,13 +1060,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.busy = false
                 self.fail(error)
             default:
-                self.complete(request, session: session, column: column, retries: 1)
+                self.complete(request, session: session, column: column, values: values, retries: 1)
             }
         }
     }
 
     /// Reads an action's settled result. The action itself never runs twice.
-    private func complete(_ request: String, session: MacSession, column: MacColumn, retries: Int) {
+    /// values are the ones the action ran with; an answer to a presentation
+    /// it asks for sends them again.
+    private func complete(_ request: String, session: MacSession, column: MacColumn, values: [String: String], retries: Int) {
         let sent = session.revision
         send(session, "complete", extra: ["requestId": request]) { result in
             guard case .success(let reply) = result else {
@@ -770,7 +1081,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             // newest one, so newer edits are neither reverted nor closed.
             let outdated = reply.error?.code == "stale" || (reply.error == nil && session.revision != sent)
             if outdated, retries > 0 {
-                return self.complete(request, session: session, column: column, retries: retries - 1)
+                return self.complete(request, session: session, column: column, values: values, retries: retries - 1)
+            }
+            // A question stays modal: nothing else runs until it is answered.
+            if reply.error == nil, let presentation = reply.response?.presentation {
+                guard let id = reply.presentationId, !id.isEmpty else {
+                    self.busy = false
+                    return self.report(MacActionError(code: "protocol", message: "The question could not be shown. Nothing was changed.", fields: nil),
+                                       in: session, column: column)
+                }
+                return self.ask(presentation, id: id, note: nil, session: session, column: column, values: values)
             }
             self.busy = false
             if outdated {
@@ -800,8 +1120,103 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
+    // MARK: Presentations
+
+    /// Shows a presentation as an alert on the window, or on its sheet.
+    private func ask(_ presentation: MacPresentation, id: String, note: String?, session: MacSession, column: MacColumn, values: [String: String]) {
+        let alert = NSAlert()
+        alert.messageText = presentation.title
+        alert.informativeText = [presentation.message, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if note != nil { alert.alertStyle = .warning }
+        let choices = macAlertChoices(presentation)
+        for choice in choices {
+            let button = alert.addButton(withTitle: choice.label)
+            button.isEnabled = choice.disabled != true
+            if choice.role == "destructive" { button.hasDestructiveAction = true }
+            if choice.role == "cancel" { button.keyEquivalent = "\u{1b}" }
+        }
+        var boxes: [(id: String, button: NSButton)] = []
+        if let selection = presentation.selection, !selection.options.isEmpty {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 6
+            let chosen = Set(selection.selected ?? [])
+            for option in selection.options {
+                let button = selection.single
+                    ? NSButton(radioButtonWithTitle: option.label, target: self, action: #selector(radioChosen(_:)))
+                    : NSButton(checkboxWithTitle: option.label, target: nil, action: nil)
+                button.state = chosen.contains(option.id) ? .on : .off
+                button.isEnabled = option.disabled != true
+                button.toolTip = option.detail
+                stack.addArrangedSubview(button)
+                boxes.append((option.id, button))
+            }
+            stack.frame.size = stack.fittingSize
+            alert.accessoryView = stack
+        }
+        alert.beginSheetModal(for: alertWindow) { answer in
+            let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            let choice = choices.indices.contains(index) ? choices[index].id : ""
+            let selected = boxes.filter { $0.button.state == .on }.map(\.id)
+            self.respond(presentation, id: id, choice: choice, selected: selected, session: session, column: column, values: values)
+        }
+    }
+
+    /// Radio buttons in one stack act as one group.
+    @objc private func radioChosen(_ sender: NSButton) {
+        for case let other as NSButton in sender.superview?.subviews ?? [] where other !== sender { other.state = .off }
+    }
+
+    private func respond(_ presentation: MacPresentation, id: String, choice: String, selected: [String],
+                         session: MacSession, column: MacColumn, values: [String: String]) {
+        let request = UUID().uuidString
+        send(session, "respond", extra: ["requestId": request, "presentationId": id, "choice": choice,
+                                          "selected": selected, "values": values]) { result in
+            if case .success(let reply) = result, let error = reply.error, reply.response == nil {
+                switch error.code {
+                case "validation", "stale":
+                    // The answer was refused: ask again, saying why.
+                    return self.ask(presentation, id: id, note: error.message, session: session, column: column, values: values)
+                case "unknown", "internal", "pending":
+                    break
+                default:
+                    self.busy = false
+                    return self.report(error, in: session, column: column)
+                }
+            }
+            self.complete(request, session: session, column: column, values: values, retries: 1)
+        }
+    }
+
     private func apply(_ response: MacResponse, from column: MacColumn, session: MacSession) {
         switch macStep(for: response, from: column) {
+        case .present(let route):
+            present(route)
+        case .push(let route) where column == .sheet:
+            open(route, failed: { self.fail(MacFailure(message: $0)) }) { fresh in
+                guard self.sheetWindow != nil else { return self.close(fresh) }
+                self.sheetStack.append(fresh)
+                self.showSheet()
+            }
+        case .pop(.sheet):
+            // Pop goes back one screen; dismiss, or popping the last one,
+            // ends the sheet. What it changed shows in the columns.
+            if response.navigation?.kind == "pop", sheetStack.count > 1 {
+                if let top = sheetStack.popLast() { close(top) }
+                showSheet()
+            } else {
+                endSheet()
+                reloadContent {
+                    if let saved = response.saved?.route { self.show(saved) }
+                }
+            }
+        case .replace(.sheet):
+            if let screen = response.screen, !session.isForm, sheetStack.last === session {
+                session.screen = screen
+                showSheet()
+            }
+            reloadContent()
         case .show(let route):
             // The new item replaces the open one, which may have unsaved
             // changes to keep or discard first.
@@ -863,7 +1278,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Finish"
         alert.informativeText = error.localizedDescription
-        if let window, window.attachedSheet == nil { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if window != nil, alertWindow.attachedSheet == nil { alert.beginSheetModal(for: alertWindow) } else { alert.runModal() }
     }
 
     // MARK: Toolbar
@@ -877,6 +1292,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private static let detailSeparator = NSToolbarItem.Identifier("gofastr.detail.separator")
     private static let contentMore = NSToolbarItem.Identifier("gofastr.content.more")
     private static let detailMore = NSToolbarItem.Identifier("gofastr.detail.more")
+    private static let filter = NSToolbarItem.Identifier("gofastr.filter")
+    private static let search = NSToolbarItem.Identifier("gofastr.search")
 
     private func layout(_ column: MacColumn) -> (buttons: [MacAction], more: [MacAction]) {
         macToolbarLayout(session(column)?.screen.actions ?? [])
@@ -889,6 +1306,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let list = layout(.content)
         ids += list.buttons.map { NSToolbarItem.Identifier(Self.contentPrefix + $0.id) }
         if !list.more.isEmpty { ids.append(Self.contentMore) }
+        if !macFilterMenu(contentSession?.screen.list, values: contentSession?.values ?? [:]).isEmpty { ids.append(Self.filter) }
+        if contentSession?.screen.list?.searchKey?.isEmpty == false { ids.append(Self.search) }
         if !detailItem.isCollapsed {
             ids.append(Self.detailSeparator)
             if detailStack.count > 1 { ids.append(Self.back) }
@@ -902,19 +1321,25 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func refreshToolbar() {
         guard let toolbar = window.toolbar else { return }
-        // Items carry the current screens' actions, so they are rebuilt
-        // rather than reused.
+        let ids = identifiers()
+        // The same items are updated where they stand, so the search field
+        // keeps its text and focus while the list reloads under it.
+        if toolbar.items.map(\.itemIdentifier) == ids {
+            for item in toolbar.items { configure(item) }
+            return
+        }
         while !toolbar.items.isEmpty { toolbar.removeItem(at: 0) }
-        for id in identifiers() { toolbar.insertItem(withItemIdentifier: id, at: toolbar.items.count) }
+        for id in ids { toolbar.insertItem(withItemIdentifier: id, at: toolbar.items.count) }
     }
 
     public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item: NSToolbarItem
         switch identifier {
         case .sidebarTrackingSeparator, Self.detailSeparator:
             return NSTrackingSeparatorToolbarItem(identifier: identifier, splitView: split.splitView,
                                                   dividerIndex: identifier == .sidebarTrackingSeparator ? 0 : 1)
         case Self.back:
-            let item = NSToolbarItem(itemIdentifier: identifier)
+            item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "Back"
             item.toolTip = "Back"
             item.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: "Back")
@@ -923,21 +1348,78 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             item.isNavigational = true
             item.isBordered = true
             return item
+        case Self.search:
+            // One search item lives as long as the window, so its text
+            // survives the toolbar changing around it.
+            if let searchItem { return searchItem }
+            let search = NSSearchToolbarItem(itemIdentifier: identifier)
+            search.searchField.sendsSearchStringImmediately = true
+            search.searchField.target = self
+            search.searchField.action = #selector(searchChanged(_:))
+            searchItem = search
+            item = search
+        case Self.contentMore, Self.detailMore, Self.filter:
+            let menu = NSMenuToolbarItem(itemIdentifier: identifier)
+            menu.showsIndicator = false
+            item = menu
+        default:
+            guard identifier.rawValue.hasPrefix(Self.contentPrefix) || identifier.rawValue.hasPrefix(Self.detailPrefix) else { return nil }
+            item = NSToolbarItem(itemIdentifier: identifier)
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(runToolbarAction(_:))
+        }
+        configure(item)
+        return item
+    }
+
+    /// Gives an item the current screens' labels, menus and values.
+    private func configure(_ item: NSToolbarItem) {
+        let identifier = item.itemIdentifier
+        switch identifier {
+        case Self.search:
+            guard let search = item as? NSSearchToolbarItem, let session = contentSession, let list = session.screen.list else { return }
+            let placeholder = list.searchPlaceholder?.isEmpty == false ? list.searchPlaceholder! : "Search"
+            search.searchField.placeholderString = placeholder
+            search.searchField.setAccessibilityLabel(placeholder)
+            search.label = "Search"
+            // A different list shows its own search; the same one keeps
+            // what is being typed.
+            if searchRoute != session.screen.route {
+                searchRoute = session.screen.route
+                search.searchField.stringValue = list.searchKey.flatMap { session.values[$0] } ?? ""
+            }
+        case Self.filter:
+            guard let menuItem = item as? NSMenuToolbarItem else { return }
+            menuItem.label = "Filter"
+            menuItem.toolTip = "Filter"
+            menuItem.image = NSImage(systemSymbolName: "line.3.horizontal.decrease.circle", accessibilityDescription: "Filter")
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for section in macFilterMenu(contentSession?.screen.list, values: contentSession?.values ?? [:]) {
+                menu.addItem(.sectionHeader(title: section.title))
+                for choice in section.choices {
+                    let entry = menu.addItem(withTitle: choice.label, action: #selector(runFilter(_:)), keyEquivalent: "")
+                    entry.target = self
+                    entry.state = choice.chosen ? .on : .off
+                    entry.isEnabled = choice.enabled
+                    entry.representedObject = [section.key, choice.value]
+                }
+            }
+            menuItem.menu = menu
         case Self.contentMore, Self.detailMore:
+            guard let menuItem = item as? NSMenuToolbarItem else { return }
             let column: MacColumn = identifier == Self.contentMore ? .content : .detail
-            let item = NSMenuToolbarItem(itemIdentifier: identifier)
-            item.label = "More"
-            item.toolTip = "More"
-            item.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More")
-            item.showsIndicator = false
+            menuItem.label = "More"
+            menuItem.toolTip = "More"
+            menuItem.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More")
             let menu = NSMenu()
             for action in layout(column).more {
                 let entry = menu.addItem(withTitle: action.label, action: #selector(runMenuAction(_:)), keyEquivalent: "")
                 entry.target = self
                 entry.representedObject = [column == .content ? "content" : "detail", action.id]
             }
-            item.menu = menu
-            return item
+            menuItem.menu = menu
         default:
             let raw = identifier.rawValue
             let column: MacColumn
@@ -949,21 +1431,18 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 column = .detail
                 id = String(raw.dropFirst(Self.detailPrefix.count))
             } else {
-                return nil
+                return
             }
-            guard let action = layout(column).buttons.first(where: { $0.id == id }) else { return nil }
-            let item = NSToolbarItem(itemIdentifier: identifier)
+            guard let action = layout(column).buttons.first(where: { $0.id == id }) else { return }
             item.label = action.label
             item.toolTip = action.label
-            item.isBordered = true
             if let symbol = macSymbol(action.icon), let image = NSImage(systemSymbolName: symbol, accessibilityDescription: action.label) {
                 item.image = image
+                item.title = ""
             } else {
+                item.image = nil
                 item.title = action.label
             }
-            item.target = self
-            item.action = #selector(runToolbarAction(_:))
-            return item
         }
     }
 
@@ -981,13 +1460,34 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         perform(pair[1], extra: [:], from: pair[0] == "content" ? .content : .detail)
     }
 
+    @objc private func runFilter(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2,
+              contentSession?.values[pair[0]] != pair[1] else { return }
+        requery(.content, key: pair[0], value: pair[1])
+    }
+
+    private var searchWork: DispatchWorkItem?
+
+    /// Reads the list again a moment after typing stops.
+    @objc private func searchChanged(_ sender: NSSearchField) {
+        guard let key = contentSession?.screen.list?.searchKey, !key.isEmpty else { return }
+        let text = sender.stringValue
+        searchWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, (self.contentSession?.values[key] ?? "") != text else { return }
+            self.requery(.content, key: key, value: text)
+        }
+        searchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers() }
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [] }
 
     // MARK: Window
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !closing, detailStack.last?.dirty == true || contentSession?.dirty == true else { return true }
+        guard !closing, anyDirty else { return true }
         leaveAll {
             self.closing = true
             self.setDetail([])
