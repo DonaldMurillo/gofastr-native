@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 )
 
 // maxReport bounds a devicectl or simctl report read into memory.
@@ -234,10 +235,38 @@ func (t Tools) AppleDevices(ctx context.Context) ([]Device, error) {
 	return devices, nil
 }
 
+// appleDeviceApps reads the developer apps on an iPhone. While devicectl
+// opens the tunnel to a phone that was idle, it can fail or report success
+// with no apps (seen with Xcode 27.2 over Wi-Fi), so an error or an empty
+// list is read once more.
 func (t Tools) appleDeviceApps(ctx context.Context, id string) ([]App, error) {
-	content, err := t.readJSONOutput(ctx, maxReport, "xcrun", "devicectl", "device", "info", "apps", "--device", id, "--quiet", "--timeout", "30")
-	if err != nil {
-		return nil, fmt.Errorf("list apps on %s: %w", id, err)
+	var apps []App
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return apps, err
+			case <-time.After(t.retryDelay()):
+			}
+		}
+		var content []byte
+		content, err = t.readJSONOutput(ctx, maxReport, "xcrun", "devicectl", "device", "info", "apps", "--device", id, "--quiet", "--timeout", "30")
+		if err != nil {
+			err = fmt.Errorf("list apps on %s: %w", id, err)
+			continue
+		}
+		apps, err = ParseCoreDeviceApps(content)
+		if err == nil && len(apps) > 0 {
+			return apps, nil
+		}
 	}
-	return ParseCoreDeviceApps(content)
+	return apps, err
+}
+
+func (t Tools) retryDelay() time.Duration {
+	if t.Exec != nil {
+		return 0
+	}
+	return 2 * time.Second
 }

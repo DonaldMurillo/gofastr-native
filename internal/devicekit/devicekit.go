@@ -1,8 +1,11 @@
 // Package devicekit reads the phones, simulators and emulators a computer
 // can reach, and the apps installed on them, from the platform tools:
-// xcrun devicectl, xcrun simctl and adb. It only reads. It never installs,
-// launches, pairs, boots or changes a device, and it holds no connection
-// open between calls.
+// xcrun devicectl, xcrun simctl and adb. It holds no connection open
+// between calls.
+//
+// List, Apps and the device functions only read. Launch, Install,
+// Uninstall and Logs act on one device and run only when called; nothing
+// here pairs, boots or erases a device.
 //
 // The Parse functions take one tool's output and are what the tests and
 // the gofastr-native CLI use. Tools runs the commands.
@@ -107,6 +110,9 @@ type App struct {
 	Build string
 	// Path is the app's location on the device or simulator, when reported.
 	Path string
+	// Executable is CFBundleExecutable, the process name, when reported
+	// (simulators).
+	Executable string
 }
 
 // Exec runs one command and returns its standard output.
