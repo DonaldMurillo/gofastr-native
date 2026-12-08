@@ -1,0 +1,718 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
+
+// ScreensRenderer is the GPU window's name in the runtime's hello.
+const ScreensRenderer = "gpu"
+
+// screensRenderer lists what the GPU window provides. The runtime refuses
+// to open a screen that requires anything else.
+var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", Capabilities: map[nativeui.Capability]nativeui.Support{
+	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+}}
+
+// MainScreens runs RunScreens until the window closes and returns the
+// process exit code, printing any error.
+func MainScreens(app nativeframe.App) int {
+	if err := RunScreens(context.Background(), app); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// RunScreens opens a GPU window showing a nativeui app's screens, with
+// its data in ScreensDataDir(app.ID), and returns when the window closes
+// or ctx is canceled, after the app's Stop. The app runs in this process;
+// every screen is opened through the runtime's command protocol, which
+// owns form editing and drafts. On macOS call it from the main goroutine.
+func RunScreens(ctx context.Context, app nativeframe.App) error {
+	if err := app.Validate(); err != nil {
+		return fmt.Errorf("desktop: %w", err)
+	}
+	dir, err := ScreensDataDir(app.ID)
+	if err != nil {
+		return err
+	}
+	w := newScreens(app, dir, nil, nil)
+	err = Run(ctx, w.view, w.updates)
+	return errors.Join(err, w.controller.Shutdown())
+}
+
+// ScreensDataDir is the per-user data directory for app id, created if
+// needed: %LOCALAPPDATA%\<id> on Windows, ~/Library/Application
+// Support/<id> on macOS and the user configuration directory elsewhere.
+func ScreensDataDir(id string) (string, error) {
+	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
+		return "", fmt.Errorf("desktop: app ID %q is not a directory name", id)
+	}
+	base := os.Getenv("LOCALAPPDATA")
+	if runtime.GOOS != "windows" || base == "" {
+		var err error
+		if base, err = os.UserConfigDir(); err != nil {
+			return "", err
+		}
+	}
+	dir := filepath.Join(base, id)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// screens draws a nativeframe.Controller's frames with desktop nodes. Its
+// methods run on the window thread; work finished elsewhere is posted and
+// runs at the start of the next view.
+type screens struct {
+	app        nativeframe.App
+	dir        string
+	controller *nativeframe.Controller
+	started    bool
+	updates    chan struct{}
+	after      func(time.Duration, func()) func() bool
+
+	mu     sync.Mutex
+	posted []func()
+
+	alerts     []string
+	asking     *screensAsk
+	presenting *screensPresent
+	// shown is the key of the screen that last took the focus request: the
+	// sheet's screen, or the last pane's.
+	shown string
+	// typed is the search text typed into a list's search box, by the
+	// list's route, until the list shows results for it. A redraw before
+	// then keeps the newer typing.
+	typed map[string]string
+}
+
+type screensAsk struct {
+	prompt nativeframe.LeavePrompt
+	answer func(string)
+}
+
+type screensPresent struct {
+	view   nativeframe.PresentView
+	answer func(string, []string)
+	picked []string
+}
+
+// newScreens makes the window's state. run and after default to a
+// goroutine and time.AfterFunc; tests pass their own.
+func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool) *screens {
+	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, typed: map[string]string{}}
+	if w.after == nil {
+		w.after = func(delay time.Duration, run func()) func() bool { return time.AfterFunc(delay, run).Stop }
+	}
+	if run == nil {
+		run = func(work func() func()) {
+			go func() { w.post(work()) }()
+		}
+	}
+	w.controller = nativeframe.NewController(screensRenderer, app, w, run)
+	return w
+}
+
+// post runs done on the window thread at the next view.
+func (w *screens) post(done func()) {
+	w.mu.Lock()
+	w.posted = append(w.posted, done)
+	w.mu.Unlock()
+	w.signal()
+}
+
+func (w *screens) signal() {
+	select {
+	case w.updates <- struct{}{}:
+	default:
+	}
+}
+
+// drain runs the posted work, including work posted while it runs.
+func (w *screens) drain() {
+	for {
+		w.mu.Lock()
+		next := w.posted
+		w.posted = nil
+		w.mu.Unlock()
+		if len(next) == 0 {
+			return
+		}
+		for _, done := range next {
+			done()
+		}
+	}
+}
+
+// Changed implements nativeframe.Surface.
+func (w *screens) Changed() { w.signal() }
+
+// Alert implements nativeframe.Surface.
+func (w *screens) Alert(message string) {
+	w.alerts = append(w.alerts, message)
+	w.signal()
+}
+
+// Ask implements nativeframe.Surface. The answer comes from the dialog's
+// buttons.
+func (w *screens) Ask(prompt nativeframe.LeavePrompt, answer func(string)) {
+	w.asking = &screensAsk{prompt: prompt, answer: answer}
+	w.signal()
+}
+
+// After implements nativeframe.Surface.
+func (w *screens) After(delay time.Duration, run func()) func() {
+	cancelled := false
+	stop := w.after(delay, func() {
+		w.post(func() {
+			if !cancelled {
+				run()
+			}
+		})
+	})
+	return func() {
+		cancelled = true
+		stop()
+	}
+}
+
+// Present implements nativeframe.Surface.
+func (w *screens) Present(view nativeframe.PresentView, answer func(string, []string)) {
+	w.presenting = &screensPresent{view: view, answer: answer, picked: slices.Clone(view.Picked)}
+	w.signal()
+}
+
+// view starts the app on the first call, runs posted work and describes
+// the window.
+func (w *screens) view() View {
+	if !w.started {
+		w.started = true
+		w.controller.Start(w.dir)
+	}
+	w.drain()
+	return w.build()
+}
+
+func (w *screens) build() View {
+	frame := w.controller.Frame(true)
+	w.forgetTyped(frame)
+	content := w.frameNode(frame)
+	if sheet := frame.Sheet; sheet != nil {
+		content = DialogLayer("sheet", w.sheetDialog(*sheet), content)
+	}
+	if p := w.presenting; p != nil {
+		content = DialogLayer("present", w.presentDialog(p), content)
+	}
+	if a := w.asking; a != nil {
+		content = DialogLayer("ask", w.askDialog(a), content)
+	}
+	if len(w.alerts) > 0 {
+		dismiss := func() {
+			if len(w.alerts) > 0 {
+				w.alerts = w.alerts[1:]
+			}
+		}
+		content = DialogLayer("alert", Dialog{Title: w.app.Name, Content: VStack(4, textLines(w.alerts[0])...), Confirm: "OK", OnConfirm: dismiss, OnCancel: dismiss}, content)
+	}
+	title := frame.Title
+	if title == "" {
+		title = w.app.Name
+	}
+	return View{Title: title, Content: content, Focus: w.focusRequest(frame), Close: w.close}
+}
+
+// close lets the window close once every open form may be left: the
+// person keeps or discards unsaved changes first, or keeps editing and
+// the window stays open. A second request while the question is open
+// waits for its answer.
+func (w *screens) close(proceed func()) {
+	if w.asking != nil {
+		return
+	}
+	w.controller.Close(proceed)
+}
+
+// focusRequest is, once, the key of a newly shown form's empty title, so
+// typing a new note starts in its title as it does in the Win32 window.
+// Opening a saved note leaves the focus where it was, such as on the list
+// the note was picked from.
+func (w *screens) focusRequest(frame nativeframe.Frame) string {
+	var p nativeframe.PaneView
+	switch {
+	case frame.Sheet != nil:
+		p = frame.Sheet.Pane
+	case len(frame.Panes) > 0:
+		p = frame.Panes[len(frame.Panes)-1]
+	default:
+		w.shown = ""
+		return ""
+	}
+	if p.Key == w.shown {
+		return ""
+	}
+	w.shown = p.Key
+	if p.Form == nil {
+		return ""
+	}
+	for _, field := range p.Form.Fields {
+		if field.Title && field.Value == "" && !field.Disabled && field.Kind != "multiline" {
+			return paneKey(p) + "-field-" + field.Key
+		}
+	}
+	return ""
+}
+
+// forgetTyped drops typed search text once its list shows results for it,
+// or once the list is no longer on screen.
+func (w *screens) forgetTyped(frame nativeframe.Frame) {
+	shown := map[string]string{}
+	panes := slices.Clone(frame.Panes)
+	if frame.Sheet != nil {
+		panes = append(panes, frame.Sheet.Pane)
+	}
+	for _, pane := range panes {
+		if pane.List != nil && pane.List.Search != nil {
+			shown[pane.List.Search.Route] = pane.List.Search.Value
+		}
+	}
+	for route, text := range w.typed {
+		if value, ok := shown[route]; !ok || value == text {
+			delete(w.typed, route)
+		}
+	}
+}
+
+func (w *screens) frameNode(frame nativeframe.Frame) Node {
+	var body Node
+	switch {
+	case len(frame.Panes) >= 2:
+		body = Split("panes", 36, w.paneNode(frame.Panes[0], true), w.paneNode(frame.Panes[1], false))
+	case len(frame.Panes) == 1 && frame.Placeholder != "":
+		placeholder := VStack(0, append(append([]Node{{}}, textLines(frame.Placeholder)...), Node{})...).Padding(24)
+		body = Split("panes", 36, w.paneNode(frame.Panes[0], true), Panel(placeholder))
+	case len(frame.Panes) == 1:
+		body = w.paneNode(frame.Panes[0], false)
+	}
+	main := VStack(0, body, Status(frame.Status))
+	if len(frame.Tabs) == 0 {
+		return main
+	}
+	labels := make([]string, len(frame.Tabs))
+	for i, tab := range frame.Tabs {
+		labels[i] = tab.Label
+	}
+	return TabStrip("tabs", Tabs{Labels: labels, Selected: max(0, frame.ActiveTab), Change: w.controller.OpenTab}, main)
+}
+
+// paneNode draws one screen of the window: a toolbar with Back, the
+// heading and the actions, then the screen's content. In the narrow list
+// pane of a split the actions go on a row of their own under the heading.
+func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
+	key := paneKey(p)
+	bar := []Node{}
+	if p.CanGoBack {
+		bar = append(bar, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
+	}
+	bar = append(bar, Heading(p.Heading))
+	rows := []Node{}
+	if actions := w.actionNodes(p); narrow && len(actions) > 0 {
+		rows = append(rows, HStack(8, bar...).Height(44), HStack(8, append(actions, Node{})...).Height(34))
+	} else {
+		rows = append(rows, HStack(8, append(bar, actions...)...).Height(44))
+	}
+	return VStack(8, append(rows, w.bodyNodes(p, false, narrow)...)...).Padding(12)
+}
+
+// actionNodes are a pane's actions as buttons, with the actions that have
+// no icon in a More menu. The primary action comes last.
+func (w *screens) actionNodes(p nativeframe.PaneView) []Node {
+	key, level := paneKey(p), p.Level
+	var nodes []Node
+	act := func(id string) func() { return func() { w.controller.Action(level, id) } }
+	for _, command := range p.Commands {
+		nodes = append(nodes, PushButton(key+"-do-"+command.ID, Button{Label: command.Label, Press: act(command.ID)}).Width(buttonWidth(command.Label)))
+	}
+	if len(p.More) > 0 {
+		items := make([]MenuItem, len(p.More))
+		for i, more := range p.More {
+			items[i] = MenuItem{Label: more.Label, Action: act(more.ID)}
+		}
+		nodes = append(nodes, MenuButton(key+"-more", Menu{Label: "More", Items: items}))
+	}
+	if p.Primary != nil {
+		nodes = append(nodes, PushButton(key+"-do-"+p.Primary.ID, Button{Label: p.Primary.Label, Press: act(p.Primary.ID)}).Width(buttonWidth(p.Primary.Label)))
+	}
+	return nodes
+}
+
+// bodyNodes are a screen's content under its toolbar. In a sheet the
+// flexible parts get a fixed height, since a dialog sizes to its content.
+func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
+	var nodes []Node
+	nodes = append(nodes, textLines(p.Prompt)...)
+	nodes = append(nodes, textLines(p.Notice)...)
+	if p.Text != "" {
+		text := Paragraph(p.Text)
+		switch {
+		case sheet:
+			text = text.Height(22 * paragraphLines(p.Text, 64))
+		case p.List != nil || p.Form != nil:
+			text = text.Height(min(140, 22*paragraphLines(p.Text, 90)))
+		}
+		nodes = append(nodes, text)
+	}
+	if p.List != nil {
+		nodes = append(nodes, w.listNodes(p, sheet, narrow)...)
+	}
+	if p.Form != nil {
+		nodes = append(nodes, w.formNodes(p, sheet)...)
+	}
+	// Without a table, a lone note field or a paragraph to fill the
+	// height, an empty node takes the rest of it.
+	fills := (p.List != nil && len(p.List.Rows) > 0 && !p.List.Multiple) ||
+		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil)
+	if !sheet && !fills {
+		nodes = append(nodes, Node{})
+	}
+	return nodes
+}
+
+func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
+	key, level, list := paneKey(p), p.Level, p.List
+	var nodes []Node
+	if search := list.Search; search != nil {
+		route, value := search.Route, search.Value
+		if typed, ok := w.typed[route]; ok {
+			value = typed
+		}
+		nodes = append(nodes, TextInput(key+"-search", Field{Placeholder: search.Placeholder, Value: value, Change: func(text string) {
+			w.typed[route] = text
+			w.controller.Search(level, text)
+		}}).Height(40))
+	}
+	// Filters sit side by side, or one a row in a narrow pane.
+	switch filters := w.filterNodes(p); {
+	case len(filters) == 0:
+	case narrow:
+		nodes = append(nodes, filters...)
+	default:
+		for i := range filters {
+			if filters[i].width == 0 { // a select box; a check box fits its label
+				filters[i] = filters[i].Width(180)
+			}
+		}
+		nodes = append(nodes, HStack(8, append(filters, Node{})...).Height(34))
+	}
+	nodes = append(nodes, textLines(list.Header)...)
+	switch {
+	case len(list.Rows) == 0:
+		nodes = append(nodes, textLines(list.Empty)...)
+	case list.Multiple:
+		// Check boxes: arrow keys in a table select a row, which here
+		// would add it to the selection.
+		for i, row := range list.Rows {
+			label := row.Title
+			if row.Detail != "" {
+				label += " · " + row.Detail
+			}
+			index := i
+			nodes = append(nodes, Checkbox(fmt.Sprintf("%s-pick-%d", key, i), Toggle{Label: label, Checked: slices.Contains(list.Chosen, i), Disabled: !row.Selectable,
+				Change: func(on bool) { w.controller.Select(level, toggled(list.Chosen, index, on)) }}))
+		}
+	default:
+		rows := list.Rows
+		columns := []Column{{Title: firstNonEmpty(list.Header, p.Heading)}}
+		if slices.ContainsFunc(rows, func(r nativeframe.RowView) bool { return r.Detail != "" }) {
+			columns = []Column{{Title: firstNonEmpty(list.Header, p.Heading), Width: 260}, {Title: ""}}
+		}
+		table := VirtualTable(key+"-rows", Table{Key: p.Key, Columns: columns, Count: len(rows), Selected: list.Selected,
+			Cell: func(row, column int) string {
+				if row < 0 || row >= len(rows) {
+					return ""
+				}
+				if column == 1 {
+					return rows[row].Detail
+				}
+				return rows[row].Title
+			},
+			Select: func(row int) { w.controller.OpenRow(level, row) },
+		})
+		if sheet {
+			table = table.Height(240)
+		}
+		nodes = append(nodes, table)
+	}
+	nodes = append(nodes, textLines(list.Footer)...)
+	if list.More != "" {
+		nodes = append(nodes, PushButton(key+"-load-more", Button{Label: list.More, Disabled: list.Loading, Press: func() { w.controller.LoadMore(level) }}).Width(buttonWidth(list.More)))
+	}
+	return nodes
+}
+
+// filterNodes are a list's filters: a select box for a choice, a check
+// box for a toggle.
+func (w *screens) filterNodes(p nativeframe.PaneView) []Node {
+	key, level := paneKey(p), p.Level
+	var nodes []Node
+	for _, filter := range p.List.Filters {
+		filter := filter
+		switch filter.Kind {
+		case "toggle":
+			nodes = append(nodes, Checkbox(key+"-filter-"+filter.Key, Toggle{Label: filter.Label, Checked: filter.Value == "true", Disabled: filter.Disabled,
+				Change: func(on bool) { w.controller.Query(level, filter.Key, strconv.FormatBool(on)) }}).Width(buttonWidth(filter.Label)+24))
+		default:
+			nodes = append(nodes, w.choiceNode(key+"-filter-"+filter.Key, filter, func(value string) { w.controller.Query(level, filter.Key, value) }))
+		}
+	}
+	return nodes
+}
+
+// choiceNode is a select box over a field's options. A disabled field's
+// box takes no input.
+func (w *screens) choiceNode(key string, field nativeframe.FieldView, change func(string)) Node {
+	labels := make([]string, len(field.Options))
+	selected := -1
+	for i, option := range field.Options {
+		labels[i] = option.Label
+		if option.Value == field.Value {
+			selected = i
+		}
+	}
+	options := field.Options
+	choice := Choice{Options: labels, Selected: selected}
+	if !field.Disabled {
+		choice.Change = func(i int) {
+			if i >= 0 && i < len(options) && !options[i].Disabled {
+				change(options[i].Value)
+			}
+		}
+	}
+	return SelectBox(key, choice)
+}
+
+func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
+	key, level, form := paneKey(p), p.Level, p.Form
+	submit := func() {
+		if id := p.Default(); id != "" {
+			w.controller.Action(level, id)
+		}
+	}
+	var nodes []Node
+	details := false
+	for _, field := range form.Fields {
+		field := field
+		if field.Detail && !details && form.DetailsTitle != "" {
+			details = true
+			nodes = append(nodes, Heading(form.DetailsTitle).Height(32))
+		}
+		fieldKey := key + "-field-" + field.Key
+		edit := func(value string) { w.controller.Edit(level, field.Key, value) }
+		label := field.Label
+		if field.Required {
+			label += " (required)"
+		}
+		switch field.Kind {
+		case "multiline":
+			area := TextArea(fieldKey, Field{Label: label, Value: field.Value, Placeholder: field.Placeholder, Error: field.Error, Disabled: field.Disabled, Change: edit, Submit: submit})
+			if sheet || multilines(form) > 1 {
+				area = area.Height(140)
+			}
+			nodes = append(nodes, area)
+		case "toggle":
+			nodes = append(nodes, Switch(fieldKey, Toggle{Label: label, Checked: field.Value == "true", Disabled: field.Disabled,
+				Change: func(on bool) { edit(strconv.FormatBool(on)) }}))
+			if field.Error != "" {
+				nodes = append(nodes, Text(field.Error))
+			}
+		case "select":
+			nodes = append(nodes, Text(label), w.choiceNode(fieldKey, field, edit).Width(260))
+			if field.Error != "" {
+				nodes = append(nodes, Text(field.Error))
+			}
+		default: // text, date and time
+			placeholder := field.Placeholder
+			if placeholder == "" && field.Kind == "date" {
+				placeholder = "YYYY-MM-DD"
+			}
+			if placeholder == "" && field.Kind == "time" {
+				placeholder = "HH:MM"
+			}
+			nodes = append(nodes, TextInput(fieldKey, Field{Label: label, Value: field.Value, Placeholder: placeholder, Error: field.Error, Disabled: field.Disabled, Change: edit, Submit: submit}))
+		}
+	}
+	nodes = append(nodes, textLines(form.Status)...)
+	return nodes
+}
+
+// sheetDialog shows the sheet's screen in a modal dialog: its content,
+// then Back and the actions; the primary action confirms and Cancel or
+// Close dismisses.
+func (w *screens) sheetDialog(sheet nativeframe.SheetView) Dialog {
+	p := sheet.Pane
+	key, level := paneKey(p), p.Level
+	content := w.bodyNodes(p, true, false)
+	var row []Node
+	if p.CanGoBack {
+		row = append(row, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
+	}
+	row = append(row, Node{})
+	primary := p.Primary
+	p.Primary = nil
+	row = append(row, w.actionNodes(p)...)
+	if len(row) > 1 {
+		content = append(content, HStack(8, row...).Height(34))
+	}
+	dialog := Dialog{Title: p.Heading, Content: VStack(8, content...), Cancel: sheet.Dismiss, OnCancel: w.controller.CloseSheet, Width: 560}
+	if primary != nil {
+		id := primary.ID
+		dialog.Confirm, dialog.OnConfirm = primary.Label, func() { w.controller.Action(level, id) }
+	}
+	return dialog
+}
+
+// presentDialog shows a presentation: its message, the runtime's reason
+// for refusing an earlier answer, the options as check boxes and the
+// choices as buttons.
+func (w *screens) presentDialog(p *screensPresent) Dialog {
+	view := p.view
+	var content []Node
+	content = append(content, textLines(view.Message)...)
+	content = append(content, textLines(view.Warning)...)
+	for i, option := range view.Options {
+		id := option.ID
+		content = append(content, Checkbox(fmt.Sprintf("present-option-%d", i), Toggle{Label: option.Label, Checked: slices.Contains(p.picked, id), Disabled: option.Disabled,
+			Change: func(on bool) {
+				switch {
+				case !view.Multiple:
+					p.picked = []string{id}
+				case on && !slices.Contains(p.picked, id):
+					p.picked = append(p.picked, id)
+				case !on:
+					p.picked = slices.DeleteFunc(p.picked, func(s string) bool { return s == id })
+				}
+			}}))
+	}
+	answer := func(choice string) {
+		if w.presenting == p {
+			w.presenting = nil
+			p.answer(choice, slices.Clone(p.picked))
+		}
+	}
+	buttons := []Node{{}}
+	for i, choice := range view.Buttons {
+		id := choice.ID
+		buttons = append(buttons, PushButton(fmt.Sprintf("present-choice-%d", i), Button{Label: choice.Label, Disabled: choice.Disabled, Press: func() { answer(id) }}).Width(buttonWidth(choice.Label)))
+	}
+	content = append(content, HStack(8, buttons...).Height(34))
+	focus := ""
+	if view.Default >= 0 {
+		focus = fmt.Sprintf("present-choice-%d", view.Default)
+	}
+	return Dialog{Title: view.Title, Content: VStack(8, content...), Width: 460, Focus: focus, OnCancel: func() {
+		if view.Cancellable {
+			answer(view.Cancel)
+		}
+	}}
+}
+
+// askDialog asks whether to keep or discard a form's unsaved changes.
+// Escape keeps editing.
+func (w *screens) askDialog(a *screensAsk) Dialog {
+	answer := func(choice string) func() {
+		return func() {
+			if w.asking == a {
+				w.asking = nil
+				a.answer(choice)
+			}
+		}
+	}
+	buttons := []Node{{}, PushButton("ask-discard", Button{Label: a.prompt.Discard, Press: answer("discard")}).Width(buttonWidth(a.prompt.Discard)),
+		PushButton("ask-stay", Button{Label: a.prompt.KeepEditing, Press: answer("")}).Width(buttonWidth(a.prompt.KeepEditing))}
+	if a.prompt.KeepDraft != "" {
+		buttons = append(buttons, PushButton("ask-keep", Button{Label: a.prompt.KeepDraft, Press: answer("keep")}).Width(buttonWidth(a.prompt.KeepDraft)))
+	}
+	// Focus starts on a safe choice, never on Discard.
+	focus := "ask-stay"
+	if a.prompt.KeepDraft != "" {
+		focus = "ask-keep"
+	}
+	return Dialog{Title: a.prompt.Title, Content: VStack(8, append(textLines(a.prompt.Message), HStack(8, buttons...).Height(34))...), Width: 460, OnCancel: answer(""), Focus: focus}
+}
+
+// multilines counts a form's multiline fields. A lone one takes the
+// height the other fields leave.
+func multilines(form *nativeframe.FormView) int {
+	n := 0
+	for _, field := range form.Fields {
+		if field.Kind == "multiline" {
+			n++
+		}
+	}
+	return n
+}
+
+// paragraphLines estimates how many lines text wraps to at perLine
+// characters a line, for a Paragraph whose height must be given.
+func paragraphLines(text string, perLine int) int {
+	lines := 0
+	for _, line := range strings.Split(text, "\n") {
+		lines += max(1, (len([]rune(line))+perLine-1)/perLine)
+	}
+	return lines
+}
+
+// textLines is one text node a line, since a text node draws one line.
+func textLines(text string) []Node {
+	if text == "" {
+		return nil
+	}
+	var nodes []Node
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		nodes = append(nodes, Text(line).Height(24))
+	}
+	return nodes
+}
+
+func paneKey(p nativeframe.PaneView) string { return "pane" + strconv.Itoa(p.Level) }
+
+// buttonWidth fits a button to its label: about 8 logical pixels a
+// character at the body size, with room for the padding.
+func buttonWidth(label string) int {
+	return max(72, 32+8*len([]rune(label)))
+}
+
+// toggled is chosen with index added or removed, sorted.
+func toggled(chosen []int, index int, on bool) []int {
+	next := slices.DeleteFunc(slices.Clone(chosen), func(i int) bool { return i == index })
+	if on {
+		next = append(next, index)
+	}
+	slices.Sort(next)
+	return next
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}

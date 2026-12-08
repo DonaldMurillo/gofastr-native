@@ -92,12 +92,31 @@ This repository holds two Go modules, tagged separately:
 - The macOS renderer opens a row when accessibility presses it, and puts a
   row's metadata at its trailing edge.
 
+- `desktop.RunScreens` and `desktop.MainScreens` draw a `nativeui` app's
+  screens in the GPU window (`render/desktop`), from the same frames the
+  Win32 window draws: tabs, a toolbar per screen, the list beside the
+  selected item, forms, search, filters, Load More, multiple selection,
+  and sheets, presentations, alerts and the keep-or-discard question as
+  modal dialogs. `nativeui` accepts `gpu` as a renderer name in `hello`.
+  `desktop.Paragraph` draws wrapped read-only text, `Dialog.Focus`
+  names the control a dialog focuses when it opens, and `View.Focus`
+  moves the focus to a control once, such as a new note's title.
+  `View.Close` lets the view keep the window open, so closing with
+  unsaved changes asks first. See
+  [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
+
 #### Fixed
 
 - In the Win32 window, a presentation whose choices are all destructive
   or disabled, with no way out, made its first destructive choice the
   default button, so Enter chose it. It now opens with no default
   button and the focus on none of them.
+- In a wide Win32 window, the first note saved into an empty list closed
+  instead of staying open beside the list.
+- `nativeframe.Controller.Edit` changed a field the app marked disabled.
+- The GPU toolkit centers a single-line input's text in its box, exposes
+  a dialog's title to UI Automation once instead of twice, and asks
+  Windows for a dark title bar to match its dark theme.
 - On macOS, typing into a form while leaving it was on its way kept the
   older buffer's approval and could close the form; the form now stays
   open and says so. Typing after the leave was approved, while the next
