@@ -252,6 +252,20 @@ func TestSaveFollowsResultAndRefreshesTheList(t *testing.T) {
 	}
 }
 
+func TestEditKeepsADisabledFieldsValue(t *testing.T) {
+	_, c, _ := started(t)
+	c.OpenRow(0, 0)
+	c.stack[1].screen.Form.Fields[0].Disabled = true
+	c.Edit(1, "title", "Changed")
+	if got := c.stack[1].values["title"]; got != "Groceries" {
+		t.Fatalf("a disabled field took the edit: %q", got)
+	}
+	c.Edit(1, "body", "Changed")
+	if got := c.stack[1].values["body"]; got != "Changed" {
+		t.Fatalf("an enabled field lost the edit: %q", got)
+	}
+}
+
 func TestFirstNoteStaysOpenWhenWide(t *testing.T) {
 	f := framefixture.New(t)
 	f.Notes, f.Order, f.NoArchived = map[string]string{}, nil, true
