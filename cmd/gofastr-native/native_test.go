@@ -102,10 +102,10 @@ func TestNativeBindingBootstrap(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Count(swift, []byte("\n")) > 60 || len(swift) > 4096 {
+			if bytes.Count(swift, []byte("\n")) > 75 || len(swift) > 4096 {
 				t.Fatal("the native bootstrap must contain binding and app entry wiring only")
 			}
-			for _, expected := range []string{"import " + application.Prefix, "@main", "GofastrNativeRenderer(backend: GofastrNativeBackend(", "renderer.makeWindow()", "renderer.stop()", "throw error"} {
+			for _, expected := range []string{"import " + application.Prefix, "@main", "GofastrNativeRenderer(backend: GofastrNativeBackend(", "UIWindowSceneDelegate", "renderer.makeWindow(scene: scene)", "renderer.stop()", "throw error"} {
 				if !bytes.Contains(swift, []byte(expected)) {
 					t.Errorf("bootstrap lacks %s", expected)
 				}
