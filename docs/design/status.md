@@ -657,7 +657,8 @@ saved note's row was not picked.
 A third run on the same PC, with every fix above, passed all of it:
 - The title bar was dark in the first capture after launch.
 - Capital letters in the Reminder date, Search and Title inputs sat at
-  most 2 logical pixels above the box's centre (they were 7 above).
+  most 2 screen pixels above the box's centre; in the run before they
+  sat 7 above.
 - The first note saved into an empty list stayed open beside it with
   its check box on. The Win32 window selected and highlighted its row.
 - Closing the window with an edited title asked "Keep your draft?"
