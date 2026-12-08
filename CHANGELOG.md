@@ -107,6 +107,18 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
+- `build` and `run --platform windows --renderer webview` build a WebView
+  app package into `<Exe>.exe`, which shows its pages in a Microsoft Edge
+  WebView2 window at `https://app.gofastr.invalid`, served by the Go app
+  in the same process. The new `render/webview2` package talks to WebView2
+  over COM in pure Go, with no cgo and no WebView2Loader.dll, and asks the
+  user to install the WebView2 Runtime when it is missing. Ctrl+R reloads,
+  Alt+Left and Alt+Right go back and forward, F11 toggles full screen, web
+  and mail links open in the default app, and development builds allow
+  DevTools. Server-Sent Events reach the page over web messages, because
+  WebView2 does not stream an intercepted response. `bridge.js` also
+  talks to `window.chrome.webview`. See
+  [status](docs/design/status.md#windows-web-host-webview2).
 
 #### Fixed
 
