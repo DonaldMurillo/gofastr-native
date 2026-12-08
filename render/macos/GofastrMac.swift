@@ -1,26 +1,24 @@
 import AppKit
 
 /// The app package's exported functions, as the generated host passes them.
-/// They are the ones the iOS host calls (see bind.go.tmpl).
+/// `command` is the runtime's editor and draft protocol (see
+/// docs/mobile-runtime.md); every screen is opened through it.
 public struct GofastrMacBackend {
     let start: (String) throws -> Void
     let stop: () throws -> Void
     let root: () -> String
-    let render: (String, String) throws -> String
-    let dispatch: (String, String, String) throws -> String
+    let command: (String) throws -> String
 
     public init(
         start: @escaping (String) throws -> Void,
         stop: @escaping () throws -> Void,
         root: @escaping () -> String,
-        render: @escaping (String, String) throws -> String,
-        dispatch: @escaping (String, String, String) throws -> String
+        command: @escaping (String) throws -> String
     ) {
         self.start = start
         self.stop = stop
         self.root = root
-        self.render = render
-        self.dispatch = dispatch
+        self.command = command
     }
 }
 
@@ -29,11 +27,43 @@ public struct GofastrMacBackend {
 // The subset of the nativeui wire format this renderer draws. The decoder
 // ignores fields it does not use.
 
+struct MacReply: Decodable {
+    let version: Int
+    let connection: String?
+    let instance: String?
+    let revision: Int?
+    let screen: MacScreen?
+    let response: MacResponse?
+    let editor: MacEditor?
+    let error: MacActionError?
+}
+
+struct MacEditor: Decodable {
+    let baseline: [String: String]
+    let values: [String: String]
+    let dirty: Bool
+    let pending: Bool
+    let unknown: Bool
+    let restored: Bool
+    let draftStored: Bool
+    let canLeave: Bool
+    let fields: [String: String]?
+    let message: String?
+}
+
+struct MacActionError: Decodable, LocalizedError {
+    let code: String
+    let message: String
+    let fields: [String: String]?
+    var errorDescription: String? { message }
+}
+
 struct MacResponse: Decodable {
     let version: Int
     let screen: MacScreen?
     let navigation: MacNavigation?
     let announcement: String?
+    let saved: MacSaved?
 }
 
 struct MacNavigation: Decodable {
@@ -41,16 +71,21 @@ struct MacNavigation: Decodable {
     let route: String?
 }
 
-struct MacScreen: Decodable {
+struct MacSaved: Decodable {
     let route: String
+    let draftKey: String?
+}
+
+struct MacScreen: Decodable {
+    var route: String
     let title: String
     let prompt: String?
     let text: String?
     let actions: [MacAction]?
     let list: MacList?
+    let form: MacForm?
     let tabs: [MacTab]?
     let activeTab: String?
-    let form: MacPresent?
     let filePreview: MacPresent?
     let images: [MacPresent]?
     let attachments: [MacPresent]?
@@ -58,7 +93,7 @@ struct MacScreen: Decodable {
 
     /// Whether the screen holds content this renderer does not draw yet.
     var hasUndrawnContent: Bool {
-        form != nil || filePreview != nil || images?.isEmpty == false
+        filePreview != nil || images?.isEmpty == false
             || attachments?.isEmpty == false || components?.isEmpty == false
     }
 }
@@ -110,14 +145,54 @@ struct MacRowAction: Decodable {
     let role: String?
 }
 
+struct MacForm: Decodable {
+    let fields: [MacField]
+    let status: String?
+    let draft: MacDraft?
+    let style: String?
+    let detailsTitle: String?
+
+    var isDocument: Bool { style == "document" }
+}
+
+struct MacField: Decodable {
+    let key: String
+    let label: String
+    let placeholder: String?
+    let value: String
+    let kind: String
+    let style: String?
+    let required: Bool?
+    let disabled: Bool?
+    let options: [MacOption]?
+}
+
+struct MacOption: Decodable {
+    let value: String
+    let label: String
+    let disabled: Bool?
+}
+
+struct MacDraft: Decodable {
+    let key: String
+    let changed: String?
+    let restored: String?
+    let title: String?
+    let message: String?
+    let keepEditing: String?
+    let keepDraft: String?
+    let discard: String?
+}
+
 struct MacFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
 
-func decodeResponse(_ json: String) throws -> MacResponse {
-    guard let data = json.data(using: .utf8) else { throw MacFailure(message: "The app sent text that is not UTF-8.") }
-    return try JSONDecoder().decode(MacResponse.self, from: data)
+func decodeReply(_ json: String) throws -> MacReply {
+    let reply = try JSONDecoder().decode(MacReply.self, from: Data(json.utf8))
+    guard reply.version == 1 else { throw MacFailure(message: "The app answered with an unsupported protocol version.") }
+    return reply
 }
 
 // MARK: - Decisions
@@ -129,24 +204,23 @@ enum MacColumn: Equatable {
     case detail
 }
 
-/// What a dispatch result does to the columns, kept apart from AppKit so
+/// What an action's result does to the columns, kept apart from AppKit so
 /// it can be tested. `from` is the column whose screen ran the action.
 enum MacStep: Equatable {
-    case show(MacColumn)
-    case push(MacColumn)
+    case show(String)
+    case push(String)
     case pop(MacColumn)
     case replace(MacColumn)
     case reload
-    case none
 }
 
 func macStep(for response: MacResponse, from column: MacColumn) -> MacStep {
     switch response.navigation?.kind {
     case "push", "sheet":
-        guard response.screen != nil else { return .none }
+        guard let route = response.navigation?.route ?? response.screen?.route else { return .reload }
         // An action on the list opens its result beside it; an action on
         // the detail goes deeper in the detail.
-        return column == .content ? .show(.detail) : .push(.detail)
+        return column == .content ? .show(route) : .push(route)
     case "pop", "dismiss":
         return .pop(column)
     default:
@@ -185,6 +259,73 @@ func macToolbarLayout(_ actions: [MacAction]) -> (buttons: [MacAction], more: [M
     return (buttons, more)
 }
 
+/// The values a form opens with: its fields, then a restored draft over them.
+func macInitialValues(_ form: MacForm, editor: MacEditor?) -> [String: String] {
+    var values: [String: String] = [:]
+    for field in form.fields { values[field.key] = field.value }
+    for (key, value) in editor?.values ?? [:] where values[key] != nil { values[key] = value }
+    return values
+}
+
+/// The line under a form: an error, then the draft's state, then the
+/// form's own status.
+func macFormStatus(_ form: MacForm, editor: MacEditor?, changed: Bool) -> String? {
+    if let message = editor?.message, !message.isEmpty { return message }
+    let dirty = changed || editor?.dirty == true
+    if dirty && editor?.restored == true, let restored = form.draft?.restored { return restored }
+    if dirty {
+        if !changed && editor?.draftStored == false { return "Draft recovery is unavailable. Save before leaving." }
+        return form.draft?.changed ?? "Unsaved changes"
+    }
+    return form.status
+}
+
+/// The words of the prompt shown before leaving unsaved changes.
+struct MacLeavePrompt: Equatable {
+    let title: String
+    let message: String
+    let keepDraft: String
+    let keepEditing: String
+    let discard: String
+
+    init(_ draft: MacDraft?) {
+        func pick(_ value: String?, _ fallback: String) -> String { (value?.isEmpty == false ? value : nil) ?? fallback }
+        title = pick(draft?.title, "Keep your changes?")
+        message = pick(draft?.message, "Your changes haven’t been saved.")
+        keepDraft = pick(draft?.keepDraft, "Keep Draft")
+        keepEditing = pick(draft?.keepEditing, "Keep Editing")
+        discard = pick(draft?.discard, "Discard Changes")
+    }
+}
+
+// MARK: - Sessions
+
+/// One open screen: the runtime's instance of it and, for a form, the live
+/// editing buffer. The buffer stays here; Go sees it at checkpoints.
+final class MacSession {
+    let instance: String
+    var screen: MacScreen
+    var editor: MacEditor?
+    var values: [String: String]
+    /// Raised on every edit; the runtime rejects commands older than the
+    /// newest it has seen.
+    var revision = 0
+    /// Edits made since the runtime last acknowledged a checkpoint.
+    var changed = false
+    var checkpoint: DispatchWorkItem?
+
+    init(instance: String, screen: MacScreen, editor: MacEditor?) {
+        self.instance = instance
+        self.screen = screen
+        self.editor = editor
+        values = screen.form.map { macInitialValues($0, editor: editor) } ?? [:]
+    }
+
+    var isForm: Bool { screen.form != nil }
+    var dirty: Bool { isForm && (changed || editor?.dirty == true) }
+    var status: String? { screen.form.flatMap { macFormStatus($0, editor: editor, changed: changed) } }
+}
+
 // MARK: - Renderer
 
 /// GofastrMacRenderer owns the app's window: a sidebar with the app's tabs,
@@ -202,8 +343,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var sidebarItem: NSSplitViewItem!
     private var detailItem: NSSplitViewItem!
     private var tabs: [MacTab] = []
-    private var detailStack: [MacScreen] = []
+    private var connection = ""
+    private var contentSession: MacSession?
+    private var detailStack: [MacSession] = []
     private var busy = false
+    private var closing = false
 
     public init(backend: GofastrMacBackend) {
         self.backend = backend
@@ -218,7 +362,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let contentItem = NSSplitViewItem(contentListWithViewController: content)
         contentItem.minimumThickness = 260
         detailItem = NSSplitViewItem(viewController: detail)
-        detailItem.minimumThickness = 320
+        detailItem.minimumThickness = 360
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(contentItem)
         split.addSplitViewItem(detailItem)
@@ -245,28 +389,62 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         window.setFrameAutosaveName("GofastrMain")
 
         sidebar.onSelect = { [weak self] tab in self?.openTab(tab) }
-        content.onOpen = { [weak self] row in self?.open(row) }
-        content.onRowAction = { [weak self] row, action in self?.perform(action.id, values: ["row": row.id ?? ""], from: .content) }
-        detail.onOpen = { [weak self] row in self?.open(row, in: .detail) }
-        detail.onRowAction = { [weak self] row, action in self?.perform(action.id, values: ["row": row.id ?? ""], from: .detail) }
-        detail.onBack = { [weak self] in self?.goBack(nil) }
+        content.onOpen = { [weak self] row in self?.select(row) }
+        content.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .content) }
+        detail.onOpen = { [weak self] row in self?.push(row) }
+        detail.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .detail) }
+        detail.onFieldChange = { [weak self] key, value in self?.edit(key, value) }
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
         window.makeKeyAndOrderFront(nil)
 
-        call({ [backend] in
-            try backend.start(directory)
-            return try backend.render(backend.root(), "{}")
-        }) { [weak self] response in
-            guard let self, let screen = response.screen else { return }
-            self.showContent(screen)
+        busy = true
+        queue.async { [backend] in
+            let result = Result { () -> String in
+                try backend.start(directory)
+                return backend.root()
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let root): self.connect(root: root)
+                case .failure(let error):
+                    self.busy = false
+                    self.content.placeholder(error.localizedDescription)
+                }
+            }
         }
     }
 
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
         queue.sync { try? backend.stop() }
+    }
+
+    /// Asks an unsaved editor before the app quits. The host returns this
+    /// from applicationShouldTerminate.
+    public func shouldTerminate() -> NSApplication.TerminateReply {
+        guard detailStack.last?.dirty == true else { return .terminateNow }
+        leaveDetail({ NSApp.reply(toApplicationShouldTerminate: true) },
+                    cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
+        return .terminateLater
+    }
+
+    private func connect(root: String) {
+        let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
+                            "announcement/v1": "available"]
+        command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities]]) { result in
+            self.busy = false
+            switch result {
+            case .success(let reply) where reply.error == nil:
+                self.connection = reply.connection ?? ""
+                self.open(root, failed: { self.content.placeholder($0) }) { self.showContent($0) }
+            case .success(let reply):
+                self.content.placeholder(reply.error?.message ?? "Couldn’t start.")
+            case .failure(let error):
+                self.content.placeholder(error.localizedDescription)
+            }
+        }
     }
 
     /// Adds a Go menu with Back (⌘[) to the host's main menu.
@@ -280,9 +458,59 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         main.insertItem(item, at: min(2, main.items.count))
     }
 
+    // MARK: Commands
+
+    /// Sends one runtime command and hands the reply to done on the main thread.
+    private func command(_ fields: [String: Any], done: @escaping (Result<MacReply, Error>) -> Void) {
+        var payload = fields
+        payload["version"] = 1
+        payload["connection"] = connection
+        queue.async { [backend] in
+            let result = Result { () throws -> MacReply in
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                return try decodeReply(backend.command(String(decoding: data, as: UTF8.self)))
+            }
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+
+    /// Sends a command for an open screen with its current buffer.
+    private func send(_ session: MacSession, _ kind: String, extra: [String: Any] = [:], done: @escaping (Result<MacReply, Error>) -> Void) {
+        var fields: [String: Any] = ["kind": kind, "instance": session.instance, "revision": session.revision, "values": session.values]
+        fields.merge(extra) { _, new in new }
+        command(fields, done: done)
+    }
+
+    /// Opens a screen instance. A failure goes to failed as a message.
+    private func open(_ route: String, failed: @escaping (String) -> Void, done: @escaping (MacSession) -> Void) {
+        guard !busy else { return }
+        busy = true
+        command(["kind": "open", "route": route, "values": [String: String]()]) { result in
+            self.busy = false
+            switch result {
+            case .success(let reply):
+                if let instance = reply.instance, let screen = reply.screen, reply.error == nil {
+                    done(MacSession(instance: instance, screen: screen, editor: reply.editor))
+                } else {
+                    failed(reply.error?.message ?? "Couldn’t open this screen.")
+                }
+            case .failure(let error):
+                failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func close(_ session: MacSession) {
+        session.checkpoint?.cancel()
+        send(session, "close") { _ in }
+    }
+
     // MARK: Columns
 
-    private func showContent(_ screen: MacScreen) {
+    private func showContent(_ session: MacSession) {
+        if let old = contentSession, old !== session { close(old) }
+        contentSession = session
+        let screen = session.screen
         if let next = screen.tabs, !next.isEmpty {
             if next != tabs {
                 tabs = next
@@ -295,127 +523,283 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         window.title = screen.title
         window.subtitle = screen.prompt ?? ""
-        content.show(screen)
+        content.show(session)
         // A screen without a list has nothing to open beside it: it takes
         // the content column alone.
         detailItem.isCollapsed = screen.list == nil
+        content.select(route: detailStack.first?.screen.route)
         refreshToolbar()
     }
 
-    private func showDetail(_ screens: [MacScreen]) {
-        detailStack = screens
-        if let top = screens.last {
-            detail.show(top, canGoBack: screens.count > 1)
+    /// Replaces the detail stack, closing the screens it drops.
+    private func setDetail(_ stack: [MacSession]) {
+        for old in detailStack where !stack.contains(where: { $0 === old }) { close(old) }
+        detailStack = stack
+        if let top = stack.last {
+            detail.show(top)
         } else {
             detail.placeholder("No Selection")
         }
+        content.select(route: stack.first?.screen.route)
         refreshToolbar()
     }
 
     private func openTab(_ tab: MacTab) {
-        call({ [backend] in try backend.render(tab.route, "{}") }) { [weak self] response in
-            guard let self, let screen = response.screen else { return }
-            self.showDetail([])
-            self.showContent(screen)
-        }
+        leaveDetail({
+            self.open(tab.route, failed: { self.fail(MacFailure(message: $0)) }) { session in
+                self.setDetail([])
+                self.showContent(session)
+            }
+        }, cancelled: {
+            self.sidebar.select(self.contentSession?.screen.activeTab)
+        })
     }
 
-    private func open(_ row: MacRow, in column: MacColumn = .content) {
+    /// Shows a row of the list in the detail column.
+    private func select(_ row: MacRow) {
+        guard row.opens, let destination = row.destination, detailStack.first?.screen.route != destination else { return }
+        leaveDetail({ self.show(destination) }, cancelled: {
+            self.content.select(route: self.detailStack.first?.screen.route)
+        })
+    }
+
+    /// Opens route as the only screen in the detail column.
+    private func show(_ route: String) {
+        open(route, failed: { message in
+            self.setDetail([])
+            self.detail.placeholder(message)
+        }) { self.setDetail([$0]) }
+    }
+
+    /// Opens a row of a detail list deeper in the detail column.
+    private func push(_ row: MacRow) {
         guard row.opens, let destination = row.destination else { return }
-        call({ [backend] in try backend.render(destination, "{}") }) { [weak self] response in
-            guard let self, let screen = response.screen else { return }
-            if column == .content && self.content.screen?.list != nil {
-                self.showDetail([screen])
-            } else {
-                self.showDetail(self.detailStack + [screen])
-            }
-        }
+        open(destination, failed: { self.fail(MacFailure(message: $0)) }) { self.setDetail(self.detailStack + [$0]) }
     }
 
     @objc func goBack(_ sender: Any?) {
         guard detailStack.count > 1, !busy else { return }
-        reloadDetail(Array(detailStack.dropLast()))
+        leaveDetail { self.setDetail(Array(self.detailStack.dropLast())) }
     }
 
-    /// Renders the content screen again, after a change.
-    private func reloadContent() {
-        guard let route = content.screen?.route else { return }
-        call({ [backend] in try backend.render(route, "{}") }) { [weak self] response in
-            guard let self, let screen = response.screen else { return }
-            self.showContent(screen)
-        }
-    }
-
-    /// Renders the top of stack again and shows it in the detail column.
-    private func reloadDetail(_ stack: [MacScreen]) {
-        guard let route = stack.last?.route else {
-            showDetail([])
-            return
-        }
-        call({ [backend] in try backend.render(route, "{}") }) { [weak self] response in
-            guard let self, let screen = response.screen else { return }
-            self.showDetail(Array(stack.dropLast()) + [screen])
-        }
-    }
-
-    private func perform(_ action: String, values: [String: String], from column: MacColumn) {
-        let screen = column == .content ? content.screen : detailStack.last
-        guard let route = screen?.route else { return }
-        let encoded = (try? JSONEncoder().encode(values)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        call({ [backend] in try backend.dispatch(route, action, encoded) }) { [weak self] response in
-            guard let self else { return }
-            if let announcement = response.announcement, !announcement.isEmpty {
-                NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
-                                     userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-            }
-            switch macStep(for: response, from: column) {
-            case .show:
-                self.showDetail([response.screen!])
-            case .push:
-                self.showDetail(self.detailStack + [response.screen!])
-            case .pop(.detail):
-                // The item may have changed or gone: refresh both columns.
-                let stack = Array(self.detailStack.dropLast())
-                self.reloadContentThen { self.reloadDetail(stack) }
-            case .pop(.content):
-                self.reloadContent()
-            case .replace(.content):
-                self.showContent(response.screen!)
-            case .replace(.detail):
-                self.showDetail(Array(self.detailStack.dropLast()) + [response.screen!])
-                self.reloadContent()
-            case .reload:
-                let stack = self.detailStack
-                self.reloadContentThen { if !stack.isEmpty { self.reloadDetail(stack) } }
-            case .none:
-                break
-            }
-        }
-    }
-
-    private func reloadContentThen(_ next: @escaping () -> Void) {
-        guard let route = content.screen?.route else { return next() }
-        call({ [backend] in try backend.render(route, "{}") }) { [weak self] response in
-            guard let self else { return }
-            if let screen = response.screen { self.showContent(screen) }
+    /// Opens the list again after a change, keeping the selection.
+    private func reloadContent(then next: @escaping () -> Void = {}) {
+        guard let route = contentSession?.screen.route else { return next() }
+        open(route, failed: { _ in next() }) {
+            self.showContent($0)
             next()
         }
     }
 
-    /// Runs work on the backend queue and hands the decoded response to done
-    /// on the main thread; a failure is shown as a sheet.
-    private func call(_ work: @escaping () throws -> String, done: @escaping (MacResponse) -> Void) {
-        guard !busy else { return }
+    // MARK: Editing
+
+    private func edit(_ key: String, _ value: String) {
+        guard let session = detailStack.last, session.isForm, session.values[key] != value else { return }
+        session.values[key] = value
+        session.revision += 1
+        session.changed = true
+        detail.showStatus(session)
+        session.checkpoint?.cancel()
+        // Go sees the buffer at most four times a second, not per keystroke.
+        let work = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session else { return }
+            self.checkpoint(session)
+        }
+        session.checkpoint = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private func checkpoint(_ session: MacSession) {
+        session.checkpoint = nil
+        let revision = session.revision
+        send(session, "checkpoint") { result in
+            guard case .success(let reply) = result, reply.error == nil, let editor = reply.editor,
+                  reply.revision == session.revision else { return }
+            session.editor = editor
+            if revision == session.revision { session.changed = false }
+            if self.detailStack.last === session { self.detail.showStatus(session) }
+        }
+    }
+
+    /// Asks the open editor whether it may close, and runs proceed when it
+    /// may: at once when it has no unsaved changes, or after the person
+    /// keeps or discards them. cancelled runs when they keep editing.
+    private func leaveDetail(_ proceed: @escaping () -> Void, cancelled: @escaping () -> Void = {}) {
+        guard let top = detailStack.last, top.dirty else { return proceed() }
+        guard !busy else { return cancelled() }
+        top.checkpoint?.cancel()
+        top.revision += 1
         busy = true
-        queue.async {
-            let result = Result { try decodeResponse(work()) }
-            DispatchQueue.main.async {
+        send(top, "leave") { result in
+            self.busy = false
+            guard case .success(let reply) = result, reply.error == nil, let editor = reply.editor else {
+                self.notify(top, (try? result.get())?.error?.message ?? "Couldn’t check the draft.")
+                return cancelled()
+            }
+            top.editor = editor
+            top.changed = false
+            if editor.pending || editor.unknown {
+                self.notify(top, editor.message ?? "Wait for the save to finish before leaving.")
+                return cancelled()
+            }
+            if editor.canLeave { return proceed() }
+            self.confirmLeave(top, proceed: proceed, cancelled: cancelled)
+        }
+    }
+
+    private func confirmLeave(_ session: MacSession, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        let words = MacLeavePrompt(session.screen.form?.draft)
+        let alert = NSAlert()
+        alert.messageText = words.title
+        alert.informativeText = words.message
+        alert.addButton(withTitle: words.keepDraft)
+        alert.addButton(withTitle: words.keepEditing).keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: words.discard)
+        discard.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { answer in
+            switch answer {
+            case .alertFirstButtonReturn: self.leave(session, choice: "keep", proceed: proceed, cancelled: cancelled)
+            case .alertThirdButtonReturn: self.leave(session, choice: "discard", proceed: proceed, cancelled: cancelled)
+            default: cancelled()
+            }
+        }
+    }
+
+    private func leave(_ session: MacSession, choice: String, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        session.revision += 1
+        busy = true
+        send(session, "leave", extra: ["choice": choice]) { result in
+            self.busy = false
+            guard case .success(let reply) = result, reply.error == nil, let editor = reply.editor,
+                  editor.canLeave, !editor.pending, !editor.unknown else {
+                let message = (try? result.get())?.error?.message ?? "The draft could not be kept. Save it or try again."
+                self.notify(session, message)
+                return cancelled()
+            }
+            session.editor = editor
+            proceed()
+        }
+    }
+
+    // MARK: Actions
+
+    private func session(_ column: MacColumn) -> MacSession? {
+        column == .content ? contentSession : detailStack.last
+    }
+
+    private func perform(_ action: String, extra: [String: String], from column: MacColumn) {
+        guard let session = session(column), !busy else { return }
+        busy = true
+        session.checkpoint?.cancel()
+        session.checkpoint = nil
+        let request = UUID().uuidString
+        send(session, "action", extra: ["requestId": request, "action": action, "values": session.values.merging(extra) { $1 }]) { result in
+            switch result {
+            case .success(let reply) where reply.error != nil && reply.response == nil:
                 self.busy = false
-                switch result {
-                case .success(let response): done(response)
-                case .failure(let error): self.fail(error)
+                session.editor = reply.editor ?? session.editor
+                self.report(reply.error!, in: session, column: column)
+            case .failure(let error):
+                self.busy = false
+                self.fail(error)
+            default:
+                self.complete(request, session: session, column: column, retries: 1)
+            }
+        }
+    }
+
+    /// Reads an action's settled result. The action itself never runs twice.
+    private func complete(_ request: String, session: MacSession, column: MacColumn, retries: Int) {
+        send(session, "complete", extra: ["requestId": request]) { result in
+            guard case .success(let reply) = result else {
+                self.busy = false
+                return self.report(MacActionError(code: "unknown", message: "The outcome is unconfirmed. It was not retried; check what was saved.", fields: nil),
+                                   in: session, column: column)
+            }
+            if reply.error?.code == "stale", retries > 0 {
+                return self.complete(request, session: session, column: column, retries: retries - 1)
+            }
+            self.busy = false
+            if let editor = reply.editor { session.editor = editor }
+            if let error = reply.error { return self.report(error, in: session, column: column) }
+            guard let response = reply.response else { return }
+            if let saved = response.saved { session.screen.route = saved.route }
+            if let editor = reply.editor, session.isForm {
+                session.changed = false
+                // A clean editor shows the values Go saved, which may be
+                // normalized; newer typing is never replaced.
+                if !editor.dirty {
+                    session.values = session.values.merging(editor.values) { $1 }
+                    if self.detailStack.last === session { self.detail.setValues(session.values) }
+                }
+                if self.detailStack.last === session {
+                    self.detail.showErrors([:])
+                    self.detail.showStatus(session)
                 }
             }
+            if let announcement = response.announcement, !announcement.isEmpty {
+                NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            }
+            self.apply(response, from: column, session: session)
+        }
+    }
+
+    private func apply(_ response: MacResponse, from column: MacColumn, session: MacSession) {
+        switch macStep(for: response, from: column) {
+        case .show(let route):
+            // The new item replaces the open one, which may have unsaved
+            // changes to keep or discard first.
+            leaveDetail { self.show(route) }
+        case .push(let route):
+            open(route, failed: { self.fail(MacFailure(message: $0)) }) { self.setDetail(self.detailStack + [$0]) }
+        case .pop(.detail):
+            let rest = Array(detailStack.dropLast())
+            if rest.isEmpty, let saved = response.saved?.route {
+                // On the Mac a saved item stays open beside the list rather
+                // than closing, as the item it now is.
+                setDetail([])
+                reloadContent { self.show(saved) }
+            } else {
+                setDetail(rest)
+                reloadContent()
+            }
+        case .pop(.content), .reload:
+            if column == .detail, !session.isForm, detailStack.last === session {
+                let route = session.screen.route
+                reloadContent {
+                    self.open(route, failed: { _ in }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
+                }
+            } else {
+                reloadContent()
+            }
+        case .replace(let target):
+            if let screen = response.screen, !session.isForm {
+                session.screen = screen
+                if target == .content { showContent(session) } else if detailStack.last === session { detail.show(session) }
+            }
+            if target == .detail { reloadContent() }
+        }
+    }
+
+    /// Shows a failed action: beside a form's fields, or as an alert.
+    private func report(_ error: MacActionError, in session: MacSession, column: MacColumn) {
+        if session.isForm, column == .detail, detailStack.last === session {
+            detail.showErrors(session.editor?.fields ?? error.fields ?? [:])
+            notify(session, error.message)
+        } else {
+            fail(error)
+        }
+    }
+
+    /// Shows message under the open form, or as an alert.
+    private func notify(_ session: MacSession, _ message: String) {
+        if session.isForm, detailStack.last === session {
+            detail.showMessage(message)
+            NSAccessibility.post(element: window as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        } else {
+            fail(MacFailure(message: message))
         }
     }
 
@@ -424,7 +808,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Finish"
         alert.informativeText = error.localizedDescription
-        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if let window, window.attachedSheet == nil { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
     // MARK: Toolbar
@@ -440,8 +824,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private static let detailMore = NSToolbarItem.Identifier("gofastr.detail.more")
 
     private func layout(_ column: MacColumn) -> (buttons: [MacAction], more: [MacAction]) {
-        let screen = column == .content ? content.screen : detailStack.last
-        return macToolbarLayout(screen?.actions ?? [])
+        macToolbarLayout(session(column)?.screen.actions ?? [])
     }
 
     private func identifiers() -> [NSToolbarItem.Identifier] {
@@ -464,11 +847,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func refreshToolbar() {
         guard let toolbar = window.toolbar else { return }
-        let wanted = identifiers()
         // Items carry the current screens' actions, so they are rebuilt
         // rather than reused.
         while !toolbar.items.isEmpty { toolbar.removeItem(at: 0) }
-        for id in wanted { toolbar.insertItem(withItemIdentifier: id, at: toolbar.items.count) }
+        for id in identifiers() { toolbar.insertItem(withItemIdentifier: id, at: toolbar.items.count) }
     }
 
     public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -533,400 +915,33 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     @objc private func runToolbarAction(_ sender: NSToolbarItem) {
         let raw = sender.itemIdentifier.rawValue
         if raw.hasPrefix(Self.contentPrefix) {
-            perform(String(raw.dropFirst(Self.contentPrefix.count)), values: [:], from: .content)
+            perform(String(raw.dropFirst(Self.contentPrefix.count)), extra: [:], from: .content)
         } else if raw.hasPrefix(Self.detailPrefix) {
-            perform(String(raw.dropFirst(Self.detailPrefix.count)), values: [:], from: .detail)
+            perform(String(raw.dropFirst(Self.detailPrefix.count)), extra: [:], from: .detail)
         }
     }
 
     @objc private func runMenuAction(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
-        perform(pair[1], values: [:], from: pair[0] == "content" ? .content : .detail)
+        perform(pair[1], extra: [:], from: pair[0] == "content" ? .content : .detail)
     }
 
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers() }
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [] }
 
+    // MARK: Window
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard !closing, detailStack.last?.dirty == true else { return true }
+        leaveDetail {
+            self.closing = true
+            self.setDetail([])
+            self.window.close()
+        }
+        return false
+    }
+
     public func windowWillClose(_ notification: Notification) {
         NSApp.terminate(nil)
-    }
-}
-
-// MARK: - Sidebar
-
-/// The app's tabs as a source list.
-final class MacSidebarController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
-    var onSelect: ((MacTab) -> Void)?
-    private var tabs: [MacTab] = []
-    private let table = NSTableView()
-    private var updating = false
-
-    override func loadView() {
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("tab"))
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.style = .sourceList
-        table.rowSizeStyle = .default
-        table.dataSource = self
-        table.delegate = self
-        table.setAccessibilityLabel("Sidebar")
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        view = scroll
-    }
-
-    func show(_ tabs: [MacTab]) {
-        self.tabs = tabs
-        updating = true
-        table.reloadData()
-        updating = false
-    }
-
-    func select(_ id: String?) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }), table.selectedRow != index else { return }
-        updating = true
-        table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        updating = false
-    }
-
-    func numberOfRows(in tableView: NSTableView) -> Int { tabs.count }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let cell = NSTableCellView()
-        let tab = tabs[row]
-        let image = NSImageView(image: NSImage(systemSymbolName: macSymbol(tab.icon) ?? "circle", accessibilityDescription: nil) ?? NSImage())
-        image.setAccessibilityElement(false)
-        image.cell?.setAccessibilityElement(false)
-        let label = NSTextField(labelWithString: tab.label)
-        label.lineBreakMode = .byTruncatingTail
-        let stack = NSStackView(views: [image, label])
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(stack)
-        cell.textField = label
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor),
-            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        return cell
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !updating, tabs.indices.contains(table.selectedRow) else { return }
-        onSelect?(tabs[table.selectedRow])
-    }
-}
-
-// MARK: - Panes
-
-/// One column's screen: a list, or text, under an optional heading.
-final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
-    let column: MacColumn
-    private(set) var screen: MacScreen?
-    var onOpen: ((MacRow) -> Void)?
-    var onRowAction: ((MacRow, MacRowAction) -> Void)?
-    var onBack: (() -> Void)?
-
-    private var rows: [MacRow] = []
-    private let heading = NSTextField(labelWithString: "")
-    private let prompt = NSTextField(wrappingLabelWithString: "")
-    private let header = NSTextField(labelWithString: "")
-    private let footer = NSTextField(wrappingLabelWithString: "")
-    private let scroll = NSScrollView()
-    private let table = MacTableView()
-    private let textScroll = NSTextView.scrollableTextView()
-    private let message = NSTextField(wrappingLabelWithString: "")
-    private var stack: NSStackView!
-
-    init(column: MacColumn) {
-        self.column = column
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func loadView() {
-        let root = NSView()
-        let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
-        tableColumn.resizingMask = .autoresizingMask
-        table.addTableColumn(tableColumn)
-        table.headerView = nil
-        table.style = .inset
-        table.usesAutomaticRowHeights = true
-        table.allowsEmptySelection = true
-        table.dataSource = self
-        table.delegate = self
-        table.target = self
-        table.doubleAction = #selector(doubleClicked(_:))
-        table.onReturn = { [weak self] in self?.openSelected() }
-        table.setAccessibilityLabel("Items")
-        let menu = NSMenu()
-        menu.delegate = self
-        table.menu = menu
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-
-        if let text = textScroll.documentView as? NSTextView {
-            text.isEditable = false
-            text.isSelectable = true
-            text.drawsBackground = false
-            text.font = .preferredFont(forTextStyle: .body)
-            // The text container pads each line by 5 points; with 15 more the
-            // text lines up with the heading.
-            text.textContainerInset = NSSize(width: 15, height: 4)
-        }
-        textScroll.drawsBackground = false
-
-        heading.font = .preferredFont(forTextStyle: .title1)
-        heading.lineBreakMode = .byTruncatingTail
-        prompt.font = .preferredFont(forTextStyle: .body)
-        prompt.textColor = .secondaryLabelColor
-        header.font = .preferredFont(forTextStyle: .headline)
-        header.textColor = .secondaryLabelColor
-        footer.font = .preferredFont(forTextStyle: .footnote)
-        footer.textColor = .secondaryLabelColor
-        message.alignment = .center
-        message.font = .preferredFont(forTextStyle: .title3)
-        message.textColor = .tertiaryLabelColor
-
-        let titles = NSStackView(views: [heading, prompt])
-        titles.orientation = .vertical
-        titles.alignment = .leading
-        titles.spacing = 2
-        titles.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        let headerRow = NSStackView(views: [header])
-        headerRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        let footerRow = NSStackView(views: [footer])
-        footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        stack = NSStackView(views: [titles, headerRow, scroll, textScroll, footerRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        message.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(stack)
-        root.addSubview(message)
-        for view in [scroll, textScroll] {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            view.setContentHuggingPriority(.defaultLow, for: .vertical)
-        }
-        for view in [titles, headerRow, footerRow] {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
-            message.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            message.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            message.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -48),
-        ])
-        view = root
-    }
-
-    /// Shows a centered message instead of a screen.
-    func placeholder(_ text: String) {
-        loadViewIfNeeded()
-        screen = nil
-        rows = []
-        table.reloadData()
-        stack.isHidden = true
-        message.stringValue = text
-        message.isHidden = false
-    }
-
-    func show(_ screen: MacScreen, canGoBack: Bool = false) {
-        loadViewIfNeeded()
-        let sameList = self.screen?.route == screen.route
-        let selected = sameList && rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].id : nil
-        self.screen = screen
-        stack.isHidden = false
-        // In the content column the window title already names the screen.
-        heading.stringValue = column == .detail ? screen.title : ""
-        prompt.stringValue = column == .detail ? (screen.prompt ?? "") : ""
-        heading.superview?.isHidden = heading.stringValue.isEmpty && prompt.stringValue.isEmpty
-        prompt.isHidden = prompt.stringValue.isEmpty
-
-        if let list = screen.list {
-            rows = list.rows
-            header.stringValue = list.header ?? ""
-            footer.stringValue = list.footer ?? ""
-            header.superview?.isHidden = header.stringValue.isEmpty
-            footer.superview?.isHidden = footer.stringValue.isEmpty
-            scroll.isHidden = false
-            textScroll.isHidden = true
-            table.reloadData()
-            if let selected, let index = rows.firstIndex(where: { $0.id == selected }) {
-                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            }
-            message.stringValue = list.empty ?? ""
-            message.isHidden = !rows.isEmpty || message.stringValue.isEmpty
-        } else {
-            rows = []
-            table.reloadData()
-            header.superview?.isHidden = true
-            footer.superview?.isHidden = true
-            scroll.isHidden = true
-            textScroll.isHidden = (screen.text ?? "").isEmpty
-            (textScroll.documentView as? NSTextView)?.string = screen.text ?? ""
-            message.stringValue = "This screen has content the Mac renderer cannot show yet."
-            message.isHidden = !screen.hasUndrawnContent
-        }
-    }
-
-    // MARK: Table
-
-    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let cell = (tableView.makeView(withIdentifier: MacRowView.identifier, owner: self) as? MacRowView) ?? MacRowView()
-        cell.configure(rows[row])
-        return cell
-    }
-
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        rows.indices.contains(row) && rows[row].disabled != true
-    }
-
-    /// In the content column, selecting a row shows it beside the list.
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        guard column == .content, rows.indices.contains(table.selectedRow) else { return }
-        let row = rows[table.selectedRow]
-        if row.opens { onOpen?(row) }
-    }
-
-    @objc private func doubleClicked(_ sender: Any?) {
-        guard column == .detail, rows.indices.contains(table.clickedRow) else { return }
-        onOpen?(rows[table.clickedRow])
-    }
-
-    private func openSelected() {
-        guard rows.indices.contains(table.selectedRow) else { return }
-        onOpen?(rows[table.selectedRow])
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let index = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-        guard rows.indices.contains(index) else { return }
-        let row = rows[index]
-        if row.opens {
-            menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "").representedObject = index
-            if !row.rowActions.isEmpty { menu.addItem(.separator()) }
-        }
-        for action in row.rowActions {
-            let item = menu.addItem(withTitle: action.label, action: #selector(menuAction(_:)), keyEquivalent: "")
-            item.representedObject = [index, action.id] as [Any]
-            if action.role == "destructive" {
-                item.attributedTitle = NSAttributedString(string: action.label, attributes: [.foregroundColor: NSColor.systemRed])
-            }
-        }
-        for item in menu.items { item.target = self }
-    }
-
-    @objc private func menuOpen(_ sender: NSMenuItem) {
-        guard let index = sender.representedObject as? Int, rows.indices.contains(index) else { return }
-        onOpen?(rows[index])
-    }
-
-    @objc private func menuAction(_ sender: NSMenuItem) {
-        guard let pair = sender.representedObject as? [Any], let index = pair.first as? Int, let id = pair.last as? String,
-              rows.indices.contains(index), let action = rows[index].rowActions.first(where: { $0.id == id }) else { return }
-        onRowAction?(rows[index], action)
-    }
-}
-
-/// A table that opens the selected row on Return.
-final class MacTableView: NSTableView {
-    var onReturn: (() -> Void)?
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76 {
-            onReturn?()
-        } else {
-            super.keyDown(with: event)
-        }
-    }
-}
-
-/// One list row: an optional icon, the title over the subtitle, and the
-/// metadata at the trailing edge.
-final class MacRowView: NSTableCellView {
-    static let identifier = NSUserInterfaceItemIdentifier("GofastrRow")
-    private let icon = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-    private let subtitle = NSTextField(labelWithString: "")
-    private let metadata = NSTextField(labelWithString: "")
-
-    init() {
-        super.init(frame: .zero)
-        identifier = Self.identifier
-        icon.symbolConfiguration = .init(textStyle: .body, scale: .large)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.setAccessibilityElement(false)
-        icon.cell?.setAccessibilityElement(false)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        title.font = .preferredFont(forTextStyle: .body)
-        title.lineBreakMode = .byTruncatingTail
-        subtitle.font = .preferredFont(forTextStyle: .subheadline)
-        subtitle.textColor = .secondaryLabelColor
-        // Subtitles wrap to two lines, as message previews do in Mail.
-        subtitle.cell?.wraps = true
-        subtitle.cell?.truncatesLastVisibleLine = true
-        subtitle.lineBreakMode = .byWordWrapping
-        subtitle.maximumNumberOfLines = 2
-        // The labels give way to the column's width instead of widening it.
-        for label in [title, subtitle] {
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        metadata.font = .preferredFont(forTextStyle: .subheadline)
-        metadata.textColor = .secondaryLabelColor
-        metadata.setContentCompressionResistancePriority(.required, for: .horizontal)
-        metadata.setContentHuggingPriority(.required, for: .horizontal)
-        let text = NSStackView(views: [title, subtitle])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 1
-        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        text.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        let line = NSStackView(views: [icon, text, metadata])
-        line.orientation = .horizontal
-        line.alignment = .centerY
-        line.spacing = 10
-        line.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(line)
-        NSLayoutConstraint.activate([
-            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            line.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            line.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-        ])
-        textField = title
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func configure(_ row: MacRow) {
-        title.stringValue = row.title
-        subtitle.stringValue = row.subtitle ?? ""
-        subtitle.isHidden = subtitle.stringValue.isEmpty
-        metadata.stringValue = row.metadata ?? ""
-        metadata.isHidden = metadata.stringValue.isEmpty
-        if let symbol = macSymbol(row.icon) {
-            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            icon.isHidden = false
-        } else {
-            icon.isHidden = true
-        }
-        let enabled = row.disabled != true
-        title.textColor = enabled ? .labelColor : .disabledControlTextColor
-        setAccessibilityLabel([row.title, row.subtitle, row.metadata].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }

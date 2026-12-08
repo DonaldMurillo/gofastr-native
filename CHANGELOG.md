@@ -27,9 +27,14 @@ This repository holds two Go modules, tagged separately:
 - `--platform macos --renderer native` builds and opens a Mac app drawn by
   `render/macos`, a new AppKit renderer: tabs in a sidebar, the list beside
   the selected item, SF Symbol toolbar buttons with the rest of the actions
-  in a More menu, and row actions in a context menu. Forms, file previews,
-  images and attachments are not drawn yet. Builds are for this Mac's
+  in a More menu, and row actions in a context menu. File previews, images
+  and attachments are not drawn yet. Builds are for this Mac's
   architecture and signed ad hoc.
+- The macOS renderer draws forms (text, multiline, toggle, select, date
+  and time fields) and keeps drafts through the runtime's command protocol:
+  edits are checkpointed, and leaving or quitting with unsaved changes asks
+  to keep or discard them. A saved new item stays open and selected.
+  `nativeui` accepts `appkit` as a renderer name in `hello`.
 - `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
   devices, simulators and emulators this computer reaches, the apps on
   each, and the build history, and launches, installs (the latest fitting
