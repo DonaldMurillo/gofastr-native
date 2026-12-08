@@ -100,6 +100,75 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## Windows native renderer
+
+`render/windows` draws `nativeui` screens with Win32 controls in the app's
+own process. This is step 1 of the [desktop renderers](desktop-renderers.md)
+plan. `build --platform windows --renderer native` writes `<Exe>.exe`, and
+`run` starts it.
+
+The window has a navigation pane for `Tabs` and a heading and prompt for
+each screen. Actions with an icon are icon buttons: Segoe Fluent Icons, or
+Segoe MDL2 Assets on Windows 10. The rest go in a More options menu. A
+primary action without an icon is an accent button, and Enter runs the
+primary action. `List` rows draw a title line and a detail line in the
+secondary text color. `Text`, and a form's values until forms land, show as
+read-only text. A list whose rows open screens sits beside the open row's
+screen when the window is at least 840 effective pixels wide beside the
+navigation pane. A narrower window pushes screens, and Back, Alt+Left, the
+Browser Back key and the mouse back button return. Actions call `Dispatch`
+and follow push, sheet (shown as a push), pop, dismiss and the announcement.
+A result that needs sharing, files, a presentation or a device service
+reports that this window cannot do it yet.
+
+Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
+150% scaling, in dark app mode:
+
+- `go run ./cmd/gofastr-native run --platform windows --renderer native --pkg ./examples/notes/notesnative`
+  built and started the app. Three notes were saved first through the
+  package's `Save` function. The Notes list drew beside a placeholder.
+  Selecting a note opened its fields beside the list. Done saved it, closed
+  it and showed "Note saved". In a narrow window, Enter opened a note and
+  Alt+Left returned. Arrow keys in the navigation pane opened Files and
+  Settings. About Notes opened as a pushed screen, and its Done closed it.
+  The More options menu listed the screen's eight text actions in dark
+  colors, and its Behaviors item opened Behaviors. Closing the window ran
+  `Stop`, and the process exited. Opening the app and closing it with
+  `WM_CLOSE` five more times exited with code 0 each time and left no
+  application error in the event log. The checks drove the window through MSAA
+  (`oleacc`) and posted key messages, and captured it with `PrintWindow`.
+  [`notes-dark.png`](../../render/windows/testdata/notes-dark.png) is the
+  master-detail capture.
+- MSAA reported push buttons named by their labels, list items named by
+  title and detail, the notes list named by its header, and the read-only
+  text named by the screen title.
+- `TestWindowDrawsAndNavigates` drives the same flows in a real window
+  against a fixture app, plus a synthetic `WM_DPICHANGED` at twice the DPI.
+  The opt-in `TestWindowSnapshots` wrote
+  [`fixture-light.png`](../../render/windows/testdata/fixture-light.png) and
+  [`fixture-dark.png`](../../render/windows/testdata/fixture-dark.png) with
+  the palette forced, without changing the system setting.
+
+NOT RUN:
+
+- Forms, drafts, search, filters, selection, paging, sheets as dialogs,
+  presentations, file pickers and live updates. These are steps 2 and 3.
+- A screen reader (Narrator or NVDA), a UI Automation client pass, and a
+  full Tab-order keyboard pass. The managed UI Automation client in Windows
+  PowerShell 5.1 saw every control as a pane, so the checks above used MSAA.
+- A DPI change from moving the window between monitors with different
+  scales. Both monitors here run at 150%.
+- Windows 11: Mica in the title bar, Segoe Fluent Icons and Segoe UI
+  Variable. This PC runs Windows 10, so the window used Segoe MDL2 Assets
+  and Segoe UI and has no Mica.
+- Switching the system app mode while the app runs, and high contrast.
+- Windows on Arm and 386 builds, and Authenticode signing.
+
+Known gaps: the navigation pane has no accessible name. Announcements appear
+in the status line but are not raised as UI Automation notifications.
+Disabled rows draw in the secondary color but MSAA does not report them as
+unavailable.
+
 ## macOS native renderer (AppKit)
 
 `build --platform macos --renderer native` turns a `nativeui` app package
@@ -633,8 +702,11 @@ Desktop native renderers: the plan, AppKit on macOS, Win32 controls on
 Windows and GTK 4 on Linux over the same `nativeui` screens, is in
 [desktop renderers](desktop-renderers.md). macOS builds and runs, with forms and
 drafts, sheets, presentations, search, filters, paging and multiple
-selection (see [macOS native renderer](#macos-native-renderer-appkit)). `--platform windows` and `linux`
-are accepted and stop with "not built yet".
+selection (see [macOS native renderer](#macos-native-renderer-appkit)).
+Windows step 1 builds and runs (see
+[Windows native renderer](#windows-native-renderer)); next for it are
+forms and drafts. `--platform linux` is accepted and stops with "not built
+yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only
