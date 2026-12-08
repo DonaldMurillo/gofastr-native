@@ -592,6 +592,15 @@ on macOS.
   exposed to UI Automation once; it was exposed twice. On Windows the
   window asks for a dark title bar.
 
+`build --platform macos|windows --renderer gpu` builds it from the same
+bind package as `--renderer native` (`Start`, `Stop`, `Root`,
+`Command`). The CLI generates a `main` package that passes those
+functions to `desktop.MainScreens` and compiles it through a
+`go build -overlay`, so nothing is written into the app's source tree.
+macOS gets an ad-hoc signed `.app` with an `Info.plist`; Windows gets
+`<Exe>.exe` with the renderer's manifest, built with `-H=windowsgui`.
+`run` opens it as it does the native builds.
+
 Unit tests lay the window out without a GPU and drive it over the test
 app the Win32 tests use: tabs, rows and actions, editing a note and the
 leave question, saving, search with filters and Load More, multiple
@@ -631,6 +640,15 @@ That run found the problems fixed above: focus on Discard, the list
 pane losing its heading and a filter, text at the top of inputs, focus
 left on the tab strip after New note, the first note closing, the
 duplicate dialog titles and the light title bar.
+
+The CLI-built Notes `.app` was checked on the same Mac, with the fixes
+above, starting from no notes: the search placeholder sat centered in
+its box; New note focused the empty Title; typing a title and Enter
+saved it, and the note stayed open beside the list with "Note saved".
+While the window sat behind another app, key events changed its title
+but its content drew again only on a later key event once it was in
+front, and letters reached it only once it was the active app. The
+earlier "Starting…" stall may be the same.
 
 NOT RUN: the fixes above on Windows (they pass the unit tests and a
 Windows cross-compile), a screen reader, and a real input method. On

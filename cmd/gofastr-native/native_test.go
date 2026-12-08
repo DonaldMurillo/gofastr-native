@@ -335,7 +335,7 @@ func TestNativeRendererRejectsUnsupportedConfigurations(t *testing.T) {
 		flags   []string
 		message string
 	}{
-		{[]string{"--platform", "ios-sim", "--renderer", "canvas"}, "--renderer must be webview or native"},
+		{[]string{"--platform", "ios-sim", "--renderer", "canvas"}, "--renderer must be webview, native or gpu"},
 		{[]string{"--platform", "ios-sim", "--renderer", "native", "--host-template", "custom.tmpl"}, "cannot use --host-template"},
 	} {
 		var stdout, stderr bytes.Buffer

@@ -163,8 +163,9 @@ dynamically and is not redistributed.
 
 ## CLI
 
-- `build` and `run --platform macos|windows|linux --renderer native`.
-  Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
+- `build` and `run --platform macos|windows|linux --renderer native`,
+  `--platform macos --renderer webview`, and `--platform macos|windows
+  --renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
   push, widgets, URL schemes, `--device` and the rest) are refused.
 - Each platform's build and run live in their own file:
   `desktopmac.go`, `desktopwin.go`, `desktoplinux.go`. Shared changes
@@ -195,4 +196,5 @@ a Linux desktop or under WSLg, and the status entry says which.
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
    on macOS and Windows).
 5. Web (macOS built: `--platform macos --renderer webview`), then GPU
-   (`desktop.RunScreens` built; `build --renderer gpu` next).
+   (`desktop.RunScreens` and `build --renderer gpu` built for macOS and
+   Windows).

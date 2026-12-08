@@ -102,6 +102,9 @@ This repository holds two Go modules, tagged separately:
   names the control a dialog focuses when it opens, and `View.Focus`
   moves the focus to a control once, such as a new note's title. See
   [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
+- `build` and `run --platform macos|windows --renderer gpu` build a
+  `nativeui` app for the GPU window from the same bind package as
+  `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
 
 #### Fixed
 
