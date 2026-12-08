@@ -16,6 +16,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
 	"image"
 	"image/color"
 	"io"
@@ -938,7 +939,12 @@ func TestShareFinishesDownloadsInProgress(t *testing.T) {
 // TestMain lets a test run the command in a child process (see
 // TestShareSurvivesAClosedPipe): writes to a closed pipe only kill a Go
 // program when they go to its real standard output.
+//
+// Builds in tests must not add to the developer's real build history.
 func TestMain(m *testing.M) {
+	if os.Getenv(buildhistory.Env) == "" {
+		os.Setenv(buildhistory.Env, "off")
+	}
 	if args := os.Getenv("GOFASTR_TEST_RUN_ARGS"); args != "" {
 		os.Exit(runWithSignals(strings.Split(args, "\x1f"), os.Stdout, os.Stderr))
 	}

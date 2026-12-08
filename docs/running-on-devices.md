@@ -212,6 +212,44 @@ code are covered by unit tests, including a real listener on loopback and a
 QR decode of the terminal output. Download and install on a physical Android
 phone and over-the-air install on an iPhone are **NOT RUN**.
 
+## The devices window and build history
+
+`build` and `run` record each build they finish in a local history file,
+one JSON object per line: the app ID, name, version and build number, the
+platform and profile, the artifact's path, size and SHA-256, the device a
+`run` used, and for `--platform ios-device` the signing team and the
+provisioning profile's name, kind, expiry and device list. A dry run
+records nothing. The file is `gofastr-native/builds.jsonl` in the user
+configuration directory (`~/Library/Application Support` on macOS). Set
+`GOFASTR_NATIVE_HISTORY` to another path, or to `off` to stop recording.
+The file is trimmed to its newest records past 2 MiB. History starts with
+builds made by this version; older `dist/` folders are not scanned.
+
+`gofastr-devices` opens a window over the same tools on macOS:
+
+```sh
+go run ./cmd/gofastr-devices
+```
+
+- **Devices** lists iPhones `devicectl` knows (over USB or the local
+  network), iOS simulators, and Android emulators and phones `adb` sees,
+  with what stands between each one and an install: not paired, Developer
+  Mode off, unreachable, USB debugging not allowed.
+- **Apps** lists the apps a developer installed on the chosen device.
+  **Launch** starts one; **Install latest build** installs the newest build
+  of that app in the history that fits the device; **Log** reads its recent
+  log lines on a simulator or Android device; **Uninstall…** asks first and
+  then removes the app and its data. An iPhone's log is in Console.app;
+  `devicectl` cannot read it.
+- **Builds** lists the history, newest first, and installs a chosen build
+  on the chosen device. A build does not install where it cannot run: an
+  iPhone build whose profile does not list the phone or has expired, an
+  App Store build, an Android App Bundle, a build for another platform, or
+  one whose files are gone.
+
+The window reads devices every 15 seconds and the history every 2 seconds
+when it changes; actions run one at a time and never block the window.
+
 ## Release builds and other topics
 
 Signed release builds, Android App Bundles, and `--platform ios-device` are

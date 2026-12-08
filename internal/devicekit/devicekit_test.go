@@ -203,7 +203,7 @@ func TestParseSimulatorApps(t *testing.T) {
 	var ids []string
 	for _, a := range apps {
 		ids = append(ids, a.ID)
-		if a.Version != "0.1.0" || a.Build != "1" || !strings.HasSuffix(a.Path, ".app") {
+		if a.Version != "0.1.0" || a.Build != "1" || !strings.HasSuffix(a.Path, ".app") || a.Executable == "" {
 			t.Errorf("%+v", a)
 		}
 	}
