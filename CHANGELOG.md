@@ -110,6 +110,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Fixed
 
+- On macOS the GPU window could keep showing "Starting…" or an older
+  screen when its view changed while it was covered or not yet shown,
+  until the next input. It now draws again when it is uncovered.
 - In the Win32 window, a presentation whose choices are all destructive
   or disabled, with no way out, made its first destructive choice the
   default button, so Enter chose it. It now opens with no default
