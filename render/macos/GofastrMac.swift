@@ -52,6 +52,24 @@ struct MacEditor: Decodable {
     let message: String?
 }
 
+/// What a leave reply means for the form that asked. Typing that arrived
+/// while the request was on its way keeps the form open: the reply
+/// approved an older buffer.
+enum MacLeaveOutcome: Equatable {
+    case typed
+    case wait(String)
+    case leave
+    case ask
+}
+
+func macLeaveOutcome(_ editor: MacEditor, sent: Int, current: Int) -> MacLeaveOutcome {
+    if current != sent { return .typed }
+    if editor.pending || editor.unknown { return .wait(editor.message ?? "Wait for the save to finish before leaving.") }
+    return editor.canLeave ? .leave : .ask
+}
+
+let macTypedWhileLeaving = "You kept typing, so this form stayed open."
+
 struct MacActionError: Decodable, LocalizedError {
     let code: String
     let message: String
@@ -466,6 +484,9 @@ final class MacSession {
     /// Edits made since the runtime last acknowledged a checkpoint.
     var changed = false
     var checkpoint: DispatchWorkItem?
+    /// The revision a leave was approved at. Typing after it, while the
+    /// next screen opens, is checkpointed before the screen closes.
+    var leftAt: Int?
     /// A list's search, filter or page change on its way to Go. It joins
     /// values only as the reopened screen's own values, so a failed read
     /// leaves the list, its Filter menu and its actions as they were.
@@ -694,6 +715,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func close(_ session: MacSession) {
         session.checkpoint?.cancel()
+        if session.isForm, let left = session.leftAt, session.revision != left {
+            // Typed after leaving was approved, while the next screen
+            // opened: the newer text reaches the draft before the close.
+            // Commands run in order on one queue.
+            send(session, "checkpoint") { _ in }
+        }
         send(session, "close") { _ in }
     }
 
@@ -1014,6 +1041,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         guard !busy else { return cancelled() }
         top.checkpoint?.cancel()
         top.revision += 1
+        let sent = top.revision
         busy = true
         send(top, "leave") { result in
             self.busy = false
@@ -1021,14 +1049,24 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.notify(top, (try? result.get())?.error?.message ?? "Couldn’t check the draft.")
                 return cancelled()
             }
-            top.editor = editor
-            top.changed = false
-            if editor.pending || editor.unknown {
-                self.notify(top, editor.message ?? "Wait for the save to finish before leaving.")
+            let outcome = macLeaveOutcome(editor, sent: sent, current: top.revision)
+            if outcome == .typed {
+                // The newer typing has its own checkpoint coming.
+                self.notify(top, macTypedWhileLeaving)
                 return cancelled()
             }
-            if editor.canLeave { return proceed() }
-            self.confirmLeave(top, proceed: proceed, cancelled: cancelled)
+            top.editor = editor
+            top.changed = false
+            switch outcome {
+            case .wait(let message):
+                self.notify(top, message)
+                cancelled()
+            case .leave:
+                top.leftAt = top.revision
+                proceed()
+            case .ask, .typed:
+                self.confirmLeave(top, proceed: proceed, cancelled: cancelled)
+            }
         }
     }
 
@@ -1057,6 +1095,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func choose(_ session: MacSession, _ choice: String, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         session.revision += 1
+        let sent = session.revision
         busy = true
         send(session, "leave", extra: ["choice": choice]) { result in
             self.busy = false
@@ -1066,7 +1105,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.notify(session, message)
                 return cancelled()
             }
+            if macLeaveOutcome(editor, sent: sent, current: session.revision) == .typed {
+                self.notify(session, macTypedWhileLeaving)
+                return cancelled()
+            }
             session.editor = editor
+            session.leftAt = session.revision
             proceed()
         }
     }
