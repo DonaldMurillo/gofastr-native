@@ -374,9 +374,17 @@ the Open panel as a sheet; `alert`, `confirm` and `prompt` open as alert
 sheets. Development builds turn on the Web Inspector. Data lives in
 Application Support under the bundle identifier.
 
-The pages are the phone pages: a bottom tab bar, iOS sizes and phone
-wording ("Tap New note"), and a note that haptic feedback is unavailable.
-The native services the iOS host adds through `gofastrServices` (camera,
+On the Mac the pages use `mobileui.MacOS` (`mobileui.ForGOOS` picks it
+for `darwin`): tabs in a sidebar, a toolbar with gray icon buttons and
+bordered text buttons, 13-point text and 28-point controls, compact rows
+that highlight on hover, no tap feedback, the system focus ring, and a
+blue accent (lighter in dark mode, with dark ink on filled controls, so
+both pass WCAG AA). A document form has no focus ring around its body.
+The Mac stays quiet about haptics. App text written for phones stays as
+written: the Notes example still says "Tap New note". Checked on one Mac
+in dark mode and, with the app forced to the light appearance, in light
+mode: the list, its search field, an empty list, the editor and a saved
+note. The native services the iOS host adds through `gofastrServices` (camera,
 share sheet, files and the rest) are not wired, so the pages fall back as
 they do in a browser.
 

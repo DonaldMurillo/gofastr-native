@@ -148,3 +148,27 @@
 .gfw-collection-tools { flex-wrap: wrap; }
 [data-gfw-screen][data-gfw-selecting="true"] .gfm-fab { display: none; }
 [data-gfw-screen] .gfw-row[data-gfw-disabled="true"] .gfm-row { opacity: 1; }
+/* The Mac: tabs as a sidebar beside the content, Mac-sized controls. */
+[data-gfw-screen]:has([data-gfm-platform="macos"] .gfw-tabs) { padding-bottom: 0; }
+[data-gfm-platform="macos"]:has(.gfw-tabs) { padding-inline-start: 13.5rem; }
+[data-gfm-platform="macos"] .gfw-tabs { top: 0; bottom: 0; inset-inline: 0 auto; width: 13.5rem; flex-direction: column; gap: 2px; padding: 12px 10px; border-top: 0; border-inline-end: 1px solid var(--color-border); background: var(--color-surface-soft); }
+[data-gfm-platform="macos"] .gfw-tabs a { flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: 8px; min-height: 28px; padding: 4px 8px; border-radius: 6px; font-size: 13px; color: var(--color-text); }
+[data-gfm-platform="macos"] .gfw-tabs a svg { width: 16px; height: 16px; color: var(--color-primary); }
+[data-gfm-platform="macos"] .gfw-tabs a[aria-current="page"] { font-weight: 500; color: var(--color-text); background: color-mix(in srgb, var(--color-text) 10%, transparent); }
+[data-gfm-platform="macos"] .gfw-tabs a:not([aria-current]):hover { background: color-mix(in srgb, var(--color-text) 5%, transparent); }
+[data-gfm-platform="macos"] .gfw-collection-tools :is(a, button) { min-height: 28px; font-size: 13px; }
+[data-gfm-platform="macos"] .gfw-input { min-height: 28px; padding: 4px 8px; border-radius: 6px; font-size: 13px; }
+[data-gfm-platform="macos"] .gfw-disclosure { border-radius: var(--gfm-radius); }
+[data-gfm-platform="macos"] .gfw-disclosure > summary { min-height: 36px; padding: 8px 12px; font-size: 13px; }
+[data-gfm-platform="macos"] .gfw-discard { min-height: 28px; }
+[data-gfm-platform="macos"] .gfw-row-content { padding-inline: 0; }
+[data-gfm-platform="macos"] .gfw-row-metadata { font-size: 11px; }
+[data-gfm-platform="macos"] :is(.gfw-header-menu, .gfw-row-menu)[open] > div { padding: 5px; gap: 0; border-radius: 8px; }
+[data-gfm-platform="macos"] :is(.gfw-header-menu, .gfw-row-menu) button { min-height: 24px; padding: 3px 10px; border: 0; border-radius: 4px; font-size: 13px; color: var(--color-text); background: transparent; }
+[data-gfm-platform="macos"] :is(.gfw-header-menu, .gfw-row-menu) button:hover { color: var(--color-primary-fg); background: var(--color-primary); }
+[data-gfm-platform="macos"] .gfw-query { gap: 10px; border: 0; }
+[data-gfm-platform="macos"] .gfw-query input[type="search"] { min-height: 28px; padding: 4px 10px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); }
+[data-gfm-platform="macos"] .gfw-query > button { min-width: 28px; min-height: 28px; }
+/* A document's body is the window's content, as in TextEdit: the caret
+   shows where typing goes, without a focus ring around the page. */
+[data-gfm-platform="macos"] [data-gfw-form-style="document"] > .gfw-field > .gfw-input:focus-visible { outline: none; }

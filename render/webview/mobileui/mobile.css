@@ -102,6 +102,46 @@
 [data-gfm-platform="android"][data-gfm-screen="editor"] .gfm-nav { background: var(--color-background); border-bottom: 0; }
 [data-gfm-platform="android"] .gfm-document-title { font-weight: 500 !important; }
 [data-gfm-platform="android"] .gfm-document { padding-top: 1.75rem; }
+/* The Mac: a toolbar instead of a navigation bar, Mac type and control
+   sizes, hover instead of press feedback, and the system focus ring. */
+[data-gfm-platform="macos"] { --gfm-target: 28px; --gfm-body: 13px; --gfm-title: 22px; --gfm-radius: 10px; --gfm-gutter: 24px; --gfm-font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; padding-bottom: 1.5rem; line-height: 1.38; -webkit-font-smoothing: antialiased; }
+[data-gfm-platform="macos"] :is(a, button, summary) { cursor: default; }
+[data-gfm-platform="macos"] :is(a, button):active { opacity: 1; }
+[data-gfm-platform="macos"] :is(a, button, input, textarea, select, summary):focus-visible { outline: 3px solid color-mix(in srgb, var(--color-primary) 50%, transparent); outline-offset: 0; border-radius: 6px; }
+[data-gfm-platform="macos"] svg { width: 18px; height: 18px; }
+[data-gfm-platform="macos"] .gfm-nav { min-height: 52px; padding: 0 12px; gap: 6px; border-bottom: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-background) 85%, transparent); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+[data-gfm-platform="macos"] .gfm-wordmark { visibility: hidden; }
+[data-gfm-platform="macos"] .gfm-nav-title { text-align: start; font-size: 13px; font-weight: 600; }
+[data-gfm-platform="macos"] :is(.gfm-nav-action, .gfm-back) { min-width: 28px; min-height: 28px; padding-inline: 8px; border-radius: 6px; color: var(--color-text-muted) !important; font-weight: 500; }
+[data-gfm-platform="macos"] :is(.gfm-nav-action, .gfm-back):hover { color: var(--color-text) !important; background: var(--color-surface-soft); }
+[data-gfm-platform="macos"] .gfm-nav-action:not(:has(svg)) { margin-inline: 2px; padding-inline: 12px; border: 1px solid var(--color-border); color: var(--color-text) !important; background: var(--color-surface); box-shadow: 0 .5px 1px #0000001f; }
+[data-gfm-platform="macos"] .gfm-back span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+[data-gfm-platform="macos"] .gfm-back svg { width: 15px; }
+[data-gfm-platform="macos"] .gfm-content { max-width: 56rem; margin-inline: auto; }
+[data-gfm-platform="macos"] .gfm-heading { padding: 20px var(--gfm-gutter) 16px; }
+[data-gfm-platform="macos"] .gfm-heading h1 { font-weight: 700; line-height: 1.2; letter-spacing: -.01em; }
+[data-gfm-platform="macos"] .gfm-heading p { margin-top: 2px; font-size: 12px; }
+[data-gfm-platform="macos"] .gfm-search { margin: 0 var(--gfm-gutter) 16px; padding-left: 8px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); }
+[data-gfm-platform="macos"] .gfm-search input { min-height: 28px; font-size: 13px; }
+[data-gfm-platform="macos"] .gfm-search > svg { width: 14px; }
+[data-gfm-platform="macos"] .gfm-section-heading { padding: 0 4px 6px; font-size: 11px; }
+[data-gfm-platform="macos"] .gfm-section-heading h2 { font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+[data-gfm-platform="macos"] .gfm-list { border: 1px solid var(--color-border); }
+[data-gfm-platform="macos"] .gfm-row { min-height: 0; gap: 10px; padding: 8px 12px; }
+[data-gfm-platform="macos"] .gfm-row:hover { background: var(--color-surface-soft); }
+[data-gfm-platform="macos"] .gfm-row h2 { font-size: 13px; font-weight: 600; }
+[data-gfm-platform="macos"] .gfm-row p { margin: 1px 0 2px; font-size: 12px; }
+[data-gfm-platform="macos"] .gfm-row-meta { font-size: 11px; }
+[data-gfm-platform="macos"] .gfm-row > svg { display: none; }
+[data-gfm-platform="macos"] .gfm-empty { padding: 40px 20px; }
+[data-gfm-platform="macos"] .gfm-empty > svg { width: 40px; height: 40px; }
+[data-gfm-platform="macos"] .gfm-empty h2 { font-size: 15px; }
+[data-gfm-platform="macos"] .gfm-empty p { font-size: 13px; line-height: 1.5; }
+[data-gfm-platform="macos"] .gfm-footer { font-size: 11px; }
+[data-gfm-platform="macos"] .gfm-document { max-width: 46rem; margin-inline: auto; padding-top: 24px; }
+[data-gfm-platform="macos"] .gfm-document-title { min-height: 32px; font-size: 22px !important; }
+[data-gfm-platform="macos"] .gfm-document-body { font-size: 14px !important; line-height: 1.6; }
+[data-gfm-platform="macos"] .gfm-save-status { font-size: 11px; }
 @media (prefers-reduced-motion: no-preference) {
   .gfm-screen :is(a, button) { transition: opacity 100ms ease-out; }
 }
