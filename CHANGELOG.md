@@ -73,6 +73,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Fixed
 
+- On macOS, typing into a form while leaving it was on its way kept the
+  older buffer's approval and could close the form; the form now stays
+  open and says so. Typing after the leave was approved, while the next
+  screen opened, now reaches the draft before the form closes.
+- The iOS and macOS web hosts close a streamed response's Go request when
+  WebKit stops its task, instead of leaving the read blocked.
 - iOS apps built with Xcode 27 (the iOS 27 SDK) crashed at launch on iOS 27
   with `EXC_BREAKPOINT` in
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`: iOS 27
