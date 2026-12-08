@@ -94,6 +94,19 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 	}
 }
 
+func TestNegotiateAcceptsWin32(t *testing.T) {
+	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "win32", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+		CapabilityDrafts: SupportAvailable, CapabilityAnnouncement: SupportAvailable,
+	}})
+	if err != nil || contract.Renderer != "win32" || contract.Capabilities[CapabilityDrafts] != SupportAvailable {
+		t.Fatalf("contract %+v, err %v", contract, err)
+	}
+	if !traceRenderer("win32") {
+		t.Fatal("trace renderer names do not match negotiation")
+	}
+}
+
 func TestNegotiateAcceptsAppKit(t *testing.T) {
 	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{
 		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,

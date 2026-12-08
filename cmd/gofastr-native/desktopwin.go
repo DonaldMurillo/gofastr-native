@@ -39,13 +39,12 @@ import (
 
 func main() {
 	os.Exit(renderwin.Main(renderwin.App{
-		Name:     {{.Name}},
-		ID:       {{.ID}},
-		Start:    app.Start,
-		Stop:     app.Stop,
-		Root:     app.Root,
-		Render:   app.Render,
-		Dispatch: app.Dispatch,
+		Name:    {{.Name}},
+		ID:      {{.ID}},
+		Start:   app.Start,
+		Stop:    app.Stop,
+		Root:    app.Root,
+		Command: app.Command,
 	}))
 }
 `))
@@ -72,7 +71,7 @@ func windowsMainSource(a app) ([]byte, error) {
 
 // buildWindows builds the app for --platform windows: dir/<Exe>.exe.
 func buildWindows(r *runner, a app, dir string) (string, error) {
-	if err := checkBindExports(r, a.PkgPath, "native", "", "windows"); err != nil {
+	if err := checkBindExports(r, a.PkgPath, "win32", "", "windows"); err != nil {
 		return "", err
 	}
 	goarch := windowsGOARCH()
