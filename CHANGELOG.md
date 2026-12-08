@@ -21,7 +21,10 @@ This repository holds two Go modules, tagged separately:
   the scene's connection options and `scene(_:openURLContexts:)`, and the
   native host checkpoints from `sceneDidEnterBackground`. The UIKit renderer
   adds `makeWindow(scene:)`, which reuses its window when iOS reconnects a
-  scene. A `--host-template` host must now define `SceneDelegate`.
+  scene, and `start()`, which the native host calls from
+  `didFinishLaunching` so a background launch without a scene (a refresh
+  task) still starts the Go backend first. A `--host-template` host must now
+  define `SceneDelegate`.
 - `build` and `run --platform ios-device` failed every correctly signed
   build with "self-check non-ad-hoc team signature failed": the self-check
   read `codesign -d` from stdout, and `codesign` prints `TeamIdentifier=`

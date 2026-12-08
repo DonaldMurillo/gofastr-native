@@ -40,6 +40,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         GofastrPush.prepare()
         GofastrCompiledExtensions.install()
+        // Here, not in the scene delegate: a background launch connects no scene.
+        renderer.start()
 {{if .BackgroundRefresh}}        GofastrBackgroundRefresh.register(ready: renderer.afterStart, run: { timeoutMillis in
             var error: NSError?
             guard {{.Prefix}}BackgroundRefresh(timeoutMillis, &error) else {

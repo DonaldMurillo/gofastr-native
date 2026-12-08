@@ -180,6 +180,14 @@ func TestIOSSceneLifecycle(t *testing.T) {
 				t.Errorf("%q host lacks %s", renderer, expected)
 			}
 		}
+		if renderer == "native" {
+			launch := bytes.Index(swift, []byte("didFinishLaunchingWithOptions"))
+			start := bytes.Index(swift, []byte("renderer.start()"))
+			scene := bytes.Index(swift, []byte("final class SceneDelegate"))
+			if launch < 0 || start < launch || start > scene {
+				t.Error("the native host must start the backend in didFinishLaunching, where a background launch without a scene still runs")
+			}
+		}
 		if bytes.Contains(swift, []byte("UIScreen.main")) {
 			t.Errorf("%q host still sizes a window from UIScreen.main", renderer)
 		}
