@@ -95,6 +95,18 @@ func (w *window) drawButton(item *drawItem) {
 	pressed := item.ItemState&odsSelected != 0
 	radius := w.px(4)
 	switch b.kind {
+	case kindDisclosure:
+		if pressed {
+			w.roundRect(dc, area, w.colors.pressed, w.colors.pressed, radius)
+		} else if w.hot == b.hwnd {
+			w.roundRect(dc, area, w.colors.hover, w.colors.hover, radius)
+		}
+		glyph := area
+		glyph.Right = glyph.Left + int32(w.px(32))
+		w.text(dc, string(b.glyph), glyph, w.fonts.iconSmall, w.colors.text, dtCenter|dtVCenter|dtSingleLine)
+		label := area
+		label.Left = glyph.Right
+		w.text(dc, b.label, label, w.fonts.body, w.colors.text, dtVCenter|dtSingleLine)
 	case kindAccent:
 		color := w.colors.accent
 		if pressed {

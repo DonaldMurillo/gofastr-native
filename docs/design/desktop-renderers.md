@@ -1,6 +1,6 @@
 # Desktop renderers
 
-Status: macOS steps 1 to 3 and Windows step 1 are built; see
+Status: macOS steps 1 to 3 and Windows steps 1 and 2 are built; see
 [status](status.md#macos-native-renderer-appkit) and
 [status](status.md#windows-native-renderer). `--platform linux` is
 accepted by `build` and `run` and stops with "not built yet".
@@ -104,7 +104,8 @@ same techniques for DPI and theming.
 | `Actions` | Icon buttons (Segoe Fluent Icons, Segoe MDL2 Assets on Windows 10) with the label as tooltip and accessible name; a More options menu for actions without an icon; an accent button for a primary action without one |
 | `Tabs` | An owner-drawn list box as a left navigation pane |
 | `List` | List view in report mode, virtual (`LVS_OWNERDATA`), drawn two lines a row; beside the open row's screen when the window is wide enough, otherwise push |
-| `Form` fields | Edit (multiline for `multiline`), check box, combo box, date and time pickers (step 2; read-only text until then) |
+| `Form` fields | Edit (multiline for `multiline`), check box, drop-down combo box, date and time pickers (`DTS_SHOWNONE` for optional values); labels in a column; a document's details in a collapsible group |
+| Leaving a dirty form | A task dialog with the form's Keep Draft, Discard and Keep Editing words |
 | Sheets | Modal dialogs (step 3; a push until then) |
 
 Toolbars (`TOOLBARCLASSNAME`) were not used for actions: a toolbar is
@@ -119,9 +120,12 @@ read `.syso` files through an overlay, so the manifest is a committed
 resource object per architecture in `render/windows/manifest`, which the
 generated package imports. An app icon is not built yet.
 
-Step 2 (forms and drafts) needs the `Command` protocol, and
-`nativeui.Negotiate` accepts only the `uikit`, `android` and `webview`
-renderer names. It needs a name for this renderer first.
+Every screen opens through the `Command` protocol. `hello` names the
+renderer `win32`, which `nativeui.Negotiate` accepts, and offers
+navigation, editor, drafts and announcements. The renderer keeps each
+screen's buffer and revision, checkpoints 250 ms after typing stops, and
+sends `leave` before a dirty form closes. Commands run one at a time off
+the window thread, in the order they were made.
 
 ## Linux: GTK 4
 

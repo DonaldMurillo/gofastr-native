@@ -43,10 +43,18 @@ This repository holds two Go modules, tagged separately:
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
-  Back and Alt+Left, light and dark mode, and per-monitor DPI. Forms show
-  as read-only text for now. `build --platform windows --renderer native`
-  writes `<Exe>.exe` and `run` starts it. See
+  Back and Alt+Left, light and dark mode, and per-monitor DPI.
+  `build --platform windows --renderer native` writes `<Exe>.exe` and
+  `run` starts it. See
   [status](docs/design/status.md#windows-native-renderer).
+- The Windows renderer draws forms (text, multiline, toggle, select, date
+  and time fields) with native controls and keeps drafts through the
+  runtime's command protocol: edits are checkpointed, and leaving or
+  closing with unsaved changes asks in a task dialog to keep or discard
+  them. A document form puts its other fields in a collapsible details
+  group. A saved new item stays open and selected. `nativeui` accepts
+  `win32` as a renderer name in `hello`, and `render/windows.App` takes
+  `Command` in place of `Render` and `Dispatch`.
 - `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
   devices, simulators and emulators this computer reaches, the apps on
   each, and the build history, and launches, installs (the latest fitting

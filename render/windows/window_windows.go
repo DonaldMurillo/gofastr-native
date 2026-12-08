@@ -1,11 +1,14 @@
 package windows
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -43,6 +46,7 @@ const (
 	kindAccent
 	kindBack
 	kindMore
+	kindDisclosure
 )
 
 // button is one owner-drawn push button.
@@ -67,6 +71,7 @@ type pane struct {
 	shown                                                            bool
 	bounds                                                           rect
 	hotRow                                                           int
+	form                                                             *formControls
 	// clicked is when a click last opened a row. The list view follows
 	// a double-click with LVN_ITEMACTIVATE, which must not open a second
 	// row from the screen the click already showed.
@@ -75,9 +80,11 @@ type pane struct {
 
 // window is the app's top-level window.
 type window struct {
-	app                          App
-	hwnd                         uintptr
-	controller                   *Controller
+	app        App
+	hwnd       uintptr
+	controller *Controller
+	// ask, when set, answers leave prompts instead of a task dialog.
+	ask                          func(LeavePrompt) string
 	dpi                          int
 	fonts                        fonts
 	colors                       palette
@@ -95,6 +102,8 @@ type window struct {
 	hot                          uintptr
 	onBase                       map[uintptr]bool // controls drawn on the base color
 	secondary                    map[uintptr]bool // controls drawn in the secondary color
+	danger                       map[uintptr]bool // error messages
+	access                       *accessProps
 	reconciling                  bool
 	divider                      int
 	navWidth                     int
@@ -115,7 +124,7 @@ var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 	if setDPIAwareness.Find() == nil {
 		setDPIAwareness.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 	}
-	settings := [2]uint32{8, 0x1 | 0x4} // ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES (tooltips)
+	settings := [2]uint32{8, 0x1 | 0x4 | 0x100} // ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES (tooltips) | ICC_DATE_CLASSES
 	if ok, _, err := initCommonControls.Call(uintptr(unsafe.Pointer(&settings))); ok == 0 {
 		return 0, fmt.Errorf("initialize common controls: %w", err)
 	}
@@ -173,10 +182,11 @@ func newWindow(app App) (*window, error) {
 		return nil, fmt.Errorf("create window: %w", err)
 	}
 	w := &window{app: app, hwnd: hwnd, buttons: map[int]*button{}, byHandle: map[uintptr]*button{},
-		onBase: map[uintptr]bool{}, secondary: map[uintptr]bool{}, nextID: 100, navHot: -1, divider: -1}
+		onBase: map[uintptr]bool{}, secondary: map[uintptr]bool{}, danger: map[uintptr]bool{}, nextID: 100, navHot: -1, divider: -1}
 	active = w
 	w.dpi = w.currentDPI()
 	w.fonts = newFonts(w.dpi)
+	w.access = newAccessProps()
 	w.colors = currentPalette()
 	w.makeBrushes()
 	if err := w.createControls(); err != nil {
@@ -268,6 +278,7 @@ func (w *window) createControls() error {
 		}
 	}
 	setWindowSubclass.Call(w.nav, subclassProc, 1, 0)
+	w.access.setName(w.nav, "Navigation")
 	w.tooltip, _, _ = createWindow.Call(0x8, uintptr(unsafe.Pointer(wide("tooltips_class32"))), 0, 0x80000000|ttsAlwaysTip|ttsNoPrefix,
 		0x80000000, 0x80000000, 0x80000000, 0x80000000, w.hwnd, 0, 0, 0) // WS_EX_TOPMOST, WS_POPUP
 	if w.tooltip != 0 {
@@ -367,6 +378,7 @@ func (w *window) setFonts() {
 			send(hwnd, wmSetFont, w.fonts.caption, 1)
 		}
 		send(p.heading, wmSetFont, w.headingFont(p.view), 1)
+		w.formFonts(p)
 	}
 	send(w.placeholder, wmSetFont, w.fonts.body, 1)
 	send(w.status, wmSetFont, w.fonts.caption, 1)
@@ -410,6 +422,11 @@ func (w *window) applyTheme() {
 		themeControl(p.text, w.colors)
 		send(p.list, lvmSetBkColor, 0, uintptr(w.colors.layer))
 		send(p.list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
+		if p.form != nil {
+			for _, c := range p.form.fields {
+				w.themeField(c)
+			}
+		}
 	}
 	redrawWindow.Call(w.hwnd, 0, 0, 0x1|0x4|0x80|0x100) // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
 }
@@ -433,16 +450,35 @@ func (w *window) Alert(message string) {
 	runtime.KeepAlive(text)
 }
 
+// After runs run on the window's thread once delay has passed, unless
+// the returned function cancels it first.
+func (w *window) After(delay time.Duration, run func()) func() {
+	var cancelled atomic.Bool
+	timer := time.AfterFunc(delay, func() {
+		w.post(func() {
+			if !cancelled.Load() {
+				run()
+			}
+		})
+	})
+	return func() {
+		cancelled.Store(true)
+		timer.Stop()
+	}
+}
+
+// post queues apply to run on the window's thread.
+func (w *window) post(apply func()) {
+	w.work.Lock()
+	w.work.queue = append(w.work.queue, apply)
+	w.work.Unlock()
+	postMessage.Call(w.hwnd, wmWork, 0, 0)
+}
+
 // runner runs backend work on a goroutine and its result on the window's
 // thread, through the message queue.
 func (w *window) runner(work func() func()) {
-	go func() {
-		apply := work()
-		w.work.Lock()
-		w.work.queue = append(w.work.queue, apply)
-		w.work.Unlock()
-		postMessage.Call(w.hwnd, wmWork, 0, 0)
-	}()
+	go func() { w.post(work()) }()
 }
 
 func (w *window) drain() {
@@ -501,8 +537,11 @@ func (w *window) update() {
 	setIfChanged(w.placeholder, frame.Placeholder)
 	visible(w.placeholder, frame.Placeholder != "")
 	setIfChanged(w.status, frame.Status)
+	relayout := shape(w.frame) != shape(frame)
 	w.frame = frame
-	w.layout()
+	if relayout {
+		w.layout()
+	}
 
 	// Move focus to the new screen when it replaced the focused one, or
 	// when focus was on a control that is now hidden or gone.
@@ -515,6 +554,35 @@ func (w *window) update() {
 	}
 }
 
+// shape is what in a frame decides the layout. Typing changes field
+// values and status lines, which do not move anything, so it does not
+// lay the window out again.
+func shape(frame Frame) string {
+	frame.Status = ""
+	for i := range frame.Panes {
+		if form := frame.Panes[i].Form; form != nil {
+			copied := *form
+			copied.Fields = slices.Clone(form.Fields)
+			for j := range copied.Fields {
+				copied.Fields[j].Value = ""
+			}
+			copied.Status = boolText(copied.Status != "")
+			copied.Version = 0
+			frame.Panes[i].Form = &copied
+		}
+	}
+	// JSON follows pointers, where %v would print their addresses.
+	encoded, _ := json.Marshal(frame)
+	return string(encoded)
+}
+
+func boolText(b bool) string {
+	if b {
+		return "yes"
+	}
+	return ""
+}
+
 func setIfChanged(hwnd uintptr, text string) {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
 	if windowText(hwnd) != text {
@@ -523,6 +591,9 @@ func setIfChanged(hwnd uintptr, text string) {
 }
 
 func (w *window) focusPane(p *pane) {
+	if w.focusForm(p) {
+		return
+	}
 	for _, hwnd := range []uintptr{p.list, p.text} {
 		if isVisible(hwnd) {
 			setFocus.Call(hwnd)
@@ -608,6 +679,7 @@ func (w *window) updatePane(p *pane, view PaneView) {
 	}
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
+	w.updateForm(p, view.Form)
 }
 
 func (w *window) selectRow(p *pane, row int, reset bool) {
@@ -664,6 +736,7 @@ func (w *window) hidePane(p *pane) {
 		w.removeButton(b)
 	}
 	p.commands = nil
+	w.removeForm(p)
 	p.view = PaneView{}
 }
 
@@ -759,6 +832,13 @@ func (w *window) layoutPane(p *pane, b rect) {
 		send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
 		height := w.textHeight(p.empty, w.fonts.body, width)
 		move(p.empty, left, y+(bottom-y-height)/2, width, height)
+	} else if view.Form != nil {
+		if view.Text != "" {
+			height := min(w.textHeight(p.text, w.fonts.body, width)+w.px(4), (bottom-y)/3)
+			w.placeText(p, left, y, width, height)
+			y += height + g
+		}
+		w.layoutForm(p, left, y, width, bottom)
 	} else if view.Text != "" {
 		w.placeText(p, left, y, width, bottom-y)
 	}
@@ -819,7 +899,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	}
 	switch msg {
 	case wmClose:
-		w.close()
+		w.requestClose()
 		return 0
 	case wmDestroy:
 		postQuitMessage.Call(0)
@@ -904,6 +984,9 @@ func (w *window) controlColor(dc, control uintptr) uintptr {
 	if w.secondary[control] {
 		color = w.colors.secondary
 	}
+	if w.danger[control] {
+		color = w.colors.critical
+	}
 	setTextColor.Call(dc, uintptr(color))
 	setBkColor.Call(dc, uintptr(background))
 	return brush
@@ -930,11 +1013,14 @@ func (w *window) defaultButton() *button {
 }
 
 func (w *window) command(id int, code uint16, control uintptr) {
+	if control != 0 && w.formCommand(control, code) {
+		return
+	}
 	if control == w.nav {
 		if code == lbnSelChange && !w.reconciling {
 			index := int(int32(send(w.nav, lbGetCurSel, 0, 0)))
 			if index != w.frame.ActiveTab {
-				w.controller.OpenTab(index)
+				w.act().OpenTab(index)
 			}
 		}
 		return
@@ -949,11 +1035,11 @@ func (w *window) command(id int, code uint16, control uintptr) {
 	}
 	switch b.kind {
 	case kindBack:
-		w.controller.Back()
+		w.act().Back()
 	case kindMore:
 		w.showMore(p, b)
 	default:
-		w.controller.Action(p.view.Level, b.action)
+		w.act().Action(p.view.Level, b.action)
 	}
 }
 
@@ -971,7 +1057,7 @@ func (w *window) showMore(p *pane, b *button) {
 	at := screenRect(b.hwnd)
 	choice, _, _ := trackPopupMenu.Call(menu, 0x0100|0x0008|0x0002, uintptr(at.Right), uintptr(at.Bottom), 0, w.hwnd, 0) // RETURNCMD|RIGHTALIGN|RIGHTBUTTON
 	if index := int(choice) - 1; index >= 0 && index < len(p.view.More) {
-		w.controller.Action(p.view.Level, p.view.More[index].ID)
+		w.act().Action(p.view.Level, p.view.More[index].ID)
 	}
 }
 
@@ -990,6 +1076,9 @@ func (w *window) paneOfList(hwnd uintptr) *pane {
 }
 
 func (w *window) notify(n *notification, lparam uintptr) uintptr {
+	if result, handled := w.formNotify(n, lparam); handled {
+		return result
+	}
 	p := w.paneOfList(n.From)
 	if p == nil || p.view.List == nil {
 		return 0
@@ -1026,7 +1115,7 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		change := *(**listChange)(unsafe.Pointer(&lparam))
 		if !w.reconciling && p.index == 0 && w.masterDetail() && change.Item >= 0 &&
 			change.NewState&lvisSelected != 0 && change.OldState&lvisSelected == 0 {
-			w.controller.OpenRow(p.view.Level, int(change.Item))
+			w.act().OpenRow(p.view.Level, int(change.Item))
 		}
 	case nmClick, lvnItemActivate:
 		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
@@ -1041,7 +1130,7 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		} else if doubleClick, _, _ := getDoubleClickTime.Call(); time.Since(p.clicked) <= time.Duration(doubleClick)*time.Millisecond {
 			break // the second half of a double-click
 		}
-		w.controller.OpenRow(p.view.Level, int(activate.Item))
+		w.act().OpenRow(p.view.Level, int(activate.Item))
 	}
 	return 0
 }
@@ -1052,25 +1141,25 @@ func (w *window) translate(msg *message) bool {
 	switch msg.Message {
 	case wmSysKeyDown:
 		if msg.WParam == 0x25 { // Alt+Left
-			w.controller.Back()
+			w.act().Back()
 			return true
 		}
 	case wmKeyDown:
 		switch msg.WParam {
 		case 0xa6: // VK_BROWSER_BACK
-			w.controller.Back()
+			w.act().Back()
 			return true
 		case 0x0d: // Enter on a list opens the focused row
 			if p := w.paneOfList(msg.Window); p != nil {
 				if row := int(int32(send(p.list, lvmGetNextItem, ^uintptr(0), lvisFocused))); row >= 0 {
-					w.controller.OpenRow(p.view.Level, row)
+					w.act().OpenRow(p.view.Level, row)
 				}
 				return true
 			}
 		}
 	case wmXButtonUp:
 		if uint16(msg.WParam>>16) == 1 { // XBUTTON1, the mouse's back button
-			w.controller.Back()
+			w.act().Back()
 			return true
 		}
 	}
@@ -1163,6 +1252,20 @@ func (w *window) dpiChanged(dpi int, lparam uintptr) {
 	w.update()
 }
 
+// requestClose closes the window once every open form may be left: the
+// person keeps or discards unsaved changes first, or keeps editing and
+// the window stays open.
+func (w *window) requestClose() {
+	if w.closing {
+		return
+	}
+	if w.controller == nil {
+		w.close()
+		return
+	}
+	w.act().Close(w.close)
+}
+
 func (w *window) close() {
 	if w.closing {
 		return
@@ -1176,7 +1279,16 @@ func (w *window) close() {
 }
 
 func (w *window) destroy() {
+	for _, p := range w.panes {
+		if p != nil {
+			w.removeForm(p)
+		}
+	}
+	if w.nav != 0 {
+		w.access.clear(w.nav)
+	}
 	destroyWindow.Call(w.hwnd)
+	w.access.release()
 	w.fonts.release()
 	for _, brush := range []uintptr{w.base, w.layer} {
 		if brush != 0 {
