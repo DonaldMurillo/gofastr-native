@@ -326,6 +326,8 @@ var bindExports = map[string][]string{
 	"native":  {"Start", "Stop", "Root", "Render", "Dispatch"},
 	// The Windows host opens every screen through the command protocol.
 	"win32": {"Start", "Stop", "Root", "Command"},
+	// So does the GPU window's.
+	"gpu": {"Start", "Stop", "Root", "Command"},
 }
 
 // checkBindExports reports, before any build step, a bind package that lacks

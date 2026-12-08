@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"flag"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +26,9 @@ func TestDesktopPlatformFlags(t *testing.T) {
 		{[]string{"--platform", "linux", "--renderer", "native", "--device", "x"}, 2, "--device applies only to phone platforms"},
 		{[]string{"--platform", "macos", "--renderer", "native", "--profile", "release"}, 2, "release builds for --platform macos are not supported yet"},
 		{[]string{"--platform", "beos", "--renderer", "native"}, 2, "macos, windows, or linux"},
+		{[]string{"--platform", "linux", "--renderer", "gpu"}, 2, "supports only --renderer native so far"},
+		{[]string{"--platform", "windows", "--renderer", "webview"}, 2, "supports only --renderer native or gpu"},
+		{[]string{"--platform", "ios-sim", "--renderer", "gpu"}, 2, "--renderer gpu is for --platform macos and windows"},
 	}
 	for _, c := range cases {
 		var stdout, stderr bytes.Buffer
@@ -183,5 +188,54 @@ func TestMacOSRunRefusesScreenshot(t *testing.T) {
 	}
 	if err := runMacOS(r, app{Name: "Notes", Exe: "Notes"}, "Notes.app", runOpts{}); err != nil {
 		t.Fatalf("run without --screenshot: %v", err)
+	}
+}
+
+func TestGPUBuildPlan(t *testing.T) {
+	for _, c := range []struct{ platform, artifact, env string }{
+		{"macos", "Notesnative.app", "GOOS=darwin"},
+		{"windows", "Notesnative.exe", "GOOS=windows"},
+	} {
+		out := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		args := []string{"build", "--pkg", "../../examples/notes/notesnative", "--out", out, "--dry-run", "--platform", c.platform, "--renderer", "gpu"}
+		if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
+			t.Fatalf("%s: exit %d: %s", c.platform, code, stderr.String())
+		}
+		plan := stdout.String()
+		for _, want := range []string{"generate the GPU host", c.env, "go build -overlay", "examples/notes/notesnative/" + gpuMainDir, c.artifact} {
+			if !strings.Contains(plan, want) {
+				t.Errorf("%s plan lacks %q:\n%s", c.platform, want, plan)
+			}
+		}
+		if signed := strings.Contains(plan, "codesign --force --sign -"); signed != (c.platform == "macos") {
+			t.Errorf("%s: signed %v", c.platform, signed)
+		}
+		if strings.Contains(plan, "gomobile") || strings.Contains(plan, "swiftc") {
+			t.Errorf("%s: the GPU build binds or compiles Swift:\n%s", c.platform, plan)
+		}
+		if entries, _ := os.ReadDir(out); len(entries) != 0 {
+			t.Errorf("%s --dry-run wrote %d entries", c.platform, len(entries))
+		}
+	}
+}
+
+func TestGPUHostSource(t *testing.T) {
+	a := app{PkgPath: "example.com/notes/notesapp", Name: `Notes "Desk"`, ID: "com.example.notes", Exe: "Notesapp"}
+	for _, platform := range []string{"macos", "windows"} {
+		source, err := gpuMainSource(a, platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parser.ParseFile(token.NewFileSet(), "main.go", source, parser.AllErrors); err != nil {
+			t.Fatalf("%s: %v\n%s", platform, err, source)
+		}
+		text := string(source)
+		if !strings.Contains(text, "desktop.MainScreens") || !strings.Contains(text, `"Notes \"Desk\""`) {
+			t.Errorf("%s source:\n%s", platform, text)
+		}
+		if manifest := strings.Contains(text, "render/windows/manifest"); manifest != (platform == "windows") {
+			t.Errorf("%s: manifest imported %v", platform, manifest)
+		}
 	}
 }
