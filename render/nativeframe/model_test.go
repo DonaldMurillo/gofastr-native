@@ -252,6 +252,26 @@ func TestSaveFollowsResultAndRefreshesTheList(t *testing.T) {
 	}
 }
 
+func TestFirstNoteStaysOpenWhenWide(t *testing.T) {
+	f := framefixture.New(t)
+	f.Notes, f.Order, f.NoArchived = map[string]string{}, nil, true
+	c := NewController(testRenderer, appOf(f), &recorder{}, inline)
+	c.Start(t.TempDir())
+	if frame := c.Frame(true); len(frame.Panes) != 1 || frame.Placeholder != "" {
+		t.Fatalf("an empty list split the window: %+v", frame)
+	}
+	c.Action(0, "new")
+	c.Edit(1, "title", "Packing list")
+	c.Action(1, "save")
+	frame := c.Frame(true)
+	if len(f.Saved) != 1 || len(frame.Panes) != 2 || c.stack[1].screen.Route != "/notes/10" {
+		t.Fatalf("the first saved note closed: depth %d, panes %d", c.Depth(), len(frame.Panes))
+	}
+	if frame.Panes[0].List.Selected != 0 || field(frame.Panes[1].Form, "title").Value != "Packing list" {
+		t.Fatalf("the saved note is not open and selected: %+v", frame.Panes[0].List)
+	}
+}
+
 func TestNewNoteStaysOpenAndSelectedWhenWide(t *testing.T) {
 	f, c, _ := started(t)
 	c.Frame(true)

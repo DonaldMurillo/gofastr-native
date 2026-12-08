@@ -98,11 +98,18 @@ This repository holds two Go modules, tagged separately:
   selected item, forms, search, filters, Load More, multiple selection,
   and sheets, presentations, alerts and the keep-or-discard question as
   modal dialogs. `nativeui` accepts `gpu` as a renderer name in `hello`.
-  `desktop.Paragraph` draws wrapped read-only text, and `Dialog.Focus`
-  names the control a dialog focuses when it opens. See
+  `desktop.Paragraph` draws wrapped read-only text, `Dialog.Focus`
+  names the control a dialog focuses when it opens, and `View.Focus`
+  moves the focus to a control once, such as a new note's title. See
   [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
 
 #### Fixed
+
+- In a wide Win32 window, the first note saved into an empty list closed
+  instead of staying open beside the list.
+- The GPU toolkit centers a single-line input's text in its box, exposes
+  a dialog's title to UI Automation once instead of twice, and asks
+  Windows for a dark title bar to match its dark theme.
 
 - On macOS, typing into a form while leaving it was on its way kept the
   older buffer's approval and could close the form; the form now stays

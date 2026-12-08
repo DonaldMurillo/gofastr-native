@@ -202,11 +202,15 @@ func (w *gpuWindow) refresh() {
 	if next.Content.kind != emptyNode || w.current.Status != next.Status {
 		w.status = ""
 	}
+	asked := next.Focus != "" && next.Focus != w.current.Focus
 	w.current = next
 	if _, exists := w.scene.states[w.drag]; !exists {
 		w.drag = ""
 	}
 	w.scene.layout(w.scene.size)
+	if asked {
+		w.scene.request(next.Focus)
+	}
 	if item, ok := w.scene.find(w.openChoice); !ok || item.node.kind != choiceNode || !item.focusable() {
 		w.openChoice = ""
 	} else {

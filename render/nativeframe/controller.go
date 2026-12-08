@@ -790,8 +790,9 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			c.status = announced
 			c.closeFrom(target + 1)
 			// Beside a list, a saved item stays open as the item it now
-			// is, with its row selected.
-			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.navigable(c.stack[target].screen) {
+			// is, with its row selected. The list is checked once it is
+			// read again: the first item saved gives an empty list a row.
+			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.stack[target].screen.List != nil {
 				c.reloadShowing(saved.Route, target)
 				return
 			}
@@ -814,7 +815,7 @@ func (c *Controller) reloadShowing(saved string, level int) {
 	}
 	c.reload(func() {
 		parent := c.at(level)
-		if parent == nil || level != c.mainLen()-1 {
+		if parent == nil || level != c.mainLen()-1 || !c.navigable(parent.screen) {
 			c.finish(c.status)
 			return
 		}

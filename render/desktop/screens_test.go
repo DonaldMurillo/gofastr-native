@@ -154,6 +154,26 @@ func TestScreensShowTabsListAndActions(t *testing.T) {
 	}
 }
 
+func TestScreensFocusANewNotesTitle(t *testing.T) {
+	h := openScreens(t)
+	h.s.focus = "tabs"
+	h.press("pane0-do-new")
+	if h.view.Focus != "pane1-field-title" || !h.s.request(h.view.Focus) || h.s.focus != "pane1-field-title" {
+		t.Fatalf("a new note asked to focus %q; focus is on %q", h.view.Focus, h.s.focus)
+	}
+	h.refresh()
+	if h.view.Focus != "" {
+		t.Fatalf("the focus request %q repeated", h.view.Focus)
+	}
+	// A saved note opened from the list keeps the focus on the list.
+	h = openScreens(t)
+	h.node("pane0-rows").value.(Table).Select(0)
+	h.refresh()
+	if h.node("pane1-field-title").value.(Field).Value != "Groceries" || h.view.Focus != "" {
+		t.Fatalf("opening a saved note asked to focus %q", h.view.Focus)
+	}
+}
+
 func TestScreensEditANoteAndAskBeforeLeaving(t *testing.T) {
 	h := openScreens(t)
 	h.node("pane0-rows").value.(Table).Select(0)
