@@ -18,7 +18,8 @@ func TestDesktopPlatformFlags(t *testing.T) {
 		want string
 	}{
 		{[]string{"--platform", "linux", "--renderer", "native"}, 1, "--platform linux: not built yet"},
-		{[]string{"--platform", "macos"}, 2, "supports only --renderer native"},
+		{[]string{"--platform", "windows"}, 2, "supports only --renderer native"},
+		{[]string{"--platform", "linux", "--renderer", "webview"}, 2, "supports only --renderer native"},
 		{[]string{"--platform", "windows", "--renderer", "native", "--url-scheme", "notes"}, 2, "--url-scheme applies only to phone platforms"},
 		{[]string{"--platform", "linux", "--renderer", "native", "--device", "x"}, 2, "--device applies only to phone platforms"},
 		{[]string{"--platform", "macos", "--renderer", "native", "--profile", "release"}, 2, "release builds for --platform macos are not supported yet"},
@@ -57,6 +58,53 @@ func TestMacOSBuildPlan(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("plan lacks %q:\n%s", want, stdout.String())
 		}
+	}
+}
+
+func TestMacOSWebBuildPlan(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{"build", "--pkg", "../../examples/notes/notesmobile", "--out", t.TempDir(), "--dry-run", "--platform", "macos", "--renderer", "webview"}
+	if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	plan := stdout.String()
+	for _, want := range []string{"bind -target=macos", "generate the Swift web host", "-framework WebKit", "codesign --force --sign -"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("plan lacks %q:\n%s", want, plan)
+		}
+	}
+	if strings.Contains(plan, "GofastrMac.swift") {
+		t.Errorf("the web host compiles the AppKit renderer:\n%s", plan)
+	}
+}
+
+func TestMacOSWebHostTemplate(t *testing.T) {
+	a, err := newApp("example.com/notes", "notes", "dev.example.notes", "Notes", "1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Renderer = "webview"
+	host := filepath.Join(t.TempDir(), "App.swift")
+	if err := writeRendered("templates/macos/WebApp.swift.tmpl", host, a.forIOS()); err != nil {
+		t.Fatal(err)
+	}
+	swift, _ := os.ReadFile(host)
+	for _, want := range []string{
+		`appScheme = "gofastr"`, `appOrigin = "gofastr://app"`,
+		a.Prefix + "Start(dataDir, appOrigin", a.Prefix + "Handle(", a.Prefix + "Open(", a.Prefix + "Bridge(", a.Prefix + "Stop(",
+		"isInspectable = true", "runOpenPanelWith", "NSWorkspace.shared.open", "@main",
+	} {
+		if !strings.Contains(string(swift), want) {
+			t.Errorf("App.swift lacks %q", want)
+		}
+	}
+	a.Debuggable = false
+	if err := writeRendered("templates/macos/WebApp.swift.tmpl", host, a.forIOS()); err != nil {
+		t.Fatal(err)
+	}
+	swift, _ = os.ReadFile(host)
+	if strings.Contains(string(swift), "isInspectable") || strings.Contains(string(swift), "GOFASTR_MOBILE_EVAL") {
+		t.Error("a build that is not debuggable keeps the inspector or the check hook")
 	}
 }
 

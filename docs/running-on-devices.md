@@ -251,6 +251,23 @@ go run ./cmd/gofastr-devices
 The window reads devices every 15 seconds and the history every 2 seconds
 when it changes; actions run one at a time and never block the window.
 
+The same companion is also a `nativeui` app, drawn by the desktop
+renderers instead of `render/desktop`. On macOS:
+
+```sh
+go run ./cmd/gofastr-native build --platform macos --renderer native \
+  --pkg ./cmd/gofastr-devices/devicesnative --name Devices --id dev.gofastr.devices
+```
+
+It has the same Devices and Builds tabs. A device's apps are searchable;
+an app opens to a screen with **Launch**, **Install** (the latest build
+that fits), **Show Log** and **Uninstall…**, which asks first and returns
+to the app list. A build's screen offers **Install…** for phone builds,
+which asks for a device and disables the ones the build cannot run on,
+saying why. **Refresh** reads the devices again; the list is otherwise
+kept for 30 seconds. An iPhone's app screen says to read its log in
+Console.app instead of offering **Show Log**.
+
 ## Release builds and other topics
 
 Signed release builds, Android App Bundles, and `--platform ios-device` are
