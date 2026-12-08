@@ -127,7 +127,9 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			}
 		}
 	case desktopPlatform(*f.platform):
-		if *f.renderer != "native" {
+		// macOS has a web host too; the others draw only native screens so
+		// far.
+		if *f.renderer != "native" && (*f.platform != "macos" || *f.renderer != "webview") {
 			fmt.Fprintf(stderr, "--platform %s supports only --renderer native so far\n", *f.platform)
 			return 2
 		}
