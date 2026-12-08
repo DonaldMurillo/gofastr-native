@@ -98,6 +98,11 @@ needs the Windows App SDK runtime installed beside the app and a C++ or
 C# projection. It does not share code with `render/desktop`; it uses the
 same techniques for DPI and theming.
 
+The controller, which keeps the navigation stack and speaks the command
+protocol, and the mapping from screens to panes, lists and forms are in
+`render/nativeframe`, with no operating system calls. The Win32 window
+draws its frames; the GPU renderer draws the same frames.
+
 | Screen part | Win32 |
 |---|---|
 | Window and navigation | Top-level window; a Back button, Alt+Left, Browser Back and the mouse back button |
@@ -152,8 +157,9 @@ dynamically and is not redistributed.
 
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
   WebKitGTK), the same pages the phone WebView host shows.
-- GPU: an adapter from `nativeui` screens to `render/desktop` nodes, so
-  the Ebitengine renderer draws the same app.
+- GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
+  the Ebitengine renderer draws the same app with the same navigation,
+  drafts, sheets and presentations as the Win32 window.
 
 ## CLI
 

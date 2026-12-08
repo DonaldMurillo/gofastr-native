@@ -1,4 +1,4 @@
-package windows
+package nativeframe
 
 import (
 	"slices"
@@ -7,21 +7,22 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 )
 
-func startIn(t *testing.T, dir string) (*fixture, *Controller, *recorder) {
+func startIn(t *testing.T, dir string) (*framefixture.Fixture, *Controller, *recorder) {
 	t.Helper()
-	f := newFixture(t)
+	f := framefixture.New(t)
 	surface := &recorder{}
-	c := NewController(f.App(), surface, inline)
+	c := NewController(testRenderer, appOf(f), surface, inline)
 	c.Start(dir)
-	if !f.started || !c.Started() || c.Depth() != 1 || len(surface.alerts) != 0 {
-		t.Fatalf("start: started %v, depth %d, alerts %v", f.started, c.Depth(), surface.alerts)
+	if !f.Started || !c.Started() || c.Depth() != 1 || len(surface.alerts) != 0 {
+		t.Fatalf("start: started %v, depth %d, alerts %v", f.Started, c.Depth(), surface.alerts)
 	}
 	return f, c, surface
 }
 
-func started(t *testing.T) (*fixture, *Controller, *recorder) {
+func started(t *testing.T) (*framefixture.Fixture, *Controller, *recorder) {
 	t.Helper()
 	return startIn(t, t.TempDir())
 }
@@ -46,13 +47,13 @@ func field(view *FormView, key string) FieldView {
 }
 
 func TestMapScreenCommandBar(t *testing.T) {
-	pane := MapScreen(nativeui.Screen{Title: "Note", Actions: []nativeui.Action{
+	pane := testRenderer.MapScreen(nativeui.Screen{Title: "Note", Actions: []nativeui.Action{
 		{ID: "share", Label: "Share", Icon: nativeui.IconShare},
 		{ID: "save", Label: "Done", Primary: true},
 		{ID: "copy", Label: "Copy"},
 		{ID: "second", Label: "Second primary", Primary: true},
 	}})
-	if len(pane.Commands) != 1 || pane.Commands[0].Glyph != Glyphs[nativeui.IconShare] || pane.Commands[0].Label != "Share" {
+	if len(pane.Commands) != 1 || pane.Commands[0].Icon != nativeui.IconShare || pane.Commands[0].Label != "Share" {
 		t.Errorf("icon commands: %+v", pane.Commands)
 	}
 	if pane.Primary == nil || pane.Primary.ID != "save" || pane.Default() != "save" {
@@ -62,22 +63,14 @@ func TestMapScreenCommandBar(t *testing.T) {
 		t.Errorf("more menu: %+v", pane.More)
 	}
 
-	withIcon := MapScreen(nativeui.Screen{Title: "List", Actions: []nativeui.Action{{ID: "new", Label: "New", Icon: nativeui.IconCompose, Primary: true}}})
+	withIcon := testRenderer.MapScreen(nativeui.Screen{Title: "List", Actions: []nativeui.Action{{ID: "new", Label: "New", Icon: nativeui.IconCompose, Primary: true}}})
 	if withIcon.Primary != nil || withIcon.Default() != "new" || len(withIcon.More) != 0 {
 		t.Errorf("primary icon action: %+v", withIcon)
 	}
 }
 
-func TestGlyphsCoverEveryIcon(t *testing.T) {
-	for _, icon := range []nativeui.Icon{nativeui.IconCompose, nativeui.IconInfo, nativeui.IconShare, nativeui.IconFile, nativeui.IconPhoto, nativeui.IconAudio, nativeui.IconNotes, nativeui.IconSettings} {
-		if glyph := Glyphs[icon]; glyph < 0xe000 || glyph > 0xf8ff {
-			t.Errorf("%s: glyph %#x is not in the private use area icon fonts use", icon, glyph)
-		}
-	}
-}
-
 func TestMapScreenListAndText(t *testing.T) {
-	pane := MapScreen(nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true, Text: "Intro", List: &nativeui.List{
+	pane := testRenderer.MapScreen(nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true, Text: "Intro", List: &nativeui.List{
 		Header: "All", Footer: "2 notes", Rows: []nativeui.Row{
 			{Title: "One", Subtitle: "Body", Metadata: "Pinned · work", Destination: "/1"},
 			{Title: "Two", Destination: "/2", Disabled: true},
@@ -96,7 +89,7 @@ func TestMapScreenListAndText(t *testing.T) {
 			t.Errorf("row %d: %+v, want %+v", i, list.Rows[i], row)
 		}
 	}
-	if empty := MapScreen(nativeui.Screen{Title: "E", List: &nativeui.List{Empty: "No notes yet."}}); empty.List.Empty != "No notes yet." {
+	if empty := testRenderer.MapScreen(nativeui.Screen{Title: "E", List: &nativeui.List{Empty: "No notes yet."}}); empty.List.Empty != "No notes yet." {
 		t.Errorf("empty text: %q", empty.List.Empty)
 	}
 }
@@ -163,7 +156,7 @@ func TestFormStatusAndLeaveWords(t *testing.T) {
 func TestFrameTabsAndPanes(t *testing.T) {
 	_, c, _ := started(t)
 	narrow := c.Frame(false)
-	if narrow.Title != "Notes" || len(narrow.Tabs) != 3 || narrow.ActiveTab != 0 || narrow.Tabs[1].Glyph != Glyphs[nativeui.IconSettings] {
+	if narrow.Title != "Notes" || len(narrow.Tabs) != 3 || narrow.ActiveTab != 0 || narrow.Tabs[1].Icon != nativeui.IconSettings {
 		t.Fatalf("tabs: %+v", narrow)
 	}
 	if len(narrow.Panes) != 1 || narrow.Placeholder != "" || narrow.Panes[0].CanGoBack {
@@ -247,8 +240,8 @@ func TestSaveFollowsResultAndRefreshesTheList(t *testing.T) {
 	c.Edit(1, "title", "Trip to Porto")
 	c.Edit(1, "pinned", "true")
 	c.Action(1, "save")
-	if len(f.saved) != 1 || f.saved[0]["title"] != "Trip to Porto" || f.saved[0]["pinned"] != "true" || f.saved[0]["tag"] != "work" {
-		t.Fatalf("save got values %v", f.saved)
+	if len(f.Saved) != 1 || f.Saved[0]["title"] != "Trip to Porto" || f.Saved[0]["pinned"] != "true" || f.Saved[0]["tag"] != "work" {
+		t.Fatalf("save got values %v", f.Saved)
 	}
 	frame := c.Frame(false)
 	if c.Depth() != 1 || frame.Status != "Note saved" {
@@ -269,7 +262,7 @@ func TestNewNoteStaysOpenAndSelectedWhenWide(t *testing.T) {
 	c.Edit(1, "title", "Packing list")
 	c.Action(1, "save")
 	frame := c.Frame(true)
-	if len(f.saved) != 1 || c.Depth() != 2 || c.stack[1].screen.Route != "/notes/10" {
+	if len(f.Saved) != 1 || c.Depth() != 2 || c.stack[1].screen.Route != "/notes/10" {
 		t.Fatalf("saved new note: depth %d, route %q", c.Depth(), c.stack[len(c.stack)-1].screen.Route)
 	}
 	if frame.Panes[0].List.Selected != 2 || frame.Panes[0].List.Rows[2].Title != "Packing list" || field(frame.Panes[1].Form, "title").Value != "Packing list" {
@@ -286,7 +279,7 @@ func TestValidationErrorsShowBesideFields(t *testing.T) {
 	c.Action(1, "save")
 	view := form(t, c)
 	// The runtime checks required fields before the action runs.
-	if len(f.saved) != 0 || c.Depth() != 2 || field(view, "title").Error == "" || view.Status == "" || len(surface.alerts) != 0 {
+	if len(f.Saved) != 0 || c.Depth() != 2 || field(view, "title").Error == "" || view.Status == "" || len(surface.alerts) != 0 {
 		t.Fatalf("validation: depth %d, field %+v, status %q, alerts %v", c.Depth(), field(view, "title"), view.Status, surface.alerts)
 	}
 	message := view.Status
@@ -375,7 +368,7 @@ func TestQuitWithDraftThenRelaunchRestoresIt(t *testing.T) {
 	if !closed || len(surface.prompts) != 1 {
 		t.Fatalf("close: closed %v, prompts %d", closed, len(surface.prompts))
 	}
-	if err := c.Shutdown(); err != nil || !f.stopped {
+	if err := c.Shutdown(); err != nil || !f.Stopped {
 		t.Fatalf("shutdown: %v", err)
 	}
 
@@ -417,12 +410,12 @@ func (q *queue) drain(t *testing.T) {
 	}
 }
 
-func queued(t *testing.T) (*fixture, *Controller, *recorder, *queue) {
+func queued(t *testing.T) (*framefixture.Fixture, *Controller, *recorder, *queue) {
 	t.Helper()
-	f := newFixture(t)
+	f := framefixture.New(t)
 	surface := &recorder{}
 	q := &queue{}
-	c := NewController(f.App(), surface, q.run)
+	c := NewController(testRenderer, appOf(f), surface, q.run)
 	c.Start(t.TempDir())
 	q.drain(t)
 	if c.Depth() != 1 {
@@ -442,8 +435,8 @@ func TestCompleteAsksAgainWhenTypingMovesTheBuffer(t *testing.T) {
 	q.step(t) // complete sees an older revision and asks again
 	c.Edit(1, "title", "Trip three")
 	q.drain(t)
-	if len(f.saved) != 1 || f.saved[0]["title"] != "Trip one" {
-		t.Fatalf("saved %v", f.saved)
+	if len(f.Saved) != 1 || f.Saved[0]["title"] != "Trip one" {
+		t.Fatalf("saved %v", f.Saved)
 	}
 	view := form(t, c)
 	if c.Depth() != 2 || field(view, "title").Value != "Trip three" || !strings.Contains(view.Status, "could not be confirmed") {
@@ -462,8 +455,8 @@ func TestCompleteAsksAgainWhenTypingMovesTheBuffer(t *testing.T) {
 	q2.step(t)
 	c2.Edit(1, "title", "Shopping list")
 	q2.drain(t)
-	if len(f2.saved) != 1 || c2.Depth() != 2 || field(form(t, c2), "title").Value != "Shopping list" || !c2.stack[1].dirty() {
-		t.Fatalf("newer typing after a save: depth %d, saved %v", c2.Depth(), f2.saved)
+	if len(f2.Saved) != 1 || c2.Depth() != 2 || field(form(t, c2), "title").Value != "Shopping list" || !c2.stack[1].dirty() {
+		t.Fatalf("newer typing after a save: depth %d, saved %v", c2.Depth(), f2.Saved)
 	}
 }
 
@@ -624,9 +617,9 @@ func TestActionsFollowResults(t *testing.T) {
 }
 
 func TestShutdownWaitsForScheduledCalls(t *testing.T) {
-	f := newFixture(t)
+	f := framefixture.New(t)
 	work := make(chan func() func(), 16)
-	c := NewController(f.App(), &recorder{}, func(w func() func()) { work <- w })
+	c := NewController(testRenderer, appOf(f), &recorder{}, func(w func() func()) { work <- w })
 	step := func() { (<-work)()() }
 	c.Start(t.TempDir())
 	step() // Start
@@ -645,23 +638,23 @@ func TestShutdownWaitsForScheduledCalls(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	(<-work)()
-	if err := <-done; err != nil || len(f.saved) != 1 || !f.stopped {
-		t.Fatalf("shutdown: %v, saved %d, stopped %v", err, len(f.saved), f.stopped)
+	if err := <-done; err != nil || len(f.Saved) != 1 || !f.Stopped {
+		t.Fatalf("shutdown: %v, saved %d, stopped %v", err, len(f.Saved), f.Stopped)
 	}
 }
 
 func TestStartFailure(t *testing.T) {
-	f := newFixture(t)
-	app := f.App()
+	f := framefixture.New(t)
+	app := appOf(f)
 	app.Start = func(string) error { return errStart }
 	surface := &recorder{}
-	c := NewController(app, surface, inline)
+	c := NewController(testRenderer, app, surface, inline)
 	c.Start(t.TempDir())
 	frame := c.Frame(true)
 	if c.Started() || len(surface.alerts) != 1 || !strings.Contains(frame.Panes[0].Text, "disk full") {
 		t.Fatalf("start failure: %+v %v", frame, surface.alerts)
 	}
-	if err := c.Shutdown(); err != nil || f.stopped {
+	if err := c.Shutdown(); err != nil || f.Stopped {
 		t.Fatalf("Stop ran after a failed Start: %v", err)
 	}
 }
@@ -673,12 +666,12 @@ func TestBadReplies(t *testing.T) {
 			t.Errorf("accepted reply %s", reply)
 		}
 	}
-	if err := (App{}).validate(); err == nil {
+	if err := (App{}).Validate(); err == nil {
 		t.Error("an App without functions validated")
 	}
 }
 
-func TestHelloAdvertisesWin32(t *testing.T) {
+func TestHelloNamesTheRenderer(t *testing.T) {
 	var hello *nativeui.Hello
 	app := App{Command: func(payload string) (string, error) {
 		if strings.Contains(payload, `"kind":"hello"`) {
@@ -690,15 +683,24 @@ func TestHelloAdvertisesWin32(t *testing.T) {
 		return `{"version":1,"error":{"code":"protocol","message":"no"}}`, nil
 	}, Start: func(string) error { return nil }, Root: func() string { return "/" }}
 	surface := &recorder{}
-	c := NewController(app, surface, inline)
+	c := NewController(testRenderer, app, surface, inline)
 	c.Start(t.TempDir())
 	if hello == nil || c.Started() || !slices.ContainsFunc(surface.alerts, func(a string) bool { return strings.Contains(a, "no") }) {
 		t.Fatalf("hello %v, alerts %v", hello, surface.alerts)
 	}
-	for _, capability := range []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilityAnnouncement,
-		nativeui.CapabilityPresentation, nativeui.CapabilitySheets} {
-		if advertised[capability] != nativeui.SupportAvailable {
-			t.Errorf("%s is not advertised", capability)
-		}
-	}
+}
+
+// testRenderer provides what the Windows renderer does.
+var testRenderer = Renderer{Name: "win32", Label: "test", Capabilities: map[nativeui.Capability]nativeui.Support{
+	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+}}
+
+// appOf is the App a generated main package would pass for f.
+func appOf(f *framefixture.Fixture) App {
+	return App{Name: "Fixture", ID: "dev.example.fixture", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
 }

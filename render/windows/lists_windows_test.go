@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // waitFor pumps w until ok holds, for work that waits on a timer.
@@ -47,11 +49,11 @@ func TestWindowListQueries(t *testing.T) {
 	}
 
 	// Typing searches once it pauses, from the first page.
-	opened := len(f.queries)
+	opened := len(f.Queries)
 	setFocus.Call(p0.search)
 	typeText(p0.search, "Row 3")
-	waitFor(t, w, func() bool { return len(f.queries) > opened })
-	if q := f.queries[len(f.queries)-1]; q["q"] != "Row 3" || q["page"] != "" || send(list, lvmGetItemCount, 0, 0) != 1 || shown(p0.loadMore.hwnd) {
+	waitFor(t, w, func() bool { return len(f.Queries) > opened })
+	if q := f.Queries[len(f.Queries)-1]; q["q"] != "Row 3" || q["page"] != "" || send(list, lvmGetItemCount, 0, 0) != 1 || shown(p0.loadMore.hwnd) {
 		t.Fatalf("search: %v, rows %d", q, send(list, lvmGetItemCount, 0, 0))
 	}
 	if windowText(p0.search) != "Row 3" || focused() != p0.search {
@@ -63,7 +65,7 @@ func TestWindowListQueries(t *testing.T) {
 	waitFor(t, w, func() bool { return send(list, lvmGetItemCount, 0, 0) == 2 })
 	click(w, w.hwnd, p0.loadMore)
 	pump(t, w)
-	if q := f.queries[len(f.queries)-1]; q["page"] != "4" || send(list, lvmGetItemCount, 0, 0) != 4 {
+	if q := f.Queries[len(f.Queries)-1]; q["page"] != "4" || send(list, lvmGetItemCount, 0, 0) != 4 {
 		t.Fatalf("load more: %v, rows %d", q, send(list, lvmGetItemCount, 0, 0))
 	}
 
@@ -80,13 +82,13 @@ func TestWindowListQueries(t *testing.T) {
 	if _, _, ok := filterChoice(view, 5*filterMenuStride+1); ok {
 		t.Error("an unknown menu item chose a filter")
 	}
-	toggle := &ListView{Filters: []FieldView{{Key: "open", Kind: "toggle", Value: "true"}}}
+	toggle := &nativeframe.ListView{Filters: []nativeframe.FieldView{{Key: "open", Kind: "toggle", Value: "true"}}}
 	if key, value, _ := filterChoice(toggle, filterMenuItems(toggle)[0][0].id); key != "open" || value != "false" {
 		t.Errorf("toggle choice %q=%q", key, value)
 	}
 	w.controller.Query(0, key, value) // as the menu does
 	pump(t, w)
-	if q := f.queries[len(f.queries)-1]; q["parity"] != "even" || q["page"] != "" {
+	if q := f.Queries[len(f.Queries)-1]; q["parity"] != "even" || q["page"] != "" {
 		t.Fatalf("filter: %v", q)
 	}
 
@@ -96,10 +98,10 @@ func TestWindowListQueries(t *testing.T) {
 	typeText(p0.search, "Row 6")
 	w.controller.Query(0, "parity", "")
 	pump(t, w)
-	if q := f.queries[len(f.queries)-1]; q["parity"] != "" || windowText(p0.search) != "Row 6" {
+	if q := f.Queries[len(f.Queries)-1]; q["parity"] != "" || windowText(p0.search) != "Row 6" {
 		t.Fatalf("reply over newer typing: %v, box %q", q, windowText(p0.search))
 	}
-	waitFor(t, w, func() bool { return f.queries[len(f.queries)-1]["q"] == "Row 6" })
+	waitFor(t, w, func() bool { return f.Queries[len(f.Queries)-1]["q"] == "Row 6" })
 }
 
 func TestWindowMultipleSelection(t *testing.T) {
@@ -117,7 +119,7 @@ func TestWindowMultipleSelection(t *testing.T) {
 	}
 	selectListRow(list, 1)
 	pump(t, w)
-	if got := w.controller.stack[0].picked; !slices.Equal(got, []string{"r1", "r2"}) || w.controller.Depth() != 1 || windowText(w.placeholder) != "2 items selected" {
+	if got := pickedAt(w, 0); !slices.Equal(got, []string{"r1", "r2"}) || w.controller.Depth() != 1 || windowText(w.placeholder) != "2 items selected" {
 		t.Fatalf("two rows: picked %v, depth %d, placeholder %q", got, w.controller.Depth(), windowText(w.placeholder))
 	}
 	// A third is more than the list allows.
@@ -128,8 +130,8 @@ func TestWindowMultipleSelection(t *testing.T) {
 	}
 	w.controller.Action(0, "count")
 	pump(t, w)
-	if f.counted != `["r1","r2"]` {
-		t.Fatalf("count received %q", f.counted)
+	if f.Counted != `["r1","r2"]` {
+		t.Fatalf("count received %q", f.Counted)
 	}
 
 	// In a narrow window a click only selects; activating the row opens it.
@@ -140,8 +142,8 @@ func TestWindowMultipleSelection(t *testing.T) {
 	selectListRow(list, 0)
 	listNotify(w, list, nmClick, 0)
 	pump(t, w)
-	if w.controller.Depth() != 1 || !slices.Equal(w.controller.stack[0].picked, []string{"r1"}) {
-		t.Fatalf("narrow click: depth %d, picked %v", w.controller.Depth(), w.controller.stack[0].picked)
+	if w.controller.Depth() != 1 || !slices.Equal(pickedAt(w, 0), []string{"r1"}) {
+		t.Fatalf("narrow click: depth %d, picked %v", w.controller.Depth(), pickedAt(w, 0))
 	}
 	listNotify(w, list, lvnItemActivate, 0)
 	pump(t, w)
@@ -154,7 +156,7 @@ func TestWindowSheet(t *testing.T) {
 	f, w, _ := setup(t)
 	var asked int
 	answer := ""
-	w.ask = func(LeavePrompt) string { asked++; return answer }
+	w.ask = func(nativeframe.LeavePrompt) string { asked++; return answer }
 	w.controller.OpenTab(2)
 	pump(t, w)
 	w.controller.Action(0, "sheet")
@@ -192,8 +194,8 @@ func TestWindowSheet(t *testing.T) {
 	// Create runs, closes the sheet and enables the window again.
 	click(w, s.hwnd, s.sheetDefault)
 	pump(t, w)
-	if w.sheet != nil || f.applied["name"] != "Errands" {
-		t.Fatalf("create: sheet %v, applied %v", w.sheet != nil, f.applied)
+	if w.sheet != nil || f.Applied["name"] != "Errands" {
+		t.Fatalf("create: sheet %v, applied %v", w.sheet != nil, f.Applied)
 	}
 	if enabled, _, _ := isWindowEnabledProc.Call(w.hwnd); enabled == 0 {
 		t.Error("the window stays disabled")
@@ -211,8 +213,8 @@ func TestWindowSheet(t *testing.T) {
 
 func TestWindowPresentation(t *testing.T) {
 	f, w, _ := setup(t)
-	var shown []PresentView
-	w.present = func(view PresentView) (string, []string) {
+	var shown []nativeframe.PresentView
+	w.present = func(view nativeframe.PresentView) (string, []string) {
 		shown = append(shown, view)
 		if view.Multiple {
 			return "ok", []string{"red"}
@@ -225,8 +227,8 @@ func TestWindowPresentation(t *testing.T) {
 	pump(t, w)
 	w.controller.Action(0, "pick")
 	pump(t, w)
-	if len(shown) != 2 || len(f.answers) != 2 || f.answers[0].Choice != "delete" || !slices.Equal(f.answers[1].Selected, []string{"red"}) {
-		t.Fatalf("shown %d, answers %+v", len(shown), f.answers)
+	if len(shown) != 2 || len(f.Answers) != 2 || f.Answers[0].Choice != "delete" || !slices.Equal(f.Answers[1].Selected, []string{"red"}) {
+		t.Fatalf("shown %d, answers %+v", len(shown), f.Answers)
 	}
 	if shown[0].Default >= 0 && shown[0].Buttons[shown[0].Default].Destructive {
 		t.Error("the destructive choice is the default")
@@ -234,4 +236,9 @@ func TestWindowPresentation(t *testing.T) {
 	if windowText(w.status) != "Colors chosen" {
 		t.Errorf("status %q", windowText(w.status))
 	}
+}
+
+func pickedAt(w *window, level int) []string {
+	state, _ := w.controller.State(level)
+	return state.Picked
 }

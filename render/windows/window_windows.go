@@ -15,6 +15,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 const windowClassName = "GoFastrNativeWindow"
@@ -71,7 +73,7 @@ type pane struct {
 	primary, more                                                    *button
 	commands                                                         []*button
 	images                                                           uintptr
-	view                                                             PaneView
+	view                                                             nativeframe.PaneView
 	shown                                                            bool
 	bounds                                                           rect
 	hotRow                                                           int
@@ -95,11 +97,11 @@ type pane struct {
 type window struct {
 	app        App
 	hwnd       uintptr
-	controller *Controller
+	controller *nativeframe.Controller
 	// ask, when set, answers leave prompts instead of a task dialog.
-	ask func(LeavePrompt) string
+	ask func(nativeframe.LeavePrompt) string
 	// present, when set, answers presentations instead of a dialog.
-	present                      func(PresentView) (string, []string)
+	present                      func(nativeframe.PresentView) (string, []string)
 	dpi                          int
 	fonts                        fonts
 	colors                       palette
@@ -109,7 +111,7 @@ type window struct {
 	navHot                       int
 	panes                        [2]*pane
 	placeholder, status, tooltip uintptr
-	frame                        Frame
+	frame                        nativeframe.Frame
 	wideNow                      bool
 	buttons                      map[int]*button
 	byHandle                     map[uintptr]*button
@@ -450,7 +452,7 @@ func (w *window) setFonts() {
 	}
 }
 
-func (w *window) headingFont(view PaneView) uintptr {
+func (w *window) headingFont(view nativeframe.PaneView) uintptr {
 	if view.LargeTitle {
 		return w.fonts.title
 	}
@@ -598,7 +600,7 @@ func (w *window) update() {
 }
 
 // show draws frame in this window.
-func (w *window) show(frame Frame) {
+func (w *window) show(frame nativeframe.Frame) {
 	previousFocus := focused()
 	oldLast := w.frame.Panes
 	w.reconciling = true
@@ -652,7 +654,7 @@ func (w *window) show(frame Frame) {
 // shape is what in a frame decides the layout. Typing changes field
 // values and status lines, which do not move anything, so it does not
 // lay the window out again.
-func shape(frame Frame) string {
+func shape(frame nativeframe.Frame) string {
 	frame.Status = ""
 	frame.Sheet = nil // the sheet's own window lays it out
 	for i := range frame.Panes {
@@ -721,7 +723,7 @@ func (w *window) focusPane(p *pane) {
 	setFocus.Call(w.hwnd)
 }
 
-func (w *window) updateNav(frame Frame) {
+func (w *window) updateNav(frame nativeframe.Frame) {
 	same := len(frame.Tabs) == len(w.frame.Tabs)
 	for i := 0; same && i < len(frame.Tabs); i++ {
 		same = frame.Tabs[i] == w.frame.Tabs[i]
@@ -738,7 +740,7 @@ func (w *window) updateNav(frame Frame) {
 	visible(w.nav, len(frame.Tabs) > 0)
 }
 
-func (w *window) updatePane(p *pane, view PaneView) {
+func (w *window) updatePane(p *pane, view nativeframe.PaneView) {
 	old := p.view
 	p.view, p.shown = view, true
 	reset := old.Key != view.Key
@@ -815,11 +817,11 @@ func (w *window) selectRow(p *pane, row int, reset bool) {
 
 // updateCommands recreates the icon buttons when the screen's icon
 // actions change, keeping them in tab order after the heading.
-func (w *window) updateCommands(p *pane, view PaneView) {
+func (w *window) updateCommands(p *pane, view nativeframe.PaneView) {
 	same := len(p.commands) == len(view.Commands)
 	for i := 0; same && i < len(view.Commands); i++ {
 		b, c := p.commands[i], view.Commands[i]
-		same = b.action == c.ID && b.label == c.Label && b.glyph == c.Glyph
+		same = b.action == c.ID && b.label == c.Label && b.glyph == Glyphs[c.Icon]
 	}
 	if same {
 		return
@@ -830,7 +832,7 @@ func (w *window) updateCommands(p *pane, view PaneView) {
 	p.commands = p.commands[:0]
 	after := p.anchor
 	for _, c := range view.Commands {
-		b := w.newButton(kindIcon, c.Glyph, c.Label, p.index, c.ID)
+		b := w.newButton(kindIcon, Glyphs[c.Icon], c.Label, p.index, c.ID)
 		setWindowPos.Call(b.hwnd, after, 0, 0, 0, 0, 0x0001|0x0002|0x0010) // NOSIZE|NOMOVE|NOACTIVATE
 		visible(b.hwnd, true)
 		after = b.hwnd
@@ -850,7 +852,7 @@ func (w *window) hidePane(p *pane) {
 	}
 	p.commands = nil
 	w.removeForm(p)
-	p.view = PaneView{}
+	p.view = nativeframe.PaneView{}
 }
 
 func (w *window) layout() {

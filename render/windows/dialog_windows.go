@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"runtime"
 	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 var taskDialogIndirect = comctl32.NewProc("TaskDialogIndirect")
@@ -19,7 +21,7 @@ const (
 // Ask shows the leave prompt as a task dialog over the window: Keep Draft
 // (when the form has a draft), Discard, and Keep Editing, the order Windows
 // apps use for Save, Don't Save and Cancel.
-func (w *window) Ask(prompt LeavePrompt, answer func(choice string)) {
+func (w *window) Ask(prompt nativeframe.LeavePrompt, answer func(choice string)) {
 	if w.ask != nil {
 		answer(w.ask(prompt))
 		return

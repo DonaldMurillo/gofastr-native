@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	// Common controls 6 and per-monitor DPI awareness, as in a built app.
+	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	_ "github.com/DonaldMurillo/gofastr-native/render/windows/manifest"
 )
 
@@ -61,12 +63,12 @@ func pump(t *testing.T, w *window) {
 	}
 }
 
-func openFixtureWindow(t *testing.T) (*fixture, *window) {
+func openFixtureWindow(t *testing.T) (*framefixture.Fixture, *window) {
 	t.Helper()
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
-	f := newFixture(t)
-	w, err := newWindow(f.App())
+	f := framefixture.New(t)
+	w, err := newWindow(appOf(f))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +77,7 @@ func openFixtureWindow(t *testing.T) (*fixture, *window) {
 			w.destroy()
 		}
 	})
-	w.controller = NewController(f.App(), w, w.runner)
+	w.controller = nativeframe.NewController(renderer, appOf(f), w, w.runner)
 	w.update()
 	w.controller.Start(t.TempDir())
 	pump(t, w)
@@ -125,8 +127,8 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	// its row selected, and the announcement shows.
 	send(w.hwnd, wmCommand, uintptr(p1.primary.id), p1.primary.hwnd)
 	pump(t, w)
-	if len(f.saved) != 1 || w.controller.Depth() != 2 || windowText(w.status) != "Note saved" || !shown(p1.heading) {
-		t.Fatalf("after Done: saved %d, depth %d, status %q", len(f.saved), w.controller.Depth(), windowText(w.status))
+	if len(f.Saved) != 1 || w.controller.Depth() != 2 || windowText(w.status) != "Note saved" || !shown(p1.heading) {
+		t.Fatalf("after Done: saved %d, depth %d, status %q", len(f.Saved), w.controller.Depth(), windowText(w.status))
 	}
 	if selected := int(int32(send(list, lvmGetNextItem, ^uintptr(0), lvisSelected))); selected != 1 {
 		t.Errorf("selected row %d after saving", selected)
@@ -211,8 +213,8 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	}
 
 	w.close()
-	if !f.stopped || active != nil {
-		t.Fatalf("close: stopped %v", f.stopped)
+	if !f.Stopped || active != nil {
+		t.Fatalf("close: stopped %v", f.Stopped)
 	}
 }
 
@@ -237,14 +239,14 @@ func TestWindowRequiredPickerSubmitsWhatItShows(t *testing.T) {
 	if w.fieldValue(p.form.fields[1]) == "" {
 		t.Fatal("the required picker shows no date")
 	}
-	if w.controller.stack[len(w.controller.stack)-1].dirty() {
+	if top, _ := w.controller.State(w.controller.Depth() - 1); top.Dirty {
 		t.Error("the picker's default made the form dirty before any action")
 	}
 	shownValue := w.fieldValue(p.form.fields[1])
 	send(w.hwnd, wmCommand, uintptr(p.primary.id), p.primary.hwnd)
 	pump(t, w)
-	if f.applied == nil || f.applied["since"] != shownValue {
-		t.Fatalf("applied %v, the picker showed %q", f.applied, shownValue)
+	if f.Applied == nil || f.Applied["since"] != shownValue {
+		t.Fatalf("applied %v, the picker showed %q", f.Applied, shownValue)
 	}
 	w.close()
 }
@@ -255,9 +257,9 @@ func TestWindowRequiredPickerSubmitsWhatItShows(t *testing.T) {
 func TestWindowFormsEditAndLeave(t *testing.T) {
 	f, w, list := setup(t)
 	p1 := w.panes[1]
-	var asked []LeavePrompt
+	var asked []nativeframe.LeavePrompt
 	answer := ""
-	w.ask = func(prompt LeavePrompt) string {
+	w.ask = func(prompt nativeframe.LeavePrompt) string {
 		asked = append(asked, prompt)
 		return answer
 	}
@@ -285,9 +287,9 @@ func TestWindowFormsEditAndLeave(t *testing.T) {
 	send(tag, cbSetCurSel, 0, 0)
 	send(w.hwnd, wmCommand, uintptr(cbnSelChange)<<16, tag)
 	pump(t, w)
-	s := w.controller.stack[1]
-	if s.values["title"] != "Groceries for Sunday" || s.values["body"] != "eggs\nflour" || s.values["pinned"] != "true" || s.values["tag"] != "" || !s.dirty() {
-		t.Fatalf("buffer %v", s.values)
+	s, _ := w.controller.State(1)
+	if s.Values["title"] != "Groceries for Sunday" || s.Values["body"] != "eggs\nflour" || s.Values["pinned"] != "true" || s.Values["tag"] != "" || !s.Dirty {
+		t.Fatalf("buffer %v", s.Values)
 	}
 	if got := windowText(p1.form.status); got != "Unsaved changes, draft kept" {
 		t.Errorf("form status %q", got)
@@ -296,7 +298,7 @@ func TestWindowFormsEditAndLeave(t *testing.T) {
 	// Choosing another note asks; keeping editing stays.
 	selectListRow(list, 1)
 	pump(t, w)
-	if len(asked) != 1 || asked[0].KeepDraft != "Keep Draft" || w.controller.stack[1] != s || windowText(title) != "Groceries for Sunday" {
+	if len(asked) != 1 || asked[0].KeepDraft != "Keep Draft" || !sameInstance(w, 1, s) || windowText(title) != "Groceries for Sunday" {
 		t.Fatalf("keep editing: asked %d", len(asked))
 	}
 	if selected := int(int32(send(list, lvmGetNextItem, ^uintptr(0), lvisSelected))); selected != 0 {
@@ -321,7 +323,7 @@ func TestWindowFormsEditAndLeave(t *testing.T) {
 	send(w.hwnd, wmCommand, uintptr(p1.primary.id), p1.primary.hwnd)
 	pump(t, w)
 	problem := p1.form.fields[0].problem
-	if windowText(problem) != "Use at least two characters." || !shown(problem) || len(f.saved) != 0 {
+	if windowText(problem) != "Use at least two characters." || !shown(problem) || len(f.Saved) != 0 {
 		t.Fatalf("validation: %q shown %v", windowText(problem), shown(problem))
 	}
 	setText(title, "Packing")
@@ -330,8 +332,8 @@ func TestWindowFormsEditAndLeave(t *testing.T) {
 	setText(control(t, p1, "body"), "boots")
 	send(w.hwnd, wmCommand, uintptr(p1.primary.id), p1.primary.hwnd)
 	pump(t, w)
-	if len(f.saved) != 1 || w.controller.stack[1].screen.Route != "/notes/10" || shown(problem) || f.saved[0]["body"] != "boots" {
-		t.Fatalf("saved new note: %v, route %q", f.saved, w.controller.stack[1].screen.Route)
+	if len(f.Saved) != 1 || routeAt(w, 1) != "/notes/10" || shown(problem) || f.Saved[0]["body"] != "boots" {
+		t.Fatalf("saved new note: %v, route %q", f.Saved, routeAt(w, 1))
 	}
 
 	// Closing with unsaved changes asks too; keeping the draft closes.
@@ -339,8 +341,8 @@ func TestWindowFormsEditAndLeave(t *testing.T) {
 	answer = "keep"
 	send(w.hwnd, wmClose, 0, 0)
 	pump(t, w)
-	if len(asked) != 3 || !f.stopped || active != nil {
-		t.Fatalf("close: asked %d, stopped %v", len(asked), f.stopped)
+	if len(asked) != 3 || !f.Stopped || active != nil {
+		t.Fatalf("close: asked %d, stopped %v", len(asked), f.Stopped)
 	}
 }
 
@@ -365,7 +367,7 @@ func control(t *testing.T, p *pane, key string) uintptr {
 	return 0
 }
 
-func setup(t *testing.T) (*fixture, *window, uintptr) {
+func setup(t *testing.T) (*framefixture.Fixture, *window, uintptr) {
 	f, w := openFixtureWindow(t)
 	if !w.wideNow {
 		t.Skip("this display is too small for the default window size")
@@ -458,4 +460,19 @@ func capture(hwnd uintptr, path string) error {
 		return err
 	}
 	return file.Close()
+}
+
+// appOf is the App a generated main package would pass for f.
+func appOf(f *framefixture.Fixture) App {
+	return App{Name: "Fixture", ID: "dev.example.fixture", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+}
+
+func routeAt(w *window, level int) string {
+	state, _ := w.controller.State(level)
+	return state.Route
+}
+
+func sameInstance(w *window, level int, was nativeframe.ScreenState) bool {
+	state, ok := w.controller.State(level)
+	return ok && state.Instance == was.Instance
 }

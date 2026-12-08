@@ -3,6 +3,8 @@ package windows
 import (
 	"fmt"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // A sheet is a modal dialog window owned by the app's window. It shows
@@ -16,7 +18,7 @@ const (
 )
 
 // updateSheet opens, updates or closes the sheet window to match view.
-func (w *window) updateSheet(view *SheetView) {
+func (w *window) updateSheet(view *nativeframe.SheetView) {
 	if view == nil {
 		if s := w.sheet; s != nil {
 			w.sheet = nil
@@ -57,10 +59,10 @@ func (w *window) updateSheet(view *SheetView) {
 
 // showSheet draws the sheet's screen. Its actions move to the button
 // row, where a dialog has them.
-func (w *window) showSheet(view SheetView) {
+func (w *window) showSheet(view nativeframe.SheetView) {
 	pane := view.Pane
-	var actions []ActionView
-	var primary *ActionView
+	var actions []nativeframe.ActionView
+	var primary *nativeframe.ActionView
 	for _, command := range pane.Commands {
 		if command.Primary && primary == nil {
 			copied := command
@@ -80,13 +82,13 @@ func (w *window) showSheet(view SheetView) {
 		w.sheetKey = key
 		w.makeSheetButtons(back, view.Dismiss, actions, primary, pane.Form != nil)
 	}
-	w.show(Frame{Title: pane.Heading, Panes: []PaneView{pane}})
+	w.show(nativeframe.Frame{Title: pane.Heading, Panes: []nativeframe.PaneView{pane}})
 	w.layout()
 }
 
 // makeSheetButtons recreates the button row. Creation order is tab
 // order: Back, the actions, the primary action, then Cancel or Close.
-func (w *window) makeSheetButtons(back bool, dismiss string, actions []ActionView, primary *ActionView, form bool) {
+func (w *window) makeSheetButtons(back bool, dismiss string, actions []nativeframe.ActionView, primary *nativeframe.ActionView, form bool) {
 	for _, b := range w.sheetButtons {
 		w.removeButton(b)
 	}
