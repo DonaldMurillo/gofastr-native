@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func newFixture(t *testing.T) *fixture {
 				return nativeui.Screen{}, errors.New("no such note")
 			}
 			return tabbed("notes", nativeui.Screen{Title: "Note",
-				Actions: []nativeui.Action{{ID: "save", Label: "Done", Primary: true, Commit: true}, {ID: "copy", Label: "Copy"}},
+				Actions: []nativeui.Action{{ID: "save", Label: "Done", Primary: true, Commit: true}, {ID: "copy", Label: "Copy"}, {ID: "top", Label: "Move to top"}},
 				Form: &nativeui.Form{Style: "document", DetailsTitle: "Note details", Status: "Saved on this device", Fields: []nativeui.Field{
 					{Key: "title", Label: "Title", Value: title, Kind: "text", Style: "title", Placeholder: "Title", Required: true},
 					{Key: "body", Label: "Note", Value: "first\nsecond", Kind: "multiline", Placeholder: "Start writing"},
@@ -111,11 +112,21 @@ func newFixture(t *testing.T) *fixture {
 			"copy": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Announcement: "Copied"}, nil
 			},
+			// top moves the note to the top of the list, so the list's
+			// rows change order when it is read again.
+			"top": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				id := request.Params["id"]
+				f.order = append([]string{id}, slices.DeleteFunc(slices.Clone(f.order), func(other string) bool { return other == id })...)
+				return nativeui.Result{Announcement: "Moved to top"}, nil
+			},
 		}},
 		nativeui.Route{Path: "/settings", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return tabbed("settings", nativeui.Screen{Title: "Settings", Text: "Stored on this device.",
-				Actions: []nativeui.Action{{ID: "rename", Label: "Rename device"}}}), nil
+				Actions: []nativeui.Action{{ID: "rename", Label: "Rename device"}, {ID: "archive", Label: "Archive"}}}), nil
 		}, Actions: map[string]nativeui.Handle{
+			"archive": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/archive"}}, nil
+			},
 			"rename": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/settings/name"}}, nil
 			},
@@ -128,6 +139,20 @@ func newFixture(t *testing.T) *fixture {
 		}, Actions: map[string]nativeui.Handle{
 			"apply": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				f.applied = request.Values
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
+			},
+		}},
+		// /archive is a list below a tab's root: its rows open notes, and
+		// its Done pops back to Settings.
+		nativeui.Route{Path: "/archive", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			rows := []nativeui.Row{}
+			for _, id := range f.order {
+				rows = append(rows, nativeui.Row{ID: id, Title: f.notes[id], Destination: "/notes/" + id})
+			}
+			return tabbed("settings", nativeui.Screen{Title: "Archive", Actions: []nativeui.Action{{ID: "done", Label: "Done"}},
+				List: &nativeui.List{Rows: rows}}), nil
+		}, Actions: map[string]nativeui.Handle{
+			"done": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
 			},
 		}},

@@ -501,6 +501,74 @@ func TestTypingDuringLeaveKeepsTheForm(t *testing.T) {
 	}
 }
 
+// A pop from the list beside a form closes the form, so it asks first.
+func TestPopBesideAFormAsksFirst(t *testing.T) {
+	_, c, surface := started(t)
+	c.Frame(true)
+	c.OpenTab(1)
+	c.Action(0, "archive")
+	c.OpenRow(1, 0)
+	if c.Depth() != 3 || !c.stack[2].isForm() {
+		t.Fatalf("setup: depth %d", c.Depth())
+	}
+	c.Edit(2, "body", "unsaved")
+	surface.answer = "" // keep editing
+	c.Action(1, "done")
+	if len(surface.prompts) != 1 || c.Depth() != 3 || c.stack[2].values["body"] != "unsaved" {
+		t.Fatalf("keep editing: prompts %d, depth %d", len(surface.prompts), c.Depth())
+	}
+	surface.answer = "discard"
+	c.Action(1, "done")
+	if len(surface.prompts) != 2 || c.Depth() != 1 || c.stack[0].screen.Route != "/settings" {
+		t.Fatalf("discard: prompts %d, depth %d", len(surface.prompts), c.Depth())
+	}
+}
+
+// Rows move when a list is read again. The open row's highlight follows
+// its item, and a row clicked while busy opens the item that was clicked.
+func TestRowsFollowTheirItemsWhenTheListReorders(t *testing.T) {
+	_, c, _, q := queued(t)
+	c.Frame(true)
+	c.OpenRow(0, 1) // Trip, the second row
+	q.drain(t)
+	c.Action(1, "top")
+	c.OpenRow(0, 0) // Groceries, clicked while Trip moves to the top
+	q.drain(t)
+	if c.Depth() != 2 || c.stack[1].screen.Route != "/notes/1" || c.stack[1].row != 1 {
+		t.Fatalf("queued click: route %q, row %d", c.stack[1].screen.Route, c.stack[1].row)
+	}
+
+	// Without a queued click, the open note's row moves with it.
+	_, c2, _ := started(t)
+	c2.Frame(true)
+	c2.OpenRow(0, 1)
+	c2.Action(1, "top")
+	if c2.stack[1].screen.Route != "/notes/2" || c2.stack[1].row != 0 || c2.Frame(true).Panes[0].List.Selected != 0 {
+		t.Fatalf("after reorder: route %q, row %d", c2.stack[1].screen.Route, c2.stack[1].row)
+	}
+}
+
+// Keep Editing drops a tab chosen while the leave ran; a later request
+// does not open it.
+func TestKeepEditingDropsTheQueuedOpen(t *testing.T) {
+	_, c, surface, q := queued(t)
+	c.OpenRow(0, 1)
+	q.drain(t)
+	c.Edit(1, "body", "unsaved")
+	surface.answer = "" // keep editing
+	c.OpenRow(0, 0)
+	c.OpenTab(1) // chosen while the leave is in flight
+	q.drain(t)
+	// Had the tab stayed queued, this request's end would open it, and
+	// this answer would let it past the form.
+	surface.answer = "discard"
+	c.Action(1, "copy")
+	q.drain(t)
+	if c.stack[0].screen.Route != "/" || c.Depth() != 2 || c.stack[1].screen.Route != "/notes/2" {
+		t.Fatalf("route %q, depth %d", c.stack[0].screen.Route, c.Depth())
+	}
+}
+
 func TestBusyKeepsTheLatestOpen(t *testing.T) {
 	_, c, _, q := queued(t)
 	c.OpenRow(0, 0)

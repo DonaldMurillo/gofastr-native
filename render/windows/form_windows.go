@@ -402,6 +402,7 @@ func (w *window) removeForm(p *pane) {
 		}
 	}
 	if f.details != nil {
+		w.access.clear(f.details.hwnd)
 		w.removeButton(f.details)
 	}
 	delete(w.secondary, f.status)

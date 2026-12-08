@@ -52,6 +52,9 @@ type session struct {
 	serial  int
 	// row is the parent list row that opened this screen, or -1.
 	row int
+	// destination is the route of that row. Rows can move when the list
+	// is read again, so row is found again from it.
+	destination string
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -320,11 +323,23 @@ func (c *Controller) OpenRow(level, index int) {
 	if s == nil {
 		return
 	}
-	if c.busy {
-		c.waiting = func() { c.OpenRow(level, index) }
+	if s.screen.List == nil || index < 0 || index >= len(s.screen.List.Rows) {
 		return
 	}
-	if s.screen.List == nil || index < 0 || index >= len(s.screen.List.Rows) || blocked(s.screen) != "" {
+	if c.busy {
+		// The list may be read again before this runs and its rows move,
+		// so the row is remembered by where it leads.
+		route := s.screen.List.Rows[index].Destination
+		c.waiting = func() {
+			if parent := c.at(level); parent != nil {
+				if at := rowFor(parent, route); at >= 0 {
+					c.OpenRow(level, at)
+				}
+			}
+		}
+		return
+	}
+	if blocked(s.screen) != "" {
 		return
 	}
 	row := s.screen.List.Rows[index]
@@ -342,7 +357,7 @@ func (c *Controller) OpenRow(level, index int) {
 		}
 		c.begin("Opening…")
 		c.open(row.Destination, nil, func(fresh *session) {
-			fresh.row = index
+			fresh.row, fresh.destination = index, row.Destination
 			c.replaceAbove(level, serial, fresh)
 			c.finish("")
 		}, c.openFailed)
@@ -548,7 +563,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 		c.leaveFrom(level+1, func() {
 			c.begin("Opening…")
 			c.open(route, nil, func(fresh *session) {
-				fresh.row = rowFor(s, route)
+				fresh.row, fresh.destination = rowFor(s, route), route
 				c.replaceAbove(level, serial, fresh)
 				c.finish(announced)
 			}, c.openFailed)
@@ -567,23 +582,33 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			c.reload(nil)
 			return
 		}
-		c.closeFrom(target + 1)
-		// Beside a list, a saved item stays open as the item it now is,
-		// with its row selected.
-		if saved := response.Saved; saved != nil && saved.Route != "" && c.wide && navigable(c.stack[target].screen) {
-			c.reload(func() {
-				parent := c.stack[len(c.stack)-1]
-				serial := parent.serial
-				c.begin(c.status)
-				c.open(saved.Route, nil, func(fresh *session) {
-					fresh.row = rowFor(parent, saved.Route)
-					c.replaceAbove(len(c.stack)-1, serial, fresh)
-					c.finish(c.status)
-				}, c.openFailed)
-			})
-			return
-		}
-		c.reload(nil)
+		// Screens above s, such as a form beside the list that popped,
+		// close too, so their unsaved changes are kept or discarded first.
+		announced := c.status
+		c.leaveFrom(level+1, func() {
+			if slices.Index(c.stack, s) != level || c.at(target) == nil {
+				c.surface.Changed()
+				return
+			}
+			c.status = announced
+			c.closeFrom(target + 1)
+			// Beside a list, a saved item stays open as the item it now
+			// is, with its row selected.
+			if saved := response.Saved; saved != nil && saved.Route != "" && c.wide && navigable(c.stack[target].screen) {
+				c.reload(func() {
+					parent := c.stack[len(c.stack)-1]
+					serial := parent.serial
+					c.begin(c.status)
+					c.open(saved.Route, nil, func(fresh *session) {
+						fresh.row, fresh.destination = rowFor(parent, saved.Route), saved.Route
+						c.replaceAbove(len(c.stack)-1, serial, fresh)
+						c.finish(c.status)
+					}, c.openFailed)
+				})
+				return
+			}
+			c.reload(nil)
+		}, c.surface.Changed)
 	default:
 		if response.Screen != nil && !s.isForm() {
 			s.screen = *response.Screen
@@ -618,9 +643,14 @@ func (c *Controller) reload(then func()) {
 		old := stale[i]
 		c.open(old.screen.Route, old.screen.Values, func(fresh *session) {
 			if at := slices.Index(c.stack, old); at >= 0 {
-				fresh.row = old.row
+				fresh.row, fresh.destination = old.row, old.destination
 				c.stack[at] = fresh
 				c.closeSession(old)
+				// The screen above was opened from one of these rows,
+				// which may have moved.
+				if above := c.at(at + 1); above != nil && above.destination != "" {
+					above.row = rowFor(fresh, above.destination)
+				}
 			} else {
 				c.closeSession(fresh)
 			}
@@ -657,6 +687,7 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 		cancelled()
 		return
 	}
+	cancelled = c.staying(cancelled)
 	s.stopCheckpoint()
 	s.revision++
 	sent := s.revision
@@ -694,6 +725,7 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 }
 
 func (c *Controller) choose(s *session, choice string, proceed, cancelled func()) {
+	cancelled = c.staying(cancelled)
 	s.revision++
 	sent := s.revision
 	c.begin("")
@@ -712,6 +744,15 @@ func (c *Controller) choose(s *session, choice string, proceed, cancelled func()
 		s.editor = editor
 		proceed()
 	})
+}
+
+// staying wraps cancelled to also drop a row or tab chosen while the
+// leave ran: the person stayed, so it must not open later.
+func (c *Controller) staying(cancelled func()) func() {
+	return func() {
+		c.waiting = nil
+		cancelled()
+	}
 }
 
 // typedSince stays on form s when it was edited while a leave was in
