@@ -20,10 +20,16 @@ This repository holds two Go modules, tagged separately:
   builds made by this version. See
   [the devices window and build history](docs/running-on-devices.md#the-devices-window-and-build-history).
 - `build` and `run` accept `--platform macos`, `windows` and `linux` with
-  `--renderer native`, writing to `dist/desktop/<platform>`; each stops
+  `--renderer native`, writing to `dist/desktop/<platform>`; Linux stops
   with "not built yet" until its renderer lands. Phone-only flags and
   release flags are refused for them. See
   [desktop renderers](docs/design/desktop-renderers.md).
+- `--platform macos --renderer native` builds and opens a Mac app drawn by
+  `render/macos`, a new AppKit renderer: tabs in a sidebar, the list beside
+  the selected item, SF Symbol toolbar buttons with the rest of the actions
+  in a More menu, and row actions in a context menu. Forms, file previews,
+  images and attachments are not drawn yet. Builds are for this Mac's
+  architecture and signed ad hoc.
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,

@@ -1,0 +1,105 @@
+import AppKit
+import {{.Prefix}}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let renderer = GofastrMacRenderer(backend: GofastrMacBackend(
+        start: { directory in
+            var error: NSError?
+            guard {{.Prefix}}Start(directory, &error) else {
+                throw error ?? NSError(domain: "GoFastr", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t start. Please try again."])
+            }
+        },
+        stop: {
+            var error: NSError?
+            guard {{.Prefix}}Stop(&error) else {
+                throw error ?? NSError(domain: "GoFastr", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t stop."])
+            }
+        },
+        root: { {{.Prefix}}Root() },
+        render: { route, values in
+            var error: NSError?
+            let encoded = {{.Prefix}}Render(route, values, &error)
+            if let error { throw error }
+            return encoded
+        },
+        dispatch: { route, action, values in
+            var error: NSError?
+            let encoded = {{.Prefix}}Dispatch(route, action, values, &error)
+            if let error { throw error }
+            return encoded
+        }
+    ))
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Each app keeps its data in its own Application Support folder,
+        // named after its bundle identifier.
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let directory = base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "gofastr-app", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        renderer.start(directory: directory.path, title: appName)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        renderer.stop()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+    ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "App"
+
+/// The standard App, Edit and Window menus. The renderer adds Go.
+func mainMenu() -> NSMenu {
+    let main = NSMenu()
+    func submenu(_ title: String, _ items: [NSMenuItem]) {
+        let menu = NSMenu(title: title)
+        items.forEach(menu.addItem)
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = menu
+        main.addItem(item)
+    }
+    func item(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+    submenu(appName, [
+        item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+        .separator(),
+        item("Hide \(appName)", #selector(NSApplication.hide(_:)), "h"),
+        item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+        item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
+        .separator(),
+        item("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q"),
+    ])
+    submenu("Edit", [
+        item("Undo", Selector(("undo:")), "z"),
+        item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+        .separator(),
+        item("Cut", #selector(NSText.cut(_:)), "x"),
+        item("Copy", #selector(NSText.copy(_:)), "c"),
+        item("Paste", #selector(NSText.paste(_:)), "v"),
+        item("Select All", #selector(NSText.selectAll(_:)), "a"),
+    ])
+    submenu("Window", [
+        item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        item("Zoom", #selector(NSWindow.performZoom(_:)), ""),
+        item("Close", #selector(NSWindow.performClose(_:)), "w"),
+    ])
+    return main
+}
+
+@main
+enum GofastrMacApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.mainMenu = mainMenu()
+        app.activate(ignoringOtherApps: true)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
