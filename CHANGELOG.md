@@ -98,7 +98,8 @@ This repository holds two Go modules, tagged separately:
   selected item, forms, search, filters, Load More, multiple selection,
   and sheets, presentations, alerts and the keep-or-discard question as
   modal dialogs. `nativeui` accepts `gpu` as a renderer name in `hello`.
-  `desktop.Paragraph` draws wrapped read-only text. See
+  `desktop.Paragraph` draws wrapped read-only text, and `Dialog.Focus`
+  names the control a dialog focuses when it opens. See
   [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
 
 #### Fixed

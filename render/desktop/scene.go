@@ -123,6 +123,14 @@ func (s *scene) layout(size image.Point) {
 	}
 	if !visible {
 		s.focus = ""
+		if dialog, ok := s.topDialog(); ok {
+			if key := dialog.node.value.(Dialog).Focus; key != "" {
+				if item, found := s.find(key); found && item.dialog == layer && item.focusable() {
+					s.focus = key
+					return
+				}
+			}
+		}
 		for _, item := range s.items {
 			if item.node.kind == tableNode && item.focusable() && item.dialog == layer {
 				s.focus = item.node.key

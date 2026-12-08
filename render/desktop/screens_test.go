@@ -176,6 +176,9 @@ func TestScreensEditANoteAndAskBeforeLeaving(t *testing.T) {
 	if h.node("ask-keep").value.(Button).Label != "Keep Draft" {
 		t.Fatal("no Keep Draft")
 	}
+	if h.s.focus != "ask-keep" {
+		t.Errorf("the question opened with %q focused, not Keep Draft", h.s.focus)
+	}
 	h.press("ask-stay")
 	if h.has("ask-keep") || h.node("pane1-field-title").value.(Field).Value != "Groceries for Sunday" {
 		t.Fatal("Keep Editing left the note")
@@ -277,6 +280,9 @@ func TestScreensPresentations(t *testing.T) {
 	h.menu("pane0-more", "Delete")
 	if h.node("present-choice-0").value.(Button).Label != "Delete" || h.node("present-choice-1").value.(Button).Label != "Keep" {
 		t.Fatal("choices")
+	}
+	if h.s.focus != "present-choice-1" {
+		t.Errorf("the confirmation opened with %q focused, not Keep", h.s.focus)
 	}
 	h.press("present-choice-0")
 	if h.has("present-choice-0") || len(h.f.Answers) != 1 || h.f.Answers[0].Choice != "delete" {

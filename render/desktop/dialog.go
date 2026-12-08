@@ -9,11 +9,14 @@ import "image"
 // Removing the DialogLayer from the tree closes it and restores the focus
 // the window had before the dialog opened.
 type Dialog struct {
-	Title     string
-	Content   Node
-	Confirm   string // confirm button label; empty omits the button
-	Cancel    string // cancel button label; empty omits the button
-	Width     int    // panel width in logical pixels; 0 uses 380
+	Title   string
+	Content Node
+	Confirm string // confirm button label; empty omits the button
+	Cancel  string // cancel button label; empty omits the button
+	Width   int    // panel width in logical pixels; 0 uses 380
+	// Focus is the key of the control focused when the dialog opens; ""
+	// focuses its first control.
+	Focus     string
 	OnConfirm func()
 	OnCancel  func()
 }

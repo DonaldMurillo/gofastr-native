@@ -575,7 +575,13 @@ on macOS.
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
-  used for a screen's text.
+  used for a screen's text. `Dialog.Focus` names the control a dialog
+  focuses when it opens: the keep-or-discard question opens on Keep
+  Draft or Keep Editing, never Discard, and a presentation on its
+  default choice.
+- In the list pane of a split, the actions go on a row under the
+  heading and the filters one a row, so the heading is not squeezed
+  out.
 
 Unit tests lay the window out without a GPU and drive it over the test
 app the Win32 tests use: tabs, rows and actions, editing a note and the
@@ -584,17 +590,24 @@ selection, a sheet's Cancel and Create, presentations and alerts.
 Breaking the kept search typing fails a test.
 
 Checked on an Apple silicon Mac by running the Notes example in the
-window from a throwaway `main` package. The tabs, toolbar, search box,
-filters and the empty list showed. Tab and Space opened New note, whose
-form fit the window. About Notes opened as a dialog with its text
-wrapped, and Escape closed it. One launch, the first after building,
-stayed at "Starting…"; it did not happen again in six launches from
-fresh data. NOT RUN:
-- typing into the window, since injected keystrokes did not reach
-  Ebitengine's text input, though Tab and Space did;
-- Windows;
-- a screen reader;
-- `build --renderer gpu`, which the CLI does not offer yet.
+window and driving it with key events sent to its process:
+- The tabs, toolbar, search box, filters and the empty list showed.
+  Typing "milk" in the search box showed "No matching notes in this
+  view."
+- New note opened the form, which fit the window. A typed title and
+  Enter saved it ("Note saved"), and the list showed it beside the
+  placeholder. Its check box opened the note beside the list.
+- Editing the title, then choosing the Files tab, asked "Keep your
+  draft?" with focus on Keep Draft. Space kept the draft and opened
+  Files. After a relaunch the note showed "Unsaved draft restored".
+- About Notes opened as a dialog with its text wrapped, and Escape
+  closed it.
+- One launch, the first after building, stayed at "Starting…"; it did
+  not happen again in later launches, six of them from fresh data.
+
+NOT RUN: Windows, a screen reader, and a real input method. Key events
+typed only with key codes; characters sent without one did not reach
+Ebitengine's text input.
 
 Known gaps: the GPU window does not scroll, so a long form or a long
 list with multiple selection is cut off at the bottom. Screens are
