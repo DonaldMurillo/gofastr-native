@@ -194,9 +194,11 @@ managed client in Windows PowerShell 5.1 sees every control as a pane):
   Changes exited. After another relaunch the note showed its saved title.
 - Unit tests cover the decisions against the real `nativeui` runtime: the
   checkpoint delay, each leave choice, a form without a draft, quitting and
-  relaunching with a draft, a moved revision during `complete`, a stale
-  editor message, validation errors, and a busy window keeping the latest
-  open.
+  relaunching with a draft, a moved revision during `complete`, typing
+  while a leave is in flight (the form stays open), a stale editor message,
+  validation errors, and a busy window keeping the latest open. A window
+  test applies a form whose required date is empty and checks that the
+  date the picker shows is the one submitted.
 
 NOT RUN:
 

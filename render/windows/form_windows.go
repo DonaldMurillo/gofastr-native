@@ -511,17 +511,34 @@ func (w *window) edited(p *pane, c *fieldControl) {
 // notification when its text is set with WM_SETTEXT, which is how UI
 // Automation clients such as voice control set a value.
 func (w *window) act() *Controller {
+	w.readFields(false)
+	return w.controller
+}
+
+// acting is act before an action. It also records the date or time a
+// required picker shows for an empty value, so the action submits what
+// the person sees. Leaving does not, so an untouched form stays clean.
+func (w *window) acting() *Controller {
+	w.readFields(true)
+	return w.controller
+}
+
+func (w *window) readFields(pickers bool) {
 	for _, p := range w.panes {
 		if p == nil || p.form == nil || !p.shown {
 			continue
 		}
 		for _, c := range p.form.fields {
-			if c.field.Kind == "text" || c.field.Kind == "multiline" {
+			switch c.field.Kind {
+			case "text", "multiline":
 				w.edited(p, c)
+			case "date", "time":
+				if pickers && c.field.Required && !c.field.Disabled {
+					w.edited(p, c)
+				}
 			}
 		}
 	}
-	return w.controller
 }
 
 func isWindowEnabled(hwnd uintptr) bool {

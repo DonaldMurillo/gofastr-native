@@ -467,6 +467,40 @@ func TestCompleteAsksAgainWhenTypingMovesTheBuffer(t *testing.T) {
 	}
 }
 
+// Typing while a leave is in flight keeps the form open: the runtime's
+// answer was for older text.
+func TestTypingDuringLeaveKeepsTheForm(t *testing.T) {
+	// During the first leave, before any prompt.
+	_, c, surface, q := queued(t)
+	c.OpenRow(0, 1)
+	q.drain(t)
+	c.Edit(1, "body", "first")
+	surface.answer = "keep"
+	c.OpenRow(0, 0)
+	c.Edit(1, "body", "first and more")
+	q.drain(t)
+	if c.Depth() != 2 || c.stack[1].row != 1 || c.stack[1].values["body"] != "first and more" || !c.stack[1].dirty() || len(surface.prompts) != 0 {
+		t.Fatalf("depth %d, row %d, body %q, prompts %d", c.Depth(), c.stack[1].row, c.stack[1].values["body"], len(surface.prompts))
+	}
+
+	// After choosing Keep Draft, before its reply.
+	_, c2, surface2, q2 := queued(t)
+	c2.OpenRow(0, 1)
+	q2.drain(t)
+	c2.Edit(1, "body", "second")
+	surface2.answer = "keep"
+	c2.OpenRow(0, 0)
+	q2.step(t) // the first leave asks, and Keep Draft is sent
+	c2.Edit(1, "body", "second and more")
+	q2.drain(t)
+	if c2.Depth() != 2 || c2.stack[1].row != 1 || c2.stack[1].values["body"] != "second and more" || !c2.stack[1].dirty() || len(surface2.prompts) != 1 {
+		t.Fatalf("depth %d, row %d, body %q, prompts %d", c2.Depth(), c2.stack[1].row, c2.stack[1].values["body"], len(surface2.prompts))
+	}
+	if status := form(t, c2).Status; !strings.Contains(status, "kept typing") {
+		t.Errorf("status %q", status)
+	}
+}
+
 func TestBusyKeepsTheLatestOpen(t *testing.T) {
 	_, c, _, q := queued(t)
 	c.OpenRow(0, 0)
