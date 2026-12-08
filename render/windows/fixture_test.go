@@ -230,11 +230,18 @@ func newFixture(t *testing.T) *fixture {
 		// inside the sheet; Done dismisses it.
 		nativeui.Route{Path: "/sheet", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "New list",
-				Actions: []nativeui.Action{{ID: "next", Label: "Next"}, {ID: "done", Label: "Create", Primary: true, Commit: true}},
+				Actions: []nativeui.Action{{ID: "next", Label: "Next"}, {ID: "list", Label: "Rows"}, {ID: "save", Label: "Save as row 2", Commit: true}, {ID: "done", Label: "Create", Primary: true, Commit: true}},
 				Form:    &nativeui.Form{Fields: []nativeui.Field{{Key: "name", Label: "Name", Kind: "text"}}}}, nil
 		}, Actions: map[string]nativeui.Handle{
 			"next": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/sheet/more"}}, nil
+			},
+			"list": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/rows"}}, nil
+			},
+			"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"},
+					Saved: &nativeui.SavedState{Route: "/row/r2", Values: request.Values, DraftKey: "fixture.sheet"}}, nil
 			},
 			"done": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				f.applied = request.Values
@@ -297,6 +304,9 @@ type recorder struct {
 	timers  []*fakeTimer
 	// presented are the presentations shown; choose answers each one,
 	// or cancels with "" when nil.
+	// asking runs while a leave prompt is open, as window messages do
+	// in its modal loop.
+	asking    func()
 	presented []PresentView
 	choose    func(PresentView) (string, []string)
 }
@@ -321,6 +331,9 @@ func (r *recorder) Alert(message string) { r.alerts = append(r.alerts, message) 
 
 func (r *recorder) Ask(prompt LeavePrompt, answer func(string)) {
 	r.prompts = append(r.prompts, prompt)
+	if r.asking != nil {
+		r.asking()
+	}
 	answer(r.answer)
 }
 
