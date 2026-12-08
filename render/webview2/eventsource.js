@@ -1,0 +1,141 @@
+// gofastr-native WebView2 host: EventSource for the app's own origin.
+//
+// WebView2 reads a WebResourceRequested response body whole before the
+// page sees any of it, so a Server-Sent Events stream served that way
+// never delivers an event. The host runs this script in every document
+// first: an EventSource for a URL on the app's origin opens the stream
+// through the host window (chrome.webview), which calls the app's Open
+// and posts each chunk back. Any other URL gets the browser's own
+// EventSource.
+//
+// Messages, as JSON strings:
+//   page -> host  {"stream":"open","sid":"<uuid>","url":"..."}
+//                 {"stream":"close","sid":"<uuid>"}
+//   host -> page  {"stream":"open","sid":"<uuid>","status":200,"type":"text/event-stream"}
+//                 {"stream":"data","sid":"<uuid>","data":"<base64>"}
+//                 {"stream":"end","sid":"<uuid>","error":"..."}
+(() => {
+  'use strict';
+  const channel = window.chrome && window.chrome.webview;
+  if (!channel || location.origin !== __ORIGIN__ || window.__gofastr_eventsource) return;
+  const Native = window.EventSource;
+  const sources = new Map();
+
+  const send = (msg) => channel.postMessage(JSON.stringify(msg));
+
+  class HostEventSource extends EventTarget {
+    constructor(url, init) {
+      super();
+      this.url = new URL(url, document.baseURI).href;
+      this.withCredentials = !!(init && init.withCredentials);
+      this.readyState = HostEventSource.CONNECTING;
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      // Unique across documents: the host ends the old document's streams
+      // on navigation, and a late message for one must not reach a new one.
+      this._sid = crypto.randomUUID();
+      this._decoder = new TextDecoder();
+      this._buffer = '';
+      this._event = '';
+      this._data = [];
+      this._lastEventId = '';
+      sources.set(this._sid, this);
+      send({ stream: 'open', sid: this._sid, url: this.url });
+    }
+
+    close() {
+      if (this.readyState === HostEventSource.CLOSED) return;
+      this.readyState = HostEventSource.CLOSED;
+      sources.delete(this._sid);
+      send({ stream: 'close', sid: this._sid });
+    }
+
+    _fire(type, event) {
+      const handler = this['on' + type];
+      if (typeof handler === 'function') handler.call(this, event);
+      this.dispatchEvent(event);
+    }
+
+    _opened(msg) {
+      if (msg.status !== 200 || !/^text\/event-stream/i.test(msg.type || '')) {
+        this._failed();
+        return;
+      }
+      this.readyState = HostEventSource.OPEN;
+      this._fire('open', new Event('open'));
+    }
+
+    _failed() {
+      // As a browser does when the stream ends: report an error. The
+      // runtime closes the source and reconnects on its own schedule.
+      this.readyState = HostEventSource.CLOSED;
+      sources.delete(this._sid);
+      this._fire('error', new Event('error'));
+    }
+
+    _chunk(base64) {
+      const bin = atob(base64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      this._buffer += this._decoder.decode(bytes, { stream: true });
+      // Lines end in CRLF, LF or CR (the SSE grammar).
+      const lines = this._buffer.split(/\r\n|\n|\r/);
+      this._buffer = lines.pop();
+      for (const line of lines) this._line(line);
+    }
+
+    _line(line) {
+      if (line === '') {
+        this._dispatch();
+        return;
+      }
+      if (line.startsWith(':')) return;
+      const colon = line.indexOf(':');
+      const field = colon < 0 ? line : line.slice(0, colon);
+      let value = colon < 0 ? '' : line.slice(colon + 1);
+      if (value.startsWith(' ')) value = value.slice(1);
+      if (field === 'event') this._event = value;
+      else if (field === 'data') this._data.push(value);
+      else if (field === 'id' && !value.includes('\0')) this._lastEventId = value;
+    }
+
+    _dispatch() {
+      if (this._data.length === 0) {
+        this._event = '';
+        return;
+      }
+      const event = new MessageEvent(this._event || 'message', {
+        data: this._data.join('\n'),
+        lastEventId: this._lastEventId,
+        origin: location.origin,
+      });
+      this._event = '';
+      this._data = [];
+      if (this.readyState !== HostEventSource.CLOSED) this._fire(event.type, event);
+    }
+  }
+  HostEventSource.CONNECTING = 0;
+  HostEventSource.OPEN = 1;
+  HostEventSource.CLOSED = 2;
+
+  channel.addEventListener('message', (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (_) { return; }
+    const source = msg && msg.stream && sources.get(msg.sid);
+    if (!source) return;
+    if (msg.stream === 'open') source._opened(msg);
+    else if (msg.stream === 'data') source._chunk(msg.data);
+    else if (msg.stream === 'end') source._failed();
+  });
+
+  window.__gofastr_eventsource = true;
+  window.EventSource = function EventSource(url, init) {
+    const target = new URL(url, document.baseURI);
+    if (target.origin !== location.origin && Native) return new Native(url, init);
+    return new HostEventSource(url, init);
+  };
+  window.EventSource.CONNECTING = 0;
+  window.EventSource.OPEN = 1;
+  window.EventSource.CLOSED = 2;
+})();

@@ -1,9 +1,10 @@
 # Desktop renderers
 
-Status: macOS and Windows steps 1 to 3 and the macOS web host are
-built; see [status](status.md#macos-native-renderer-appkit),
-[status](status.md#windows-native-renderer) and
-[status](status.md#macos-web-host-wkwebview). `--platform linux` is
+Status: macOS and Windows steps 1 to 3 and the macOS and Windows web
+hosts are built; see [status](status.md#macos-native-renderer-appkit),
+[status](status.md#windows-native-renderer),
+[status](status.md#macos-web-host-wkwebview) and
+[status](status.md#windows-web-host-webview2). `--platform linux` is
 accepted by `build` and `run` and stops with "not built yet".
 
 ## Goal
@@ -156,7 +157,8 @@ dynamically and is not redistributed.
 ## Web and GPU
 
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
-  WebKitGTK), the same pages the phone WebView host shows.
+  WebKitGTK), the same pages the phone WebView host shows. The Windows
+  host is `render/webview2`.
 - GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
   the Ebitengine renderer draws the same app with the same navigation,
   drafts, sheets and presentations as the Win32 window.
@@ -164,8 +166,8 @@ dynamically and is not redistributed.
 ## CLI
 
 - `build` and `run --platform macos|windows|linux --renderer native`,
-  `--platform macos --renderer webview`, and `--platform macos|windows
-  --renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
+  `--platform macos|windows --renderer webview`, and `--platform
+  macos|windows --renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
   push, widgets, URL schemes, `--device` and the rest) are refused.
 - Each platform's build and run live in their own file:
   `desktopmac.go`, `desktopwin.go`, `desktoplinux.go`. Shared changes
@@ -195,6 +197,7 @@ a Linux desktop or under WSLg, and the status entry says which.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
    on macOS and Windows).
-5. Web (macOS built: `--platform macos --renderer webview`), then GPU
+5. Web (macOS and Windows built: `--platform macos|windows --renderer
+   webview`; Linux to come), then GPU
    (`desktop.RunScreens` and `build --renderer gpu` built for macOS and
    Windows).
