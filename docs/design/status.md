@@ -248,8 +248,11 @@ list with a `Selection` lets the person select several rows, up to its
 `Maximum`; one more shows "You can select up to N items." and keeps the
 selection. The list's actions send the selected row IDs as a sorted JSON
 array under the selection's key, and the selection survives the list being
-read again. One selected row opens beside the list as before; several show
-"N items selected" there.
+read again. In a wide window one selected row opens beside the list as
+before, and several show "N items selected" there. In a narrow window a
+click only selects, so more rows can be added; Enter or a double-click
+opens a row. While the search box has focus, a reply for the same list
+does not overwrite newer typing.
 
 `sheet` navigation opens an owned modal window over the app's window,
 which is disabled until it closes. The sheet's screens push and pop inside
@@ -321,7 +324,8 @@ detail, the default button for each kind of choice, a refused answer asked
 again, and a sheet's own stack, Cancel, Create and Dismiss. Breaking each
 of these guards fails a test: a destructive default, the page reset, the
 selection maximum, sending only the query values, the sheet's draft
-question, and focus staying in the search box.
+question, focus and newer typing staying in the search box, and a click
+in a narrow window only selecting.
 
 ## macOS native renderer (AppKit)
 

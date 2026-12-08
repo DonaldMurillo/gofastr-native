@@ -158,6 +158,9 @@ type ListView struct {
 
 // SearchView is a list's search box.
 type SearchView struct {
+	// Route is the list's screen. A reply for the same route keeps the
+	// search box's newer typing.
+	Route       string
 	Key         string
 	Placeholder string
 	Value       string
@@ -268,7 +271,7 @@ func MapScreen(screen nativeui.Screen) PaneView {
 			if placeholder == "" {
 				placeholder = "Search"
 			}
-			mapped.Search = &SearchView{Key: list.SearchKey, Placeholder: placeholder, Value: screen.Values[list.SearchKey]}
+			mapped.Search = &SearchView{Route: screen.Route, Key: list.SearchKey, Placeholder: placeholder, Value: screen.Values[list.SearchKey]}
 		}
 		for _, field := range list.Filters {
 			if (field.Kind != "select" && field.Kind != "toggle") || field.Disabled {

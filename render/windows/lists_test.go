@@ -134,8 +134,15 @@ func TestMultipleSelection(t *testing.T) {
 
 func TestSelectionBesideTheDetail(t *testing.T) {
 	_, c, surface := started(t)
-	c.Frame(true)
 	rowsTab(t, c)
+	// A narrow window keeps the list, so a second row can be picked.
+	c.Frame(false)
+	c.Select(0, []int{0})
+	if c.Depth() != 1 || !slices.Equal(c.stack[0].picked, []string{"r1"}) {
+		t.Fatalf("narrow: depth %d, picked %v", c.Depth(), c.stack[0].picked)
+	}
+	c.Select(0, nil)
+	c.Frame(true)
 	c.Select(0, []int{0})
 	if c.Depth() != 2 || c.stack[1].screen.Route != "/row/r1" {
 		t.Fatalf("one row: depth %d", c.Depth())

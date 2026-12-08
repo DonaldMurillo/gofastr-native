@@ -39,10 +39,10 @@ func (w *window) createListControls(p *pane) uintptr {
 	return p.search
 }
 
-// updateListControls shows the query controls a list has. The search
-// box is written only when it does not have focus, so a reply never
-// replaces newer typing.
-func (w *window) updateListControls(p *pane, list *ListView, reset bool) {
+// updateListControls shows the query controls a list has. While the
+// search box has focus it is written only for another screen, so a
+// query's reply never replaces newer typing.
+func (w *window) updateListControls(p *pane, list *ListView) {
 	search := list != nil && list.Search != nil
 	visible(p.search, search)
 	if search {
@@ -51,9 +51,10 @@ func (w *window) updateListControls(p *pane, list *ListView, reset bool) {
 			sendPtr(p.search, emSetCueBanner, 1, unsafe.Pointer(wide(p.cue)))
 			w.access.setName(p.search, p.cue)
 		}
-		if focused() != p.search || reset {
+		if focused() != p.search || p.searchRoute != list.Search.Route {
 			setIfChanged(p.search, list.Search.Value)
 		}
+		p.searchRoute = list.Search.Route
 	}
 	visible(p.filter.hwnd, list != nil && len(list.Filters) > 0)
 	more := list != nil && list.More != ""

@@ -89,6 +89,17 @@ func TestWindowListQueries(t *testing.T) {
 	if q := f.queries[len(f.queries)-1]; q["parity"] != "even" || q["page"] != "" {
 		t.Fatalf("filter: %v", q)
 	}
+
+	// A reply that arrives while newer typing waits for the search delay
+	// leaves that typing in the box.
+	setFocus.Call(p0.search)
+	typeText(p0.search, "Row 6")
+	w.controller.Query(0, "parity", "")
+	pump(t, w)
+	if q := f.queries[len(f.queries)-1]; q["parity"] != "" || windowText(p0.search) != "Row 6" {
+		t.Fatalf("reply over newer typing: %v, box %q", q, windowText(p0.search))
+	}
+	waitFor(t, w, func() bool { return f.queries[len(f.queries)-1]["q"] == "Row 6" })
 }
 
 func TestWindowMultipleSelection(t *testing.T) {
@@ -119,6 +130,23 @@ func TestWindowMultipleSelection(t *testing.T) {
 	pump(t, w)
 	if f.counted != `["r1","r2"]` {
 		t.Fatalf("count received %q", f.counted)
+	}
+
+	// In a narrow window a click only selects; activating the row opens it.
+	selectListRow(list, -1)
+	pump(t, w)
+	resizeEP(w, 560, 600)
+	pump(t, w)
+	selectListRow(list, 0)
+	listNotify(w, list, nmClick, 0)
+	pump(t, w)
+	if w.controller.Depth() != 1 || !slices.Equal(w.controller.stack[0].picked, []string{"r1"}) {
+		t.Fatalf("narrow click: depth %d, picked %v", w.controller.Depth(), w.controller.stack[0].picked)
+	}
+	listNotify(w, list, lvnItemActivate, 0)
+	pump(t, w)
+	if w.controller.Depth() != 2 {
+		t.Fatalf("narrow activate: depth %d", w.controller.Depth())
 	}
 }
 
