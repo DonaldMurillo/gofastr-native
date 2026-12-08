@@ -1039,7 +1039,7 @@ func (w *window) command(id int, code uint16, control uintptr) {
 	case kindMore:
 		w.showMore(p, b)
 	default:
-		w.act().Action(p.view.Level, b.action)
+		w.acting().Action(p.view.Level, b.action)
 	}
 }
 
@@ -1057,7 +1057,7 @@ func (w *window) showMore(p *pane, b *button) {
 	at := screenRect(b.hwnd)
 	choice, _, _ := trackPopupMenu.Call(menu, 0x0100|0x0008|0x0002, uintptr(at.Right), uintptr(at.Bottom), 0, w.hwnd, 0) // RETURNCMD|RIGHTALIGN|RIGHTBUTTON
 	if index := int(choice) - 1; index >= 0 && index < len(p.view.More) {
-		w.act().Action(p.view.Level, p.view.More[index].ID)
+		w.acting().Action(p.view.Level, p.view.More[index].ID)
 	}
 }
 

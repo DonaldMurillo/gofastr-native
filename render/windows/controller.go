@@ -659,9 +659,14 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 	}
 	s.stopCheckpoint()
 	s.revision++
+	sent := s.revision
 	c.begin("")
 	c.send(s, "leave", nil, func(reply nativeui.Reply, err error) {
 		c.busy = false
+		if s.revision != sent {
+			c.typedSince(s, cancelled)
+			return
+		}
 		if message := replyFailure(reply, err, "Couldn't check the draft."); message != "" || reply.Editor == nil {
 			c.notify(s, firstNonEmpty(message, "Couldn't check the draft."))
 			cancelled()
@@ -690,9 +695,14 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 
 func (c *Controller) choose(s *session, choice string, proceed, cancelled func()) {
 	s.revision++
+	sent := s.revision
 	c.begin("")
 	c.send(s, "leave", func(command *nativeui.Command) { command.Choice = choice }, func(reply nativeui.Reply, err error) {
 		c.busy = false
+		if s.revision != sent {
+			c.typedSince(s, cancelled)
+			return
+		}
 		editor := reply.Editor
 		if message := replyFailure(reply, err, ""); message != "" || editor == nil || !editor.CanLeave || editor.Pending || editor.Unknown {
 			c.notify(s, firstNonEmpty(message, "The draft could not be kept. Save it or try again."))
@@ -702,6 +712,14 @@ func (c *Controller) choose(s *session, choice string, proceed, cancelled func()
 		s.editor = editor
 		proceed()
 	})
+}
+
+// typedSince stays on form s when it was edited while a leave was in
+// flight: the answer was for older text, and closing would lose the newer.
+func (c *Controller) typedSince(s *session, cancelled func()) {
+	s.changed = true
+	c.notify(s, "You kept typing, so this form stayed open.")
+	cancelled()
 }
 
 // report shows a failed action beside a form's fields, or as an alert.

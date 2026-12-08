@@ -22,6 +22,7 @@ type fixture struct {
 	runtime *nativeui.Runtime
 	started bool
 	stopped bool
+	applied map[string]string
 	saved   []map[string]string
 	notes   map[string]string // id to title
 	order   []string
@@ -122,9 +123,11 @@ func newFixture(t *testing.T) *fixture {
 		nativeui.Route{Path: "/settings/name", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return tabbed("settings", nativeui.Screen{Title: "Device name",
 				Actions: []nativeui.Action{{ID: "apply", Label: "Apply", Primary: true, Commit: true}},
-				Form:    &nativeui.Form{Fields: []nativeui.Field{{Key: "name", Label: "Name", Value: "Desk", Kind: "text"}}}}), nil
+				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "name", Label: "Name", Value: "Desk", Kind: "text"},
+					{Key: "since", Label: "In use since", Kind: "date", Required: true}}}}), nil
 		}, Actions: map[string]nativeui.Handle{
-			"apply": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			"apply": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				f.applied = request.Values
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
 			},
 		}},

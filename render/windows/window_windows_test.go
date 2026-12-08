@@ -216,6 +216,39 @@ func TestWindowDrawsAndNavigates(t *testing.T) {
 	}
 }
 
+// TestWindowRequiredPickerSubmitsWhatItShows applies a form whose required
+// date is empty. The picker shows today, and the action submits it.
+func TestWindowRequiredPickerSubmitsWhatItShows(t *testing.T) {
+	f, w, _ := setup(t)
+	w.controller.OpenTab(1)
+	pump(t, w)
+	w.controller.Action(0, "rename")
+	pump(t, w)
+	var p *pane
+	for _, candidate := range w.panes {
+		if candidate != nil && candidate.form != nil && candidate.shown {
+			p = candidate
+		}
+	}
+	if p == nil {
+		t.Fatal("the rename form did not open")
+	}
+	control(t, p, "since")
+	if w.fieldValue(p.form.fields[1]) == "" {
+		t.Fatal("the required picker shows no date")
+	}
+	if w.controller.stack[len(w.controller.stack)-1].dirty() {
+		t.Error("the picker's default made the form dirty before any action")
+	}
+	shownValue := w.fieldValue(p.form.fields[1])
+	send(w.hwnd, wmCommand, uintptr(p.primary.id), p.primary.hwnd)
+	pump(t, w)
+	if f.applied == nil || f.applied["since"] != shownValue {
+		t.Fatalf("applied %v, the picker showed %q", f.applied, shownValue)
+	}
+	w.close()
+}
+
 // TestWindowFormsEditAndLeave types into native controls and checks that
 // the edits reach the runtime, the details group opens, errors show beside
 // their fields, and leaving asks first.
