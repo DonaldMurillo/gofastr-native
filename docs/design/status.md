@@ -654,9 +654,17 @@ the three problems fixed last: the title bar turned dark only after the
 window was activated again, input text sat a few pixels high, and the
 saved note's row was not picked.
 
-NOT RUN: the last three fixes and the close question on Windows (they
-pass the unit tests and a Windows cross-compile), a screen reader, and
-a real input method. On
+A third run on the same PC, with every fix above, passed all of it:
+- The title bar was dark in the first capture after launch.
+- Capital letters in the Reminder date, Search and Title inputs sat at
+  most 2 logical pixels above the box's centre (they were 7 above).
+- The first note saved into an empty list stayed open beside it with
+  its check box on. The Win32 window selected and highlighted its row.
+- Closing the window with an edited title asked "Keep your draft?"
+  with focus on Keep Draft. Keep Editing left the window open with the
+  edit, a second close asked again, and Discard Changes exited.
+
+NOT RUN: a screen reader and a real input method. On
 macOS key events typed only with key codes; characters sent without one
 did not reach Ebitengine's text input.
 
