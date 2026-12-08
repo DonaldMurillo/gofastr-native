@@ -277,10 +277,18 @@ decisions (sheets included), the toolbar split, the SF Symbol names,
 restored draft values, the form status line, the leave prompt's words,
 date round trips, a list's query values and page reset, the Filter menu,
 the selection value, selection kept across a reload, the order of a
-presentation's buttons and its Return default, and a context menu acting
-on its row after a reload. Go tests check that a macOS build is refused
+presentation's buttons and its Return default, a context menu acting
+on its row after a reload, and a leave reply that arrives after more
+typing keeping the form open. Go tests check that a macOS build is refused
 on other hosts, that the xcframework must hold exactly one macOS slice,
 and that `run --screenshot` is refused.
+
+Typing that lands while a leave request is on its way keeps the form open
+("You kept typing, so this form stayed open."), and typing after a leave
+was approved, while the next screen opens, is checkpointed into the
+draft before the form closes. Both races last as long as one in-process
+call, so they were not produced in the running app; the unsaved-changes
+prompt, Keep Editing and Discard were checked again after the change.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

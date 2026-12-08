@@ -112,6 +112,14 @@ speech.changed = true
 expect(speech.dirty && speech.status == "Ready", "a form without a draft keeps its own status")
 expect(MacLeavePrompt(nil).title == "Discard your changes?", "a prompt without a draft asks to discard")
 expect(MacLeavePrompt(form.draft).keepDraft == "Keep Draft" && MacLeavePrompt(nil).discard == "Discard Changes", "leave prompt words")
+func leaveEditor(_ fields: String) throws -> MacEditor {
+    try JSONDecoder().decode(MacEditor.self, from: Data(("{\"baseline\":{},\"values\":{},\"dirty\":true,\"restored\":false,\"draftStored\":false," + fields + "}").utf8))
+}
+let mayLeave = try leaveEditor(#""pending":false,"unknown":false,"canLeave":true"#)
+expect(macLeaveOutcome(mayLeave, sent: 4, current: 4) == .leave, "an approved leave leaves")
+expect(macLeaveOutcome(mayLeave, sent: 4, current: 5) == .typed, "typing during the leave keeps the form open")
+expect(macLeaveOutcome(try leaveEditor(#""pending":false,"unknown":false,"canLeave":false"#), sent: 4, current: 4) == .ask, "a dirty form asks")
+expect(macLeaveOutcome(try leaveEditor(#""pending":true,"unknown":false,"canLeave":false"#), sent: 4, current: 4) == .wait("Wait for the save to finish before leaving."), "a pending save waits")
 expect(session.screen.hasUndrawnContent, "components are not drawn yet")
 
 expect(macParseDate("2024-02-29", kind: "date") != nil, "leap day")
