@@ -19,9 +19,12 @@ import (
 //
 // The app is built for this Mac's architecture.
 
+// macHostOS is the operating system the build runs on; tests replace it.
+var macHostOS = runtime.GOOS
+
 // buildMacOS builds <Exe>.app for --platform macos.
 func buildMacOS(r *runner, a app, out string) (string, error) {
-	if runtime.GOOS != "darwin" && !r.dryRun {
+	if macHostOS != "darwin" && !r.dryRun {
 		return "", fmt.Errorf("--platform macos builds only on macOS (it needs Xcode's Swift compiler and SDK)")
 	}
 	if err := checkBindExports(r, a.PkgPath, a.Renderer, "", "darwin"); err != nil {
