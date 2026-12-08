@@ -324,6 +324,8 @@ func resolvePkg(r *runner, pkg string) (path, name string, err error) {
 var bindExports = map[string][]string{
 	"webview": {"Start", "Stop", "Handle", "Open", "Bridge"},
 	"native":  {"Start", "Stop", "Root", "Render", "Dispatch"},
+	// The Windows host opens every screen through the command protocol.
+	"win32": {"Start", "Stop", "Root", "Command"},
 }
 
 // checkBindExports reports, before any build step, a bind package that lacks
@@ -373,7 +375,7 @@ func checkBindExports(r *runner, pkg, renderer, hostTemplate, goos string) error
 		return nil
 	}
 	other := map[string]string{"webview": "native", "native": "webview"}[renderer]
-	hasOther := true
+	hasOther := other != ""
 	for _, name := range bindExports[other] {
 		hasOther = hasOther && exported[name]
 	}

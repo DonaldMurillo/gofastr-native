@@ -25,6 +25,7 @@ type palette struct {
 	pressed   uint32
 	accent    uint32
 	onAccent  uint32
+	critical  uint32 // error messages
 }
 
 func rgb(r, g, b uint8) uint32 { return uint32(r) | uint32(g)<<8 | uint32(b)<<16 }
@@ -40,7 +41,7 @@ func currentPalette() palette {
 	if highContrast() {
 		window, text, highlight, highlightText, gray := sysColor(5), sysColor(8), sysColor(13), sysColor(14), sysColor(17)
 		return palette{highContrast: true, base: window, layer: window, stroke: text, text: text, secondary: gray,
-			hover: window, selected: highlight, pressed: highlight, accent: highlight, onAccent: highlightText}
+			hover: window, selected: highlight, pressed: highlight, accent: highlight, onAccent: highlightText, critical: text}
 	}
 	return paletteFor(darkMode(), accentColor())
 }
@@ -52,13 +53,13 @@ func paletteFor(dark bool, accent uint32) palette {
 			base: rgb(0x20, 0x20, 0x20), layer: rgb(0x28, 0x28, 0x28), stroke: rgb(0x1c, 0x1c, 0x1c),
 			text: rgb(0xff, 0xff, 0xff), secondary: rgb(0xc5, 0xc5, 0xc5),
 			hover: rgb(0x32, 0x32, 0x32), selected: rgb(0x38, 0x38, 0x38), pressed: rgb(0x2c, 0x2c, 0x2c),
-			accent: lighten(accent, 45), onAccent: rgb(0, 0, 0)}
+			accent: lighten(accent, 45), onAccent: rgb(0, 0, 0), critical: rgb(0xff, 0x99, 0xa4)}
 	}
 	return palette{
 		base: rgb(0xf3, 0xf3, 0xf3), layer: rgb(0xfb, 0xfb, 0xfb), stroke: rgb(0xe5, 0xe5, 0xe5),
 		text: rgb(0x1a, 0x1a, 0x1a), secondary: rgb(0x5f, 0x5f, 0x5f),
 		hover: rgb(0xf0, 0xf0, 0xf0), selected: rgb(0xea, 0xea, 0xea), pressed: rgb(0xe3, 0xe3, 0xe3),
-		accent: accent, onAccent: rgb(0xff, 0xff, 0xff)}
+		accent: accent, onAccent: rgb(0xff, 0xff, 0xff), critical: rgb(0xc4, 0x2b, 0x1c)}
 }
 
 // lighten mixes color toward white by percent.
