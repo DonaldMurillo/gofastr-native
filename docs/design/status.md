@@ -663,8 +663,19 @@ its box; New note focused the empty Title; typing a title and Enter
 saved it, and the note stayed open beside the list with "Note saved".
 While the window sat behind another app, key events changed its title
 but its content drew again only on a later key event once it was in
-front, and letters reached it only once it was the active app. The
-earlier "Starting…" stall may be the same.
+front, and letters reached it only once it was the active app.
+
+That stale content, and the earlier "Starting…" stall, had one cause.
+Ebitengine does not present frames while a macOS window is covered, and
+the window draws only when its view changes, so an update that arrived
+before the window was shown or uncovered stayed off screen until the
+next input. The window now watches the system's occlusion notification
+and draws again when it is uncovered, with two more frames after each
+update, since the first frame presented after a covered stretch did not
+always reach the screen. Launched in the background with `open -g`, the
+Notes app stayed at "Starting…" in 3 of 3 launches before the change.
+It showed its list in 2 of 5 with the notification alone, and in 9 of
+9 with both.
 
 On a Windows 10 PC, `build --platform windows --renderer gpu` built the
 Notes example's `Notesnative.exe`, linked with `-H=windowsgui`, and
