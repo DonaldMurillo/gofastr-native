@@ -519,7 +519,7 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if !behavior.SafeToken(action.ID) || action.Label == "" || actions[action.ID] == nil || seen[action.ID] {
 			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
 		}
-		if action.Icon != "" && action.Icon != IconCompose && action.Icon != IconInfo && action.Icon != IconShare {
+		if action.Icon != "" && knownIcon(action.Icon) == "" {
 			return definitionPart("actions", errors.New("nativeui: unsupported action icon"))
 		}
 		seen[action.ID] = true

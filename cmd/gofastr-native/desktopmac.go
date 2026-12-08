@@ -13,7 +13,9 @@ import (
 //
 //	gomobile bind -target=macos -> <Prefix>.xcframework
 //	swiftc                      -> the host executable (App.swift and the
-//	                               AppKit renderer, linked to the framework)
+//	                               AppKit renderer, or for --renderer webview
+//	                               WebApp.swift's WKWebView host, linked to
+//	                               the framework)
 //	Info.plist                  -> written from a template
 //	codesign -s -               -> ad-hoc signature
 //
@@ -29,6 +31,11 @@ func buildMacOS(r *runner, a app, out string) (string, error) {
 	}
 	if err := checkBindExports(r, a.PkgPath, a.Renderer, "", "darwin"); err != nil {
 		return "", err
+	}
+	if a.Renderer == "webview" {
+		// The web view loads the app from the same gofastr://app origin as
+		// on iOS.
+		a = a.forIOS()
 	}
 	work := filepath.Join(out, "work")
 	bin := filepath.Join(work, "bin")
@@ -76,6 +83,9 @@ func buildMacOS(r *runner, a app, out string) (string, error) {
 		// these; a static framework does not carry its link flags.
 		"-framework", "AppKit", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-lresolv",
 		"-o", filepath.Join(contents, "MacOS", a.Exe)}
+	if a.Renderer == "webview" {
+		args = append(args, "-framework", "WebKit")
+	}
 	args = append(args, sources...)
 	if err := r.run("compile the Swift host and link the Go framework", "xcrun", args...); err != nil {
 		return "", err
@@ -92,9 +102,15 @@ func buildMacOS(r *runner, a app, out string) (string, error) {
 }
 
 // prepareMacOSHost writes the generated host and copies the AppKit
-// renderer, returning the Swift files to compile.
+// renderer, returning the Swift files to compile. The web host is one file.
 func prepareMacOSHost(r *runner, a app, directory string) ([]string, error) {
 	src := filepath.Join(directory, "App.swift")
+	if a.Renderer == "webview" {
+		err := r.do("generate the Swift web host", func() error {
+			return writeRendered("templates/macos/WebApp.swift.tmpl", src, a)
+		})
+		return []string{src}, err
+	}
 	if err := r.do("generate the Swift host", func() error {
 		return writeRendered("templates/macos/App.swift.tmpl", src, a)
 	}); err != nil {

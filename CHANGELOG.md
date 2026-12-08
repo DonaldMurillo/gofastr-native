@@ -60,6 +60,24 @@ This repository holds two Go modules, tagged separately:
   each, and the build history, and launches, installs (the latest fitting
   build), uninstalls (after asking) and reads the log of an app.
   `internal/devicekit` gains `Launch`, `Install`, `Uninstall` and `Logs`.
+- `cmd/gofastr-devices/devicesnative`, the same companion as a `nativeui`
+  app, so each desktop renderer draws it natively. It has Devices and
+  Builds tabs, a searchable app list per device, an app screen with
+  Launch, Install, Show Log and Uninstall…, and a dialog that installs a
+  build on a device it fits, with the devices it does not fit disabled and
+  the reason shown. Build it with
+  `build --platform macos --renderer native --pkg ./cmd/gofastr-devices/devicesnative`.
+- `build --platform macos --renderer webview` builds a Mac app that shows
+  a WebView app's pages in a WKWebView window, served by the Go app in
+  the same process as on iOS. Links to the web open in the browser, file
+  inputs open the Open panel, and development builds allow the Web
+  Inspector. The pages keep their phone layout for now. See
+  [status](docs/design/status.md#macos-web-host-wkwebview).
+- `nativeui` adds the `refresh`, `device` and `build` icons, drawn on iOS,
+  Android, macOS and Windows. Action icons are checked against the same
+  list as tab icons.
+- The macOS renderer opens a row when accessibility presses it, and puts a
+  row's metadata at its trailing edge.
 
 #### Fixed
 

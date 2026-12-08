@@ -245,7 +245,7 @@ func outlineFields(fields []Field) []OutlineField {
 
 func knownIcon(icon Icon) Icon {
 	switch icon {
-	case IconCompose, IconInfo, IconShare, IconFile, IconPhoto, IconAudio, IconNotes, IconSettings:
+	case IconCompose, IconInfo, IconShare, IconFile, IconPhoto, IconAudio, IconNotes, IconSettings, IconRefresh, IconDevice, IconBuild:
 		return icon
 	}
 	return ""

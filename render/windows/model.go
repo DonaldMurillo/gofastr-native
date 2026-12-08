@@ -186,6 +186,9 @@ var Glyphs = map[nativeui.Icon]rune{
 	nativeui.IconAudio:    0xE8D6, // Audio
 	nativeui.IconNotes:    0xE70B, // QuickNote
 	nativeui.IconSettings: 0xE713, // Setting
+	nativeui.IconRefresh:  0xE72C, // Refresh
+	nativeui.IconDevice:   0xE8EA, // CellPhone
+	nativeui.IconBuild:    0xE7B8, // Package
 }
 
 // Glyphs the window draws for its own buttons.
