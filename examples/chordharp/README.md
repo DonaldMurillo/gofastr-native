@@ -74,12 +74,26 @@ that calls the same engine directly.
 
 ```sh
 cd examples/chordharp
-GOWORK=off go run github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native run \
+GOWORK=off go tool gofastr-native run \
   --platform android-emu --renderer native --pkg ./chordharp \
   --name "Chord Harp" --id dev.gofastr.chordharp --device <avd>
-GOWORK=off go run github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native run \
+GOWORK=off go tool gofastr-native run \
   --platform ios-sim --renderer native --pkg ./chordharp \
   --name "Chord Harp" --id dev.gofastr.chordharp
+```
+
+The module lists the CLI as a `tool`, so `go tool gofastr-native` builds it
+from this checkout.
+
+On an iPhone, with a development profile that lists the phone (see
+[release builds](../../docs/release.md#iphone---platform-ios-device)):
+
+```sh
+GOWORK=off go tool gofastr-native run \
+  --platform ios-device --renderer native --pkg ./chordharp \
+  --name "Chord Harp" --id dev.gofastr.chordharp \
+  --team-id <team> --sign-identity <SHA-1> \
+  --provisioning-profile /path/to/dev.mobileprovision --device <identifier>
 ```
 
 Run it from this directory: the example is its own module, so it can

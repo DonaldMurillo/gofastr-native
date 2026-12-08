@@ -186,9 +186,20 @@ set for every bundle.
 
 ### Installing and launching
 
-`run` checks that `--device` names a connected, paired iPhone with Developer
-Mode on, then runs `xcrun devicectl device install app` and `devicectl device
-process launch`. If the install outcome is unclear, the CLI prints UNKNOWN with
+`run` checks that `--device` names a paired physical iPhone with Developer Mode
+on, then runs `xcrun devicectl device install app` and `devicectl device
+process launch`. It does not require an open tunnel or mounted developer disk
+image services: `devicectl list devices` reports both as unavailable while no
+tool is using the phone, and the install opens the tunnel and mounts the disk
+image itself. The phone must be unlocked for that mount. `doctor --platform
+ios-device` keeps the stricter check and reports a phone as usable only while
+its tunnel is open.
+
+After the phone has been paired over USB, `devicectl` also reaches it over
+the local network when both are on the same network. Xcode must be new
+enough to have a developer disk image for the phone's iOS version; an older
+Xcode fails with "The developer disk image could not be mounted on this
+device". If the install outcome is unclear, the CLI prints UNKNOWN with
 the command to check and does not retry. It never uninstalls, resets, pairs or
 enables Developer Mode.
 
@@ -216,11 +227,11 @@ Checks that need hardware or a store always stay NOT RUN:
 These flags come from vendor documentation and have not run on a real host for
 this CLI yet. If one fails, the step's command is in the log.
 
-- `codesign --generate-entitlement-der --timestamp=none` for device signing.
-- `xcrun devicectl device install app --json-output` and its `info.outcome`
-  field.
 - bundletool `build-bundle`, `validate`, `dump config` and
   `build-apks --mode=universal`.
 
 `zipalign -P 16`, `zipalign -c`, `apksigner verify -Werr --print-certs` and
 `gomobile bind -trimpath` were confirmed on Windows with build-tools 36.
+`codesign --generate-entitlement-der --timestamp=none` and `xcrun devicectl
+device install app --json-output` with its `info.outcome` field were
+confirmed on macOS 27.2.1 with Xcode 27.2.
