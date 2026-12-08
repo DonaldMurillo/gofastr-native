@@ -88,7 +88,14 @@ type Window struct {
 	app     string // selected app ID on the Apps tab
 	build   string // selected build key on the Builds tab
 	logLine int
-	confirm *devicekit.App // app waiting for uninstall confirmation
+	confirm *pendingUninstall
+}
+
+// pendingUninstall is an uninstall waiting for confirmation. It keeps the
+// device it was asked for, so a change of selection cannot retarget it.
+type pendingUninstall struct {
+	device devicekit.Device
+	app    devicekit.App
 }
 
 // New returns a window over src that reads build history from
@@ -175,6 +182,12 @@ func (w *Window) refreshDevices() {
 
 	w.mu.Lock()
 	w.devices, w.listErrs, w.listed, w.listing = devices, errs, true, false
+	if w.confirm != nil {
+		if d, ok := w.findDevice(w.confirm.device.ID); !ok || !d.Ready() {
+			w.message = "Did not uninstall " + appName(w.confirm.app) + ": " + w.confirm.device.Name + " is no longer reachable."
+			w.failed, w.confirm = true, nil
+		}
+	}
 	selected, ok := w.findDevice(w.device)
 	if !ok {
 		w.device, w.app = "", ""
@@ -362,11 +375,14 @@ func Compatible(r buildhistory.Record, d devicekit.Device, now time.Time) (bool,
 	if path == "" {
 		return false, "no installable app was recorded"
 	}
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, "the build is no longer at " + path
-		}
+	current, err := r.Current()
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, "the build is no longer at " + path
+	case err != nil:
 		return false, err.Error()
+	case !current:
+		return false, "a later build replaced it at " + path
 	}
 	return true, ""
 }

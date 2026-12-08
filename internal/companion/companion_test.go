@@ -154,6 +154,9 @@ func touchApp(t *testing.T, name string) string {
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(path, "Info.plist"), []byte("<plist/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }
 
@@ -254,10 +257,13 @@ func TestUninstallAsksFirst(t *testing.T) {
 	// The dialog's buttons are inside the node tree; drive its callbacks
 	// the way the renderer does.
 	w.mu.Lock()
-	a := *w.confirm
+	pending := *w.confirm
 	w.confirm = nil
 	w.mu.Unlock()
-	w.uninstall(sim, a)
+	if pending.device.ID != "SIM" {
+		t.Fatalf("pending uninstall on %q", pending.device.ID)
+	}
+	w.uninstall(pending.device, pending.app)
 	w.wait()
 	if !src.took("uninstall SIM "+notes.ID) || !strings.HasPrefix(w.View().Status, "Uninstalled Notes") {
 		t.Fatalf("calls %q", src.calls)
@@ -372,5 +378,68 @@ func TestFailedReadKeepsTheLastAppList(t *testing.T) {
 	v := w.View()
 	if v.Table.Count != 1 || v.Status != "1 app on Phone · the last read failed: tunnel closed" {
 		t.Fatalf("%d rows, status %q", v.Table.Count, v.Status)
+	}
+}
+
+// A device that drops off while the uninstall dialog is open must not let
+// the confirmation act on another device the refresh selects.
+func TestUninstallConfirmationStaysOnItsDevice(t *testing.T) {
+	src := &fakeSource{devices: []devicekit.Device{sim, emu}, apps: map[string][]devicekit.App{"SIM": {notes}, "emulator-5554": {notes}}}
+	w := newTestWindow(t, src, "")
+	w.Refresh()
+	w.wait()
+	w.setTab(AppsTab)
+	w.View().Table.Select(0)
+	button(t, w.View(), "Uninstall…").Press()
+
+	src.mu.Lock()
+	src.devices = []devicekit.Device{emu}
+	src.mu.Unlock()
+	w.refreshDevices()
+	w.wait()
+
+	w.mu.Lock()
+	pending, device := w.confirm, w.device
+	w.mu.Unlock()
+	if pending != nil {
+		t.Fatalf("confirmation survived its device going away (now on %s)", device)
+	}
+	if got := w.View().Status; !strings.Contains(got, "Did not uninstall Notes: Sim is no longer reachable") {
+		t.Fatalf("status %q", got)
+	}
+	if src.took("uninstall emulator-5554 " + notes.ID) {
+		t.Fatal("uninstalled on the other device")
+	}
+}
+
+// Two builds of one app share an output path; only the build whose files
+// are still there can be installed.
+func TestReplacedBuildIsNotInstallable(t *testing.T) {
+	app := touchApp(t, "Notes.app")
+	plist := filepath.Join(app, "Info.plist")
+	write := func(when time.Time) time.Time {
+		if err := os.WriteFile(plist, []byte("<plist/>"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(plist, when, when); err != nil {
+			t.Fatal(err)
+		}
+		stamp, err := buildhistory.Stamp(app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stamp
+	}
+	first := buildhistory.Record{Platform: "ios-sim", Artifact: app, Stamp: write(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))}
+	second := buildhistory.Record{Platform: "ios-sim", Artifact: app, Stamp: write(time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))}
+	if ok, why := Compatible(first, sim, time.Now()); ok || !strings.Contains(why, "a later build replaced it") {
+		t.Fatalf("older build: %v %q", ok, why)
+	}
+	if ok, why := Compatible(second, sim, time.Now()); !ok {
+		t.Fatalf("current build: %q", why)
+	}
+	legacy := buildhistory.Record{Platform: "ios-sim", Artifact: app}
+	if ok, _ := Compatible(legacy, sim, time.Now()); !ok {
+		t.Fatal("a record without a stamp is refused")
 	}
 }

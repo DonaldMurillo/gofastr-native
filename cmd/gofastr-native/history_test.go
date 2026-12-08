@@ -30,6 +30,9 @@ func TestHistoryRecordHashesArtifact(t *testing.T) {
 	if rec.Bytes != 3 || rec.Profile != "debug" || rec.Build != 3 || rec.Device != "R5CT" || !rec.Time.Equal(now) || rec.Time.Location() != time.UTC {
 		t.Fatalf("record = %+v", rec)
 	}
+	if info, _ := os.Stat(apk); !rec.Stamp.Equal(info.ModTime()) {
+		t.Fatalf("stamp %v, file %v", rec.Stamp, info.ModTime())
+	}
 	if rec.Installable() != apk || rec.Signing != nil {
 		t.Fatalf("installable %q signing %v", rec.Installable(), rec.Signing)
 	}

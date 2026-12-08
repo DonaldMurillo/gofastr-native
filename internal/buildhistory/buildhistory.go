@@ -51,6 +51,10 @@ type Record struct {
 	App    string `json:"app,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 	Bytes  int64  `json:"bytes,omitempty"`
+	// Stamp is the modification time of the installable when it was
+	// recorded (see Stamp). A later build of the same app replaces the
+	// files at the same path, and the stamp tells the two apart.
+	Stamp time.Time `json:"stamp,omitzero"`
 	// Device is the --device a run installed on, when one was named.
 	Device  string   `json:"device,omitempty"`
 	Signing *Signing `json:"signing,omitempty"`
@@ -216,4 +220,34 @@ func (s *Signing) Covers(udid string) bool {
 		}
 	}
 	return false
+}
+
+// Stamp returns the modification time that identifies one build of an
+// installable: Info.plist inside an .app bundle, which every build
+// rewrites, or the file itself.
+func Stamp(installable string) (time.Time, error) {
+	path := installable
+	if strings.EqualFold(filepath.Ext(strings.TrimRight(installable, "/")), ".app") {
+		path = filepath.Join(installable, "Info.plist")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime().UTC(), nil
+}
+
+// Current reports whether the installable still holds the recorded build:
+// it exists and, when the record has a stamp, has not been rebuilt since.
+// Records without a stamp are taken as current.
+func (r Record) Current() (bool, error) {
+	path := r.Installable()
+	if path == "" {
+		return false, nil
+	}
+	stamp, err := Stamp(path)
+	if err != nil {
+		return false, err
+	}
+	return r.Stamp.IsZero() || stamp.Equal(r.Stamp), nil
 }

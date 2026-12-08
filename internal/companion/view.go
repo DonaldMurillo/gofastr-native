@@ -280,8 +280,7 @@ func (w *Window) appsView() desktop.View {
 		{Label: "Log", Disabled: busy || (d.Platform == devicekit.IOS && d.Kind == devicekit.Physical), Press: func() { w.readLogs(d, a) }},
 		{Label: "Uninstall…", Disabled: busy, Press: func() {
 			w.mu.Lock()
-			app := a
-			w.confirm = &app
+			w.confirm = &pendingUninstall{device: d, app: a}
 			w.mu.Unlock()
 		}},
 	}
@@ -293,21 +292,25 @@ func (w *Window) appsView() desktop.View {
 
 // confirmLayer asks before an uninstall. Needs mu held.
 func (w *Window) confirmLayer(root desktop.Node) desktop.Node {
-	a := *w.confirm
-	d, ok := w.findDevice(w.device)
+	p := *w.confirm
 	cancel := func() {
 		w.mu.Lock()
 		w.confirm = nil
 		w.mu.Unlock()
 	}
 	return desktop.DialogLayer("confirm-uninstall", desktop.Dialog{
-		Title:   "Uninstall " + appName(a) + "?",
-		Content: desktop.Text("This removes " + a.ID + " and its data from " + d.Name + "."),
+		Title:   "Uninstall " + appName(p.app) + "?",
+		Content: desktop.Text("This removes " + p.app.ID + " and its data from " + p.device.Name + "."),
 		Confirm: "Uninstall", Cancel: "Cancel", Width: 420,
 		OnConfirm: func() {
-			cancel()
-			if ok {
-				w.uninstall(d, a)
+			w.mu.Lock()
+			pending := w.confirm
+			w.confirm = nil
+			w.mu.Unlock()
+			// The dialog may have been closed by a refresh that lost the
+			// device; only the uninstall still pending runs.
+			if pending != nil && pending.device.ID == p.device.ID && pending.app.ID == p.app.ID {
+				w.uninstall(pending.device, pending.app)
 			}
 		},
 		OnCancel: cancel,
