@@ -307,6 +307,10 @@ func tabSymbol(icon nativeui.Icon) render.HTML {
 	switch icon {
 	case nativeui.IconFile:
 		path = "M3 6h7l2 2h9v12H3z"
+	case nativeui.IconDevice:
+		path = "M8 2h8a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1M10 18h4"
+	case nativeui.IconBuild:
+		path = "M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10"
 	case nativeui.IconSettings, nativeui.IconInfo:
 		path = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"
 	}

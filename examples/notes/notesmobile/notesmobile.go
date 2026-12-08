@@ -37,10 +37,7 @@ func Start(dataDir, origin string) error {
 	if host != nil {
 		return errors.New("notesmobile: already started")
 	}
-	platform := mobileui.IOS
-	if runtime.GOOS == "android" {
-		platform = mobileui.Android
-	}
+	platform := mobileui.ForGOOS(runtime.GOOS)
 	_, h, err := notesapp.BuildScreensWithPlatform(dataDir, origin, platform)
 	if err != nil {
 		return err

@@ -1371,7 +1371,8 @@
     if (result.haptic) {
       let vibrated = false;
       try { vibrated = typeof navigator.vibrate === 'function' && navigator.vibrate(result.haptic === 'success' ? [15, 30, 15] : 20); } catch (_) {}
-      if (!vibrated) messages.push('Haptic feedback is unavailable in this WebView.');
+      // A Mac has no haptics to miss: say nothing there.
+      if (!vibrated && !root.querySelector?.('[data-gfm-platform="macos"]')) messages.push('Haptic feedback is unavailable in this WebView.');
       acknowledge(root, state, requestId, 'haptic', reply.effectIds?.haptic, vibrated ? 'completed' : 'unsupported');
     }
     if (result.announcement) {
