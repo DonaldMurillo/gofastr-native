@@ -178,5 +178,6 @@ a Linux desktop or under WSLg, and the status entry says which.
    - Linux: the same, after Windows.
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
-   on each desktop.
+   on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
+   on macOS).
 5. Web, then GPU.

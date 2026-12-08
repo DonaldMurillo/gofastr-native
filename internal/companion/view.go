@@ -547,6 +547,12 @@ func platformLabel(p string) string {
 		return "Android Emulator"
 	case "android-device":
 		return "Android phone"
+	case "macos":
+		return "Mac"
+	case "windows":
+		return "Windows"
+	case "linux":
+		return "Linux"
 	}
 	return dash(p)
 }
