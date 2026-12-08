@@ -94,6 +94,10 @@ This repository holds two Go modules, tagged separately:
 
 #### Fixed
 
+- In the Win32 window, a presentation whose choices are all destructive
+  or disabled, with no way out, made its first destructive choice the
+  default button, so Enter chose it. It now opens with no default
+  button and the focus on none of them.
 - On macOS, typing into a form while leaving it was on its way kept the
   older buffer's approval and could close the form; the form now stays
   open and says so. Typing after the leave was approved, while the next

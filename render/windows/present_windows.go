@@ -35,6 +35,8 @@ const (
 	tdfNoDefaultRadio  = 0x4000
 	tdfSizeToContent   = 0x01000000
 	bsDefPushButton    = 0x0001
+	bsAutoRadioButton  = 0x0009
+	wsGroup            = 0x00020000
 	bsMultiline        = 0x2000
 	bsTop              = 0x0400
 	dsSetFont          = 0x40
@@ -76,7 +78,9 @@ func (w *window) Present(view nativeframe.PresentView, answer func(choice string
 	defer func() { presenting = nil }()
 	var choice string
 	var selected []string
-	if view.Multiple && len(view.Options) > 0 {
+	// A task dialog always has a default button, so one with no safe
+	// default uses the dialog built here, which can go without.
+	if (view.Multiple && len(view.Options) > 0) || view.Default < 0 {
 		choice, selected = w.checkDialog(state)
 	} else {
 		choice, selected = w.taskDialog(state)
@@ -197,8 +201,10 @@ var taskDialogCallback = windows.NewCallback(func(hwnd, msg, wparam, lparam, dat
 	return 0
 })
 
-// checkDialog shows a multiple choice as a dialog with a check box per
-// option, from a dialog template built in memory.
+// checkDialog shows a presentation as a dialog built in memory: a check
+// box per option for a multiple choice, otherwise radio buttons. With no
+// default button, the focus starts on the dialog itself, so Enter
+// answers nothing until the person picks a button.
 func (w *window) checkDialog(state *presentState) (string, []string) {
 	view := state.view
 	state.checked = make([]bool, len(view.Options))
@@ -232,6 +238,12 @@ func (w *window) checkDialog(state *presentState) (string, []string) {
 	}
 	for i, option := range view.Options {
 		style := uint32(bsAutoCheckBox | bsMultiline | bsTop | wsTabStop)
+		if !view.Multiple {
+			style = bsAutoRadioButton | bsMultiline | bsTop | wsTabStop
+			if i == 0 {
+				style |= wsGroup
+			}
+		}
 		if option.Disabled {
 			style |= wsDisabled
 		}
@@ -243,6 +255,9 @@ func (w *window) checkDialog(state *presentState) (string, []string) {
 	x := width - margin - len(view.Buttons)*(dialogButtonWidth+4) + 4
 	for i, b := range view.Buttons {
 		style := uint32(wsTabStop)
+		if i == 0 {
+			style |= wsGroup // ends the radio buttons' group
+		}
 		if i == view.Default {
 			style |= bsDefPushButton
 		}
@@ -286,13 +301,18 @@ var checkDialogProc = windows.NewCallback(func(hwnd, msg, wparam, lparam uintptr
 				send(item, bmSetCheckDialog, 1, 0)
 			}
 		}
-		if state.view.Default >= 0 {
+		focusSelf := state.view.Default < 0
+		if !focusSelf {
 			send(hwnd, dmSetDefID, uintptr(idChoice+state.view.Default), 0)
 		}
 		// Center over the window that asked, as a task dialog does.
 		over, area := screenRect(state.owner), screenRect(hwnd)
 		x, y := int(over.Left)+(over.width()-area.width())/2, int(over.Top)+(over.height()-area.height())/2
 		setWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, 0x0001|0x0004|0x0010) // NOSIZE|NOZORDER|NOACTIVATE
+		if focusSelf {
+			setFocus.Call(hwnd)
+			return 0 // the focus is set
+		}
 		return 1
 	case wmCommand:
 		id := int(wparam & 0xffff)
