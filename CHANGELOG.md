@@ -35,6 +35,11 @@ This repository holds two Go modules, tagged separately:
   edits are checkpointed, and leaving or quitting with unsaved changes asks
   to keep or discard them. A saved new item stays open and selected.
   `nativeui` accepts `appkit` as a renderer name in `hello`.
+- The macOS renderer draws list search (a toolbar search field), select
+  and switch filters (a Filter menu), Load More paging and multiple
+  selection, whose row IDs go to the list's actions. `sheet` navigation
+  opens a window sheet, and presentations (confirmations and option
+  dialogs) open as alert sheets.
 - `cmd/gofastr-devices`, a macOS window on `render/desktop` that lists the
   devices, simulators and emulators this computer reaches, the apps on
   each, and the build history, and launches, installs (the latest fitting
