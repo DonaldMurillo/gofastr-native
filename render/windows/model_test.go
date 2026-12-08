@@ -90,7 +90,7 @@ func TestMapScreenListAndText(t *testing.T) {
 	if list.Header != "All" || list.Footer != "2 notes" || list.Empty != "Nothing here yet." || list.Selected != -1 {
 		t.Errorf("list: %+v", list)
 	}
-	want := []RowView{{"One", "Body · Pinned · work", true}, {"Two", "", false}, {"Three", "", false}}
+	want := []RowView{{Title: "One", Detail: "Body · Pinned · work", Enabled: true}, {Title: "Two"}, {Title: "Three"}}
 	for i, row := range want {
 		if list.Rows[i] != row {
 			t.Errorf("row %d: %+v, want %+v", i, list.Rows[i], row)
@@ -163,7 +163,7 @@ func TestFormStatusAndLeaveWords(t *testing.T) {
 func TestFrameTabsAndPanes(t *testing.T) {
 	_, c, _ := started(t)
 	narrow := c.Frame(false)
-	if narrow.Title != "Notes" || len(narrow.Tabs) != 2 || narrow.ActiveTab != 0 || narrow.Tabs[1].Glyph != Glyphs[nativeui.IconSettings] {
+	if narrow.Title != "Notes" || len(narrow.Tabs) != 3 || narrow.ActiveTab != 0 || narrow.Tabs[1].Glyph != Glyphs[nativeui.IconSettings] {
 		t.Fatalf("tabs: %+v", narrow)
 	}
 	if len(narrow.Panes) != 1 || narrow.Placeholder != "" || narrow.Panes[0].CanGoBack {
@@ -695,7 +695,8 @@ func TestHelloAdvertisesWin32(t *testing.T) {
 	if hello == nil || c.Started() || !slices.ContainsFunc(surface.alerts, func(a string) bool { return strings.Contains(a, "no") }) {
 		t.Fatalf("hello %v, alerts %v", hello, surface.alerts)
 	}
-	for _, capability := range []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilityAnnouncement} {
+	for _, capability := range []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilityAnnouncement,
+		nativeui.CapabilityPresentation, nativeui.CapabilitySheets} {
 		if advertised[capability] != nativeui.SupportAvailable {
 			t.Errorf("%s is not advertised", capability)
 		}

@@ -11,6 +11,7 @@ package windows
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -47,6 +48,8 @@ var advertised = map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
 }
 
 // Frame is everything the window draws at one moment.
@@ -62,6 +65,18 @@ type Frame struct {
 	Placeholder string
 	Status      string
 	Busy        bool
+	// Sheet is the screen shown in a modal dialog over the window, or nil.
+	Sheet *SheetView
+}
+
+// SheetView is a modal dialog showing one screen. Its button row has
+// Back (when CanGoBack), a Cancel or Close button, and the screen's
+// actions with the primary one as the default.
+type SheetView struct {
+	Pane PaneView
+	// Dismiss labels the button that closes the sheet: "Cancel" for a
+	// form, "Close" otherwise.
+	Dismiss string
 }
 
 // TabView is one entry in the navigation pane.
@@ -126,6 +141,26 @@ type ListView struct {
 	Rows   []RowView
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
+	// Search is the search box above the list, or nil.
+	Search *SearchView
+	// Filters are the list's select and toggle filters, in the Filter menu.
+	Filters []FieldView
+	// More labels the Load More button; "" hides it.
+	More string
+	// Loading disables Load More while the next page is read.
+	Loading bool
+	// Multiple lets the person select several rows, up to Maximum (0 for
+	// no limit). Chosen are the selected rows' indexes.
+	Multiple bool
+	Maximum  int
+	Chosen   []int
+}
+
+// SearchView is a list's search box.
+type SearchView struct {
+	Key         string
+	Placeholder string
+	Value       string
 }
 
 // RowView is one list row: a title line and a secondary detail line.
@@ -133,6 +168,8 @@ type RowView struct {
 	Title   string
 	Detail  string
 	Enabled bool
+	// Selectable rows can join a multiple selection.
+	Selectable bool
 }
 
 // FormView is a form drawn as controls. The window keeps what the person
@@ -193,8 +230,9 @@ var Glyphs = map[nativeui.Icon]rune{
 
 // Glyphs the window draws for its own buttons.
 const (
-	GlyphBack rune = 0xE72B
-	GlyphMore rune = 0xE712
+	GlyphBack   rune = 0xE72B
+	GlyphMore   rune = 0xE712
+	GlyphFilter rune = 0xE71C
 )
 
 // MapScreen maps one screen to a pane.
@@ -222,7 +260,34 @@ func MapScreen(screen nativeui.Screen) PaneView {
 			mapped.Empty = "Nothing here yet."
 		}
 		for _, row := range list.Rows {
-			mapped.Rows = append(mapped.Rows, RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata), Enabled: !row.Disabled && row.Destination != ""})
+			mapped.Rows = append(mapped.Rows, RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
+				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled})
+		}
+		if list.SearchKey != "" {
+			placeholder := list.SearchPlaceholder
+			if placeholder == "" {
+				placeholder = "Search"
+			}
+			mapped.Search = &SearchView{Key: list.SearchKey, Placeholder: placeholder, Value: screen.Values[list.SearchKey]}
+		}
+		for _, field := range list.Filters {
+			if (field.Kind != "select" && field.Kind != "toggle") || field.Disabled {
+				continue
+			}
+			view := FieldView{Key: field.Key, Label: field.Label, Kind: field.Kind, Value: field.Value}
+			if value, ok := screen.Values[field.Key]; ok {
+				view.Value = value
+			}
+			for _, option := range field.Options {
+				view.Options = append(view.Options, OptionView{Value: option.Value, Label: option.Label, Disabled: option.Disabled})
+			}
+			mapped.Filters = append(mapped.Filters, view)
+		}
+		if list.Paging != nil && list.Paging.Next != "" {
+			mapped.More = firstNonEmpty(list.Paging.Label, "Load More")
+		}
+		if list.Selection != nil {
+			mapped.Multiple, mapped.Maximum = true, list.Selection.Maximum
 		}
 		pane.List = mapped
 	}
@@ -334,8 +399,6 @@ func leavePrompt(form *nativeui.Form) LeavePrompt {
 // unsupportedEffect names an action result this renderer cannot carry out.
 func unsupportedEffect(result nativeui.Result) string {
 	switch {
-	case result.Presentation != nil:
-		return "This action needs a dialog that this window cannot show yet."
 	case result.Files != nil:
 		return "This action needs a file picker that this window cannot show yet."
 	case result.Service != nil:
@@ -357,4 +420,127 @@ func joinNonEmpty(separator string, parts ...string) string {
 		}
 	}
 	return strings.Join(kept, separator)
+}
+
+// queryKeys are the values that choose what a list shows: its filters,
+// search and page. Only these go with an open that changes the query.
+func queryKeys(screen nativeui.Screen) []string {
+	list := screen.List
+	if list == nil {
+		return nil
+	}
+	var keys []string
+	for _, field := range list.Filters {
+		keys = append(keys, field.Key)
+	}
+	if list.SearchKey != "" {
+		keys = append(keys, list.SearchKey)
+	}
+	if list.Paging != nil {
+		keys = append(keys, list.Paging.Key)
+	}
+	return keys
+}
+
+// queryValues are screen's query values from values.
+func queryValues(screen nativeui.Screen, values map[string]string) map[string]string {
+	query := map[string]string{}
+	for _, key := range queryKeys(screen) {
+		if value, ok := values[key]; ok {
+			query[key] = value
+		}
+	}
+	return query
+}
+
+// PresentView is a presentation as the window shows it.
+type PresentView struct {
+	Title   string
+	Message string
+	// Warning is the runtime's reason an earlier answer was refused.
+	Warning string
+	// Buttons are the choices in the order shown: the presentation's
+	// choices, cancel-role choices last.
+	Buttons []ChoiceView
+	// Default is the index of the button Enter presses, or -1 for none.
+	// It is never a destructive or disabled choice.
+	Default int
+	// Cancel is the choice Escape and the close box answer with, and
+	// Cancellable says whether they are allowed.
+	Cancel      string
+	Cancellable bool
+	// Options are the selection's options; Multiple shows check boxes,
+	// otherwise radio buttons. Picked are the options shown selected.
+	Options  []SelectionView
+	Multiple bool
+	Picked   []string
+}
+
+// ChoiceView is one presentation button.
+type ChoiceView struct {
+	ID          string
+	Label       string
+	Destructive bool
+	Disabled    bool
+}
+
+// SelectionView is one option of a presentation's selection. A disabled
+// option's Label carries its detail, which says why.
+type SelectionView struct {
+	ID       string
+	Label    string
+	Disabled bool
+}
+
+// presentView maps a presentation. picked, when not nil, are the options
+// the person chose before an answer was refused.
+func presentView(p nativeui.Presentation, warning string, picked []string) PresentView {
+	view := PresentView{Title: p.Title, Message: p.Message, Warning: warning, Cancellable: p.Dismissible, Default: -1}
+	var cancels []ChoiceView
+	for _, choice := range p.Choices {
+		button := ChoiceView{ID: choice.ID, Label: choice.Label, Destructive: choice.Role == "destructive", Disabled: choice.Disabled}
+		if choice.Role == "cancel" {
+			cancels = append(cancels, button)
+			continue
+		}
+		view.Buttons = append(view.Buttons, button)
+	}
+	view.Buttons = append(view.Buttons, cancels...)
+	if len(cancels) > 0 {
+		view.Cancel, view.Cancellable = cancels[0].ID, true
+	} else if p.Dismissible {
+		view.Buttons = append(view.Buttons, ChoiceView{ID: "", Label: "Cancel"})
+	}
+	// The first choice is the default unless it is destructive or
+	// disabled; then the safe way out is, if there is one.
+	if len(view.Buttons) > 0 {
+		first := view.Buttons[0]
+		switch {
+		case !first.Destructive && !first.Disabled:
+			view.Default = 0
+		case view.Cancellable:
+			view.Default = slices.IndexFunc(view.Buttons, func(b ChoiceView) bool { return b.ID == view.Cancel && !b.Destructive })
+		}
+		// Windows dialogs always have a default button, so with no safe
+		// way out the first safe choice is it. A destructive choice never
+		// is.
+		if view.Default < 0 {
+			view.Default = slices.IndexFunc(view.Buttons, func(b ChoiceView) bool { return !b.Destructive && !b.Disabled })
+		}
+	}
+	if p.Selection != nil {
+		view.Multiple = p.Selection.Multiple && p.Selection.Max != 1
+		for _, option := range p.Selection.Options {
+			label := option.Label
+			if option.Detail != "" { // a disabled option says why
+				label = option.Label + " · " + option.Detail
+			}
+			view.Options = append(view.Options, SelectionView{ID: option.ID, Label: label, Disabled: option.Disabled})
+		}
+		view.Picked = picked
+		if view.Picked == nil {
+			view.Picked = append([]string{}, p.Selection.Selected...)
+		}
+	}
+	return view
 }

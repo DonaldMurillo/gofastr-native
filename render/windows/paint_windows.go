@@ -107,6 +107,23 @@ func (w *window) drawButton(item *drawItem) {
 		label := area
 		label.Left = glyph.Right
 		w.text(dc, b.label, label, w.fonts.body, w.colors.text, dtVCenter|dtSingleLine)
+	case kindPlain, kindLoad, kindDismiss, kindBack:
+		if b.kind == kindBack && b.glyph != 0 {
+			w.drawIconButton(dc, area, b, item, pressed, radius)
+			break
+		}
+		fill := w.colors.layer
+		if pressed {
+			fill = w.colors.pressed
+		} else if w.hot == b.hwnd {
+			fill = w.colors.hover
+		}
+		w.roundRect(dc, area, fill, w.colors.secondary, radius)
+		color := w.colors.text
+		if item.ItemState&odsDisabled != 0 {
+			color = w.colors.secondary
+		}
+		w.text(dc, b.label, area, w.fonts.body, color, dtCenter|dtVCenter|dtSingleLine)
 	case kindAccent:
 		color := w.colors.accent
 		if pressed {
@@ -117,16 +134,7 @@ func (w *window) drawButton(item *drawItem) {
 		w.roundRect(dc, area, color, color, radius)
 		w.text(dc, b.label, area, w.fonts.body, w.colors.onAccent, dtCenter|dtVCenter|dtSingleLine)
 	default:
-		if pressed {
-			w.roundRect(dc, area, w.colors.pressed, w.colors.pressed, radius)
-		} else if w.hot == b.hwnd {
-			w.roundRect(dc, area, w.colors.hover, w.colors.hover, radius)
-		}
-		color := w.colors.text
-		if item.ItemState&odsDisabled != 0 {
-			color = w.colors.secondary
-		}
-		w.text(dc, string(b.glyph), area, w.fonts.icon, color, dtCenter|dtVCenter|dtSingleLine)
+		w.drawIconButton(dc, area, b, item, pressed, radius)
 	}
 	if item.ItemState&odsFocus != 0 && item.ItemState&odsNoFocusRect == 0 {
 		w.ring(dc, area, radius)
@@ -203,4 +211,18 @@ func (w *window) drawRow(p *pane, dc uintptr, index int) {
 	if state&lvisFocused != 0 && focused() == p.list && send(p.list, 0x0129, 0, 0)&0x1 == 0 {
 		w.ring(dc, box, radius)
 	}
+}
+
+// drawIconButton draws a borderless glyph button.
+func (w *window) drawIconButton(dc uintptr, area rect, b *button, item *drawItem, pressed bool, radius int) {
+	if pressed {
+		w.roundRect(dc, area, w.colors.pressed, w.colors.pressed, radius)
+	} else if w.hot == b.hwnd {
+		w.roundRect(dc, area, w.colors.hover, w.colors.hover, radius)
+	}
+	color := w.colors.text
+	if item.ItemState&odsDisabled != 0 {
+		color = w.colors.secondary
+	}
+	w.text(dc, string(b.glyph), area, w.fonts.icon, color, dtCenter|dtVCenter|dtSingleLine)
 }
