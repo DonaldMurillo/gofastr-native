@@ -75,7 +75,7 @@ func TestMacOSHostTemplates(t *testing.T) {
 		t.Fatal(err)
 	}
 	swift, _ := os.ReadFile(host)
-	for _, want := range []string{a.Prefix + "Start", a.Prefix + "Dispatch", "GofastrMacRenderer", "@main"} {
+	for _, want := range []string{a.Prefix + "Start", a.Prefix + "Command", "shouldTerminate", "GofastrMacRenderer", "@main"} {
 		if !strings.Contains(string(swift), want) {
 			t.Errorf("App.swift lacks %q", want)
 		}

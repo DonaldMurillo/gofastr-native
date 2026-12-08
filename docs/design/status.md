@@ -180,24 +180,55 @@ The renderer draws a three-column split view: tabs as a sidebar source
 list with SF Symbols, the current list, and the selected row's screen in a
 detail column with Back and Cmd-[. Toolbar actions with an icon are SF
 Symbol buttons; the others sit in a More menu. Row actions are in a
-context menu. Text screens are read-only text views. Forms, file previews,
-images, attachments and extension components are not drawn yet; such a
-screen says so instead of showing an empty pane.
+context menu. Text screens are read-only text views.
+
+Every screen is opened through the runtime's command protocol as the
+`appkit` renderer, so forms get the same editor and draft policy as on
+iOS. Field kinds text, multiline, toggle, select, date and time are drawn
+as Mac controls, with labels in a trailing-aligned column; a document
+form (a note) shows its title and text full width and its other fields in
+a disclosure section. Edits are checkpointed to Go 250 ms after typing
+stops. Leaving a form with unsaved changes (choosing another row or tab,
+Back, closing the window, quitting) asks with the form's own Keep Draft,
+Keep Editing and Discard words, as a window sheet; a form without a draft
+offers only Keep Editing and Discard. An edit made while a save runs is
+kept: the result is read again for the newest buffer. Forms work in either
+column, including an app whose root screen is a form. A saved new item stays
+open beside the list and is selected there. File previews, images,
+attachments and extension components are not drawn yet; a screen with
+them says so.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
-in dark mode: the app built, opened, and showed the Notes, Files and
-Settings tabs in the sidebar; switching to Settings showed its list;
-selecting Behaviors showed its rows in the detail column with subtitles
-wrapping to the column; About opened as text and Done closed it; New note
-showed the "cannot show yet" message for its form. These were driven
-through the accessibility API, which also showed toolbar buttons named
-by their labels (New note, About Notes, More) and sidebar rows read by
-their labels. A Swift test compiles the renderer and checks decoding, the
-column decisions, the toolbar split and the SF Symbol names.
+in dark mode, driven through the accessibility API:
+
+- Tabs: Notes, Files and Settings in the sidebar; switching showed each
+  list; selecting a Settings row showed it in the detail column with
+  subtitles wrapping to the column.
+- About opened as text and Done closed it.
+- New note opened an editor; setting the title showed "Unsaved changes ·
+  draft kept on this device"; setting the body and pressing Done saved the
+  note, which appeared in the list, selected, with the editor still open.
+- With an unsaved edit, switching tabs showed the "Keep your draft?" sheet.
+  Keep Editing returned to the editor with the Notes tab and the note's row
+  selected again. Discard switched tabs, and reopening the note showed its
+  saved title. Keep Draft switched tabs, and reopening the note restored the
+  draft.
+- Quitting with that draft asked first; Keep Draft quit, and after a
+  relaunch the note opened with the draft restored.
+- Note details opened, and the Pinned switch changed.
+- `examples/speech/speechnative`, whose root screen is a form: an edit to
+  its text reached the form, and quitting asked to discard it with only
+  Keep Editing and Discard.
+
+A Swift test compiles the renderer and checks decoding, the column
+decisions, the toolbar split, the SF Symbol names, restored draft values,
+the form status line, the leave prompt's words and date round trips.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
-Return), row actions on real notes (the run had no notes, since creating
-one needs forms), an Intel Mac.
+Return), typing through the keyboard and input methods (the check set
+field values through accessibility), saving tag, date and time values, a
+validation error from Go, a save whose outcome is unknown, row actions on
+notes, an Intel Mac.
 
 ## macOS desktop renderer
 
@@ -608,9 +639,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
 
 Desktop native renderers: the plan, AppKit on macOS, Win32 controls on
 Windows and GTK 4 on Linux over the same `nativeui` screens, is in
-[desktop renderers](desktop-renderers.md). macOS builds and runs (see
-[macOS native renderer](#macos-native-renderer-appkit)); next for it are
-forms and drafts, then sheets and search. `--platform windows` and `linux`
+[desktop renderers](desktop-renderers.md). macOS builds and runs, with forms and
+drafts (see [macOS native renderer](#macos-native-renderer-appkit)); next
+for it are sheets and search. `--platform windows` and `linux`
 are accepted and stop with "not built yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The

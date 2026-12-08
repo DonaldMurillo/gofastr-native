@@ -21,18 +21,21 @@ func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
 
-let list = try decodeResponse(#"{"version":1,"screen":{"route":"/notes","title":"Notes","tabs":[{"id":"notes","label":"Notes","route":"/","icon":"notes"},{"id":"settings","label":"Settings","route":"/settings","icon":"settings"}],"activeTab":"notes","actions":[{"id":"new","label":"New","icon":"compose"},{"id":"about","label":"About","icon":"info","leading":true},{"id":"archive","label":"Archive","commit":true},{"id":"save","label":"Save","primary":true}],"list":{"rows":[{"id":"1","title":"First","subtitle":"Body","destination":"/notes/1","trailingActions":[{"id":"trash","label":"Trash","role":"destructive"}]},{"id":"2","title":"Off","destination":"","disabled":true}],"empty":"No notes"},"unknownField":true}}"#)
-expect(list.screen?.title == "Notes", "title")
-expect(list.screen?.list?.rows.count == 2, "rows")
-expect(list.screen?.list?.rows[0].rowActions.map { $0.id } == ["trash"], "row actions")
-expect(list.screen?.list?.rows[0].opens == true, "a row with a destination opens")
-expect(list.screen?.list?.rows[1].opens == false, "a disabled row does not open")
-expect(list.screen?.tabs?.map { $0.id } == ["notes", "settings"], "tabs")
-expect(list.screen?.activeTab == "notes", "active tab")
-expect(macStep(for: list, from: .content) == .replace(.content), "a screen without navigation replaces its column")
-expect(macStep(for: list, from: .detail) == .replace(.detail), "a detail screen replaces the detail")
+func response(_ json: String) throws -> MacResponse {
+    try decodeReply(#"{"version":1,"response":"# + json + "}").response!
+}
 
-let layout = macToolbarLayout(list.screen!.actions!)
+let opened = try decodeReply(#"{"version":1,"instance":"i1","revision":0,"screen":{"route":"/notes","title":"Notes","tabs":[{"id":"notes","label":"Notes","route":"/","icon":"notes"},{"id":"settings","label":"Settings","route":"/settings","icon":"settings"}],"activeTab":"notes","actions":[{"id":"new","label":"New","icon":"compose"},{"id":"about","label":"About","icon":"info","leading":true},{"id":"archive","label":"Archive","commit":true},{"id":"save","label":"Save","primary":true}],"list":{"rows":[{"id":"1","title":"First","subtitle":"Body","destination":"/notes/1","trailingActions":[{"id":"trash","label":"Trash","role":"destructive"}]},{"id":"2","title":"Off","destination":"","disabled":true}],"empty":"No notes"},"unknownField":true}}"#)
+let list = opened.screen!
+expect(opened.instance == "i1", "instance")
+expect(list.list?.rows.count == 2, "rows")
+expect(list.list?.rows[0].rowActions.map { $0.id } == ["trash"], "row actions")
+expect(list.list?.rows[0].opens == true, "a row with a destination opens")
+expect(list.list?.rows[1].opens == false, "a disabled row does not open")
+expect(list.tabs?.map { $0.id } == ["notes", "settings"], "tabs")
+expect(list.activeTab == "notes", "active tab")
+
+let layout = macToolbarLayout(list.actions!)
 expect(layout.buttons.map { $0.id } == ["new", "about", "save"], "actions with icons and the primary action get buttons")
 expect(layout.more.map { $0.id } == ["archive"], "the rest go in More")
 expect(macSymbol("compose") == "square.and.pencil", "compose symbol")
@@ -41,38 +44,88 @@ for icon in ["compose", "info", "share", "file", "photo", "audio", "notes", "set
     expect(NSImage(systemSymbolName: macSymbol(icon)!, accessibilityDescription: nil) != nil, "symbol for " + icon)
 }
 
-let pushed = try decodeResponse(#"{"version":1,"navigation":{"kind":"push","route":"/notes/9"},"screen":{"route":"/notes/9","title":"Nine","text":"Body"}}"#)
-expect(macStep(for: pushed, from: .content) == .show(.detail), "a push from the list shows beside it")
-expect(macStep(for: pushed, from: .detail) == .push(.detail), "a push from the detail goes deeper")
-expect(pushed.screen?.text == "Body", "text")
-expect(pushed.screen?.hasUndrawnContent == false, "a text screen is drawn")
-let form = try decodeResponse(#"{"version":1,"screen":{"route":"/new","title":"New note","form":{"fields":[{"id":"title","kind":"text"}]}}}"#)
-expect(form.screen?.hasUndrawnContent == true, "a form is not drawn yet")
+let pushed = try response(#"{"version":1,"navigation":{"kind":"push","route":"/notes/9"},"screen":{"route":"/notes/9","title":"Nine","text":"Body"}}"#)
+expect(macStep(for: pushed, from: .content) == .show("/notes/9"), "a push from the list shows beside it")
+expect(macStep(for: pushed, from: .detail) == .push("/notes/9"), "a push from the detail goes deeper")
+let sheet = try response(#"{"version":1,"navigation":{"kind":"sheet","route":"/about"}}"#)
+expect(macStep(for: sheet, from: .content) == .show("/about"), "a sheet's route is enough")
+let saved = try response(#"{"version":1,"navigation":{"kind":"pop"},"announcement":"Note saved","saved":{"route":"/notes/7","draftKey":"k7"}}"#)
+expect(macStep(for: saved, from: .detail) == .pop(.detail), "pop")
+expect(saved.saved?.route == "/notes/7", "saved route")
+let replaced = try response(#"{"version":1,"screen":{"route":"/notes","title":"Notes"}}"#)
+expect(macStep(for: replaced, from: .content) == .replace(.content), "a screen without navigation replaces its column")
+let quiet = try response(#"{"version":1,"announcement":"Done"}"#)
+expect(macStep(for: quiet, from: .detail) == .reload, "a result without a screen reloads")
 
-let popped = try decodeResponse(#"{"version":1,"navigation":{"kind":"pop"}}"#)
-expect(macStep(for: popped, from: .detail) == .pop(.detail), "pop")
+// A form, a restored draft over it, and the line under it.
+let editorJSON = #"{"version":1,"instance":"e1","screen":{"route":"/notes/new","title":"New note","form":{"style":"document","detailsTitle":"Note details","fields":[{"key":"title","label":"Title","value":"","kind":"text","style":"title","required":true},{"key":"body","label":"Note","value":"","kind":"multiline"},{"key":"pinned","label":"Pinned","value":"false","kind":"toggle","style":"detail"},{"key":"tag","label":"Tag","value":"","kind":"select","style":"detail","options":[{"value":"","label":"No tag"},{"value":"work","label":"Work"},{"value":"old","label":"Old","disabled":true}]},{"key":"reminder_date","label":"Reminder date","value":"","kind":"date","style":"detail"},{"key":"reminder_time","label":"Reminder time","value":"","kind":"time","style":"detail"}],"draft":{"key":"d","changed":"Unsaved changes · draft kept","restored":"Draft restored","title":"Keep your draft?","message":"Not saved yet.","keepEditing":"Keep Editing","keepDraft":"Keep Draft","discard":"Discard Changes"}},"components":[{"kind":"gallery"}]},"editor":{"baseline":{"title":""},"values":{"title":"Draft title","body":"Draft body","stray":"x"},"revision":3,"dirty":true,"pending":false,"unknown":false,"restored":true,"draftStored":true,"canLeave":false,"canNavigate":true}}"#
+let editorReply = try decodeReply(editorJSON)
+let session = MacSession(instance: editorReply.instance!, screen: editorReply.screen!, editor: editorReply.editor)
+let form = session.screen.form!
+expect(form.isDocument, "document form")
+expect(session.values["title"] == "Draft title" && session.values["body"] == "Draft body", "a restored draft fills the fields")
+expect(session.values["stray"] == nil, "draft values without a field are dropped")
+expect(session.values["pinned"] == "false", "fields keep their own values")
+expect(session.dirty, "a restored draft is unsaved")
+expect(session.status == "Draft restored", "restored status")
+session.changed = true
+expect(session.status == "Draft restored", "still restored while editing")
+let clean = MacSession(instance: "e2", screen: editorReply.screen!, editor: nil)
+expect(!clean.dirty, "an untouched form is clean")
+expect(clean.status == nil, "no status without one")
+clean.changed = true
+expect(clean.status == "Unsaved changes · draft kept", "changed status")
+let plain = try decodeReply(#"{"version":1,"instance":"p1","screen":{"route":"/","title":"Speech","form":{"status":"Ready","fields":[{"key":"text","label":"Text","value":"Hi","kind":"multiline"}]}}}"#)
+let speech = MacSession(instance: "p1", screen: plain.screen!, editor: nil)
+speech.changed = true
+expect(speech.dirty && speech.status == "Ready", "a form without a draft keeps its own status")
+expect(MacLeavePrompt(nil).title == "Discard your changes?", "a prompt without a draft asks to discard")
+expect(MacLeavePrompt(form.draft).keepDraft == "Keep Draft" && MacLeavePrompt(nil).discard == "Discard Changes", "leave prompt words")
+expect(session.screen.hasUndrawnContent, "components are not drawn yet")
 
-let saved = try decodeResponse(#"{"version":1,"announcement":"Saved"}"#)
-expect(macStep(for: saved, from: .content) == .reload, "a result without a screen reloads")
-
-let sheetWithoutScreen = try decodeResponse(#"{"version":1,"navigation":{"kind":"sheet","route":"/x"}}"#)
-expect(macStep(for: sheetWithoutScreen, from: .content) == .none, "a push without its screen does nothing")
+expect(macParseDate("2024-02-29", kind: "date") != nil, "leap day")
+expect(macParseDate("2023-02-29", kind: "date") == nil, "no such day")
+expect(macParseDate("", kind: "date") == nil, "empty date")
+expect(macParseDate("24:00", kind: "time") == nil, "no such time")
+expect(macFormatDate(macParseDate("2024-06-01", kind: "date")!, kind: "date") == "2024-06-01", "date round trip")
+expect(macFormatDate(macParseDate("07:05", kind: "time")!, kind: "time") == "07:05", "time round trip")
 
 do {
-    _ = try decodeResponse("not json")
+    _ = try decodeReply("not json")
     expect(false, "bad JSON decoded")
 } catch {}
+do {
+    _ = try decodeReply(#"{"version":2}"#)
+    expect(false, "another protocol version decoded")
+} catch {}
 
-// The panes build without a window.
+// The views build without a window, and the form reports edits.
 let pane = MacPaneController(column: .detail)
-pane.view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
-pane.show(list.screen!)
-pane.show(pushed.screen!, canGoBack: true)
+pane.view.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+pane.show(MacSession(instance: "l1", screen: list, editor: nil))
+pane.select(route: "/notes/1")
+pane.show(session)
+pane.showErrors(["tag": "Choose a tag."])
 pane.placeholder("No Selection")
 let sidebar = MacSidebarController()
 sidebar.view.frame = NSRect(x: 0, y: 0, width: 200, height: 300)
-sidebar.show(list.screen!.tabs!)
+sidebar.show(list.tabs!)
 sidebar.select("settings")
+
+var edits: [String: String] = [:]
+let formView = MacFormView(form: form, values: session.values)
+formView.onChange = { edits[$0] = $1 }
+formView.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+formView.setValues(["pinned": "true", "tag": "work", "reminder_date": "2024-06-01"])
+formView.setErrors(["reminder_time": "Choose a time."])
+let date = MacDateField(kind: "date", optional: true, label: "Reminder date")
+expect(date.value == "", "an optional date starts empty")
+date.value = "2024-06-01"
+expect(date.value == "2024-06-01", "a date keeps its value")
+date.value = ""
+expect(date.value == "", "an optional date clears")
+let time = MacDateField(kind: "time", optional: false, label: "Time")
+expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
 print("ok")
 `
 

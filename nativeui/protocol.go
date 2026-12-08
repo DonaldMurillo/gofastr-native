@@ -97,7 +97,7 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 	if hello.Minimum < 1 || hello.Maximum < hello.Minimum || hello.Minimum > ProtocolVersion || hello.Maximum < ProtocolVersion {
 		return Contract{}, errors.New("nativeui: incompatible mobile protocol")
 	}
-	if hello.Renderer != "uikit" && hello.Renderer != "android" && hello.Renderer != "webview" {
+	if !knownRenderer(hello.Renderer) {
 		return Contract{}, errors.New("nativeui: unknown renderer")
 	}
 	if len(hello.Capabilities) > maxHelloCapabilities {
@@ -155,4 +155,14 @@ type EffectReceipt struct {
 	Capability Capability   `json:"capability"`
 	Status     EffectStatus `json:"status"`
 	Message    string       `json:"message,omitempty"`
+}
+
+// knownRenderer names the compiled renderers that speak this protocol:
+// UIKit on iOS, Android, the WebView host, and AppKit on macOS.
+func knownRenderer(renderer string) bool {
+	switch renderer {
+	case "uikit", "android", "webview", "appkit":
+		return true
+	}
+	return false
 }
