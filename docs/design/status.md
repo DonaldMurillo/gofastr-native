@@ -195,8 +195,10 @@ managed client in Windows PowerShell 5.1 sees every control as a pane):
 - Unit tests cover the decisions against the real `nativeui` runtime: the
   checkpoint delay, each leave choice, a form without a draft, quitting and
   relaunching with a draft, a moved revision during `complete`, typing
-  while a leave is in flight (the form stays open), a stale editor message,
-  validation errors, and a busy window keeping the latest open. A window
+  while a leave is in flight (the form stays open), a pop from the list
+  beside a dirty form (it asks first), rows that move when the list is read
+  again, Keep Editing dropping a row or tab chosen meanwhile, a stale editor
+  message, validation errors, and a busy window keeping the latest open. A window
   test applies a form whose required date is empty and checks that the
   date the picker shows is the one submitted.
 
@@ -223,6 +225,9 @@ UI Automation notifications. Disabled rows draw in the secondary color but
 MSAA does not report them as unavailable. In dark mode the date and time
 pickers stay light, since the Win32 date picker has no dark theme. The
 check box a date picker shows for an optional value has no accessible name.
+The window does not disable a form while a request runs. Typing after a
+leave is approved but before the next screen opens is lost when the form
+closes. The macOS renderer has the same gap.
 
 ## macOS native renderer (AppKit)
 
