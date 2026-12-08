@@ -174,6 +174,50 @@ func TestScreensFocusANewNotesTitle(t *testing.T) {
 	}
 }
 
+func TestScreensCloseAsksAboutUnsavedChanges(t *testing.T) {
+	h := openScreens(t)
+	closed := 0
+	h.view.Close(func() { closed++ })
+	if closed != 1 {
+		t.Fatalf("a window with no edits closed %d times", closed)
+	}
+	closed = 0
+	h.node("pane0-rows").value.(Table).Select(0)
+	h.refresh()
+	h.typeInto("pane1-field-title", "Groceries for Sunday")
+	h.view.Close(func() { closed++ })
+	h.refresh()
+	h.view.Close(func() { closed++ }) // a second request waits for the answer
+	h.refresh()
+	if closed != 0 || !h.has("ask-keep") {
+		t.Fatal("closing with unsaved changes did not ask first")
+	}
+	h.press("ask-stay")
+	if closed != 0 || h.node("pane1-field-title").value.(Field).Value != "Groceries for Sunday" {
+		t.Fatal("Keep Editing closed the window or lost the edit")
+	}
+	h.view.Close(func() { closed++ })
+	h.refresh()
+	h.press("ask-discard")
+	if closed != 1 {
+		t.Fatalf("Discard closed the window %d times", closed)
+	}
+}
+
+func TestScreensSelectionAndDisabledChoices(t *testing.T) {
+	h := openScreens(t)
+	pane := nativeframe.PaneView{Level: 0, List: &nativeframe.ListView{Multiple: true, Rows: []nativeframe.RowView{
+		{Title: "Pick only", Selectable: true}, {Title: "Off", Enabled: true}}}}
+	nodes := h.w.listNodes(pane, false, false)
+	if nodes[0].value.(Toggle).Disabled || !nodes[1].value.(Toggle).Disabled {
+		t.Fatal("a selectable row without a destination could not be picked, or an unselectable one could")
+	}
+	field := nativeframe.FieldView{Key: "plan", Kind: "select", Value: "a", Disabled: true, Options: []nativeframe.OptionView{{Value: "a", Label: "A"}, {Value: "b", Label: "B"}}}
+	if h.w.choiceNode("plan", field, func(string) { t.Fatal("a disabled select changed") }).value.(Choice).Change != nil {
+		t.Fatal("a disabled select takes input")
+	}
+}
+
 func TestScreensEditANoteAndAskBeforeLeaving(t *testing.T) {
 	h := openScreens(t)
 	h.node("pane0-rows").value.(Table).Select(0)

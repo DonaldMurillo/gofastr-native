@@ -37,8 +37,12 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 		return
 	}
 	composing := w.text.key == item.node.key && w.text.preedit != ""
+	// The font's line box is shorter than a text line: centering it puts
+	// the letters in the middle of the line, between the caret's ends.
+	m := w.theme.mono.Metrics()
+	lift := (float64(textLineHeight) - m.HAscent - m.HDescent) / 2
 	if b.value == "" && !composing && field.Placeholder != "" {
-		p.drawText(clip, field.Placeholder, w.paintTheme.mono, muted, float64(clip.Min.X), float64(clip.Min.Y))
+		p.drawText(clip, field.Placeholder, w.paintTheme.mono, muted, float64(clip.Min.X), float64(clip.Min.Y)+lift)
 	}
 	start, end := b.selection()
 	x := clip.Min.X - b.scrollX
@@ -77,7 +81,7 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 			}
 			p.fill(image.Rect(left, y, right, y+textLineHeight).Intersect(clip), selected)
 		}
-		p.drawText(clip, value, w.paintTheme.mono, ink, float64(x), float64(y))
+		p.drawText(clip, value, w.paintTheme.mono, ink, float64(x), float64(y)+lift)
 		if drawCaret {
 			p.fill(image.Rect(caretX, y+2, caretX+1, y+18).Intersect(clip), accent)
 		}
