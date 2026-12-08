@@ -55,8 +55,9 @@ Flags (build, run):
                 attached phone and never boot an emulator)
                 ios-device (signed iPhone build and IPA, needs a Mac, your
                 signing identity and provisioning profiles)
-                macos, windows, linux (desktop apps with --renderer native;
-                in progress, see docs/design/desktop-renderers.md)
+                macos, windows, linux (desktop apps with --renderer native,
+                and on macOS --renderer webview too; in progress, see
+                docs/design/desktop-renderers.md)
   --pkg         the bind package: webview uses Start, Stop, Handle, Open,
                 Bridge; native uses Start, Stop, Root, Render, Dispatch
                 (see examples/notes/notesnative)
@@ -66,7 +67,8 @@ Flags (build, run):
   --out         output directory (default dist/mobile/<platform>, or
                 dist/desktop/<platform> for a desktop platform)
   --host-template  caller-owned Swift/Java host template (default: WebView host)
-  --renderer    webview (default) or native (Go screen definitions; iOS/Android)
+  --renderer    webview (default) or native (Go screen definitions; iOS,
+                Android and the desktops)
   --camera-usage  camera purpose text (default: user-initiated photo capture;
                 empty disables native camera access)
   --microphone-usage  optional microphone purpose text; empty disables recording

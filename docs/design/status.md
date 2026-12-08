@@ -291,6 +291,39 @@ form in a sheet, a checkbox (multiple) presentation, the selection
 maximum, screenshots of sheets and alerts (the window was on another
 Space, so only the accessibility tree was read).
 
+## macOS web host (WKWebView)
+
+`build --platform macos --renderer webview` binds a WebView app package
+(`Start`, `Stop`, `Handle`, `Open`, `Bridge`, as on the phones) with
+`gomobile bind -target=macos` and compiles one generated Swift file: a
+window holding a WKWebView that loads `gofastr://app` through a scheme
+handler into the Go app, with the same `gofastr` message bridge as the
+iOS host. The window shows the page's title and reopens where it was
+closed. The menus add Reload Page (Command-R), Back and Forward
+(Command-[ and Command-]) and Enter Full Screen. `http`, `https` and
+`mailto` links open in the default browser or mail app. A file input opens
+the Open panel as a sheet; `alert`, `confirm` and `prompt` open as alert
+sheets. Development builds turn on the Web Inspector. Data lives in
+Application Support under the bundle identifier.
+
+The pages are the phone pages: a bottom tab bar, iOS sizes and phone
+wording ("Tap New note"), and a note that haptic feedback is unavailable.
+The native services the iOS host adds through `gofastrServices` (camera,
+share sheet, files and the rest) are not wired, so the pages fall back as
+they do in a browser.
+
+Checked on one Mac with `examples/notes/notesmobile`, driven through
+accessibility and keystrokes sent to the app's process: the notes list
+loaded in dark mode; New note opened the editor; typed text showed the
+unsaved-draft line; Done saved the note and it appeared in the list; the
+note opened and Command-[ went back; after quitting and opening the app
+again the note was still listed. Go tests check the build plan and the
+generated host, including that a build that is not debuggable has neither
+the Web Inspector nor the check hook.
+
+NOT RUN: external links, the Open panel, JavaScript dialogs, streamed
+responses (server-sent events), light mode, VoiceOver, an Intel Mac.
+
 ## macOS desktop renderer
 
 The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
