@@ -13,7 +13,22 @@ import (
 var (
 	findWindowEx             = user32.NewProc("FindWindowExW")
 	getWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
+	getGUIThreadInfo         = user32.NewProc("GetGUIThreadInfo")
 )
+
+// focusIn is the control with the keyboard focus on dialog's thread.
+func focusIn(dialog uintptr) uintptr {
+	thread, _, _ := getWindowThreadProcessID.Call(dialog, 0)
+	var info struct {
+		size, flags                                 uint32
+		active, focus, capture, menuOwner, moveSize uintptr
+		caret                                       uintptr
+		rect                                        [4]int32
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	getGUIThreadInfo.Call(thread, uintptr(unsafe.Pointer(&info)))
+	return info.focus
+}
 
 // inDialog waits for this process's dialog window and calls act with it,
 // so a test can answer a real modal dialog.
@@ -52,6 +67,37 @@ func TestTaskDialogAnswers(t *testing.T) {
 	var selected []string
 	w.Present(view, func(c string, s []string) { choice, selected = c, s })
 	if choice != "install" || !slices.Equal(selected, []string{"b"}) {
+		t.Fatalf("answer %q %v", choice, selected)
+	}
+}
+
+// With every choice destructive and no way out, no button is the default
+// and the focus is on none of them, so Enter does not delete.
+func TestPresentWithoutASafeDefault(t *testing.T) {
+	_, w, _ := setup(t)
+	view := nativeframe.PresentView{Title: "Delete everything?", Default: -1,
+		Buttons: []nativeframe.ChoiceView{{ID: "delete", Label: "Delete", Destructive: true}, {ID: "wipe", Label: "Wipe", Destructive: true}},
+		Options: []nativeframe.SelectionView{{ID: "a", Label: "Notes"}, {ID: "b", Label: "Files"}}}
+	focused, defaults := uintptr(1), false
+	inDialog(func(d uintptr) {
+		time.Sleep(100 * time.Millisecond)
+		focused = focusIn(d)
+		for i := range view.Buttons {
+			button, _, _ := getDlgItem.Call(d, uintptr(idChoice+i))
+			style, _, _ := getWindowLong.Call(button, ^uintptr(15)) // GWL_STYLE
+			defaults = defaults || focused == button || style&bsDefPushButton != 0
+		}
+		files, _, _ := getDlgItem.Call(d, uintptr(idOption+1))
+		send(files, bmSetCheckDialog, 1, 0)
+		postMessage.Call(d, wmCommand, uintptr(idChoice+1), 0)
+	})
+	var choice string
+	var selected []string
+	w.Present(view, func(c string, s []string) { choice, selected = c, s })
+	if defaults {
+		t.Fatal("a destructive button was the default or had the focus")
+	}
+	if choice != "wipe" || !slices.Equal(selected, []string{"b"}) {
 		t.Fatalf("answer %q %v", choice, selected)
 	}
 }
