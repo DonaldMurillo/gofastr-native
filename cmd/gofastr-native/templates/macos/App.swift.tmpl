@@ -16,15 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         },
         root: { {{.Prefix}}Root() },
-        render: { route, values in
+        command: { payload in
             var error: NSError?
-            let encoded = {{.Prefix}}Render(route, values, &error)
-            if let error { throw error }
-            return encoded
-        },
-        dispatch: { route, action, values in
-            var error: NSError?
-            let encoded = {{.Prefix}}Dispatch(route, action, values, &error)
+            let encoded = {{.Prefix}}Command(payload, &error)
             if let error { throw error }
             return encoded
         }
@@ -38,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         renderer.start(directory: directory.path, title: appName)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        renderer.shouldTerminate()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
