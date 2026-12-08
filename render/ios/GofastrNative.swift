@@ -268,7 +268,9 @@ final class MobileHost {
 
 public final class GofastrNativeRenderer {
     private let host: MobileHost
-    private weak var window: UIWindow?
+    // Strong: the window outlives a scene that iOS disconnects and later
+    // reconnects, so the Go backend starts once per process.
+    private var window: UIWindow?
     private var starting = true
     private var stopped = false
     private var queuedRoutes: [(route: String, draftKey: String?)] = []
@@ -287,8 +289,26 @@ public final class GofastrNativeRenderer {
         MobileNotificationRouter.shared.install { [weak self] route in self?.host.openServiceRoute?(route) ?? false }
     }
 
+    /// Creates the app's window in `scene` and starts the Go backend. When
+    /// iOS reconnects a scene it disconnected, the existing window moves to
+    /// the new scene with its screens. Apps built with the iOS 27 SDK must
+    /// call this from a `UIWindowSceneDelegate`.
+    public func makeWindow(scene: UIWindowScene) -> UIWindow {
+        if let window {
+            window.windowScene = scene
+            window.makeKeyAndVisible()
+            return window
+        }
+        return makeWindow(UIWindow(windowScene: scene))
+    }
+
+    /// Creates a window for an app without the scene lifecycle. iOS stops
+    /// such an app at launch when it is built with the iOS 27 SDK.
     public func makeWindow() -> UIWindow {
-        let window = UIWindow(frame: UIScreen.main.bounds)
+        makeWindow(UIWindow(frame: UIScreen.main.bounds))
+    }
+
+    private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
         let launch = UIViewController()

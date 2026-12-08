@@ -3,8 +3,7 @@ import {{.Prefix}}
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
-    private let renderer = GofastrNativeRenderer(backend: GofastrNativeBackend(
+    let renderer = GofastrNativeRenderer(backend: GofastrNativeBackend(
         start: { directory in
             var error: NSError?
             guard {{.Prefix}}Start(directory, &error) else {
@@ -47,22 +46,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 throw error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Background refresh failed."])
             }
         }, cancel: { {{.Prefix}}CancelBackgroundRefresh() })
-{{end}}        window = renderer.makeWindow()
-{{if .URLScheme}}        if let url = options?[.url] as? URL { _ = open(url) }
 {{end}}        return true
-    }
-
-{{if .URLScheme}}    func application(_ application: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        open(url)
-    }
-
-    private func open(_ url: URL) -> Bool {
-        guard url.scheme == "{{.URLScheme}}" else { return false }
-        return renderer.openURL(url)
-    }
-
-{{end}}    func applicationDidEnterBackground(_ application: UIApplication) {
-        renderer.checkpoint()
     }
 
 {{if .Push}}    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -73,5 +57,30 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 {{end}}    func applicationWillTerminate(_ application: UIApplication) {
         renderer.stop()
+    }
+}
+
+// iOS 27 SDK apps must use the scene lifecycle: Info.plist names this class.
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private var renderer: GofastrNativeRenderer { (UIApplication.shared.delegate as! AppDelegate).renderer }
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        window = renderer.makeWindow(scene: scene)
+{{if .URLScheme}}        options.urlContexts.forEach { _ = open($0.url) }
+{{end}}    }
+
+{{if .URLScheme}}    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        contexts.forEach { _ = open($0.url) }
+    }
+
+    private func open(_ url: URL) -> Bool {
+        guard url.scheme == "{{.URLScheme}}" else { return false }
+        return renderer.openURL(url)
+    }
+
+{{end}}    func sceneDidEnterBackground(_ scene: UIScene) {
+        renderer.checkpoint()
     }
 }

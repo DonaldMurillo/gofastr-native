@@ -60,6 +60,10 @@ The experimental `--host-template` escape hatch remains for compatibility with
 the checkpoint. It is not the screen-authoring model and cannot be combined with
 `--renderer native`. It replaces only the host source, leaves the generated
 plist/manifest unchanged, and requires trusted source matching its binding API.
+The generated iOS `Info.plist` declares the scene lifecycle, which the iOS 27
+SDK requires, with `GofastrHost.SceneDelegate` as the scene delegate, so a
+custom iOS host must define a `UIWindowSceneDelegate` class named
+`SceneDelegate` and create its window there.
 The caller must supply a regular file no larger than 1 MiB. Nothing is downloaded
 or interpreted as remote executable presentation code.
 

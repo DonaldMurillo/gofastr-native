@@ -75,6 +75,26 @@
 		<integer>1</integer>
 		<integer>2</integer>
 	</array>
+	<!-- Apps built with the iOS 27 SDK stop at launch without the scene
+	     lifecycle. Every host, a custom one included, defines
+	     GofastrHost.SceneDelegate. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default</string>
+					<key>UISceneDelegateClassName</key>
+					<string>GofastrHost.SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<!-- Without a launch screen entry iOS runs the app letterboxed at a
 	     legacy size; an empty dict is enough to get the full screen. -->
 	<key>UILaunchScreen</key>
