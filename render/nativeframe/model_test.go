@@ -252,6 +252,40 @@ func TestSaveFollowsResultAndRefreshesTheList(t *testing.T) {
 	}
 }
 
+func TestEditKeepsADisabledFieldsValue(t *testing.T) {
+	_, c, _ := started(t)
+	c.OpenRow(0, 0)
+	c.stack[1].screen.Form.Fields[0].Disabled = true
+	c.Edit(1, "title", "Changed")
+	if got := c.stack[1].values["title"]; got != "Groceries" {
+		t.Fatalf("a disabled field took the edit: %q", got)
+	}
+	c.Edit(1, "body", "Changed")
+	if got := c.stack[1].values["body"]; got != "Changed" {
+		t.Fatalf("an enabled field lost the edit: %q", got)
+	}
+}
+
+func TestFirstNoteStaysOpenWhenWide(t *testing.T) {
+	f := framefixture.New(t)
+	f.Notes, f.Order, f.NoArchived = map[string]string{}, nil, true
+	c := NewController(testRenderer, appOf(f), &recorder{}, inline)
+	c.Start(t.TempDir())
+	if frame := c.Frame(true); len(frame.Panes) != 1 || frame.Placeholder != "" {
+		t.Fatalf("an empty list split the window: %+v", frame)
+	}
+	c.Action(0, "new")
+	c.Edit(1, "title", "Packing list")
+	c.Action(1, "save")
+	frame := c.Frame(true)
+	if len(f.Saved) != 1 || len(frame.Panes) != 2 || c.stack[1].screen.Route != "/notes/10" {
+		t.Fatalf("the first saved note closed: depth %d, panes %d", c.Depth(), len(frame.Panes))
+	}
+	if frame.Panes[0].List.Selected != 0 || field(frame.Panes[1].Form, "title").Value != "Packing list" {
+		t.Fatalf("the saved note is not open and selected: %+v", frame.Panes[0].List)
+	}
+}
+
 func TestNewNoteStaysOpenAndSelectedWhenWide(t *testing.T) {
 	f, c, _ := started(t)
 	c.Frame(true)

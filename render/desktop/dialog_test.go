@@ -175,3 +175,20 @@ func TestDialogReservesItsButtonKeys(t *testing.T) {
 		t.Fatal("a dialog button key collision was accepted")
 	}
 }
+
+func TestDialogFocusesTheNamedControl(t *testing.T) {
+	var s scene
+	press := func() {}
+	content := PushButton("under", Button{Label: "Under", Press: press})
+	body := HStack(8, PushButton("risky", Button{Label: "Erase", Press: press}), PushButton("safe", Button{Label: "Keep", Press: press}))
+	for _, c := range []struct{ focus, want string }{{"safe", "safe"}, {"", "risky"}, {"missing", "risky"}, {"under", "risky"}} {
+		s = scene{}
+		if err := s.set(DialogLayer("ask", Dialog{Content: body, Focus: c.focus}, content)); err != nil {
+			t.Fatal(err)
+		}
+		s.layout(image.Pt(800, 600))
+		if s.focus != c.want {
+			t.Errorf("Focus %q: focused %q, want %q", c.focus, s.focus, c.want)
+		}
+	}
+}

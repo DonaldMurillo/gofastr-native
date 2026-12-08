@@ -1724,6 +1724,7 @@ func (w *gpuWindow) accessibilityUpdate() {
 		acc.attempts++
 		ebiten.RunOnMainThread(func() {
 			if hwnd := accFindAppWindow(); hwnd != 0 {
+				darkTitleBar(hwnd)
 				acc.provider, _ = accAttachProvider(hwnd, w.accDefaultActions())
 			}
 		})
