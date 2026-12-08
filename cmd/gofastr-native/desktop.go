@@ -16,6 +16,14 @@ func desktopPlatform(p string) bool {
 	return p == "macos" || p == "windows" || p == "linux"
 }
 
+// desktopRenderers names the renderers each desktop platform builds, for
+// the message refusing another.
+var desktopRenderers = map[string]string{
+	"macos":   "--renderer native, webview or gpu",
+	"windows": "--renderer native or gpu",
+	"linux":   "--renderer native",
+}
+
 // errDesktopNotBuilt is returned by a desktop platform whose build has not
 // been written yet.
 var errDesktopNotBuilt = errors.New("not built yet; see docs/design/desktop-renderers.md")
@@ -42,6 +50,9 @@ func (f *buildFlags) phoneOnlyFlag() string {
 // buildDesktop builds the app for a desktop platform and returns the
 // artifact's path.
 func buildDesktop(r *runner, a app, platform, dir string) (string, error) {
+	if a.Renderer == "gpu" {
+		return buildGPU(r, a, platform, dir)
+	}
 	switch platform {
 	case "macos":
 		return buildMacOS(r, a, dir)
