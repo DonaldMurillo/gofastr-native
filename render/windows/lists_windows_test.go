@@ -168,7 +168,7 @@ func TestWindowSheet(t *testing.T) {
 	if enabled, _, _ := isWindowEnabledProc.Call(w.hwnd); enabled != 0 {
 		t.Error("the window stays enabled under the sheet")
 	}
-	if s.sheetLabels() != "Next|Create|Cancel" || s.sheetDefault == nil || s.sheetDefault.label != "Create" || windowText(s.hwnd) != "New list" {
+	if s.sheetLabels() != "Next|Rows|Save as row 2|Create|Cancel" || s.sheetDefault == nil || s.sheetDefault.label != "Create" || windowText(s.hwnd) != "New list" {
 		t.Fatalf("buttons %q, caption %q", s.sheetLabels(), windowText(s.hwnd))
 	}
 	// Next pushes a second screen inside the sheet, with Back.
@@ -179,7 +179,7 @@ func TestWindowSheet(t *testing.T) {
 	}
 	click(w, s.hwnd, s.sheetButtons[0]) // Back
 	pump(t, w)
-	if s.sheetLabels() != "Next|Create|Cancel" {
+	if s.sheetLabels() != "Next|Rows|Save as row 2|Create|Cancel" {
 		t.Fatalf("back: %q", s.sheetLabels())
 	}
 	typeText(control(t, s.panes[0], "name"), "Errands")
