@@ -587,16 +587,22 @@ on macOS.
   list.
 - The first note saved into an empty list stays open beside it. The
   controller now checks for a list to open it beside after reading the
-  list again, so this also changed in the Win32 window.
+  list again, so this also changed in the Win32 window. In a list with
+  multiple selection, a saved item opened beside the list is also its
+  picked row, unless several rows are picked, as picking one row opens
+  it.
 - Closing the window with unsaved changes asks first, through the new
   `View.Close`, as the Win32 window does; Keep Editing leaves it open.
 - A row that can join a multiple selection gets a check box even when
   it opens nothing. A disabled select field takes no input, and
   `nativeframe.Controller.Edit` ignores edits to a disabled field in
   either window.
-- A single-line input centers its text in the box. A dialog's title is
-  exposed to UI Automation once; it was exposed twice. On Windows the
-  window asks for a dark title bar.
+- Text in inputs and text areas sits in the middle of each line, with
+  the font's line box centered on it, and a single-line input centers
+  its line in the box. A dialog's title is exposed to UI Automation
+  once; it was exposed twice. On Windows the window asks for a dark
+  title bar and repaints its caption, since Windows 10 otherwise draws
+  the new colours only after the window is next activated.
 
 Unit tests lay the window out without a GPU and drive it over the test
 app the Win32 tests use: tabs, rows and actions, editing a note and the
@@ -638,8 +644,19 @@ pane losing its heading and a filter, text at the top of inputs, focus
 left on the tab strip after New note, the first note closing, the
 duplicate dialog titles and the light title bar.
 
-NOT RUN: the fixes above on Windows (they pass the unit tests and a
-Windows cross-compile), a screen reader, and a real input method. On
+Rechecked on Windows 10 at an earlier commit of the fixes, through UI
+Automation: New note focused the empty Title and typing landed in it;
+each dialog title appeared once as a heading; the keep-or-discard
+question opened on Keep Draft; the list pane beside a note kept its
+heading and all three filters; the first note saved into an empty list
+stayed open beside it in both the GPU and Win32 windows. That run found
+the three problems fixed last: the title bar turned dark only after the
+window was activated again, input text sat a few pixels high, and the
+saved note's row was not picked.
+
+NOT RUN: the last three fixes and the close question on Windows (they
+pass the unit tests and a Windows cross-compile), a screen reader, and
+a real input method. On
 macOS key events typed only with key codes; characters sent without one
 did not reach Ebitengine's text input.
 
@@ -647,8 +664,8 @@ Known gaps: the GPU window does not scroll, so a long form or a long
 list with multiple selection is cut off at the bottom. Screens are
 always drawn in the wide layout. Buttons are sized from their label's
 length, not measured. Icons are not drawn. A list with multiple
-selection draws its rows as check boxes, and the row whose item is open
-has no highlight. Inputs use the toolkit's monospaced font.
+selection draws its rows as check boxes, with no highlight beyond the
+check. Inputs use the toolkit's monospaced font.
 
 ## Desktop multi-track audio
 

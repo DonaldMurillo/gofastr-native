@@ -828,6 +828,12 @@ func (c *Controller) reloadShowing(saved string, level int) {
 		c.begin(c.status)
 		c.open(saved, nil, func(fresh *session) {
 			fresh.row, fresh.destination = rowFor(parent, saved), saved
+			// In a list with multiple selection, one picked row is the
+			// row that is open, as picking one opens it. Several picked
+			// rows stay picked.
+			if list := parent.screen.List; list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
+				parent.picked = []string{list.Rows[fresh.row].ID}
+			}
 			c.replaceAbove(level, serial, fresh)
 			c.finish(c.status)
 		}, c.openFailed)
