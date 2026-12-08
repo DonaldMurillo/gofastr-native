@@ -271,6 +271,10 @@ public final class GofastrNativeRenderer {
     // Strong: the window outlives a scene that iOS disconnects and later
     // reconnects, so the Go backend starts once per process.
     private var window: UIWindow?
+    private var startQueued = false
+    // Written and read only on host.queue, after the queued start.
+    private final class StartOutcome { var error: Error? }
+    private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
     private var queuedRoutes: [(route: String, draftKey: String?)] = []
@@ -323,11 +327,11 @@ public final class GofastrNativeRenderer {
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         MobileNotificationRouter.shared.flush()
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("app", isDirectory: true).path
+        start()
         let host = self.host
+        let outcome = startOutcome
         host.call({
-            try host.backend.start(directory)
+            if let error = outcome.error { throw error }
             return try host.backend.render(host.backend.root(), "{}")
         }) { result in
             spinner.stopAnimating()
@@ -536,9 +540,29 @@ public final class GofastrNativeRenderer {
         }
     }
 
-    /// Runs `work` once the backend start queued by `makeWindow()` has returned.
-    /// `work` must move long tasks off the startup queue.
+    /// Queues the Go backend's start, once per process, on the serial startup
+    /// queue. Call it from `application(_:didFinishLaunchingWithOptions:)`: a
+    /// launch in the background (a refresh task) connects no scene, so
+    /// `makeWindow(scene:)` may never run. `makeWindow` and `afterStart` call
+    /// it too. Must be called on the main thread.
+    public func start() {
+        guard Thread.isMainThread else { DispatchQueue.main.async { self.start() }; return }
+        guard !startQueued else { return }
+        startQueued = true
+        let backend = host.backend
+        let outcome = startOutcome
+        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("app", isDirectory: true).path
+        host.queue.async {
+            do { try backend.start(directory) } catch { outcome.error = error }
+        }
+    }
+
+    /// Runs `work` on the startup queue once the backend start has returned,
+    /// queuing that start first if nothing has. `work` must move long tasks
+    /// off the startup queue.
     public func afterStart(_ work: @escaping () -> Void) {
+        start()
         host.queue.async(execute: work)
     }
 

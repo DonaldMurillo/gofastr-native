@@ -53,7 +53,7 @@ func TestBundledGoNativeRenderer(t *testing.T) {
 		}
 		swift = append(swift, content...)
 	}
-	for _, expected := range []string{"import UIKit", "public struct GofastrNativeBackend", "public final class GofastrNativeRenderer", "UINavigationController", "UITextView", "UIActivityViewController", "keyboardLayoutGuide", "adjustsFontForContentSizeCategory", "try self.backend.render(route, payload)", "try self.backend.dispatch(route, action, payload)", "host.backend.start(directory)", "host.backend.root()", "host.backend.stop()"} {
+	for _, expected := range []string{"import UIKit", "public struct GofastrNativeBackend", "public final class GofastrNativeRenderer", "UINavigationController", "UITextView", "UIActivityViewController", "keyboardLayoutGuide", "adjustsFontForContentSizeCategory", "try self.backend.render(route, payload)", "try self.backend.dispatch(route, action, payload)", "backend.start(directory)", "host.backend.root()", "host.backend.stop()"} {
 		if !bytes.Contains(swift, []byte(expected)) {
 			t.Errorf("native renderer lacks %s", expected)
 		}
