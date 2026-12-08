@@ -277,7 +277,8 @@ no way out, the presentation opens in a dialog built in memory instead
 of a task dialog, since a task dialog always has a default button: its
 options are radio buttons, no button is the default, and the focus
 starts on the dialog, so Enter answers nothing. A multiple choice opens
-that dialog with check boxes, since a task dialog has none. The answer goes back with
+that dialog with check boxes, since a task dialog has none. Its buttons
+wrap to more rows when they do not fit one, three to a row. The answer goes back with
 `respond`. If the runtime refuses it (`validation` or `stale`), the dialog
 opens again with the reason in its footer and the person's picks kept.
 

@@ -252,7 +252,8 @@ func (w *window) checkDialog(state *presentState) (string, []string) {
 		y += h + 2
 	}
 	y += 6
-	x := width - margin - len(view.Buttons)*(dialogButtonWidth+4) + 4
+	// Buttons that do not fit one row wrap to more, so none overlap.
+	lefts, rows := buttonRows(len(view.Buttons), width-2*margin, dialogButtonWidth, 4)
 	for i, b := range view.Buttons {
 		style := uint32(wsTabStop)
 		if i == 0 {
@@ -264,8 +265,10 @@ func (w *window) checkDialog(state *presentState) (string, []string) {
 		if b.Disabled {
 			style |= wsDisabled
 		}
-		items = append(items, dialogItem{class: buttonClassAtom, style: style, x: max(margin, x), y: y, cx: dialogButtonWidth, cy: dialogButtonHeight, text: b.Label, id: idChoice + i})
-		x += dialogButtonWidth + 4
+		items = append(items, dialogItem{class: buttonClassAtom, style: style, x: margin + lefts[i], y: y + rows[i]*(dialogButtonHeight+4), cx: dialogButtonWidth, cy: dialogButtonHeight, text: b.Label, id: idChoice + i})
+	}
+	if len(rows) > 0 {
+		y += rows[len(rows)-1] * (dialogButtonHeight + 4)
 	}
 	y += dialogButtonHeight + margin
 	style := uint32(wsPopup | wsCaption | wsSysMenu | dsModalFrame | dsSetFont)
