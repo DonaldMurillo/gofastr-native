@@ -96,6 +96,7 @@ func ParseSimulatorApps(content []byte) ([]App, error) {
 		Build       string `json:"CFBundleVersion"`
 		Type        string `json:"ApplicationType"`
 		Path        string `json:"Path"`
+		Executable  string `json:"CFBundleExecutable"`
 	}
 	if err := json.Unmarshal(content, &report); err != nil {
 		return nil, fmt.Errorf("simctl app report: %w", err)
@@ -105,7 +106,7 @@ func ParseSimulatorApps(content []byte) ([]App, error) {
 		if a.Type != "User" {
 			continue
 		}
-		apps = append(apps, App{ID: first(a.ID, key), Name: first(a.DisplayName, a.Name), Version: a.Version, Build: a.Build, Path: a.Path})
+		apps = append(apps, App{ID: first(a.ID, key), Name: first(a.DisplayName, a.Name), Version: a.Version, Build: a.Build, Path: a.Path, Executable: a.Executable})
 	}
 	return apps, nil
 }
