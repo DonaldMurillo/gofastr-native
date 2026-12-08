@@ -200,13 +200,44 @@ open beside the list and is selected there. File previews, images,
 attachments and extension components are not drawn yet; a screen with
 them says so.
 
+A list's search is a toolbar search field over the list, read again 0.3 s
+after typing stops; the field keeps its text and focus while the list
+reloads. Select and switch filters are sections of a Filter menu in the
+toolbar, with the current choice checked; other filter kinds are not
+offered. A search or filter change starts from the first page, and Load
+More under the list reads the next one. A list that takes a selection
+allows several rows (Cmd-click, Shift-click) up to its maximum: one row
+opens beside the list, several are counted in the detail column, and the
+list's actions get the selected row IDs. The selection is kept by ID
+across reloads. A `sheet` navigation opens a window sheet with its own
+stack, Back, and buttons at the bottom: the primary action is the default
+button, a form gets Cancel and a screen without actions Close, and Escape
+cancels (asking first when a form has unsaved changes). Pop goes back in
+the sheet; dismiss ends it and reloads the list. The renderer advertises
+`sheets/v1`. Presentations (`presentation/v1`) are alert sheets: the first
+non-cancel choice is the default button, cancel choices take Escape,
+destructive ones are marked, and an option list is radio buttons or
+checkboxes. Return never confirms a destructive choice. An answer Go
+refuses asks again with the reason and keeps the options picked.
+Context-menu actions find their row by ID when chosen, so a list that
+reloads while the menu is open cannot send them to another row. Cancel on
+a sheet asks about each form in it with unsaved changes, bringing a lower
+one to the top first.
+
+Differences from iOS and gaps: search and the Filter menu exist only for
+the list in the content column, not for a list in the detail column or a
+sheet. A search or filter change keeps the selected rows that are still
+listed (iOS clears the selection). An option list is not scrolled, so a
+presentation with many options grows tall, and a chosen radio button
+cannot be cleared. File, service and share results, and `protection`, are
+not handled yet.
+
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
 
 - Tabs: Notes, Files and Settings in the sidebar; switching showed each
   list; selecting a Settings row showed it in the detail column with
   subtitles wrapping to the column.
-- About opened as text and Done closed it.
 - New note opened an editor; setting the title showed "Unsaved changes ·
   draft kept on this device"; setting the body and pressing Done saved the
   note, which appeared in the list, selected, with the editor still open.
@@ -221,16 +252,44 @@ in dark mode, driven through the accessibility API:
 - `examples/speech/speechnative`, whose root screen is a form: an edit to
   its text reached the form, and quitting asked to discard it with only
   Keep Editing and Discard.
+- Search "renderer" left one note under "Search results"; clearing it
+  brought back all three. The search field kept focus and its text while
+  the list reloaded.
+- The Filter menu listed View, Filter by tag and Sort as sections; Archived
+  showed "Archived notes" with "No archived notes."; Active returned.
+- Trash selected on two notes asked with no default button (Escape is
+  Cancel); Cancel left all three notes.
+- Selecting two notes showed "2 Items Selected". Archive selected asked
+  "Archive 2 selected notes?"; Apply archived both and left "No
+  Selection". In the Archived view, Unarchive selected brought them back.
+- Tag selected showed a dialog with one radio button per tag. Apply with
+  none chosen asked again with Go's message; Work tagged the note, and No
+  tag cleared it.
+- About opened as a window sheet with Done as its default button; Done
+  ended it.
+- With an unsaved edit in the open note, selecting two other notes asked
+  first; Keep Editing restored the note and its selection, and Discard
+  moved on to the count.
 
-A Swift test compiles the renderer and checks decoding, the column
-decisions, the toolbar split, the SF Symbol names, restored draft values,
-the form status line, the leave prompt's words and date round trips.
+A Swift test, run by the `macOS desktop` CI job, compiles the renderer and
+checks decoding, the column
+decisions (sheets included), the toolbar split, the SF Symbol names,
+restored draft values, the form status line, the leave prompt's words,
+date round trips, a list's query values and page reset, the Filter menu,
+the selection value, selection kept across a reload, the order of a
+presentation's buttons and its Return default, and a context menu acting
+on its row after a reload. Go tests check that a macOS build is refused
+on other hosts, that the xcframework must hold exactly one macOS slice,
+and that `run --screenshot` is refused.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
 field values through accessibility), saving tag, date and time values, a
 validation error from Go, a save whose outcome is unknown, row actions on
-notes, an Intel Mac.
+notes, an Intel Mac, Load More against a list longer than one page, a
+form in a sheet, a checkbox (multiple) presentation, the selection
+maximum, screenshots of sheets and alerts (the window was on another
+Space, so only the accessibility tree was read).
 
 ## macOS desktop renderer
 
@@ -642,8 +701,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
 Desktop native renderers: the plan, AppKit on macOS, Win32 controls on
 Windows and GTK 4 on Linux over the same `nativeui` screens, is in
 [desktop renderers](desktop-renderers.md). macOS builds and runs, with forms and
-drafts (see [macOS native renderer](#macos-native-renderer-appkit)); next
-for it are sheets and search. Windows step 1 builds and runs (see
+drafts, sheets, presentations, search, filters, paging and multiple
+selection (see [macOS native renderer](#macos-native-renderer-appkit)).
+Windows step 1 builds and runs (see
 [Windows native renderer](#windows-native-renderer)); next for it are
 forms and drafts. `--platform linux` is accepted and stops with "not built
 yet".
