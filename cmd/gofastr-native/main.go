@@ -5,8 +5,8 @@
 //	gofastr-native doctor [--platform ios-sim|android-emu|android-device|ios-device] [--devices]
 //	gofastr-native init --out ../myapp
 //	gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package>
-//	gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device --pkg ./examples/notes/notesmobile [--profile release ...]
-//	gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device --pkg ./examples/notes/notesmobile [--screenshot shot.png]
+//	gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg ./examples/notes/notesmobile [--profile release ...]
+//	gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg ./examples/notes/notesmobile [--screenshot shot.png]
 //	gofastr-native share  --file dist/mobile/android-emu/Notesnative.apk
 //
 // Run it from the Go module that holds the bind package (the module must
@@ -40,8 +40,8 @@ Usage:
   gofastr-native plugin init --name <name> --out <new-directory> [--package <go-package>] [--dry-run]
   gofastr-native inspect --pkg <bind package> [--profile uikit|android|webview|minimal|all]
                         [--route /path] [--depth 4] [--max-screens 200] [--json] [--dry-run]
-  gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device --pkg <bind package> [flags]
-  gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device --pkg <bind package> [flags]
+  gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
+  gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
   gofastr-native push-libraries --out <dir> --accept-licenses
   gofastr-native share  --file <app.apk|app.ipa> [--host <ip>] [--port 8787] [--for 30m]
                        (serve a built app to phones on the local network;
@@ -55,13 +55,16 @@ Flags (build, run):
                 attached phone and never boot an emulator)
                 ios-device (signed iPhone build and IPA, needs a Mac, your
                 signing identity and provisioning profiles)
+                macos, windows, linux (desktop apps with --renderer native;
+                in progress, see docs/design/desktop-renderers.md)
   --pkg         the bind package: webview uses Start, Stop, Handle, Open,
                 Bridge; native uses Start, Stop, Root, Render, Dispatch
                 (see examples/notes/notesnative)
   --id          bundle / application id (default dev.gofastr.<package>)
   --name        name on the home screen (default: the package name)
   --version     app version (default 0.1.0)
-  --out         output directory (default dist/mobile/<platform>)
+  --out         output directory (default dist/mobile/<platform>, or
+                dist/desktop/<platform> for a desktop platform)
   --host-template  caller-owned Swift/Java host template (default: WebView host)
   --renderer    webview (default) or native (Go screen definitions; iOS/Android)
   --camera-usage  camera purpose text (default: user-initiated photo capture;
@@ -215,6 +218,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if code := f.validate(sub, stderr); code != 0 {
 		return code
 	}
+	if name := rel.anyGiven(); name != "" && desktopPlatform(*f.platform) {
+		fmt.Fprintf(stderr, "--%s: release builds for --platform %s are not supported yet\n", name, *f.platform)
+		return 2
+	}
 	if sub == "doctor" {
 		if *f.platform == "ios-device" {
 			return doctorIOSDevice(r, deviceDoctorOptions{app: *f.existingApp, pkg: *f.pkg, device: *f.device, scheme: *f.urlScheme, require: *f.require}, stderr)
@@ -270,6 +277,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "android-emu":
 		if artifact, err = buildAndroidProfile(r, a, dir, release); err == nil && sub == "run" {
 			err = runAndroidProfile(r, a, artifact, opts, release)
+		}
+	case "macos", "windows", "linux":
+		if artifact, err = buildDesktop(r, a, *f.platform, dir); err == nil && sub == "run" {
+			err = runDesktop(r, a, *f.platform, artifact, opts)
 		}
 	}
 	if err != nil {

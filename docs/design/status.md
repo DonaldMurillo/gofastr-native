@@ -433,8 +433,8 @@ and recovers retired live reads without replaying writes or replacing inputs.
   `examples/chordharp` on an iPhone with iOS 27.2.1, connected over the
   local network after USB pairing. `devicectl` reported the install outcome
   `success` and the launch. After the scene-lifecycle fix below, the
-  phone's owner saw Chord Harp open and run on the phone; whether it played
-  sound: NOT RUN. Before this, two bugs stopped
+  phone's owner saw Chord Harp open and run on the phone and heard it play
+  sound. Before this, two bugs stopped
   every device run: the signing self-check read `codesign -d` from stdout
   (it reports on stderr), and `run` required an open tunnel that `devicectl
   list devices` does not report for an idle phone.
@@ -466,7 +466,7 @@ and recovers retired live reads without replaying writes or replacing inputs.
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the
   phone's crash reports). With the scene delegate it launched and was still
   running a few seconds later with no new crash report, and its owner saw it
-  run; its sound on the phone: NOT RUN. On the iOS 26.5 simulator, Chord Harp and the
+  run and play sound. On the iOS 26.5 simulator, Chord Harp and the
   WebView Notes host drew their first screens, and native Notes opened a
   note from a deep link while running and from a cold launch, and restored
   an unsaved draft after Home and a relaunch. One warm deep link sent right
@@ -506,6 +506,13 @@ and recovers retired live reads without replaying writes or replacing inputs.
   reconciliation remain work.
 
 ## Next steps
+
+Desktop native renderers: `build` and `run` accept `--platform macos`,
+`windows` and `linux` with `--renderer native` and stop with "not built
+yet". The plan, AppKit on macOS, Win32 controls on Windows and GTK 4 on
+Linux over the same `nativeui` screens, is in
+[desktop renderers](desktop-renderers.md). Nothing in it has been built or
+run.
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only
