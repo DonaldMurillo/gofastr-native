@@ -1,0 +1,163 @@
+# Desktop renderers
+
+Status: plan. `--platform macos`, `windows` and `linux` are accepted by
+`build` and `run` and stop with "not built yet". Nothing below has been
+built or run.
+
+## Goal
+
+A gofastr-native app runs on the desktop the way it runs on a phone: the
+same Go screens, drawn by a renderer the person picks. Each desktop
+operating system gets three kinds of renderer:
+
+| Renderer | macOS | Windows | Linux |
+|---|---|---|---|
+| Native | AppKit (`render/macos`, Swift) | Win32 common controls (`render/windows`, Go) | GTK 4 (`render/linux`, Go) |
+| Web | WKWebView | WebView2 | WebKitGTK |
+| GPU | `render/desktop` | `render/desktop` | `render/desktop` (needs its Linux backend) |
+
+Native comes first. Web and GPU follow once the native renderers show
+what the desktop needs from the shared screen model.
+
+## One app definition
+
+Desktop renderers draw `nativeui` screens, the same definitions the iOS
+and Android native renderers draw. An app package exposes the functions
+the phone hosts already call (`cmd/gofastr-native/scaffolds/app/bind.go.tmpl`):
+
+| Function | Use |
+|---|---|
+| `Start(dir string) error` | Open the app's storage in `dir` and start its services. |
+| `Stop() error` | Stop them. |
+| `Root() string` | The first route. |
+| `Render(route, values string) (string, error)` | One screen as JSON. |
+| `Dispatch(route, action, values string) (string, error)` | Run an action; the result names the next route, a message or an error. |
+| `Command(payload string) (string, error)` | The editor, draft and device-service protocol. |
+
+A renderer advertises what it implements in `nativeui.Hello` and declares
+every capability it lacks as `unavailable`; a screen that requires one
+then fails with the existing unsupported error instead of half-drawing.
+Desktop renderers start with navigation, editor, drafts, sheets,
+clipboard, open-url and files, and add others one at a time.
+
+The JSON contract does not fork. A desktop need the phone model cannot
+express (table columns, a sidebar, menus, keyboard shortcuts, more than
+one window) is added to `nativeui` as an optional field in its own small
+PR, documented in `component-contracts.md`, and ignored by renderers that
+do not use it. No renderer gets private fields.
+
+## macOS: AppKit
+
+`render/macos` is a Swift renderer over AppKit, the counterpart of
+`render/ios` over UIKit. It is a separate renderer, not Mac Catalyst: it
+uses Mac controls and conventions (toolbar, sidebar, menu bar, keyboard
+navigation, multiple windows) rather than iPad ones.
+
+AppKit, not SwiftUI, for the renderer core. The renderer receives a new
+screen as JSON after every action and must keep focus, selection, scroll
+position and an editor's undo history across it; the UIKit renderer does
+this by reconciling views it owns, and AppKit allows the same. SwiftUI
+rebuilds views from state and gives less control over first responder,
+text editing and large tables (`NSTableView` reuses rows; a long SwiftUI
+`List` on macOS does not perform as well). A SwiftUI view can still host
+a single component where it is the better fit.
+
+Build, like the iOS pipeline with no Xcode project:
+
+1. `gomobile bind -target=macos` makes the app package an xcframework.
+2. `swiftc -target arm64-apple-macos14` (and `x86_64`, joined with
+   `lipo`) compiles the host and `render/macos` against it.
+3. The CLI writes the `.app` bundle and `Info.plist` and signs it ad hoc
+   (`codesign -s -`). `run` opens it.
+
+First mapping:
+
+| Screen part | AppKit |
+|---|---|
+| Window and navigation | `NSWindow`; routes push in the content area, with Back in the toolbar and Cmd-[ |
+| `Title`, `Actions` | Window title, `NSToolbar` items; the primary action takes Return |
+| `Tabs` | Sidebar (`NSSplitViewController` with a source list) |
+| `List` | `NSTableView`: row title and detail, search in an `NSSearchField`, row actions in a context menu, paging when scrolled to the end |
+| `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time) |
+| `Text` | Read-only `NSTextView` |
+| Sheets and confirmations | Window sheets (`beginSheet`) |
+
+## Windows: Win32 controls
+
+`render/windows` is written in Go and calls the app package directly in
+the same process; no gomobile, C# or C++. It uses the Win32 common
+controls (version 6, through an embedded manifest) with per-monitor DPI
+awareness, and builds on what `render/desktop` already does on Windows:
+its system-control renderer (`Host.NativeControls`) and its UI
+Automation provider. WinUI 3 was not chosen: it needs the Windows App SDK
+runtime installed beside the app and a C++ or C# projection.
+
+| Screen part | Win32 |
+|---|---|
+| Window and navigation | Top-level window; Back button and Alt+Left |
+| `Title`, `Actions` | Window title, a toolbar (`TOOLBARCLASSNAME`) |
+| `Tabs` | A list box or tree view as a sidebar |
+| `List` | List view in report mode, virtual (`LVS_OWNERDATA`); search edit above it |
+| `Form` fields | Edit (multiline for `multiline`), check box, combo box, date and time pickers |
+| Sheets | Modal dialogs |
+
+`build` makes `<Exe>.exe` with `go build -ldflags=-H=windowsgui` and a
+resource object carrying the manifest and icon.
+
+## Linux: GTK 4
+
+`render/linux` is written in Go over GTK 4, in the same process as the
+app. It reaches GTK either through `purego` (Apache-2.0) or a small cgo
+shim of our own; third-party Go binding packages are used only under MIT,
+BSD, Apache-2.0 or ISC (gotk4 is MPL-2.0, so it is not). GTK is linked
+dynamically and is not redistributed.
+
+| Screen part | GTK 4 |
+|---|---|
+| Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
+| `Tabs` | `GtkStackSidebar` |
+| `List` | `GtkListView` with a model, `GtkSearchEntry` |
+| `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates |
+
+`build` makes the executable; packaging (AppImage, Flatpak) comes later.
+
+## Web and GPU
+
+- Web: `render/webview` in the system web view (WKWebView, WebView2,
+  WebKitGTK), the same pages the phone WebView host shows.
+- GPU: an adapter from `nativeui` screens to `render/desktop` nodes, so
+  the Ebitengine renderer draws the same app.
+
+## CLI
+
+- `build` and `run --platform macos|windows|linux --renderer native`.
+  Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
+  push, widgets, URL schemes, `--device` and the rest) are refused.
+- Each platform's build and run live in their own file:
+  `desktopmac.go`, `desktopwin.go`, `desktoplinux.go`. Shared changes
+  (`desktop.go`, `nativeui` additions) go in their own small PRs first.
+- Release builds come later: Developer ID signing and notarization on
+  macOS, Authenticode on Windows.
+- `dev --platform macos|windows|linux` comes after `run` works.
+
+## Evidence
+
+Each renderer lands with unit tests for its screen-to-control mapping
+and a run of `examples/notes/notesnative` on its operating system, with
+what was checked written in `status.md`. A build that was not opened is
+NOT RUN; a screenshot is not an accessibility check. Linux checks run on
+a Linux desktop or under WSLg, and the status entry says which.
+
+## Order
+
+1. This note and the CLI plumbing.
+2. In parallel, one platform per machine:
+   - macOS: build pipeline and a window drawing the Notes example's
+     list, navigation, title and actions; then forms and drafts; then
+     tabs, sheets and search.
+   - Windows: the same three steps.
+   - Linux: the same, after Windows.
+3. `nativeui` additions the desktop needs, as they come up.
+4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
+   on each desktop.
+5. Web, then GPU.

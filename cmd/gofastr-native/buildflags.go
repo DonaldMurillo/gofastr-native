@@ -43,14 +43,14 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
 		calendar:          fs.Bool("calendar", false, "enable iOS calendar events"),
 		calendarUsage:     fs.String("calendar-usage", "Add and read calendar events you choose.", "calendar permission purpose text"),
-		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device; dev also accepts go"),
+		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
 		pkg:               fs.String("pkg", "", "bind package"),
 		id:                fs.String("id", "", "bundle / application id"),
 		name:              fs.String("name", "", "home-screen name"),
 		version:           fs.String("version", "", "app version"),
 		out:               fs.String("out", "", "output directory"),
 		hostTemplate:      fs.String("host-template", "", "caller-owned native host template"),
-		renderer:          fs.String("renderer", "webview", "webview or native (iOS/Android)"),
+		renderer:          fs.String("renderer", "webview", "webview or native (iOS/Android); native only on desktop"),
 		cameraUsage:       fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
 		microphoneUsage:   fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		urlScheme:         fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
@@ -126,8 +126,17 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 				return 2
 			}
 		}
+	case desktopPlatform(*f.platform):
+		if *f.renderer != "native" {
+			fmt.Fprintf(stderr, "--platform %s supports only --renderer native so far\n", *f.platform)
+			return 2
+		}
+		if name := f.phoneOnlyFlag(); name != "" {
+			fmt.Fprintf(stderr, "--%s applies only to phone platforms, not --platform %s\n", name, *f.platform)
+			return 2
+		}
 	case *f.platform != "ios-sim" && *f.platform != "android-emu" && *f.platform != "ios-device":
-		fmt.Fprintln(stderr, "--platform must be ios-sim, android-emu (or android), android-device, or ios-device")
+		fmt.Fprintln(stderr, "--platform must be ios-sim, android-emu (or android), android-device, ios-device, macos, windows, or linux")
 		return 2
 	}
 	if *f.pkg == "" {
