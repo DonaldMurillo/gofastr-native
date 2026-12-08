@@ -428,9 +428,15 @@ and recovers retired live reads without replaying writes or replacing inputs.
   HTTPS, the token and path checks, a `--base-url` path, letting a download
   in progress finish on stop, the iOS manifest's structure, and decoding the
   terminal QR code.
-- A physical iPhone. `--platform ios-device` builds a signed app (see
-  [release builds](../release.md)), but install and launch on a registered
-  iPhone has not been run.
+- A physical iPhone, beyond install and launch. With Xcode 27.2, `run
+  --platform ios-device` built, signed, installed and launched
+  `examples/chordharp` on an iPhone with iOS 27.2.1, connected over the
+  local network after USB pairing. `devicectl` reported the install outcome
+  `success` and the launch. Whether the app then drew its screen and played
+  sound on the phone was not checked: NOT RUN. Before this, two bugs stopped
+  every device run: the signing self-check read `codesign -d` from stdout
+  (it reports on stderr), and `run` required an open tunnel that `devicectl
+  list devices` does not report for an idle phone.
 - Extension Swift written for adapter API 2, including the UIKit service
   extension dispatch (`GofastrServiceExtensions.swift`) and the generated
   service adapter: not compiled, since no macOS run followed the change. The
