@@ -539,12 +539,12 @@ and recovers retired live reads without replaying writes or replacing inputs.
 
 ## Next steps
 
-Desktop native renderers: `build` and `run` accept `--platform macos`,
-`windows` and `linux` with `--renderer native` and stop with "not built
-yet". The plan, AppKit on macOS, Win32 controls on Windows and GTK 4 on
-Linux over the same `nativeui` screens, is in
-[desktop renderers](desktop-renderers.md). Nothing in it has been built or
-run.
+Desktop native renderers: the plan, AppKit on macOS, Win32 controls on
+Windows and GTK 4 on Linux over the same `nativeui` screens, is in
+[desktop renderers](desktop-renderers.md). macOS builds and runs (see
+[macOS native renderer](#macos-native-renderer-appkit)); next for it are
+forms and drafts, then sheets and search. `--platform windows` and `linux`
+are accepted and stop with "not built yet".
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only

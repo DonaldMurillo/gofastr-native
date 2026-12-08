@@ -204,6 +204,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var tabs: [MacTab] = []
     private var detailStack: [MacScreen] = []
     private var busy = false
+    private var waiting: (() -> Void)?
 
     public init(backend: GofastrMacBackend) {
         self.backend = backend
@@ -297,8 +298,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         window.subtitle = screen.prompt ?? ""
         content.show(screen)
         // A screen without a list has nothing to open beside it: it takes
-        // the content column alone.
-        detailItem.isCollapsed = screen.list == nil
+        // the content column alone, unless it has opened something there.
+        detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
         refreshToolbar()
     }
 
@@ -309,6 +310,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         } else {
             detail.placeholder("No Selection")
         }
+        // A list-less screen hides the detail column until it opens
+        // something there.
+        detailItem.isCollapsed = screens.isEmpty && content.screen?.list == nil
         refreshToolbar()
     }
 
@@ -405,7 +409,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Runs work on the backend queue and hands the decoded response to done
     /// on the main thread; a failure is shown as a sheet.
     private func call(_ work: @escaping () throws -> String, done: @escaping (MacResponse) -> Void) {
-        guard !busy else { return }
+        guard !busy else {
+            // A click made while a request runs is kept, the latest one
+            // only, and made when the request finishes.
+            waiting = { [weak self] in self?.call(work, done: done) }
+            return
+        }
         busy = true
         queue.async {
             let result = Result { try decodeResponse(work()) }
@@ -414,6 +423,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 switch result {
                 case .success(let response): done(response)
                 case .failure(let error): self.fail(error)
+                }
+                if !self.busy, let next = self.waiting {
+                    self.waiting = nil
+                    next()
                 }
             }
         }
