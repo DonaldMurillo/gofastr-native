@@ -1,4 +1,4 @@
-package windows
+package nativeframe
 
 import (
 	"slices"
@@ -44,19 +44,19 @@ func TestListShowsSearchFiltersAndPaging(t *testing.T) {
 func TestSearchWaitsForTypingToPause(t *testing.T) {
 	f, c, surface := started(t)
 	rowsTab(t, c)
-	opened := len(f.queries)
+	opened := len(f.Queries)
 	c.Search(0, "Row")
 	c.Search(0, "Row 4")
-	if len(f.queries) != opened || surface.pending() != 1 {
-		t.Fatalf("searched before typing paused: %d opens, %d timers", len(f.queries)-opened, surface.pending())
+	if len(f.Queries) != opened || surface.pending() != 1 {
+		t.Fatalf("searched before typing paused: %d opens, %d timers", len(f.Queries)-opened, surface.pending())
 	}
 	surface.fire()
 	list := c.Frame(false).Panes[0].List
-	if len(f.queries) != opened+1 || !slices.Equal(titles(list), []string{"Row 4"}) || list.Search.Value != "Row 4" {
-		t.Fatalf("search: %d opens, rows %v", len(f.queries)-opened, titles(list))
+	if len(f.Queries) != opened+1 || !slices.Equal(titles(list), []string{"Row 4"}) || list.Search.Value != "Row 4" {
+		t.Fatalf("search: %d opens, rows %v", len(f.Queries)-opened, titles(list))
 	}
 	// Only the query goes: no selection, no row.
-	sent := f.queries[len(f.queries)-1]
+	sent := f.Queries[len(f.Queries)-1]
 	for key := range sent {
 		if key != "q" && key != "parity" && key != "page" {
 			t.Errorf("open sent %q", key)
@@ -68,12 +68,12 @@ func TestNewerQueryReplacesOneInFlight(t *testing.T) {
 	f, c, _, q := queued(t)
 	c.OpenTab(2)
 	q.drain(t)
-	opened := len(f.queries)
+	opened := len(f.Queries)
 	c.Query(0, "q", "Row 1")
 	c.Query(0, "q", "Row 2") // while the first is read
 	c.Query(0, "q", "Row 3") // replaces the waiting one
 	q.drain(t)
-	if got := len(f.queries) - opened; got != 2 {
+	if got := len(f.Queries) - opened; got != 2 {
 		t.Errorf("%d opens, want the first and the newest", got)
 	}
 	if list := c.Frame(false).Panes[0].List; !slices.Equal(titles(list), []string{"Row 3"}) {
@@ -86,21 +86,21 @@ func TestLoadMoreThenFilterStartsFromTheFirstPage(t *testing.T) {
 	rowsTab(t, c)
 	c.LoadMore(0)
 	list := c.Frame(false).Panes[0].List
-	if len(list.Rows) != 4 || f.queries[len(f.queries)-1]["page"] != "4" || list.Loading {
-		t.Fatalf("load more: %v, sent %v", titles(list), f.queries[len(f.queries)-1])
+	if len(list.Rows) != 4 || f.Queries[len(f.Queries)-1]["page"] != "4" || list.Loading {
+		t.Fatalf("load more: %v, sent %v", titles(list), f.Queries[len(f.Queries)-1])
 	}
 	c.Query(0, "parity", "even")
 	list = c.Frame(false).Panes[0].List
-	if sent := f.queries[len(f.queries)-1]; sent["page"] != "" || sent["parity"] != "even" {
+	if sent := f.Queries[len(f.Queries)-1]; sent["page"] != "" || sent["parity"] != "even" {
 		t.Errorf("filter sent %v", sent)
 	}
 	if !slices.Equal(titles(list), []string{"Row 2", "Row 4"}) || list.Filters[0].Value != "even" {
 		t.Fatalf("filtered rows %v", titles(list))
 	}
 	// The same value again opens nothing.
-	opened := len(f.queries)
+	opened := len(f.Queries)
 	c.Query(0, "parity", "even")
-	if len(f.queries) != opened {
+	if len(f.Queries) != opened {
 		t.Error("an unchanged filter opened the list again")
 	}
 }
@@ -118,8 +118,8 @@ func TestMultipleSelection(t *testing.T) {
 	}
 	// The action receives the sorted IDs; the reload after it keeps them.
 	c.Action(0, "count")
-	if f.counted != `["r1","r2"]` {
-		t.Fatalf("counted %q", f.counted)
+	if f.Counted != `["r1","r2"]` {
+		t.Fatalf("counted %q", f.Counted)
 	}
 	if list := c.Frame(false).Panes[0].List; !slices.Equal(list.Chosen, []int{0, 1}) || len(list.Rows) != 4 {
 		t.Fatalf("after reload: chosen %v, rows %d", list.Chosen, len(list.Rows))
@@ -127,8 +127,8 @@ func TestMultipleSelection(t *testing.T) {
 	// Nothing selected sends an empty array.
 	c.Select(0, nil)
 	c.Action(0, "count")
-	if f.counted != `[]` {
-		t.Errorf("counted %q", f.counted)
+	if f.Counted != `[]` {
+		t.Errorf("counted %q", f.Counted)
 	}
 }
 
@@ -196,8 +196,8 @@ func TestPresentationAnswers(t *testing.T) {
 	c.Select(0, []int{0})
 	surface.choose = func(view PresentView) (string, []string) { return "delete", nil }
 	c.Action(0, "ask")
-	if len(surface.presented) != 1 || len(f.answers) != 1 || f.answers[0].Choice != "delete" || f.answers[0].Cancelled {
-		t.Fatalf("delete: presented %d, answers %+v", len(surface.presented), f.answers)
+	if len(surface.presented) != 1 || len(f.Answers) != 1 || f.Answers[0].Choice != "delete" || f.Answers[0].Cancelled {
+		t.Fatalf("delete: presented %d, answers %+v", len(surface.presented), f.Answers)
 	}
 	if status := c.Frame(false).Status; status != "Deleted" || c.Busy() {
 		t.Errorf("status %q, busy %v", status, c.Busy())
@@ -205,8 +205,8 @@ func TestPresentationAnswers(t *testing.T) {
 	// Cancelling runs nothing.
 	surface.choose = nil
 	c.Action(0, "ask")
-	if len(surface.presented) != 2 || len(f.answers) != 1 || c.Busy() || len(surface.alerts) != 0 {
-		t.Fatalf("cancel: answers %+v, busy %v, alerts %v", f.answers, c.Busy(), surface.alerts)
+	if len(surface.presented) != 2 || len(f.Answers) != 1 || c.Busy() || len(surface.alerts) != 0 {
+		t.Fatalf("cancel: answers %+v, busy %v, alerts %v", f.Answers, c.Busy(), surface.alerts)
 	}
 }
 
@@ -227,8 +227,8 @@ func TestRefusedAnswerAsksAgainWithTheReason(t *testing.T) {
 	if again.Warning == "" || !again.Multiple || len(again.Picked) != 0 || !again.Options[2].Disabled {
 		t.Fatalf("asked again: %+v", again)
 	}
-	if len(f.answers) != 1 || !slices.Equal(f.answers[0].Selected, []string{"red"}) || c.Busy() {
-		t.Fatalf("answers %+v", f.answers)
+	if len(f.Answers) != 1 || !slices.Equal(f.Answers[0].Selected, []string{"red"}) || c.Busy() {
+		t.Fatalf("answers %+v", f.Answers)
 	}
 }
 
@@ -274,8 +274,8 @@ func TestSheets(t *testing.T) {
 	}
 	// Create dismisses the sheet and shows its announcement.
 	c.Action(1, "done")
-	if frame = c.Frame(true); frame.Sheet != nil || f.applied["name"] != "Errands" || !strings.Contains(frame.Status, "List created") || c.Depth() != 1 {
-		t.Fatalf("done: sheet %v, applied %v, status %q, depth %d", frame.Sheet, f.applied, frame.Status, c.Depth())
+	if frame = c.Frame(true); frame.Sheet != nil || f.Applied["name"] != "Errands" || !strings.Contains(frame.Status, "List created") || c.Depth() != 1 {
+		t.Fatalf("done: sheet %v, applied %v, status %q, depth %d", frame.Sheet, f.Applied, frame.Status, c.Depth())
 	}
 
 	// A sheet opened from the detail beside the list returns to it.
@@ -393,10 +393,10 @@ func TestSearchWaitsForTheLeavePrompt(t *testing.T) {
 	c.Action(0, "sheet")
 	c.Edit(1, "name", "Errands")
 	c.Search(0, "Row 4")
-	before, during := len(f.queries), -1
+	before, during := len(f.Queries), -1
 	surface.asking = func() {
 		surface.fire() // the search timer runs inside the prompt
-		during = len(f.queries)
+		during = len(f.Queries)
 	}
 	surface.answer = "discard"
 	c.CloseSheet()
@@ -404,7 +404,7 @@ func TestSearchWaitsForTheLeavePrompt(t *testing.T) {
 		t.Fatalf("searched while the prompt was open: %d opens", during-before)
 	}
 	list := c.Frame(false).Panes[0].List
-	if c.sheetAt >= 0 || len(f.queries) != before+1 || !slices.Equal(titles(list), []string{"Row 4"}) {
-		t.Fatalf("after the prompt: sheetAt %d, opens %d, rows %v", c.sheetAt, len(f.queries)-before, titles(list))
+	if c.sheetAt >= 0 || len(f.Queries) != before+1 || !slices.Equal(titles(list), []string{"Row 4"}) {
+		t.Fatalf("after the prompt: sheetAt %d, opens %d, rows %v", c.sheetAt, len(f.Queries)-before, titles(list))
 	}
 }

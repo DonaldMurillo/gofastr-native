@@ -107,6 +107,11 @@ own process. This is steps 1 to 3 of the
 [desktop renderers](desktop-renderers.md) plan. `build --platform windows --renderer native` writes `<Exe>.exe`, and
 `run` starts it.
 
+The controller and the screen mapping it draws are in `render/nativeframe`,
+which has no Win32 calls; its tests run on every operating system. After
+the move there, `go vet` for Windows passed and the Windows test binary
+compiled on macOS. The window tests on Windows are NOT RUN since the move.
+
 The window has a navigation pane for `Tabs` and a heading and prompt for
 each screen. Actions with an icon are icon buttons: Segoe Fluent Icons, or
 Segoe MDL2 Assets on Windows 10. The rest go in a More options menu. A

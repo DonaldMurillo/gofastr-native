@@ -159,9 +159,9 @@ func (w *window) drawNavItem(item *drawItem) {
 		w.roundRect(dc, box, w.colors.hover, w.colors.hover, w.px(4))
 	}
 	x := box.Left + int32(w.px(marginEP))
-	if tab.Glyph != 0 {
+	if glyph := Glyphs[tab.Icon]; glyph != 0 {
 		icon := rect{Left: x, Top: box.Top, Right: x + int32(w.px(20)), Bottom: box.Bottom}
-		w.text(dc, string(tab.Glyph), icon, w.fonts.icon, w.colors.text, dtCenter|dtVCenter|dtSingleLine)
+		w.text(dc, string(glyph), icon, w.fonts.icon, w.colors.text, dtCenter|dtVCenter|dtSingleLine)
 		x += int32(w.px(20 + marginEP))
 	}
 	label := rect{Left: x, Top: box.Top, Right: box.Right - int32(w.px(gapEP)), Bottom: box.Bottom}
