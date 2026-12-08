@@ -47,6 +47,10 @@ const (
 	kindBack
 	kindMore
 	kindDisclosure
+	kindFilter  // a list's Filter menu
+	kindPlain   // a text button: Load More, and a sheet's buttons
+	kindLoad    // Load More
+	kindDismiss // a sheet's Cancel or Close
 )
 
 // button is one owner-drawn push button.
@@ -72,6 +76,15 @@ type pane struct {
 	bounds                                                           rect
 	hotRow                                                           int
 	form                                                             *formControls
+	// search is a list's search box; cue is its placeholder.
+	search uintptr
+	cue    string
+	// searchRoute is the screen whose search the box holds.
+	searchRoute string
+	// filter opens the Filter menu; loadMore reads the next page.
+	filter, loadMore *button
+	// selecting is set while a selection change waits to be read.
+	selecting bool
 	// clicked is when a click last opened a row. The list view follows
 	// a double-click with LVN_ITEMACTIVATE, which must not open a second
 	// row from the screen the click already showed.
@@ -84,7 +97,9 @@ type window struct {
 	hwnd       uintptr
 	controller *Controller
 	// ask, when set, answers leave prompts instead of a task dialog.
-	ask                          func(LeavePrompt) string
+	ask func(LeavePrompt) string
+	// present, when set, answers presentations instead of a dialog.
+	present                      func(PresentView) (string, []string)
 	dpi                          int
 	fonts                        fonts
 	colors                       palette
@@ -109,6 +124,13 @@ type window struct {
 	navWidth                     int
 	closing                      bool
 	forceDark                    *bool // tests draw both modes without changing the setting
+	// sheet is the modal window showing a sheet over this one; owner is
+	// the window a sheet belongs to. sheetButtons are a sheet's bottom
+	// row, and sheetDefault the one Enter presses.
+	sheet, owner *window
+	sheetButtons []*button
+	sheetDefault *button
+	sheetKey     string
 
 	work struct {
 		sync.Mutex
@@ -116,9 +138,23 @@ type window struct {
 	}
 }
 
-// active is the window owned by this process. Win32 callbacks without a
-// context pointer (subclass procedures) find it here.
-var active *window
+// active is the app's window. Win32 callbacks without a context pointer
+// (subclass procedures) find a window by handle in windowsByHandle: the
+// app's window and the sheet over it.
+var (
+	active          *window
+	windowsByHandle = map[uintptr]*window{}
+	getAncestor     = user32.NewProc("GetAncestor")
+)
+
+// windowOf is the top-level window hwnd belongs to.
+func windowOf(hwnd uintptr) *window {
+	root, _, _ := getAncestor.Call(hwnd, 2) // GA_ROOT
+	if w := windowsByHandle[root]; w != nil {
+		return w
+	}
+	return active
+}
 
 var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 	if setDPIAwareness.Find() == nil {
@@ -148,7 +184,7 @@ var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 })
 
 var subclassProc = windows.NewCallback(func(hwnd, msg, wparam, lparam, id, data uintptr) uintptr {
-	if w := active; w != nil {
+	if w := windowOf(hwnd); w != nil {
 		w.subclassed(hwnd, uint32(msg), lparam)
 	}
 	result, _, _ := defSubclassProc.Call(hwnd, msg, wparam, lparam)
@@ -165,28 +201,49 @@ func moduleHandle() (uintptr, error) {
 
 // newWindow creates the window and its controls, hidden.
 func newWindow(app App) (*window, error) {
+	if active != nil {
+		return nil, errors.New("windows: only one window per process")
+	}
 	instance, err := initWindowClass()
 	if err != nil {
 		return nil, err
 	}
-	if active != nil {
-		return nil, errors.New("windows: only one window per process")
-	}
+	return newTopLevel(app, nil, instance)
+}
+
+// newTopLevel creates a top-level window of the registered class, hidden:
+// the app's window, or a sheet's dialog window when owner is set.
+func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
 	class, title := wide(windowClassName), wide(app.Name)
 	const useDefault = 0x80000000
-	hwnd, _, err := createWindow.Call(wsExControlParent, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)),
-		wsOverlapped|wsClipChildren, useDefault, useDefault, useDefault, useDefault, 0, 0, instance, 0)
+	style, ex, parent := uintptr(wsOverlapped|wsClipChildren), uintptr(wsExControlParent), uintptr(0)
+	if owner != nil {
+		// A dialog frame: a caption with a close box, resizable, owned
+		// by the app's window so it stays above it.
+		style = 0x00C00000 | 0x00080000 | 0x00040000 | wsClipChildren // CAPTION|SYSMENU|THICKFRAME
+		ex |= 0x00000001                                              // WS_EX_DLGMODALFRAME
+		parent = owner.hwnd
+	}
+	hwnd, _, err := createWindow.Call(ex, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)),
+		style, useDefault, useDefault, useDefault, useDefault, parent, 0, instance, 0)
 	runtime.KeepAlive(class)
 	runtime.KeepAlive(title)
 	if hwnd == 0 {
 		return nil, fmt.Errorf("create window: %w", err)
 	}
 	w := &window{app: app, hwnd: hwnd, buttons: map[int]*button{}, byHandle: map[uintptr]*button{},
-		onBase: map[uintptr]bool{}, secondary: map[uintptr]bool{}, danger: map[uintptr]bool{}, nextID: 100, navHot: -1, divider: -1}
-	active = w
+		onBase: map[uintptr]bool{}, secondary: map[uintptr]bool{}, danger: map[uintptr]bool{}, nextID: 100, navHot: -1, divider: -1, owner: owner}
+	windowsByHandle[hwnd] = w
+	if owner == nil {
+		active = w
+	}
 	w.dpi = w.currentDPI()
 	w.fonts = newFonts(w.dpi)
-	w.access = newAccessProps()
+	if owner != nil {
+		w.access, w.forceDark = owner.access, owner.forceDark
+	} else {
+		w.access = newAccessProps()
+	}
 	w.colors = currentPalette()
 	w.makeBrushes()
 	if err := w.createControls(); err != nil {
@@ -250,7 +307,9 @@ func (w *window) createControls() error {
 		send(p.text, 0x00d3, 0x3, 0) // EM_SETMARGINS: no left or right margin
 		p.prompt = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.header = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
+		keep(w.createListControls(p))
 		p.list = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsOwnerData|lvsNoColumnHeader, ""))
+		p.loadMore = w.newButton(kindLoad, 0, "Load more", i, "")
 		p.empty = keep(w.create("STATIC", ssNoPrefix|ssCenter, ""))
 		p.footer = keep(w.create("STATIC", ssNoPrefix, ""))
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.empty, p.footer} {
@@ -420,6 +479,13 @@ func (w *window) applyTheme() {
 	for _, p := range w.panes {
 		themeControl(p.list, w.colors)
 		themeControl(p.text, w.colors)
+		if setWindowTheme.Find() == nil && p.search != 0 {
+			name := "Explorer"
+			if w.colors.dark {
+				name = "DarkMode_CFD"
+			}
+			setWindowTheme.Call(p.search, uintptr(unsafe.Pointer(wide(name))), 0)
+		}
 		send(p.list, lvmSetBkColor, 0, uintptr(w.colors.layer))
 		send(p.list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
 		if p.form != nil {
@@ -439,13 +505,22 @@ func (w *window) Changed() {
 	w.update()
 }
 
+// dialogOwner is the window a dialog belongs to: the sheet while one is
+// open, so it stays modal over the sheet.
+func (w *window) dialogOwner() uintptr {
+	if w.sheet != nil {
+		return w.sheet.hwnd
+	}
+	return w.hwnd
+}
+
 // Alert shows a message the person must acknowledge.
 func (w *window) Alert(message string) {
 	if w.closing {
 		return
 	}
 	title, text := wide(w.app.Name), wide(message)
-	messageBox.Call(w.hwnd, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x30) // MB_OK | MB_ICONWARNING
+	messageBox.Call(w.dialogOwner(), uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x30) // MB_OK | MB_ICONWARNING
 	runtime.KeepAlive(title)
 	runtime.KeepAlive(text)
 }
@@ -508,19 +583,30 @@ func (w *window) wide(tabs bool) bool {
 }
 
 func (w *window) update() {
+	if w.owner != nil {
+		w.owner.update()
+		return
+	}
 	narrow := w.controller.Frame(false)
 	w.wideNow = w.wide(len(narrow.Tabs) > 0)
 	frame := narrow
 	if w.wideNow {
 		frame = w.controller.Frame(true)
 	}
+	w.show(frame)
+	w.updateSheet(frame.Sheet)
+}
+
+// show draws frame in this window.
+func (w *window) show(frame Frame) {
 	previousFocus := focused()
 	oldLast := w.frame.Panes
 	w.reconciling = true
 	defer func() { w.reconciling = false }()
 
 	caption := frame.Title
-	if caption != w.app.Name && w.app.Name != "" {
+	// A sheet is a dialog: its caption is the screen alone.
+	if caption != w.app.Name && w.app.Name != "" && w.owner == nil {
 		caption += " - " + w.app.Name
 	}
 	if windowText(w.hwnd) != caption {
@@ -544,12 +630,21 @@ func (w *window) update() {
 	}
 
 	// Move focus to the new screen when it replaced the focused one, or
-	// when focus was on a control that is now hidden or gone.
+	// when focus was on a control that is now hidden or gone. Under a
+	// sheet, focus stays in the sheet.
+	if frame.Sheet != nil {
+		return
+	}
 	last := frame.Panes[len(frame.Panes)-1]
 	changed := len(oldLast) == 0 || oldLast[len(oldLast)-1].Key != last.Key
-	lost := previousFocus == 0 || !isVisible(previousFocus)
+	lost := previousFocus == 0 || !hasVisibleStyle(previousFocus)
 	inMaster := len(frame.Panes) == 2 && previousFocus == w.panes[0].list
-	if lost || (changed && !inMaster && previousFocus != w.nav) {
+	// A search's results replace the list's screen; typing goes on.
+	inSearch := false
+	for _, p := range w.panes {
+		inSearch = inSearch || (p.search != 0 && previousFocus == p.search)
+	}
+	if lost || (changed && !inMaster && !inSearch && previousFocus != w.nav) {
 		w.focusPane(w.panes[len(frame.Panes)-1])
 	}
 }
@@ -559,7 +654,20 @@ func (w *window) update() {
 // lay the window out again.
 func shape(frame Frame) string {
 	frame.Status = ""
+	frame.Sheet = nil // the sheet's own window lays it out
 	for i := range frame.Panes {
+		// Typing a search, selecting rows and loading a page move
+		// nothing either.
+		if list := frame.Panes[i].List; list != nil {
+			copied := *list
+			if copied.Search != nil {
+				search := *copied.Search
+				search.Value = ""
+				copied.Search = &search
+			}
+			copied.Chosen, copied.Loading = nil, false
+			frame.Panes[i].List = &copied
+		}
 		if form := frame.Panes[i].Form; form != nil {
 			copied := *form
 			copied.Fields = slices.Clone(form.Fields)
@@ -653,6 +761,7 @@ func (w *window) updatePane(p *pane, view PaneView) {
 	list := view.List
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
+	w.updateListControls(p, list)
 	if list == nil {
 		visible(p.list, false)
 		visible(p.empty, false)
@@ -674,7 +783,11 @@ func (w *window) updatePane(p *pane, view PaneView) {
 			p.hotRow = -1
 			send(p.list, lvmEnsureVisible, 0, 0)
 		}
-		w.selectRow(p, list.Selected, reset)
+		if list.Multiple {
+			w.chooseRows(p, list.Chosen)
+		} else {
+			w.selectRow(p, list.Selected, reset)
+		}
 		invalidateRect.Call(p.list, 0, 1)
 	}
 	setIfChanged(p.text, view.Text)
@@ -727,7 +840,7 @@ func (w *window) updateCommands(p *pane, view PaneView) {
 
 func (w *window) hidePane(p *pane) {
 	p.shown = false
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd} {
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -746,7 +859,14 @@ func (w *window) layout() {
 	}
 	area := clientRect(w.hwnd)
 	statusHeight := w.px(statusEP)
+	if w.owner != nil {
+		// A sheet has its button row where the window has its status.
+		statusHeight = w.px(buttonEP) + 2*w.px(marginEP)
+	}
 	contentBottom := int32(max(0, area.height()-statusHeight))
+	if w.owner != nil {
+		w.layoutSheetButtons(area, int(contentBottom))
+	}
 	w.navWidth = 0
 	if len(w.frame.Tabs) > 0 {
 		w.navWidth = w.px(navWidthEP)
@@ -816,10 +936,17 @@ func (w *window) layoutPane(p *pane, b rect) {
 			move(p.header, left, y, width, caption)
 			y += caption + w.px(tightEP)
 		}
+		y = w.layoutQuery(p, left, y, width)
 		if list.Footer != "" {
 			height := min(w.textHeight(p.footer, w.fonts.caption, width), caption*3)
 			bottom -= height
 			move(p.footer, left, bottom, width, height)
+			bottom -= w.px(tightEP)
+		}
+		if list.More != "" {
+			height := w.px(buttonEP)
+			bottom -= height
+			move(p.loadMore.hwnd, left, bottom, max(w.px(120), w.textWidth(list.More, w.fonts.body)+w.px(32)), height)
 			bottom -= w.px(tightEP)
 		}
 		if view.Text != "" {
@@ -892,19 +1019,29 @@ func (w *window) textHeight(control, font uintptr, width int) int {
 }
 
 func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
-	w := active
-	if w == nil || w.hwnd != hwnd {
+	w := windowsByHandle[hwnd]
+	if w == nil {
 		result, _, _ := defWindowProc.Call(hwnd, uintptr(msg), wparam, lparam)
 		return result
 	}
 	switch msg {
 	case wmClose:
+		if w.owner != nil {
+			w.act().CloseSheet()
+			return 0
+		}
 		w.requestClose()
 		return 0
 	case wmDestroy:
-		postQuitMessage.Call(0)
+		if w.owner == nil {
+			postQuitMessage.Call(0)
+		}
 		return 0
 	case wmSize:
+		if w.owner != nil {
+			w.layout()
+			return 0
+		}
 		if w.controller != nil && !w.closing {
 			if w.wide(len(w.frame.Tabs) > 0) != w.wideNow {
 				w.update()
@@ -993,6 +1130,9 @@ func (w *window) controlColor(dc, control uintptr) uintptr {
 }
 
 func (w *window) defaultButton() *button {
+	if w.owner != nil {
+		return w.sheetDefault
+	}
 	if len(w.frame.Panes) == 0 {
 		return nil
 	}
@@ -1013,7 +1153,11 @@ func (w *window) defaultButton() *button {
 }
 
 func (w *window) command(id int, code uint16, control uintptr) {
-	if control != 0 && w.formCommand(control, code) {
+	if control != 0 && (w.formCommand(control, code) || w.listCommand(control, code)) {
+		return
+	}
+	if w.owner != nil && control == 0 && id == idCancel { // Escape in a sheet
+		w.act().CloseSheet()
 		return
 	}
 	if control == w.nav {
@@ -1038,6 +1182,12 @@ func (w *window) command(id int, code uint16, control uintptr) {
 		w.act().Back()
 	case kindMore:
 		w.showMore(p, b)
+	case kindFilter:
+		w.showFilter(p, b)
+	case kindDismiss:
+		w.act().CloseSheet()
+	case kindLoad:
+		w.act().LoadMore(p.view.Level)
 	default:
 		w.acting().Action(p.view.Level, b.action)
 	}
@@ -1111,8 +1261,18 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 			w.drawRow(p, draw.DC, int(draw.ItemSpec))
 			return cdrfSkipDefault
 		}
+	case lvnODStateChanged:
+		if p.view.List.Multiple {
+			w.selectionChanged(p)
+		}
 	case lvnItemChanged:
 		change := *(**listChange)(unsafe.Pointer(&lparam))
+		if p.view.List.Multiple {
+			if change.Changed&lvifState != 0 && (change.NewState^change.OldState)&lvisSelected != 0 {
+				w.selectionChanged(p)
+			}
+			break
+		}
 		if !w.reconciling && p.index == 0 && w.masterDetail() && change.Item >= 0 &&
 			change.NewState&lvisSelected != 0 && change.OldState&lvisSelected == 0 {
 			w.act().OpenRow(p.view.Level, int(change.Item))
@@ -1123,6 +1283,9 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 			break
 		}
 		if n.Code == nmClick {
+			if p.view.List.Multiple {
+				break // a click selects; Enter or a double-click opens
+			}
 			if p.index == 0 && w.masterDetail() {
 				break // selecting the row already opened it
 			}
@@ -1287,8 +1450,21 @@ func (w *window) destroy() {
 	if w.nav != 0 {
 		w.access.clear(w.nav)
 	}
+	for _, p := range w.panes {
+		if p != nil && p.search != 0 {
+			w.access.clear(p.search)
+		}
+	}
+	if w.sheet != nil {
+		w.sheet.closing = true
+		w.sheet.destroy()
+		w.sheet = nil
+	}
 	destroyWindow.Call(w.hwnd)
-	w.access.release()
+	delete(windowsByHandle, w.hwnd)
+	if w.owner == nil {
+		w.access.release()
+	}
 	w.fonts.release()
 	for _, brush := range []uintptr{w.base, w.layer} {
 		if brush != 0 {
@@ -1313,8 +1489,13 @@ func (w *window) loop() error {
 		case 0:
 			return nil
 		}
-		if w.closing || !w.translate(&msg) {
-			if handled, _, _ := isDialogMessage.Call(w.hwnd, uintptr(pointer)); handled == 0 {
+		// Keys go to the sheet while one is open.
+		target := w
+		if w.sheet != nil {
+			target = w.sheet
+		}
+		if w.closing || !target.translate(&msg) {
+			if handled, _, _ := isDialogMessage.Call(target.hwnd, uintptr(pointer)); handled == 0 {
 				translateMessage.Call(uintptr(pointer))
 				dispatchMessage.Call(uintptr(pointer))
 			}

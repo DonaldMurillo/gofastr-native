@@ -56,7 +56,7 @@ func (w *window) Ask(prompt LeavePrompt, answer func(choice string)) {
 	}
 	var config packed
 	config.u32(0) // cbSize, set below
-	config.ptr(w.hwnd)
+	config.ptr(w.dialogOwner())
 	config.ptr(0)                            // hInstance
 	config.u32(0x0008 | 0x1000 | 0x01000000) // ALLOW_DIALOG_CANCELLATION | POSITION_RELATIVE_TO_WINDOW | SIZE_TO_CONTENT
 	config.u32(0)                            // common buttons

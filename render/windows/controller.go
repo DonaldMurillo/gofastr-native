@@ -18,6 +18,10 @@ import (
 // the runtime, so Go sees it a few times a second rather than per key.
 const CheckpointDelay = 250 * time.Millisecond
 
+// SearchDelay is how long after the last key a search box asks for its
+// results, so a word typed quickly is one query.
+const SearchDelay = 300 * time.Millisecond
+
 // Surface is what the controller needs from a window. The Win32 window
 // implements it; tests use a recorder.
 type Surface interface {
@@ -30,6 +34,9 @@ type Surface interface {
 	// After runs run on the window's thread after delay. cancel stops it
 	// if it has not run.
 	After(delay time.Duration, run func()) (cancel func())
+	// Present shows a presentation and calls answer with the chosen
+	// button's ID ("" for a plain cancel) and the selected options.
+	Present(view PresentView, answer func(choice string, selected []string))
 }
 
 // Runner moves backend work off the window's thread. work runs elsewhere;
@@ -68,6 +75,15 @@ type session struct {
 	version          int
 	cancelCheckpoint func()
 	closed           bool
+	// pending is a list's query (search, filters and page) waiting to be
+	// opened; nil when the shown rows match the query. It stays out of
+	// values, which the runtime checks against the opened instance.
+	pending map[string]string
+	// loading is set while Load More reads the next page.
+	loading bool
+	// picked are the selected row IDs of a list with multiple selection,
+	// sorted.
+	picked []string
 }
 
 func (s *session) isForm() bool { return s.screen.Form != nil }
@@ -122,6 +138,15 @@ type Controller struct {
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
+	// sheetAt is the stack index of the first screen in the sheet, or -1
+	// when no sheet is open. Screens from sheetAt up are in the sheet.
+	sheetAt int
+	// cancelSearch stops a search waiting for typing to pause.
+	cancelSearch func()
+	// asking is set while the person decides whether to keep or discard
+	// a form's changes. Searches wait, since they would replace the list
+	// the choice was made from.
+	asking bool
 
 	// Commands run in the order they were sent, one at a time.
 	order   sync.Mutex
@@ -140,7 +165,7 @@ type Controller struct {
 
 // NewController returns a controller that draws into surface.
 func NewController(app App, surface Surface, run Runner) *Controller {
-	c := &Controller{app: app, surface: surface}
+	c := &Controller{app: app, surface: surface, sheetAt: -1}
 	c.turn = sync.NewCond(&c.order)
 	c.run = func(work func() func()) {
 		c.calls.Add(1)
@@ -230,7 +255,7 @@ func (c *Controller) Frame(wide bool) Frame {
 		frame.Status = c.status
 		return frame
 	}
-	n := len(c.stack)
+	n := c.mainLen()
 	top := c.stack[n-1]
 	if top.screen.Title != "" {
 		frame.Title = top.screen.Title
@@ -245,14 +270,37 @@ func (c *Controller) Frame(wide bool) Frame {
 	case wide && navigable(top.screen):
 		frame.Panes = []PaneView{c.pane(n-1, -1)}
 		frame.Placeholder = "Select an item to see it here."
+		if picked := len(top.picked); picked > 1 {
+			frame.Placeholder = fmt.Sprintf("%d items selected", picked)
+		}
 	case wide && n >= 2 && navigable(c.stack[n-2].screen):
 		frame.Panes = []PaneView{c.pane(n-2, top.row), c.pane(n-1, -1)}
 		frame.Panes[1].CanGoBack = false
 	default:
 		frame.Panes = []PaneView{c.pane(n-1, -1)}
 	}
-	frame.Status = joinStatus(c.status, frame.Panes[len(frame.Panes)-1].Notice)
+	notice := frame.Panes[len(frame.Panes)-1].Notice
+	if c.sheetAt >= 0 {
+		last := len(c.stack) - 1
+		pane := c.pane(last, -1)
+		pane.CanGoBack = last > c.sheetAt
+		dismiss := "Close"
+		if c.stack[last].isForm() {
+			dismiss = "Cancel"
+		}
+		frame.Sheet = &SheetView{Pane: pane, Dismiss: dismiss}
+		notice = pane.Notice
+	}
+	frame.Status = joinStatus(c.status, notice)
 	return frame
+}
+
+// mainLen is the number of screens in the window, under any sheet.
+func (c *Controller) mainLen() int {
+	if c.sheetAt >= 0 {
+		return c.sheetAt
+	}
+	return len(c.stack)
 }
 
 func (c *Controller) pane(level, selected int) PaneView {
@@ -261,8 +309,25 @@ func (c *Controller) pane(level, selected int) PaneView {
 	pane.Level = level
 	pane.Key = fmt.Sprint(s.serial)
 	pane.CanGoBack = level > 0
-	if pane.List != nil {
-		pane.List.Selected = selected
+	if list := pane.List; list != nil {
+		list.Selected = selected
+		list.Loading = s.loading
+		// The query being typed shows instead of the opened one.
+		if list.Search != nil {
+			if value, ok := s.pending[list.Search.Key]; ok {
+				list.Search.Value = value
+			}
+		}
+		for i := range list.Filters {
+			if value, ok := s.pending[list.Filters[i].Key]; ok {
+				list.Filters[i].Value = value
+			}
+		}
+		for i, row := range s.screen.List.Rows {
+			if slices.Contains(s.picked, row.ID) {
+				list.Chosen = append(list.Chosen, i)
+			}
+		}
 	}
 	if pane.Form != nil {
 		pane.Form.Key = pane.Key
@@ -339,6 +404,9 @@ func (c *Controller) OpenRow(level, index int) {
 		}
 		return
 	}
+	if c.sheetAt >= 0 && level < c.sheetAt {
+		return // the sheet is modal
+	}
 	if blocked(s.screen) != "" {
 		return
 	}
@@ -374,6 +442,9 @@ func (c *Controller) OpenTab(index int) {
 		c.waiting = func() { c.OpenTab(index) }
 		return
 	}
+	if c.sheetAt >= 0 {
+		return // the sheet is modal
+	}
 	tabs := c.stack[len(c.stack)-1].screen.Tabs
 	if index < 0 || index >= len(tabs) {
 		return
@@ -394,7 +465,7 @@ func (c *Controller) OpenTab(index int) {
 
 // Back leaves the top screen and shows the one below it, read again.
 func (c *Controller) Back() {
-	if c.busy || len(c.stack) < 2 {
+	if c.busy || len(c.stack) < 2 || len(c.stack)-1 == c.sheetAt {
 		return
 	}
 	top := c.stack[len(c.stack)-1]
@@ -462,9 +533,13 @@ func (c *Controller) Action(level int, id string) {
 	}
 	s.stopCheckpoint()
 	request := requestID()
+	values := maps.Clone(s.values)
+	if s.screen.List != nil && s.screen.List.Selection != nil {
+		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
+	}
 	c.begin("Working…")
 	c.send(s, "action", func(command *nativeui.Command) {
-		command.RequestID, command.Action = request, id
+		command.RequestID, command.Action, command.Values = request, id, maps.Clone(values)
 	}, func(reply nativeui.Reply, err error) {
 		switch {
 		case err != nil:
@@ -477,16 +552,31 @@ func (c *Controller) Action(level int, id string) {
 			}
 			c.report(s, reply.Error)
 		default:
-			c.complete(request, s, 1)
+			c.complete(request, s, 1, values)
 		}
 	})
+}
+
+// encodeSelection is the wire form of selected row IDs: a sorted JSON
+// array.
+func encodeSelection(ids []string) string {
+	sorted := slices.Sorted(slices.Values(ids))
+	if sorted == nil {
+		sorted = []string{}
+	}
+	encoded, _ := json.Marshal(sorted)
+	return string(encoded)
 }
 
 // complete reads an action's settled result. The action never runs twice.
 // An edit made while it ran makes the reply describe an older buffer, so
 // complete asks again once against the newest one, and otherwise reports
 // that the result could not be confirmed instead of replacing newer typing.
-func (c *Controller) complete(request string, s *session, retries int) {
+//
+// values are what the action sent; a presentation's answer goes with
+// them. complete itself sends the live buffer, so the runtime sees newer
+// typing.
+func (c *Controller) complete(request string, s *session, retries int, values map[string]string) {
 	sent := s.revision
 	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
 		if err != nil {
@@ -496,7 +586,7 @@ func (c *Controller) complete(request string, s *session, retries int) {
 		}
 		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
 		if outdated && retries > 0 {
-			c.complete(request, s, retries-1)
+			c.complete(request, s, retries-1, values)
 			return
 		}
 		c.busy, c.status = false, ""
@@ -534,7 +624,52 @@ func (c *Controller) complete(request string, s *session, retries int) {
 			s.errors, s.message = nil, ""
 		}
 		c.status = joinStatus(response.Announcement, unsupportedEffect(response.Result))
+		if response.Presentation != nil {
+			if reply.PresentationID == "" {
+				c.report(s, &nativeui.ActionError{Code: "internal", Message: "The app asked a question this window could not show."})
+				return
+			}
+			c.busy = true
+			c.present(s, values, *response.Presentation, reply.PresentationID, "", nil)
+			return
+		}
 		c.apply(*response, s)
+	})
+}
+
+// present shows a presentation the action asked for and sends the answer
+// with respond, then completes the respond like an action. Cancelling
+// sends respond too; the runtime runs nothing for it. The controller
+// stays busy throughout, so nothing else starts meanwhile.
+func (c *Controller) present(s *session, values map[string]string, presentation nativeui.Presentation, id, warning string, picked []string) {
+	c.surface.Changed()
+	c.surface.Present(presentView(presentation, warning, picked), func(choice string, selected []string) {
+		if selected == nil {
+			selected = []string{}
+		}
+		request := requestID()
+		c.send(s, "respond", func(command *nativeui.Command) {
+			command.RequestID, command.PresentationID, command.Choice = request, id, choice
+			command.Selected, command.Values = selected, maps.Clone(values)
+		}, func(reply nativeui.Reply, err error) {
+			code := ""
+			if reply.Error != nil {
+				code = reply.Error.Code
+			}
+			switch {
+			case err != nil:
+				c.busy, c.status = false, ""
+				c.report(s, &nativeui.ActionError{Code: "unknown", Message: "The outcome is unconfirmed. It was not retried; check what was saved."})
+			case code == "validation" || code == "stale":
+				// Ask again, with the reason and the person's choices.
+				c.present(s, values, presentation, id, reply.Error.Message, selected)
+			case code != "" && code != "unknown" && code != "internal" && code != "pending":
+				c.busy, c.status = false, ""
+				c.report(s, reply.Error)
+			default:
+				c.complete(request, s, 1, values)
+			}
+		})
 	})
 }
 
@@ -556,6 +691,22 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			c.reload(nil)
 			return
 		}
+		// A sheet opens over the window and leaves its screens alone.
+		if navigation.Kind == "sheet" && c.sheetAt < 0 {
+			announced := c.status
+			c.begin("Opening…")
+			c.open(route, nil, func(fresh *session) {
+				if !slices.Contains(c.stack, s) {
+					c.closeSession(fresh)
+					c.finish(announced)
+					return
+				}
+				c.sheetAt = len(c.stack)
+				c.stack = append(c.stack, fresh)
+				c.finish(announced)
+			}, c.openFailed)
+			return
+		}
 		// The new screen replaces whatever is open above s, which may
 		// have changes to keep or discard first.
 		serial := s.serial
@@ -568,6 +719,25 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 				c.finish(announced)
 			}, c.openFailed)
 		}, c.surface.Changed)
+	case navigation != nil && (navigation.Kind == "pop" || navigation.Kind == "dismiss") &&
+		c.sheetAt >= 0 && level >= c.sheetAt && (navigation.Kind == "dismiss" || level == c.sheetAt):
+		// Dismissing the sheet, or popping its first screen, closes it.
+		announced := c.status
+		var saved string
+		if response.Saved != nil {
+			saved = response.Saved.Route
+		}
+		c.endSheet(func() {
+			c.status = announced
+			// savedLevel may close a clean detail to make room, so it
+			// runs only when there is a saved screen to show, beside a
+			// list in a wide window.
+			level := -1
+			if saved != "" && c.wide {
+				level = c.savedLevel()
+			}
+			c.reloadShowing(saved, level)
+		})
 	case navigation != nil && (navigation.Kind == "pop" || navigation.Kind == "dismiss"):
 		target := level - 1
 		if navigation.Route != "" {
@@ -594,17 +764,8 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			c.closeFrom(target + 1)
 			// Beside a list, a saved item stays open as the item it now
 			// is, with its row selected.
-			if saved := response.Saved; saved != nil && saved.Route != "" && c.wide && navigable(c.stack[target].screen) {
-				c.reload(func() {
-					parent := c.stack[len(c.stack)-1]
-					serial := parent.serial
-					c.begin(c.status)
-					c.open(saved.Route, nil, func(fresh *session) {
-						fresh.row, fresh.destination = rowFor(parent, saved.Route), saved.Route
-						c.replaceAbove(len(c.stack)-1, serial, fresh)
-						c.finish(c.status)
-					}, c.openFailed)
-				})
+			if saved := response.Saved; saved != nil && c.sheetAt < 0 && navigable(c.stack[target].screen) {
+				c.reloadShowing(saved.Route, target)
 				return
 			}
 			c.reload(nil)
@@ -617,6 +778,243 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 	}
 }
 
+// reloadShowing reads the screens on view again and, beside a list at
+// level, opens saved as the item it now is, with its row selected.
+func (c *Controller) reloadShowing(saved string, level int) {
+	if saved == "" || !c.wide || level < 0 {
+		c.reload(nil)
+		return
+	}
+	c.reload(func() {
+		parent := c.at(level)
+		if parent == nil || level != c.mainLen()-1 {
+			c.finish(c.status)
+			return
+		}
+		serial := parent.serial
+		c.begin(c.status)
+		c.open(saved, nil, func(fresh *session) {
+			fresh.row, fresh.destination = rowFor(parent, saved), saved
+			c.replaceAbove(level, serial, fresh)
+			c.finish(c.status)
+		}, c.openFailed)
+	})
+}
+
+// savedLevel is where a saved item opens after a sheet closes: the list
+// at the top of the window. A list with a screen open beside it counts
+// only when that screen has no unsaved changes, which closing it would
+// lose.
+func (c *Controller) savedLevel() int {
+	n := c.mainLen()
+	switch {
+	case n >= 1 && navigable(c.stack[n-1].screen):
+		return n - 1
+	case n >= 2 && navigable(c.stack[n-2].screen) && !c.stack[n-1].dirty():
+		c.closeFrom(n - 1)
+		return n - 2
+	}
+	return -1
+}
+
+// endSheet leaves the sheet's screens, closes the sheet and runs then. A
+// person who keeps editing stays in the sheet.
+func (c *Controller) endSheet(then func()) {
+	at := c.sheetAt
+	if at < 0 {
+		then()
+		return
+	}
+	c.leaveFrom(at, func() {
+		if c.sheetAt != at {
+			c.surface.Changed()
+			return
+		}
+		c.closeFrom(at)
+		then()
+	}, c.surface.Changed)
+}
+
+// CloseSheet closes the sheet: its Cancel or Close button, or Escape.
+func (c *Controller) CloseSheet() {
+	if c.busy || c.sheetAt < 0 {
+		return
+	}
+	c.endSheet(c.surface.Changed)
+}
+
+// Search asks for a list's results once typing in its search box pauses.
+func (c *Controller) Search(level int, text string) {
+	s := c.at(level)
+	if s == nil || s.screen.List == nil || s.screen.List.SearchKey == "" {
+		return
+	}
+	if c.cancelSearch != nil {
+		c.cancelSearch()
+	}
+	route, key := s.screen.Route, s.screen.List.SearchKey
+	c.cancelSearch = c.surface.After(SearchDelay, func() {
+		c.cancelSearch = nil
+		// The list may have been read again meanwhile; search the one
+		// now at its place.
+		if now := c.at(level); now != nil && now.screen.Route == route {
+			c.Query(level, key, text)
+		}
+	})
+}
+
+// LoadMore reads a list's next page.
+func (c *Controller) LoadMore(level int) {
+	s := c.at(level)
+	if s == nil || s.screen.List == nil || s.screen.List.Paging == nil || s.screen.List.Paging.Next == "" || s.loading {
+		return
+	}
+	s.loading = true
+	c.Query(level, s.screen.List.Paging.Key, s.screen.List.Paging.Next)
+}
+
+// Query sets one of a list's query values, a filter, its search or its
+// page, and opens the list again with the query. A search or filter
+// change starts again from the first page. Only the newest query is
+// opened: one set while another is read waits, and replaces any older
+// one waiting.
+func (c *Controller) Query(level int, key, value string) {
+	s := c.at(level)
+	if s == nil || s.screen.List == nil || !slices.Contains(queryKeys(s.screen), key) {
+		return
+	}
+	query := maps.Clone(s.pending)
+	if query == nil {
+		query = queryValues(s.screen, s.screen.Values)
+	}
+	if query[key] == value && s.pending == nil {
+		return
+	}
+	query[key] = value
+	if paging := s.screen.List.Paging; paging != nil && key != paging.Key {
+		query[paging.Key] = ""
+	}
+	s.pending = query
+	c.surface.Changed()
+	c.requery(s)
+}
+
+// requery opens list s again with its pending query and puts the new
+// instance in its place. While busy it waits for finish.
+func (c *Controller) requery(s *session) {
+	if c.busy || c.asking || s.pending == nil {
+		return
+	}
+	sent := maps.Clone(s.pending)
+	c.begin("")
+	c.open(s.screen.Route, sent, func(fresh *session) {
+		at := slices.Index(c.stack, s)
+		if at < 0 {
+			c.closeSession(fresh)
+			c.finish("")
+			return
+		}
+		c.adopt(s, fresh)
+		if !maps.Equal(sent, s.pending) {
+			fresh.pending = s.pending // newer typing, opened next
+		}
+		c.stack[at] = fresh
+		c.closeSession(s)
+		c.finish("")
+	}, func(message string) {
+		s.pending, s.loading = nil, false
+		c.finish("")
+		c.surface.Alert(message)
+	})
+}
+
+// adopt carries what the person chose on old over to fresh, the same
+// list read again: its place in the parent list, and the selected rows
+// that are still there. The screen above, opened from one of fresh's
+// rows, finds its row again.
+func (c *Controller) adopt(old, fresh *session) {
+	fresh.row, fresh.destination = old.row, old.destination
+	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
+		fresh.picked = nil
+		for _, row := range list.Rows {
+			if !row.Disabled && slices.Contains(old.picked, row.ID) {
+				fresh.picked = append(fresh.picked, row.ID)
+			}
+		}
+		slices.Sort(fresh.picked)
+	}
+	if at := slices.Index(c.stack, old); at >= 0 {
+		if above := c.at(at + 1); above != nil && above.destination != "" {
+			above.row = rowFor(fresh, above.destination)
+		}
+	}
+}
+
+// Select records the rows selected in a list with multiple selection.
+// It refuses more than the list's maximum and returns false, so the
+// window puts the selection back. Beside a list, one selected row opens
+// it; several close the screen beside it, which shows the count.
+func (c *Controller) Select(level int, indexes []int) bool {
+	s := c.at(level)
+	if s == nil || s.screen.List == nil || s.screen.List.Selection == nil {
+		return false
+	}
+	rows := s.screen.List.Rows
+	var ids []string
+	for _, i := range indexes {
+		if i >= 0 && i < len(rows) && !rows[i].Disabled {
+			ids = append(ids, rows[i].ID)
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if maximum := s.screen.List.Selection.Maximum; maximum > 0 && len(ids) > maximum {
+		c.status = fmt.Sprintf("You can select up to %d items.", maximum)
+		c.surface.Changed()
+		return false
+	}
+	if slices.Equal(ids, s.picked) {
+		return true
+	}
+	previous := s.picked
+	s.picked = ids
+	switch {
+	// One row opens beside the list. A narrow window or a sheet keeps
+	// the list, so more rows can be picked; Enter or a double-click
+	// opens one.
+	case len(ids) == 1 && c.wide && level < c.mainLen() && rows[slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] })].Destination != "":
+		c.OpenRow(level, slices.IndexFunc(rows, func(r nativeui.Row) bool { return r.ID == ids[0] }))
+	case len(ids) > 1 && level+1 < c.mainLen():
+		c.closeBeside(level, s, previous)
+	default:
+		c.surface.Changed()
+	}
+	return true
+}
+
+// closeBeside closes the screen beside list s at level once several of
+// its rows are selected. While an action runs it waits, so the screen
+// the action belongs to stays open until the reply, and stays open if
+// that reply opens a sheet over it.
+func (c *Controller) closeBeside(level int, s *session, previous []string) {
+	if c.busy {
+		c.waiting = func() {
+			if c.at(level) == s && len(s.picked) > 1 && c.sheetAt < 0 && level+1 < c.mainLen() {
+				c.closeBeside(level, s, previous)
+			}
+		}
+		c.surface.Changed()
+		return
+	}
+	c.leaveFrom(level+1, func() {
+		c.closeFrom(level + 1)
+		c.surface.Changed()
+	}, func() {
+		s.picked = previous
+		c.surface.Changed()
+	})
+}
+
 // reload reads the screens on view again, since an action or a closed
 // screen may have changed their data. Forms keep their buffers; other
 // screens are opened again with the values they were shown with. then,
@@ -624,10 +1022,14 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 // request with finish.
 func (c *Controller) reload(then func()) {
 	var stale []*session
-	for _, s := range c.stack[max(0, len(c.stack)-2):] {
+	n := c.mainLen()
+	for _, s := range c.stack[max(0, n-2):n] {
 		if !s.isForm() {
 			stale = append(stale, s)
 		}
+	}
+	if top := c.stack[len(c.stack)-1]; c.sheetAt >= 0 && !top.isForm() {
+		stale = append(stale, top)
 	}
 	status := c.status
 	var next func(i int)
@@ -641,16 +1043,18 @@ func (c *Controller) reload(then func()) {
 			return
 		}
 		old := stale[i]
-		c.open(old.screen.Route, old.screen.Values, func(fresh *session) {
+		// A list is read again with its query and page; its selection
+		// is kept here and carried over.
+		values := old.screen.Values
+		if old.screen.List != nil {
+			values = queryValues(old.screen, values)
+		}
+		c.open(old.screen.Route, values, func(fresh *session) {
 			if at := slices.Index(c.stack, old); at >= 0 {
-				fresh.row, fresh.destination = old.row, old.destination
+				c.adopt(old, fresh)
+				fresh.pending = old.pending
 				c.stack[at] = fresh
 				c.closeSession(old)
-				// The screen above was opened from one of these rows,
-				// which may have moved.
-				if above := c.at(at + 1); above != nil && above.destination != "" {
-					above.row = rowFor(fresh, above.destination)
-				}
 			} else {
 				c.closeSession(fresh)
 			}
@@ -711,10 +1115,13 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 		}
 		if reply.Editor.CanLeave {
 			proceed()
+			c.flushQueries()
 			return
 		}
 		c.surface.Changed()
+		c.asking = true
 		c.surface.Ask(leavePrompt(s.screen.Form), func(choice string) {
+			c.asking = false
 			if choice != "keep" && choice != "discard" {
 				cancelled()
 				return
@@ -743,6 +1150,7 @@ func (c *Controller) choose(s *session, choice string, proceed, cancelled func()
 		}
 		s.editor = editor
 		proceed()
+		c.flushQueries()
 	})
 }
 
@@ -752,6 +1160,7 @@ func (c *Controller) staying(cancelled func()) func() {
 	return func() {
 		c.waiting = nil
 		cancelled()
+		c.flushQueries()
 	}
 }
 
@@ -809,6 +1218,9 @@ func (c *Controller) replaceAbove(level, serial int, fresh *session) {
 
 // closeFrom closes the sessions from level up and drops them.
 func (c *Controller) closeFrom(level int) {
+	if c.sheetAt >= 0 && level <= c.sheetAt {
+		c.sheetAt = -1
+	}
 	for _, s := range c.stack[level:] {
 		c.closeSession(s)
 	}
@@ -836,8 +1248,12 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 			return
 		}
 		c.serial++
-		done(&session{instance: reply.Instance, screen: *reply.Screen, editor: reply.Editor,
-			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, row: -1})
+		fresh := &session{instance: reply.Instance, screen: *reply.Screen, editor: reply.Editor,
+			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, row: -1}
+		if list := reply.Screen.List; list != nil && list.Selection != nil {
+			fresh.picked = slices.Sorted(slices.Values(list.Selection.Selected))
+		}
+		done(fresh)
 	})
 }
 
@@ -917,6 +1333,19 @@ func (c *Controller) finish(status string) {
 	if next := c.waiting; next != nil {
 		c.waiting = nil
 		next()
+	}
+	c.flushQueries()
+}
+
+// flushQueries opens the queries set while busy or asking.
+func (c *Controller) flushQueries() {
+	for _, s := range c.stack {
+		if c.busy || c.asking {
+			break
+		}
+		if s.pending != nil {
+			c.requery(s)
+		}
 	}
 }
 

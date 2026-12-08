@@ -395,6 +395,13 @@ func isVisible(hwnd uintptr) bool {
 	return ok != 0
 }
 
+// hasVisibleStyle reports a control's own WS_VISIBLE style, which holds
+// while its top-level window is hidden or minimized.
+func hasVisibleStyle(hwnd uintptr) bool {
+	style, _, _ := getWindowLongPtr.Call(hwnd, gwlStyle)
+	return style&wsVisible != 0
+}
+
 func boolArg(value bool) uintptr {
 	if value {
 		return 1
