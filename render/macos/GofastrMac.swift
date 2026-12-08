@@ -586,7 +586,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
-                            "announcement/v1": "available", "presentation/v1": "available"]
+                            "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available"]
         command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities]]) { result in
             self.busy = false
             switch result {
@@ -1350,8 +1350,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             return item
         case Self.search:
             // One search item lives as long as the window, so its text
-            // survives the toolbar changing around it.
-            if let searchItem { return searchItem }
+            // survives the toolbar changing around it. Reinserted, it takes
+            // the current list's placeholder and, for another list, its query.
+            if let searchItem {
+                configure(searchItem)
+                return searchItem
+            }
             let search = NSSearchToolbarItem(itemIdentifier: identifier)
             search.searchField.sendsSearchStringImmediately = true
             search.searchField.target = self
