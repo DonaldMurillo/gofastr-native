@@ -58,6 +58,23 @@ func (h *screensHarness) refresh() {
 	h.s.layout(size)
 }
 
+// resize gives the view a new window width, as the GPU window does when
+// it lays out at a new size, then builds the view again if it asks and
+// moves the focus as the window would.
+func (h *screensHarness) resize(width int) {
+	h.t.Helper()
+	h.size = image.Pt(width, 760)
+	before := h.view.Focus
+	if h.view.resize != nil && h.view.resize(width, h.s.focus) {
+		h.refresh()
+	} else {
+		h.s.layout(h.size)
+	}
+	if h.view.Focus != "" && h.view.Focus != before {
+		h.s.request(h.view.Focus)
+	}
+}
+
 func (h *screensHarness) node(key string) Node {
 	h.t.Helper()
 	item, ok := h.s.find(key)
@@ -521,5 +538,117 @@ func TestScreensScrollChecklistsAndSheets(t *testing.T) {
 	field, _ = s.find("pane1-field-f11")
 	if !field.box.In(field.clip) || field.box.Overlaps(confirm.box) {
 		t.Fatalf("the sheet's last field is at %v, clip %v, buttons at %v", field.box, field.clip, confirm.box)
+	}
+}
+
+// At splitWidth and wider the window shows the list beside the picked
+// note. One pixel narrower it shows one screen at a time: the list, then
+// the note alone with Back.
+func TestScreensNarrowBelowTheSplitWidth(t *testing.T) {
+	h := openScreens(t)
+	h.resize(splitWidth - 1)
+	if !h.has("pane0-rows") || h.shows("Select an item to see it here.") {
+		t.Fatal("a narrow window does not show the list alone")
+	}
+	h.node("pane0-rows").value.(Table).Select(0)
+	h.refresh()
+	if h.has("pane0-rows") || h.has("panes") || !h.has("pane1-back") || h.node("pane1-field-title").value.(Field).Value != "Groceries" {
+		t.Fatal("a narrow window does not show the note alone with Back")
+	}
+	h.resize(splitWidth)
+	if !h.has("panes") || h.has("pane1-back") || h.node("pane0-rows").value.(Table).Selected != 0 || h.node("pane1-field-title").value.(Field).Value != "Groceries" {
+		t.Fatal("a window at the split width does not show the note beside the list")
+	}
+	h.resize(splitWidth - 1)
+	if h.has("panes") || !h.has("pane1-back") {
+		t.Fatal("a window one pixel under the split width still shows two screens")
+	}
+}
+
+func TestScreensGoBackInANarrowWindow(t *testing.T) {
+	h := openScreens(t)
+	h.resize(splitWidth - 100)
+	h.node("pane0-rows").value.(Table).Select(1)
+	h.refresh()
+	h.s.focus = "pane1-back"
+	h.press("pane1-back")
+	if !h.has("pane0-rows") || h.has("pane1-field-title") || h.has("pane1-back") {
+		t.Fatal("Back did not return to the list")
+	}
+	// Back leaves the window as it was; widening shows the list alone.
+	h.resize(splitWidth + 100)
+	if !h.has("pane0-rows") || h.has("pane1-field-title") || !h.shows("Select an item to see it here.") {
+		t.Fatal("after Back a wide window shows a note")
+	}
+}
+
+// Resizing keeps the picked note and its row. The focus moves only when
+// its control goes away: from the list to the note's Back, and from Back
+// to the list.
+func TestScreensResizeKeepsTheSelection(t *testing.T) {
+	h := openScreens(t)
+	h.node("pane0-rows").value.(Table).Select(1)
+	h.refresh()
+	h.s.focus = "pane0-rows"
+	h.resize(splitWidth - 1)
+	if h.has("pane0-rows") || h.node("pane1-field-title").value.(Field).Value != "Trip" {
+		t.Fatal("narrowing did not keep the picked note")
+	}
+	if h.s.focus != "pane1-back" {
+		t.Fatalf("narrowing left the focus on %q, not Back", h.s.focus)
+	}
+	h.resize(splitWidth)
+	if h.node("pane0-rows").value.(Table).Selected != 1 || h.node("pane1-field-title").value.(Field).Value != "Trip" {
+		t.Fatal("widening lost the selection")
+	}
+	if h.s.focus != "pane0-rows" {
+		t.Fatalf("widening left the focus on %q, not the list", h.s.focus)
+	}
+	// In a narrow window, saving a sheet opened from a row goes back to
+	// that row, and widening shows it beside the list with its row picked.
+	h = openScreens(t)
+	h.rowsTab()
+	h.resize(splitWidth - 1)
+	h.check("pane0-pick-0", true)
+	if h.shows("One row.") {
+		t.Fatal("picking a row in a narrow window left the list")
+	}
+	h.press("pane0-open-0")
+	if h.has("pane0-pick-0") || !h.shows("One row.") {
+		t.Fatal("Open in a narrow window does not show the row alone")
+	}
+	h.menu("pane1-more", "Open sheet")
+	h.typeInto("pane2-field-name", "Shelf")
+	h.menu("pane2-more", "Save as row 2")
+	if h.has("sheet-cancel") || !h.shows("Row r1") || !h.has("pane1-back") || h.has("pane0-pick-0") {
+		t.Fatal("saving the sheet did not go back to the row it opened from")
+	}
+	h.resize(splitWidth)
+	if !h.shows("Row r1") || !h.node("pane0-pick-0").value.(Toggle).Checked || h.has("pane1-back") {
+		t.Fatal("widening after a saved sheet does not show the row beside the list, picked")
+	}
+}
+
+// A note with unsaved changes survives resizing both ways: nothing asks
+// to leave it, and the field being typed in keeps its text, its editing
+// state and the focus.
+func TestScreensResizeWhileAFormIsDirty(t *testing.T) {
+	h := openScreens(t)
+	h.node("pane0-rows").value.(Table).Select(0)
+	h.refresh()
+	h.s.focus = "pane1-field-title"
+	h.typeInto("pane1-field-title", "Groceries for Sunday")
+	state := h.s.states["pane1-field-title"]
+	for _, width := range []int{splitWidth - 1, splitWidth} {
+		h.resize(width)
+		if h.has("ask-keep") {
+			t.Fatalf("resizing to %d asked about the unsaved note", width)
+		}
+		if got := h.node("pane1-field-title").value.(Field).Value; got != "Groceries for Sunday" {
+			t.Fatalf("at %d the title reads %q", width, got)
+		}
+		if h.s.focus != "pane1-field-title" || h.s.states["pane1-field-title"] != state {
+			t.Fatalf("at %d the focus is on %q, or the field's editing state was replaced", width, h.s.focus)
+		}
 	}
 }

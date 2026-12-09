@@ -27,7 +27,9 @@ type gpuWindow struct {
 	paintTheme  gpuTheme
 	deviceScale dpiScale
 	layoutSize  image.Point
-	firstFrame  bool
+	// viewWidth is the width last given to the view's resize.
+	viewWidth  int
+	firstFrame bool
 	// closing is set once the view lets the window close.
 	closing    bool
 	drag       string
@@ -295,6 +297,12 @@ func (w *gpuWindow) Update() (err error) {
 	if w.ctx.Err() != nil || w.closeRequested(ebiten.IsWindowBeingClosed()) {
 		w.confirmInput()
 		return ebiten.Termination
+	}
+	if width := w.layoutSize.X; width != 0 && width != w.viewWidth {
+		w.viewWidth = width
+		if w.current.resize != nil && w.current.resize(width, w.scene.focus) {
+			w.dirty.Store(true)
+		}
 	}
 	if w.dirty.Swap(false) {
 		w.refresh()

@@ -34,6 +34,11 @@ type View struct {
 	// update. While false, the window draws only when something changes.
 	// The native-control renderer (Host.NativeControls) ignores it.
 	Animate bool
+	// resize, when set, hears the GPU window's width in logical pixels
+	// and the key of the focused control whenever the width changes. It
+	// reports whether the view is drawn differently at the new width, and
+	// the window then builds the view again.
+	resize func(width int, focus string) bool
 }
 
 type Button struct {
