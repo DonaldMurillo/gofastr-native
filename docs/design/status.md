@@ -641,6 +641,93 @@ the Web Inspector nor the check hook.
 NOT RUN: external links, the Open panel, JavaScript dialogs, streamed
 responses (server-sent events), light mode, VoiceOver, an Intel Mac.
 
+## Windows web host (WebView2)
+
+`build --platform windows --renderer webview` compiles a WebView app
+package (`Start`, `Stop`, `Handle`, `Open`, `Bridge`, as on the phones)
+with a generated `main` package placed by `go build -overlay`, as
+`--renderer gpu` does: no gomobile, `CGO_ENABLED=0`, `-H=windowsgui` and
+the `render/windows/manifest` import. The output is
+`dist/desktop/windows/<Exe>.exe`.
+
+The host, `render/webview2`, drives WebView2 over COM from Go with
+`golang.org/x/sys/windows` and no other dependency. It does not use
+WebView2Loader.dll: it reads the installed Evergreen runtime's folder
+from the EdgeUpdate registry key and calls `EmbeddedBrowserWebView.dll`
+itself. The runtime is not shipped. When it is missing, the app says so
+and offers to open Microsoft's download page.
+
+The page loads at `https://app.gofastr.invalid/`. A `WebResourceRequested`
+filter on that origin sends every request to the app's `Handle`. The
+`.invalid` name never resolves on the network, and `https` makes the page
+a secure context, which `crypto.randomUUID` and other APIs require. A
+custom scheme would need WebView2's custom-scheme registration, which
+only newer runtimes have.
+
+Streams work differently from iOS and macOS. WebView2 reads the whole
+body of an intercepted response before the page sees any of it, so an
+endless Server-Sent Events answer never delivers an event. Microsoft's
+documentation for `ICoreWebView2WebResourceResponse` says as much, and a
+stream that handed data over as it arrived stalled the page here. The
+host therefore adds a script to every document that replaces
+`EventSource` for the app's own origin: it asks the host over web
+messages to open the stream, the host calls `Open` and posts the body
+back in chunks, and the script parses the events. Other origins get the
+browser's `EventSource`. An `Accept: text/event-stream` request that
+still reaches the filter gets 204. The stream ends when the page closes
+it, navigates away, or the window closes. As a browser's `EventSource`
+does, a source whose stream ends or cannot be opened reconnects after
+the retry delay with `Last-Event-ID`, and an answer other than 200
+`text/event-stream` closes it for good. Node tests run the script with
+a fake `chrome.webview`: a CRLF split between chunks, a reconnect with
+the last event ID and `retry` delay, `close` cancelling a reconnect, and
+a 204 closing the source. The reconnect on Windows is NOT RUN.
+
+`bridge.js` posts to `window.chrome.webview` with the same `gofastr`
+message shape as iOS and macOS, and the host passes it to `Bridge`. A
+native form's answer is shown as the next document. The window shows the
+page's title, reopens at its last size, position and maximized state,
+and follows the Windows theme for the title bar and the background
+behind the page. Ctrl+R and F5 reload, Alt+Left and Alt+Right go back
+and forward, and F11 toggles full screen. `http`, `https` and `mailto`
+links open in the default app; other schemes, such as `file:`, are
+blocked. A link that asks for a new window opens in this one. DevTools
+are on only in a development build, and desktop builds are always
+development builds today. WebView2's data and the app's data live in
+`%LOCALAPPDATA%\<ID>`, WebView2's under `WebView2`.
+
+The pages use `mobileui.IOS`: `mobileui.ForGOOS("windows")` has no
+Windows case and falls back to it. App text written for phones stays as
+written.
+
+Checked on one Windows 10 PC (x64, WebView2 Runtime installed, dark
+mode), driven through UI Automation and keystrokes sent to the window:
+
+- `examples/notes/notesmobile`: the notes list loaded with the page's
+  title in a dark title bar; New note opened the editor; typed text
+  showed the unsaved-draft line; Done saved the note and it appeared in
+  the list; the note opened with its title and text; Alt+Left went back
+  and Alt+Right forward; Ctrl+R reloaded; F11 filled the screen and
+  returned; after closing with the title-bar X and opening the app again
+  the note was still listed and the window came back at its size,
+  position and maximized state. Notes' pages open no event stream.
+- A throwaway test app for what Notes does not use: a `POST` body
+  reached `Handle`; a 302 redirect landed on its target; a
+  `target=_blank` link opened in the same window; a `file:` link was
+  blocked; a bridge form answer was shown as the next page; an
+  `EventSource` on the app's origin kept receiving events.
+
+Go tests check the build plan, the generated host (including that a
+build that is not debuggable has no DevTools), link classification,
+shortcuts, header handling, the saved placement, the stream messages and
+the `EventSource` script.
+
+NOT RUN: clicking an external `http` or `mailto` link (unit-tested
+only), the missing-runtime message, light mode, Narrator, a high-DPI
+second monitor, ARM64 and 32-bit x86, Windows 11, a release build
+(desktop release builds are refused), file inputs and JavaScript
+dialogs.
+
 ## macOS desktop renderer
 
 The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
