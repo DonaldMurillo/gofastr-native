@@ -2142,6 +2142,14 @@ an iPhone 17 / iOS 26.5 simulator UI test with pregranted calendar access:
 add a sample event, report full authorization, and show its title/start after
 reading the next seven days. Permission prompts/hardware acceptance: NOT RUN.
 
+The negotiated renderer contract reports those calendar operations and
+[scanner modes](../scanner.md). UIKit reports live scanning when available.
+The compiled Android barcode adapter reports image selection and adds still
+photo capture when the build enables the camera and the device has one. Go
+tests cover screen access to these facts. On-device operation discovery and
+scanner acceptance for this change: NOT RUN. `inspect` also covers AppKit,
+Win32, GTK and GPU using [synthetic profiles](../debugging.md#profiles).
+
 Follow the [milestones and acceptance gates](mobile-roadmap.md#build-order-and-acceptance-gates):
 
 1. Finish the remaining M2 Back/IME/accessibility gates over the shared editor/runtime.

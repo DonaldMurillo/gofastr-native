@@ -35,6 +35,34 @@ func TestRendererContractRejectsSilentFallback(t *testing.T) {
 	}
 }
 
+func TestNegotiateOperationDetails(t *testing.T) {
+	hello := Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+		CapabilityScanner: SupportFallback, CapabilityCalendar: SupportUnavailable,
+	}, Operations: map[Capability][]string{CapabilityScanner: {"image"}}}
+	contract, err := Negotiate(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello.Operations[CapabilityScanner][0] = "live"
+	if contract.OperationSupport(CapabilityScanner, "image") != SupportFallback || contract.OperationSupport(CapabilityScanner, "live") != SupportUnavailable {
+		t.Fatalf("operation support = %+v", contract)
+	}
+	for _, operations := range []map[Capability][]string{
+		{CapabilityLocation: {"status"}},
+		{CapabilityCalendar: {"add"}},
+		{CapabilityScanner: {}},
+		{CapabilityScanner: {"image", "image"}},
+		{CapabilityScanner: {"camera/denied"}},
+		{CapabilityScanner: make([]string, 33)},
+	} {
+		hello.Operations = operations
+		if _, err := Negotiate(hello); err == nil {
+			t.Errorf("accepted invalid operation details %v", operations)
+		}
+	}
+}
+
 // TestNegotiateAcceptsEveryBuiltInCapability guards the hello bound: a native
 // Android build with every opt-in flag advertises all built-in capabilities.
 func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {

@@ -255,9 +255,26 @@ final class MobileHost {
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
-        command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]]) { result in
+        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
+        let accept: (Result<MobileReply, Error>) -> Void = { result in
             if case .success(let reply) = result { self.connection = reply.connection ?? "" }
             completion(result)
+        }
+        var operations: [String: [String]] = [:]
+        if capabilities["scanner/v1"] == "available", MobileScannerController.available { operations["scanner/v1"] = ["live"] }
+        if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = ["status", "add", "read"] }
+        guard !operations.isEmpty else {
+            command(["kind": "hello", "hello": hello], completion: accept)
+            return
+        }
+        let advertised = hello.merging(["operations": operations]) { _, details in details }
+        command(["kind": "hello", "hello": advertised]) { result in
+            // Older Go runtimes reject the extra field before opening a connection.
+            if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
+                self.command(["kind": "hello", "hello": hello], completion: accept)
+            } else {
+                accept(result)
+            }
         }
     }
 

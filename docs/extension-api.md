@@ -138,6 +138,13 @@ public final class AcmeStepsV1Service implements Extensions.ServiceFactory {
 | `ComponentFactory` | `Component mount(host, JSONObject payload, Consumer<String> emit)` | a `Component` with `view()`, `update(payload, emit)`, `suspend()` and `dispose()` |
 | `ServiceFactory` | `perform(host, JSONObject request, Consumer<JSONObject> result)` | once: `{"status":"completed","result":{...}}` (a JSON object) or another status with an optional one-line `message` of at most 512 bytes. A result from another thread is moved to main; a late or second one is ignored. |
 
+An Android `ServiceFactory` can also implement `supportedOperations(host)`
+to report operation or mode names for the available capabilities it serves.
+Return a `Map<String,List<String>>` keyed by capability. Use lowercase names
+starting with a letter and containing only letters, digits and hyphens. Keep
+permission checks in the service request flow. The default method reports no
+details.
+
 `ExtensionHost` provides:
 
 | Method | Use |

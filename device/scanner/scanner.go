@@ -9,6 +9,13 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
+// Mode names used with nativeui.Contract.OperationSupport for scanner/v1.
+const (
+	ModeImage = "image" // Select an existing image.
+	ModePhoto = "photo" // Take a still photo.
+	ModeLive  = "live"  // Read codes through a live camera preview.
+)
+
 type Symbology string
 
 const (

@@ -18,12 +18,20 @@ that the editor closed: its result carries no identifier, authorization or
 events, and a renderer may omit the `calendar` result field entirely.
 **Closing the editor does not confirm that the event was saved.**
 
-`calendar/v1` availability does not say which operations a renderer
-implements. iOS advertises it when built with `--calendar`; Android advertises
-it on every native build because the editor intent needs no permission.
-An operation the renderer does not implement returns `unsupported`, so apps
-that target both platforms should offer `add` on iOS and `edit` on Android, or
-handle `unsupported` with a message.
+Use the operation list to decide whether to offer a direct save or open the
+system editor. Native iOS builds with `--calendar` advertise `status`, `add`
+and `read`. Native Android advertises `edit` on every build.
+
+```go
+contract, ok := nativeui.RendererContract(ctx)
+canSave := ok && contract.OperationSupport(nativeui.CapabilityCalendar, string(calendar.Add)) == nativeui.SupportAvailable
+canOpenEditor := ok && contract.OperationSupport(nativeui.CapabilityCalendar, string(calendar.Edit)) == nativeui.SupportAvailable
+```
+
+`calendar/v1` remains available for capability-level checks. Older renderers
+may advertise it without operation details. An unimplemented operation
+returns `unsupported`. On iOS, use `status` to read the current authorization
+and handle permission outcomes when `add` or `read` runs.
 
 ## Event bounds
 

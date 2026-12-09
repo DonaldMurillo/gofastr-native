@@ -74,7 +74,10 @@ const record = "/notes/" + canary + "-42"
 func Command(payload string) (string, error) {
 	var c struct {
 		Kind, Route, Instance string
-		Hello *struct{ Capabilities map[string]string }
+		Hello *struct {
+			Capabilities map[string]string
+			Operations map[string][]string
+		}
 	}
 	if err := json.Unmarshal([]byte(payload), &c); err != nil {
 		return "", err
@@ -89,6 +92,16 @@ func Command(payload string) (string, error) {
 	reply := map[string]any{"version": 1, "connection": "conn-" + canary}
 	switch c.Kind {
 	case "hello":
+		if c.Hello.Capabilities["calendar/v1"] == "available" {
+			operations := c.Hello.Operations["calendar/v1"]
+			if os.Getenv("INSPECT_FIXTURE_LEGACY") == "1" {
+				if len(operations) != 0 {
+					return "", errors.New("nativeui: invalid command")
+				}
+			} else if len(operations) != 1 || operations[0] != "edit" {
+				return "", errors.New("fixture: missing calendar editor operation")
+			}
+		}
 		privacy = c.Hello.Capabilities["privacy/v1"] == "available"
 	case "close":
 	case "open":
@@ -125,7 +138,7 @@ func Command(payload string) (string, error) {
 				"list": map[string]any{"rows": []row{{ID: canary, Title: canary, Destination: record}}}}
 		case record:
 			reply["screen"] = map[string]any{"route": record, "title": canary, "text": canary,
-				"requires": []map[string]string{{"capability": canary + "/v1"}}}
+				"requires": []map[string]string{{"capability": canary + "/v1"}, {"capability": "iap/v1"}, {"capability": "text-to-speech/v1"}, {"capability": "speech-recognition/v1"}, {"capability": "scanner/v1"}}}
 		case "/locked":
 			if !privacy {
 				delete(reply, "instance")
@@ -288,7 +301,7 @@ func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
 	}
 	assertRedacted(t, temp, stdout, stderr)
 	report := decodeReport(t, stdout)
-	if report.Synthetic != inspectSyntheticNote || report.RoutePatterns || report.Redaction != inspectOpaqueNote || len(report.Results) != 4 || report.Failure != nil {
+	if report.Synthetic != inspectSyntheticNote || report.RoutePatterns || report.Redaction != inspectOpaqueNote || len(report.Results) != 8 || report.Failure != nil {
 		t.Fatalf("report: %+v", report)
 	}
 	byProfile := map[string]map[string]inspectScreen{}
@@ -320,8 +333,9 @@ func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
 		if text := screens["s3"].Outline; text == nil || text.Content != "list" || strings.Join(text.Links, ",") != "s6" {
 			t.Errorf("%s query screen outline %+v", result.Profile, text)
 		}
-		if record := screens["s6"].Outline; record == nil || record.Content != "text" || len(record.Requires) != 0 {
-			t.Errorf("%s record outline %+v (an undeclared capability must be dropped)", result.Profile, record)
+		want := []inspectRequirement{{Capability: "iap/v1"}, {Capability: "text-to-speech/v1"}, {Capability: "speech-recognition/v1"}, {Capability: "scanner/v1"}}
+		if record := screens["s6"].Outline; record == nil || record.Content != "text" || !slices.Equal(record.Requires, want) {
+			t.Errorf("%s record outline %+v, want only %v", result.Profile, record, want)
 		}
 		if weird := screens["s5"]; weird.Status != "refused" || weird.Code != "other" {
 			t.Errorf("%s unknown code = %+v", result.Profile, weird)
@@ -335,12 +349,27 @@ func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
 		t.Errorf("uikit s4 = %+v", got)
 	}
 	kinds := commandKinds(t, log)
-	// 6 opens per profile; /weird never returns an instance and /locked
-	// returns none under webview and minimal.
-	if len(kinds) != 3 || kinds["hello"] != 4 || kinds["open"] != 24 || kinds["close"] != 18 {
+	// /weird never returns an instance. Only UIKit and Android open /locked.
+	if len(kinds) != 3 || kinds["hello"] != 8 || kinds["open"] != 48 || kinds["close"] != 34 {
 		t.Errorf("command kinds = %v", kinds)
 	}
 	assertNoInspectLeftovers(t, module, temp, before)
+}
+
+func TestInspectKeepsLegacyHelloWorking(t *testing.T) {
+	_, log, _ := protocolFixture(t)
+	t.Setenv("INSPECT_FIXTURE_LEGACY", "1")
+	code, stdout, stderr := runInspect(t, "--pkg", "./fixture", "--profile", "android", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, stderr)
+	}
+	report := decodeReport(t, stdout)
+	if len(report.Results) != 1 || !report.Results[0].Connected || commandKinds(t, log)["hello"] != 2 {
+		t.Fatalf("legacy handshake: %+v", report)
+	}
+	if got := report.Profiles[0].Operations["calendar/v1"]; !slices.Equal(got, []string{"edit"}) {
+		t.Fatalf("profile operations = %v", got)
+	}
 }
 
 func TestInspectTextReportIsRedacted(t *testing.T) {
@@ -687,7 +716,7 @@ func TestInspectRegistryAddsPatternsWithoutContent(t *testing.T) {
 		}
 	}
 	report := decodeReport(t, stdout)
-	if !report.RoutePatterns || report.Redaction != inspectRegistryNote || len(report.Results) != 4 {
+	if !report.RoutePatterns || report.Redaction != inspectRegistryNote || len(report.Results) != 8 {
 		t.Fatalf("report: %+v", report)
 	}
 	for _, result := range report.Results {

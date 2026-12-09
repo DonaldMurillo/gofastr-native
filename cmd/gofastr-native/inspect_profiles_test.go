@@ -1,0 +1,120 @@
+package main
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+// Keep the synthetic profiles aligned with the actual Hello declarations.
+// Dynamic declarations contribute a name. Their values depend on the build
+// and environment described by the profile.
+func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	block := func(source, from, to string) string {
+		t.Helper()
+		_, tail, found := strings.Cut(source, from)
+		part, _, closed := strings.Cut(tail, to)
+		if !found || !closed {
+			t.Fatalf("could not locate renderer declaration between %q and %q", from, to)
+		}
+		return part
+	}
+	dictionary := regexp.MustCompile(`["']([a-z-]+/v1)["']:\s*(?:["'](available|fallback|unavailable)["'])?`)
+	dictionaryFacts := func(source string) map[string]string {
+		facts := make(map[string]string)
+		for _, match := range dictionary.FindAllStringSubmatch(source, -1) {
+			facts[match[1]] = match[2]
+		}
+		return facts
+	}
+
+	ios := dictionaryFacts(block(read("render/ios/GofastrNative.swift"), "let capabilities = [", "].merging("))
+	maps.Copy(ios, dictionaryFacts(block(read("render/ios/GofastrServiceRunner.swift"), "public static func capabilities()", "public func perform(")))
+	android := make(map[string]string)
+	activity := read("render/android/GofastrActivity.java")
+	androidHello := block(activity, "Map<String,String> caps =", "caps.putAll(")
+	for _, match := range regexp.MustCompile(`"([a-z]+)"`).FindAllStringSubmatch(block(androidHello, "new String[]{", "}"), -1) {
+		android[match[1]+"/v1"] = "available"
+	}
+	for _, match := range regexp.MustCompile(`caps\.put\("([a-z-]+/v1)",\s*(?:"(available|fallback|unavailable)")?`).FindAllStringSubmatch(androidHello, -1) {
+		android[match[1]] = match[2]
+	}
+	delete(android, "network/v1") // Only declared with the network status opt-in.
+	calendarEdit := regexp.MustCompile(`operations\.put\("calendar/v1", Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
+	if len(calendarEdit) != 2 {
+		t.Fatal("could not find the Android calendar operation declaration")
+	}
+
+	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "...serviceCapabilities"))
+	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))
+	files := regexp.MustCompile(`capability: '(available|fallback|unavailable)'`).FindStringSubmatch(read("render/webview/files.js"))
+	if len(files) != 2 {
+		t.Fatal("could not find the WebView file adapter capability")
+	}
+	webview["files/v1"] = files[1]
+
+	declarations := map[string]map[string]string{
+		"android": android, "uikit": ios, "webview": webview,
+		"appkit": dictionaryFacts(block(read("render/macos/GofastrMac.swift"), "let capabilities = [", "]")),
+	}
+	constants := make(map[string]string)
+	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
+		constants[match[1]] = match[2]
+	}
+	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
+		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
+		facts := make(map[string]string)
+		for _, match := range regexp.MustCompile(`nativeui\.(Capability\w+):\s*nativeui\.Support(\w+),`).FindAllStringSubmatch(caps, -1) {
+			facts[constants[match[1]]] = strings.ToLower(match[2])
+		}
+		declarations[renderer] = facts
+	}
+
+	for _, profile := range inspectProfiles() {
+		t.Run(profile.Name, func(t *testing.T) {
+			capabilities := make(map[nativeui.Capability]nativeui.Support)
+			for name, support := range profile.Caps {
+				capabilities[nativeui.Capability(name)] = nativeui.Support(support)
+			}
+			operations := make(map[nativeui.Capability][]string)
+			for name, names := range profile.Operations {
+				operations[nativeui.Capability(name)] = names
+			}
+			if _, err := nativeui.Negotiate(nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: profile.Renderer, Capabilities: capabilities, Operations: operations}); err != nil {
+				t.Fatal(err)
+			}
+			if profile.Name == "minimal" {
+				return
+			}
+			if profile.Name == "android" {
+				if modes := profile.Operations["calendar/v1"]; len(modes) != 1 || modes[0] != calendarEdit[1] {
+					t.Errorf("calendar operations are %v in the profile and %q in the renderer", modes, calendarEdit[1])
+				}
+			}
+			facts := declarations[profile.Name]
+			for name, support := range facts {
+				if got, ok := profile.Caps[name]; !ok || support != "" && got != support {
+					t.Errorf("%s is %q in the profile and %q in the renderer", name, got, support)
+				}
+			}
+			for name := range profile.Caps {
+				if _, ok := facts[name]; !ok {
+					t.Errorf("%s is declared only in the profile", name)
+				}
+			}
+		})
+	}
+}

@@ -114,7 +114,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.putAll(Extensions.capabilities(this));
-                JSONObject reply = command(JSON.object("kind","hello", "hello", JSON.object("minimum",1,"maximum",1,"renderer","android","capabilities",new JSONObject(caps))));
+                Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                operations.put("calendar/v1", Collections.singletonList("edit"));
+                JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
                 main.post(() -> {
@@ -234,6 +236,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject reply=new JSONObject(backend.command(request.toString()));
         if(reply.optInt("version")!=1) throw new IllegalStateException("Incompatible mobile protocol");
         return reply;
+    }
+    private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
+        JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
+        hello.put("operations", new JSONObject(operations));
+        try {
+            return command(JSON.object("kind", "hello", "hello", hello));
+        } catch (Exception e) {
+            // Older Go runtimes reject the extra field before opening a connection.
+            if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
+            hello.remove("operations");
+            return command(JSON.object("kind", "hello", "hello", hello));
+        }
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));
