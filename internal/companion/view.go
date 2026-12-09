@@ -445,7 +445,7 @@ func deviceDetail(d devicekit.Device) string {
 func buildDetail(r buildhistory.Record, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\r\n%s\r\n", buildLabel(r), r.ID)
-	fmt.Fprintf(&b, "Built %s by `%s` for %s, %s profile\r\n", r.Time.Local().Format("Mon 2 Jan 2006 15:04"), r.Command, platformLabel(r.Platform), dash(r.Profile))
+	fmt.Fprintf(&b, "Built %s by gofastr-native %s for %s, %s profile\r\n", r.Time.Local().Format("Mon 2 Jan 2006 15:04"), r.Command, platformLabel(r.Platform), dash(r.Profile))
 	if r.Device != "" {
 		fmt.Fprintf(&b, "Device: %s\r\n", r.Device)
 	}

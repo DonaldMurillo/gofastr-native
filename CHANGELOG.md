@@ -196,6 +196,18 @@ This repository holds two Go modules, tagged separately:
 
 #### Fixed
 
+- The Mac app shows what an action reports, such as "Launched Chord Harp
+  on <phone name>.", under the screen that ran it. Before, only VoiceOver
+  said it, so Launch and Install showed no sign of working.
+- A Mac dialog that asks for a choice shows why an option is unavailable
+  under it, not only in a tooltip.
+- The devices companion tries an iPhone action once more when the phone's
+  Wi-Fi connection has dropped, and says to unlock the phone when the
+  second try fails too, instead of showing devicectl's error. Its device
+  screen labels its button Refresh Apps, so it differs from the device
+  list's Refresh beside it. A searched list counts "3 of 91 builds", and
+  a build that cannot install names its platform in words ("built for the
+  iOS Simulator").
 - In the GPU window, the wheel, the scroll bar and Page Up and Page Down
   no longer jump back while a text field in the scrolled form has the
   focus.
