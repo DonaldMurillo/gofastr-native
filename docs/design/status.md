@@ -103,9 +103,10 @@ an enabled Windows IME is NOT RUN.
 ## Linux GTK 4 renderer
 
 `render/linux` draws `nativeui` screens with GTK 4 widgets in the app's
-own process. This is step 1 of the
-[desktop renderers](desktop-renderers.md) plan: the build pipeline and a
-window that draws lists, navigation, the title, actions and tabs.
+own process. This is steps 1 and 2 of the
+[desktop renderers](desktop-renderers.md) plan: the build pipeline, a
+window that draws lists, navigation, the title, actions and tabs, and
+editable forms with drafts.
 `build --platform linux --renderer native` writes the executable `<Exe>`,
 and `run` starts it on a Linux computer.
 
@@ -144,12 +145,10 @@ The window, following the GNOME HIG:
 - Data lives in `$XDG_DATA_HOME/<ID>`, or `~/.local/share/<ID>` when
   `XDG_DATA_HOME` is unset or relative.
 
-`hello` names the renderer `gtk` and offers navigation, editor and
-announcements. Every hello must offer the editor, but this step draws no
-form controls. What the window does not draw yet, it says in a dimmed line
-above the screen:
+`hello` names the renderer `gtk` and offers navigation, editor, drafts
+and announcements. What the window does not draw yet, it says in a dimmed
+line above the screen:
 
-- A form shows its fields as "Label: value" text.
 - List search, filters, Load More and multiple selection are not drawn.
 - A `sheet` screen shows in place of the window's screen, with Back
   closing it and the sidebar disabled while it is open.
@@ -211,10 +210,147 @@ NOT RUN:
 - HiDPI scaling, dark style and high contrast.
 - GTK older than 4.18; the 4.12 minimum comes from the API docs.
 
-Known gaps: forms are not editable and there are no drafts; no search,
-filters, paging or multiple selection; sheets are not dialogs; no
-master-detail in a wide window; Back focuses the list's first row rather
-than the row that was open; no app icon, `.desktop` file or packaging.
+Known gaps: no search, filters, paging or multiple selection; sheets are
+not dialogs; no master-detail in a wide window; Back focuses the list's
+first row rather than the row that was open; no app icon, `.desktop` file
+or packaging.
+
+### Forms and drafts (step 2)
+
+Form fields are GTK widgets, following the GNOME HIG:
+
+- `text` is a `GtkEntry`, with the field's placeholder.
+- `multiline` is a `GtkTextView` in a scrolled window. GTK has no
+  placeholder for a text view, so a dimmed label over it shows the
+  placeholder while it is empty. Tab leaves the text view rather than
+  inserting a tab, so the Tab order follows the fields.
+- `toggle` is a `GtkSwitch`, and `select` a `GtkDropDown`. A disabled
+  option is listed only while it is the field's value.
+- `date` and `time` are a `GtkMenuButton` showing the value, or the
+  placeholder ("No date", "No time") when there is none. Its popover holds
+  a `GtkCalendar` for a date, or hour and minute `GtkSpinButton`s for a
+  time, and a Clear button when the field is optional. The date shows in
+  the locale's short form (`%x`); the time as 24-hour HH:MM. Opening the
+  popover of an empty field sets it to the day or hour the popover shows,
+  so the field holds what the person sees; Clear empties it again.
+
+A plain form has its labels in a column to the left of the controls. A
+`document` form shows its title (in the `title-2` style) and body full
+width with no visible label, and its detail fields in a `GtkExpander`
+named by the form ("Note details" in Notes). A field's error shows in a
+line under it in the `error` style, the control gets the `error` style
+too, and a detail field's error opens the expander. The line under the
+form shows the controller's status: the draft's state ("Unsaved changes ·
+draft kept on this device", "Unsaved draft restored · tap Done to save"),
+the failed action's message, or the form's own status. A disabled field is
+insensitive and reports no edits.
+
+Each control's accessible name is its label: `gtk_label_set_mnemonic_widget`
+sets the labelled-by relation, a full-width field sets the label property,
+and a date or time button is named "label, value". A required field sets
+the required property. An error is the control's accessible description,
+and the control's invalid state is set while it shows.
+
+Every change goes to the controller's `Edit`, which checkpoints the buffer
+250 ms after typing stops. The widgets are built when a form is shown, and
+again only when its shape changes (fields, kinds, labels, options or
+disabled states). A frame that echoes typing, a checkpoint or a failed save
+updates the errors and the status line in place. Values are written into
+the widgets only when the controller's form version changes, and then only
+into a widget that shows something else, so the caret and an input
+method's composition are left alone. A new form screen focuses its first
+enabled empty text field (a new note's title), or its first enabled field;
+an entry takes the focus without selecting its text. The primary action
+(Done or Save) is the header bar's suggested button. Leaving a form with
+unsaved changes by Back, Alt+Left, another tab or the window's close button
+asks the form's question in a `GtkAlertDialog`: Keep Editing (the default),
+Keep Draft when the form keeps drafts, and Discard.
+
+Checked in the same kind of container as step 1, not on a Linux desktop:
+Debian trixie (linux/arm64), GTK 4.18, the Adwaita icon theme and
+`librsvg2-common`, Xvfb at 1280 × 800 with no window manager, a D-Bus
+session bus and the AT-SPI bus. `GOARCH=arm64 go run ./cmd/gofastr-native build --platform linux --renderer native --pkg ./examples/notes/notesnative`
+built the executable on macOS, and it ran in the container with no saved
+notes. The window was driven with `xdotool` key and mouse events and
+captured with `import -window root`; the screenshots were looked at and are
+not committed. The accessibility tree was read over AT-SPI with
+`python3-gi` and `gir1.2-atspi-2.0`. They showed:
+
+- New note opened an empty form with the caret in the title. Typing
+  "Shopping list", four Left presses and "X" gave "Shopping Xlist": the
+  caret stayed where it was while the checkpoints redrew the form. The
+  status line changed to "Unsaved changes · draft kept on this device".
+- Tab moved to the body. Two lines typed there, then Up, End and more text
+  edited the first line in place. Tab and Space opened Note details. Space
+  turned on Pinned; the Tag drop-down opened and Down, Down, Return chose
+  Work; the date popover's calendar picked 24 December; the time popover's
+  spin buttons set 02:45, and Clear emptied the date before it was picked
+  again.
+- Done saved the note: the list showed "Shopping Xlist" with "Pinned ·
+  work", and the status line read "Note saved". Opening it again showed the
+  saved values, including the date and time.
+- With unsaved text, Alt+Left and the Back button asked "Keep your
+  draft?" with Keep Editing, Keep Draft and Discard Changes. Keep Editing
+  kept the text and the focus, and typing went on in the field. Keep Draft
+  went back to the list, and the note then opened with the draft and
+  "Unsaved draft restored · tap Done to save". Discard Changes went back,
+  and the note then opened with its saved text.
+- Choosing Files in the sidebar with unsaved text asked the same question.
+  Keep Editing stayed on the note with Notes selected in the sidebar;
+  Discard Changes opened Files.
+- The window's close button with unsaved text asked the same question.
+  Keep Editing left the window open. Keep Draft exited with status 0, and
+  after a relaunch the note opened with the draft. Discard Changes exited
+  with status 0, and after a relaunch the note opened with its saved title.
+  A draft checkpointed before the process was killed was restored too.
+- Done on an empty new note showed "Required." under the title, the entry
+  in the error style, and the runtime's message on the status line. AT-SPI
+  reported the title as a text named "Title" with the description
+  "Required." and the required and invalid-entry states; the body was a
+  text named "Note".
+- A small app made for this check, and not committed, drew a plain form
+  with every field kind and two disabled fields (a text field and a
+  switch). AT-SPI named every control by its label, the date and time
+  buttons "Due date, No date" and "Start time, No time", and reported both
+  disabled fields without the sensitive state. Clicking the disabled field
+  and typing left its value alone and the focus in the next field. Tab went
+  through the enabled fields in order, then to the header bar's Save, then
+  back to the first field, skipping the disabled ones. A one-character name
+  showed the app's field error under the field; a valid save sent the
+  disabled fields' values unchanged.
+- The app printed no GTK warnings or criticals.
+
+Under bare Xvfb, popovers have black corners where the theme's rounded
+shadow would be, since there is no compositor, and the first time the date
+popover opened it drew as a black square; opening it again drew the
+calendar, and later empty and filled opens drew it too. Whether either
+happens on a desktop with a compositor is NOT RUN.
+
+The unit tests in `render/linux` map the fixture app's note editor and a
+hand-built plain form to what the window draws: each field kind, labels,
+placeholders, options, required, disabled, the document layout, field
+errors and the draft notice. They edit every kind of field through the
+controller and check that the form keeps its shape and version, so the
+window leaves its widgets alone, and they check the focus choice and the
+date and time wire format. They run on every operating system. `go vet`
+for linux/amd64 and linux/arm64 passed on macOS.
+
+NOT RUN for step 2:
+
+- Typing through an input method (IBus or Fcitx) and its preedit text.
+  The widgets are not touched while the person types, but no composition
+  was driven.
+- Orca. AT-SPI names, descriptions and states were read back, which is
+  not a screen reader pass.
+- A Linux desktop, Wayland, a window manager or compositor, and amd64.
+  The alert dialog sat at the screen's corner because nothing placed it.
+- Dark style, high contrast and HiDPI scaling of the form.
+
+Known gaps for step 2: the form is not made insensitive while a request
+runs. Return in an entry does not run the primary action. The time field
+has no 12-hour display. A failed action's message on the status line is
+dimmed like any other status. Typing after a leave is approved but before
+the next screen opens is lost, as on macOS and Windows.
 
 ## Windows native renderer
 
@@ -1337,8 +1473,8 @@ drafts, sheets, presentations, search, filters, paging and multiple
 selection (see [macOS native renderer](#macos-native-renderer-appkit)).
 Windows builds and runs the same three steps (see
 [Windows native renderer](#windows-native-renderer)). Linux builds and
-runs step 1, lists, navigation and tabs in GTK 4 (see
-[Linux GTK 4 renderer](#linux-gtk-4-renderer)); forms and drafts are next.
+runs steps 1 and 2 in GTK 4, lists, navigation, tabs, forms and drafts (see
+[Linux GTK 4 renderer](#linux-gtk-4-renderer)); sheets and search are next.
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only

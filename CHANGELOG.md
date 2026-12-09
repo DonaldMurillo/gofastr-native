@@ -60,10 +60,18 @@ This repository holds two Go modules, tagged separately:
   `GtkListView` whose rows open the next screen. Back and Alt+Left
   return. `build --platform linux --renderer native` writes the
   executable from any operating system with `CGO_ENABLED=0`, and `run`
-  starts it on Linux. It needs GTK 4.12 or newer at run time. Forms show
-  as text, and search, filters, paging and sheets are not drawn yet.
-  `nativeui` accepts `gtk` as a renderer name in `hello`. See
+  starts it on Linux. It needs GTK 4.12 or newer at run time. Search,
+  filters, paging and sheets are not drawn yet. `nativeui` accepts `gtk`
+  as a renderer name in `hello`. See
   [status](docs/design/status.md#linux-gtk-4-renderer).
+- The Linux renderer draws forms with GTK widgets: an entry for text, a
+  text view for multiline text, a switch, a drop-down, and a menu button
+  with a calendar or hour and minute popover for dates and times. Labels,
+  placeholders, disabled fields and field errors show, and each control's
+  accessible name is its label, with its error as the description. Edits
+  go to the shared controller, which checkpoints drafts; leaving or closing
+  with unsaved changes asks to keep or discard them. A new form focuses its
+  first empty text field. The renderer now offers drafts in `hello`.
 - The Windows renderer draws list search (a search box), select and
   toggle filters (a Filter menu), Load More paging and multiple selection,
   whose row IDs go to the list's actions. `sheet` navigation opens an

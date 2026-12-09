@@ -31,9 +31,14 @@ const (
 	policyAutomatic       = 1
 	ellipsizeEnd          = 3
 	phaseCapture          = 1
-	accessibleLabel       = 4 // GTK_ACCESSIBLE_PROPERTY_LABEL
-	listScrollFocus       = 1 // GTK_LIST_SCROLL_FOCUS
-	sourceRemove          = 0 // G_SOURCE_REMOVE
+	accessibleDescription = 1          // GTK_ACCESSIBLE_PROPERTY_DESCRIPTION
+	accessibleLabel       = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
+	accessibleRequired    = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
+	accessibleInvalid     = 5          // GTK_ACCESSIBLE_STATE_INVALID
+	wrapWordChar          = 3          // GTK_WRAP_WORD_CHAR
+	invalidListPosition   = 0xffffffff // GTK_INVALID_LIST_POSITION
+	listScrollFocus       = 1          // GTK_LIST_SCROLL_FOCUS
+	sourceRemove          = 0          // G_SOURCE_REMOVE
 )
 
 var (
@@ -120,6 +125,66 @@ var (
 	gtkWidgetIsAncestor         func(widget, ancestor uintptr) bool
 	gtkWidgetAddController      func(widget, controller uintptr)
 	gtkAccessibleUpdateProperty func(accessible uintptr, property int32, value string, end int32)
+	gtkAccessibleUpdateFlag     func(accessible uintptr, property int32, value int32, end int32)
+	gtkAccessibleUpdateState    func(accessible uintptr, state int32, value int32, end int32)
+	gtkAccessibleResetProperty  func(accessible uintptr, property int32)
+	gtkWidgetRemoveCSSClass     func(widget uintptr, class string)
+	gtkWidgetSetCanTarget       func(widget uintptr, can bool)
+	gtkWidgetSetFocusable       func(widget uintptr, focusable bool)
+	gFree                       func(memory unsafe.Pointer)
+
+	gtkEntryNew                       func() uintptr
+	gtkEntrySetPlaceholderText        func(entry uintptr, text string)
+	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
+	gtkEditableGetText                func(editable uintptr) string
+	gtkEditableSetText                func(editable uintptr, text string)
+	gtkEditableSetWidthChars          func(editable uintptr, chars int32)
+	gtkTextViewNew                    func() uintptr
+	gtkTextViewGetBuffer              func(view uintptr) uintptr
+	gtkTextViewSetWrapMode            func(view uintptr, mode int32)
+	gtkTextViewSetAcceptsTab          func(view uintptr, accepts bool)
+	gtkTextViewSetTopMargin           func(view uintptr, margin int32)
+	gtkTextViewSetBottomMargin        func(view uintptr, margin int32)
+	gtkTextViewSetLeftMargin          func(view uintptr, margin int32)
+	gtkTextViewSetRightMargin         func(view uintptr, margin int32)
+	gtkTextBufferSetText              func(buffer uintptr, text string, length int32)
+	gtkTextBufferGetBounds            func(buffer uintptr, start, end *textIter)
+	gtkTextBufferGetText              func(buffer uintptr, start, end *textIter, hidden bool) unsafe.Pointer
+	gtkSwitchNew                      func() uintptr
+	gtkSwitchSetActive                func(widget uintptr, active bool)
+	gtkSwitchGetActive                func(widget uintptr) bool
+	gtkDropDownNewFromStrings         func(strings uintptr) uintptr
+	gtkDropDownSetSelected            func(dropDown uintptr, position uint32)
+	gtkDropDownGetSelected            func(dropDown uintptr) uint32
+	gtkMenuButtonSetPopover           func(button, popover uintptr)
+	gtkMenuButtonSetChild             func(button, child uintptr)
+	gtkMenuButtonPopdown              func(button uintptr)
+	gtkPopoverNew                     func() uintptr
+	gtkPopoverSetChild                func(popover, child uintptr)
+	gtkCalendarNew                    func() uintptr
+	gtkCalendarSelectDay              func(calendar, date uintptr)
+	gtkCalendarGetDate                func(calendar uintptr) uintptr
+	gDateTimeNewLocal                 func(year, month, day, hour, minute int32, seconds float64) uintptr
+	gDateTimeGetYear                  func(date uintptr) int32
+	gDateTimeGetMonth                 func(date uintptr) int32
+	gDateTimeGetDayOfMonth            func(date uintptr) int32
+	gDateTimeFormat                   func(date uintptr, format string) unsafe.Pointer
+	gDateTimeUnref                    func(date uintptr)
+	gtkSpinButtonNewWithRange         func(min, max, step float64) uintptr
+	gtkSpinButtonSetValue             func(spin uintptr, value float64)
+	gtkSpinButtonGetValueAsInt        func(spin uintptr) int32
+	gtkSpinButtonSetWrap              func(spin uintptr, wrap bool)
+	gtkExpanderNew                    func(label string) uintptr
+	gtkExpanderSetChild               func(expander, child uintptr)
+	gtkExpanderSetExpanded            func(expander uintptr, expanded bool)
+	gtkGridNew                        func() uintptr
+	gtkGridAttach                     func(grid, child uintptr, column, row, width, height int32)
+	gtkGridSetRowSpacing              func(grid uintptr, spacing uint32)
+	gtkGridSetColumnSpacing           func(grid uintptr, spacing uint32)
+	gtkOverlayNew                     func() uintptr
+	gtkOverlaySetChild                func(overlay, child uintptr)
+	gtkOverlayAddOverlay              func(overlay, child uintptr)
+	gtkLabelSetMnemonicWidget         func(label, widget uintptr)
 
 	gtkStackNew                 func() uintptr
 	gtkStackAddTitled           func(stack, child uintptr, name, title string) uintptr
@@ -244,6 +309,65 @@ func loadGTK() error {
 		{&gtkWidgetIsAncestor, "gtk_widget_is_ancestor"},
 		{&gtkWidgetAddController, "gtk_widget_add_controller"},
 		{&gtkAccessibleUpdateProperty, "gtk_accessible_update_property"},
+		{&gtkAccessibleUpdateFlag, "gtk_accessible_update_property"},
+		{&gtkAccessibleUpdateState, "gtk_accessible_update_state"},
+		{&gtkAccessibleResetProperty, "gtk_accessible_reset_property"},
+		{&gtkWidgetRemoveCSSClass, "gtk_widget_remove_css_class"},
+		{&gtkWidgetSetCanTarget, "gtk_widget_set_can_target"},
+		{&gtkWidgetSetFocusable, "gtk_widget_set_focusable"},
+		{&gFree, "g_free"},
+		{&gtkEntryNew, "gtk_entry_new"},
+		{&gtkEntrySetPlaceholderText, "gtk_entry_set_placeholder_text"},
+		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
+		{&gtkEditableGetText, "gtk_editable_get_text"},
+		{&gtkEditableSetText, "gtk_editable_set_text"},
+		{&gtkEditableSetWidthChars, "gtk_editable_set_width_chars"},
+		{&gtkTextViewNew, "gtk_text_view_new"},
+		{&gtkTextViewGetBuffer, "gtk_text_view_get_buffer"},
+		{&gtkTextViewSetWrapMode, "gtk_text_view_set_wrap_mode"},
+		{&gtkTextViewSetAcceptsTab, "gtk_text_view_set_accepts_tab"},
+		{&gtkTextViewSetTopMargin, "gtk_text_view_set_top_margin"},
+		{&gtkTextViewSetBottomMargin, "gtk_text_view_set_bottom_margin"},
+		{&gtkTextViewSetLeftMargin, "gtk_text_view_set_left_margin"},
+		{&gtkTextViewSetRightMargin, "gtk_text_view_set_right_margin"},
+		{&gtkTextBufferSetText, "gtk_text_buffer_set_text"},
+		{&gtkTextBufferGetBounds, "gtk_text_buffer_get_bounds"},
+		{&gtkTextBufferGetText, "gtk_text_buffer_get_text"},
+		{&gtkSwitchNew, "gtk_switch_new"},
+		{&gtkSwitchSetActive, "gtk_switch_set_active"},
+		{&gtkSwitchGetActive, "gtk_switch_get_active"},
+		{&gtkDropDownNewFromStrings, "gtk_drop_down_new_from_strings"},
+		{&gtkDropDownSetSelected, "gtk_drop_down_set_selected"},
+		{&gtkDropDownGetSelected, "gtk_drop_down_get_selected"},
+		{&gtkMenuButtonSetPopover, "gtk_menu_button_set_popover"},
+		{&gtkMenuButtonSetChild, "gtk_menu_button_set_child"},
+		{&gtkMenuButtonPopdown, "gtk_menu_button_popdown"},
+		{&gtkPopoverNew, "gtk_popover_new"},
+		{&gtkPopoverSetChild, "gtk_popover_set_child"},
+		{&gtkCalendarNew, "gtk_calendar_new"},
+		{&gtkCalendarSelectDay, "gtk_calendar_select_day"},
+		{&gtkCalendarGetDate, "gtk_calendar_get_date"},
+		{&gDateTimeNewLocal, "g_date_time_new_local"},
+		{&gDateTimeGetYear, "g_date_time_get_year"},
+		{&gDateTimeGetMonth, "g_date_time_get_month"},
+		{&gDateTimeGetDayOfMonth, "g_date_time_get_day_of_month"},
+		{&gDateTimeFormat, "g_date_time_format"},
+		{&gDateTimeUnref, "g_date_time_unref"},
+		{&gtkSpinButtonNewWithRange, "gtk_spin_button_new_with_range"},
+		{&gtkSpinButtonSetValue, "gtk_spin_button_set_value"},
+		{&gtkSpinButtonGetValueAsInt, "gtk_spin_button_get_value_as_int"},
+		{&gtkSpinButtonSetWrap, "gtk_spin_button_set_wrap"},
+		{&gtkExpanderNew, "gtk_expander_new"},
+		{&gtkExpanderSetChild, "gtk_expander_set_child"},
+		{&gtkExpanderSetExpanded, "gtk_expander_set_expanded"},
+		{&gtkGridNew, "gtk_grid_new"},
+		{&gtkGridAttach, "gtk_grid_attach"},
+		{&gtkGridSetRowSpacing, "gtk_grid_set_row_spacing"},
+		{&gtkGridSetColumnSpacing, "gtk_grid_set_column_spacing"},
+		{&gtkOverlayNew, "gtk_overlay_new"},
+		{&gtkOverlaySetChild, "gtk_overlay_set_child"},
+		{&gtkOverlayAddOverlay, "gtk_overlay_add_overlay"},
+		{&gtkLabelSetMnemonicWidget, "gtk_label_set_mnemonic_widget"},
 		{&gtkStackNew, "gtk_stack_new"},
 		{&gtkStackAddTitled, "gtk_stack_add_titled"},
 		{&gtkStackRemove, "gtk_stack_remove"},
@@ -328,6 +452,24 @@ func cStrings(values []string) (array []*byte, first uintptr) {
 // alertText escapes s for gtk_alert_dialog_new, whose message is a printf
 // format.
 func alertText(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
+// textIter has room for a GtkTextIter, which callers allocate: 14
+// pointer-sized and int fields, under 128 bytes on 64-bit systems.
+type textIter [16]uint64
+
+// takeString copies a C string GLib allocated and frees it.
+func takeString(p unsafe.Pointer) string {
+	if p == nil {
+		return ""
+	}
+	n := 0
+	for *(*byte)(unsafe.Add(p, n)) != 0 {
+		n++
+	}
+	s := string(unsafe.Slice((*byte)(p), n))
+	gFree(p)
+	return s
+}
 
 // connect connects handler to signal on instance with data.
 func connect(instance uintptr, signal string, handler, data uintptr) {
