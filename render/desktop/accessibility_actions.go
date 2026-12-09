@@ -1,0 +1,185 @@
+//go:build windows || darwin || linux
+
+package desktop
+
+// Actions an assistive technology asks for. The platform bridges record
+// them on the thread that delivers the request and run them on the UI
+// thread, through the same code paths as keyboard and pointer input.
+
+type accPending struct {
+	verb string // "invoke", "menu-item", "menu-focus", "expand", "collapse", "toggle", "settext", "select", "focus"
+	key  string
+	row  int
+	text string
+}
+
+type accActions struct {
+	Wake      func()
+	Invoke    func(key string)
+	MenuItem  func(key string, index int)
+	MenuFocus func(key string, index int)
+	SetMenu   func(key string, expanded bool)
+	Toggle    func(key string)
+	SetText   func(key, value string)
+	Select    func(key string, row int)
+	SetFocus  func(key string)
+}
+
+// run performs queued actions in order. Call it on the UI thread.
+func (a accActions) run(items []accPending) {
+	for _, it := range items {
+		switch it.verb {
+		case "invoke":
+			if a.Invoke != nil {
+				a.Invoke(it.key)
+			}
+		case "menu-item":
+			if a.MenuItem != nil {
+				a.MenuItem(it.key, it.row)
+			}
+		case "menu-focus":
+			if a.MenuFocus != nil {
+				a.MenuFocus(it.key, it.row)
+			}
+		case "expand", "collapse":
+			if a.SetMenu != nil {
+				a.SetMenu(it.key, it.verb == "expand")
+			}
+		case "toggle":
+			if a.Toggle != nil {
+				a.Toggle(it.key)
+			}
+		case "settext":
+			if a.SetText != nil {
+				a.SetText(it.key, it.text)
+			}
+		case "select":
+			if a.Select != nil {
+				a.Select(it.key, it.row)
+			}
+		case "focus":
+			if a.SetFocus != nil {
+				a.SetFocus(it.key)
+			}
+		}
+	}
+}
+
+func (w *gpuWindow) accessibleControl(key string) (placedNode, bool) {
+	item, ok := w.scene.find(key)
+	if dialog, shown := w.scene.topDialog(); shown && item.dialog != dialog.node.key {
+		return placedNode{}, false
+	}
+	return item, ok
+}
+
+// accDefaultActions maps assistive technology actions to the renderer's input paths.
+// They run on the UI thread from Update.
+func (w *gpuWindow) accDefaultActions() accActions {
+	return accActions{
+		Wake: func() {
+			select {
+			case w.accessibilityWake <- struct{}{}:
+			default:
+			}
+		},
+		Invoke: func(key string) {
+			item, ok := w.accessibleControl(key)
+			if !ok {
+				return
+			}
+			w.confirmInput()
+			switch item.node.kind {
+			case buttonNode:
+				w.press(item)
+			case menuNode:
+				if w.openMenu == key {
+					w.openMenu = ""
+				} else {
+					w.openMenuList(item)
+				}
+			case choiceNode:
+				c := item.node.value.(Choice)
+				if len(c.Options) > 0 {
+					w.scene.focus = key
+					w.changeChoice(item, (max(0, c.Selected)+1)%len(c.Options))
+				}
+			case detailNode:
+				if d := item.node.value.(Detail); d.Copy != "" {
+					w.scene.focus = key
+					w.copyMessage(d.Copy)
+				}
+			}
+		},
+		MenuItem: func(key string, index int) {
+			item, ok := w.accessibleControl(key)
+			if ok && item.node.kind == menuNode && w.openMenu == key {
+				w.openMenu = ""
+				w.pickMenu(item, index)
+			}
+		},
+		MenuFocus: func(key string, index int) {
+			item, ok := w.accessibleControl(key)
+			if ok && item.node.kind == menuNode && w.openMenu == key {
+				menu := item.node.value.(Menu)
+				if index >= 0 && index < len(menu.Items) && menu.Items[index].enabled() {
+					item.state.menu = index
+				}
+			}
+		},
+		SetMenu: func(key string, expanded bool) {
+			item, ok := w.accessibleControl(key)
+			if !ok || item.node.kind != menuNode {
+				return
+			}
+			if expanded && w.openMenu != key {
+				w.confirmInput()
+				w.openMenuList(item)
+			} else if !expanded && w.openMenu == key {
+				w.openMenu = ""
+			}
+		},
+		Toggle: func(key string) {
+			if item, ok := w.accessibleControl(key); ok {
+				w.pressToggle(item)
+			}
+		},
+		SetText: func(key, value string) {
+			item, ok := w.accessibleControl(key)
+			if !ok {
+				return
+			}
+			if f, ok := item.node.value.(Field); ok && f.editable() {
+				w.confirmInput()
+				w.scene.focus = key
+				f.Change(value)
+				w.refresh()
+			}
+		},
+		Select: func(key string, row int) {
+			if item, ok := w.accessibleControl(key); ok {
+				w.confirmInput()
+				w.openChoice, w.openMenu = "", ""
+				if item.node.kind == tabsNode {
+					w.scene.focus = key
+					w.selectTab(item, row)
+				} else if item.node.kind == tableNode {
+					w.selectRow(item, row)
+				}
+			}
+		},
+		SetFocus: func(key string) {
+			w.confirmInput()
+			if item, ok := w.accessibleControl(key); ok && item.focusable() {
+				if key != w.openMenu {
+					w.openMenu = ""
+				}
+				if key != w.openChoice {
+					w.openChoice = ""
+				}
+				w.scene.focus = key
+				w.scene.reveal(key)
+			}
+		},
+	}
+}

@@ -14,7 +14,8 @@ import (
 // controls, so without help a screen reader sees an empty client area. The
 // functions in this file translate a laid-out scene into a snapshot of
 // accessible elements (role, name, state, bounds, focus) that the platform
-// adapter in accessibility_windows.go exposes through Windows UI Automation.
+// adapters expose: accessibility_windows.go through Windows UI Automation,
+// accessibility_darwin.go through NSAccessibility on macOS.
 //
 // This file is platform-neutral: it reads the scene and produces data. The
 // renderer builds the snapshot after layout, hands it to the UIA provider,
@@ -151,7 +152,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			add(accElement{
 				Key: item.node.key, Role: accButtonRole, Name: b.Label,
 				Enabled:   b.Press != nil && !b.Disabled,
-				Focusable: item.focusable(), Box: item.box, Parent: -1,
+				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
 		case sliderNode:
 			r := item.node.value.(Range)
@@ -183,7 +184,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			add(accElement{
 				Key: item.node.key, Role: accComboRole, Name: selected, Value: selected,
 				Enabled:   c.Change != nil,
-				Focusable: item.focusable(), Box: item.box, Parent: -1,
+				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
 		case tabsNode:
 			tabs := item.node.value.(Tabs)
