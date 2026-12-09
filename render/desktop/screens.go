@@ -563,7 +563,10 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 		}
 		nodes = append(nodes, HStack(8, append(filters, Node{})...).Height(34))
 	}
-	nodes = append(nodes, textLines(list.Header)...)
+	// A table names its list in its header; other lists show it as text.
+	if len(list.Rows) == 0 || list.Multiple {
+		nodes = append(nodes, textLines(list.Header)...)
+	}
 	switch {
 	case len(list.Rows) == 0:
 		nodes = append(nodes, textLines(list.Empty)...)
@@ -587,22 +590,23 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 			nodes = append(nodes, check)
 		}
 	default:
+		// A list row: the title over its subtitle, the metadata at the
+		// right, as the native renderers draw it.
 		rows := list.Rows
-		columns := []Column{{Title: firstNonEmpty(list.Header, p.Heading)}}
-		if slices.ContainsFunc(rows, func(r nativeframe.RowView) bool { return r.Detail != "" }) {
-			columns = []Column{{Title: firstNonEmpty(list.Header, p.Heading), Width: 260}, {Title: ""}}
-		}
-		table := VirtualTable(key+"-rows", Table{Key: p.Key, Columns: columns, Count: len(rows), Selected: list.Selected,
-			Cell: func(row, column int) string {
+		field := func(get func(nativeframe.RowView) string) func(int) string {
+			return func(row int) string {
 				if row < 0 || row >= len(rows) {
 					return ""
 				}
-				if column == 1 {
-					return rows[row].Detail
-				}
-				return rows[row].Title
-			},
-			Select: func(row int) { w.controller.OpenRow(level, row) },
+				return get(rows[row])
+			}
+		}
+		table := VirtualTable(key+"-rows", Table{Key: p.Key, Columns: []Column{{Title: firstNonEmpty(list.Header, p.Heading)}},
+			Count: len(rows), Selected: list.Selected,
+			Cell:     func(row, _ int) string { return field(func(r nativeframe.RowView) string { return r.Title })(row) },
+			Subtitle: field(func(r nativeframe.RowView) string { return r.Subtitle }),
+			Trailing: field(func(r nativeframe.RowView) string { return r.Metadata }),
+			Select:   func(row int) { w.controller.OpenRow(level, row) },
 		})
 		if sheet {
 			table = table.Height(240)

@@ -288,3 +288,24 @@ func TestAccIDStable(t *testing.T) {
 		t.Errorf("distinct keys collided")
 	}
 }
+
+// A table of list rows reads each row as its title, subtitle and trailing
+// text, and its rows are the list row's height.
+func TestAccSnapshotListRows(t *testing.T) {
+	titles := []string{"Phone", "Simulator"}
+	view := View{Title: "Devices", Table: Table{
+		Key: "devices", Columns: []Column{{Title: "Devices"}}, Count: 2,
+		Cell:     func(row, _ int) string { return titles[row] },
+		Subtitle: func(row int) string { return []string{"iPhone · Wi-Fi", ""}[row] },
+		Trailing: func(row int) string { return []string{"Ready", "Shut down"}[row] },
+		Select:   func(int) {},
+	}}
+	snap := accScene(t, view, image.Pt(800, 600))
+	phone, sim := accFind(t, snap, "table", 0), accFind(t, snap, "table", 1)
+	if phone.Name != "Phone, iPhone · Wi-Fi, Ready" || sim.Name != "Simulator, Shut down" {
+		t.Fatalf("names %q, %q", phone.Name, sim.Name)
+	}
+	if phone.Box.Dy() != listRowHeight || sim.Box.Min.Y != phone.Box.Max.Y {
+		t.Fatalf("row boxes %v, %v", phone.Box, sim.Box)
+	}
+}
