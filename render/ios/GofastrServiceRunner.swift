@@ -43,7 +43,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     static func nativeCapabilities() -> [String: String] {
-        capabilities().merging(["network/v1": "available", "deviceinfo/v1": "available"]) { _, native in native }
+        capabilities().merging(["network/v1": "available", "deviceinfo/v1": "available", "open-url/v1": "available"]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
 
@@ -120,7 +120,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil {
+        if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil || request.openURL != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -223,6 +223,18 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let clipboard = request.clipboard {
             UIPasteboard.general.string = clipboard.text
             finish(token, MobileServiceResult(status: "completed"))
+            return
+        }
+        if let request = request.openURL {
+            // UIKit owns the handoff once submitted. Wait for its result.
+            durableServiceActive = true
+            request.perform(open: { url, completed in
+                UIApplication.shared.open(url, options: [:], completionHandler: completed)
+            }) { [weak self] result in
+                guard let self, self.settlement.active == token else { return }
+                self.durableServiceActive = false
+                self.finish(token, result)
+            }
             return
         }
         guard let presenter, let window = presenter.viewIfLoaded?.window, presenter.presentedViewController == nil else {

@@ -174,9 +174,8 @@ credentials (use punycode for internationalized hosts), the same rules as
 `device/browser`, and uses Android's browser or other selected handler.
 A completed result means Android accepted the handoff, not that a page loaded.
 No handler returns `unsupported`. Use Go navigation for destinations inside
-the same app. Native iOS does not advertise `open-url/v1`; there, the
-in-app `browser/v1` service ([UIKit service notes](../render/ios/docs/services.md#in-app-browser))
-shows web pages, and Android reports `browser/v1` unavailable.
+the same app. Native iOS has its own [system handoff and Universal Link setup](ios-web-links.md).
+Android reports the in-app `browser/v1` service unavailable.
 
 Inbound Android App Links are separate and opt-in:
 

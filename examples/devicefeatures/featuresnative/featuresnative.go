@@ -244,6 +244,10 @@ func newApp() (*nativeui.App, error) {
 		inboxMu.Unlock()
 		return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/features/scanned"}}, nil
 	}
+	linkPlatform, linkLabel, linkURL := "Android", "Open Android App Links guide", "https://developer.android.com/training/app-links"
+	if goruntime.GOOS == "ios" {
+		linkPlatform, linkLabel, linkURL = "iOS", "Open Universal Links guide", "https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app"
+	}
 	routes := []nativeui.Route{{Path: Root(), Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		rows := []nativeui.Row{
 			{ID: "device", Title: "Device and battery", Destination: "/features/device"},
@@ -257,7 +261,7 @@ func newApp() (*nativeui.App, error) {
 			{ID: "refresh", Title: "Background refresh", Destination: "/features/refresh"},
 			{ID: "push", Title: "Push notifications", Destination: "/features/push"},
 		}
-		if goruntime.GOOS == "android" {
+		if goruntime.GOOS == "android" || goruntime.GOOS == "ios" {
 			rows = append(rows, nativeui.Row{ID: "links", Title: "Web links", Destination: "/features/links"})
 		}
 		return nativeui.Screen{Title: "Device features", Prompt: "The same Go screens run on Android and iOS.", Actions: []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}, List: &nativeui.List{Rows: rows}}, nil
@@ -358,13 +362,13 @@ func newApp() (*nativeui.App, error) {
 			Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
 				return nativeui.Screen{
 					Title:    "Web links",
-					Text:     "Open a web URL with Android. Link source: " + preview(request.Values["source"]),
-					Actions:  []nativeui.Action{{ID: "open-web", Label: "Open Android App Links guide", Primary: true}},
+					Text:     "Open a web URL with " + linkPlatform + ". Link source: " + preview(request.Values["source"]),
+					Actions:  []nativeui.Action{{ID: "open-web", Label: linkLabel, Primary: true}},
 					Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityOpenURL}},
 				}, nil
 			},
 			Actions: map[string]nativeui.Handle{
-				"open-web": service(nativeui.ServiceRequest{OpenURL: &links.Open{URL: "https://developer.android.com/training/app-links"}}),
+				"open-web": service(nativeui.ServiceRequest{OpenURL: &links.Open{URL: linkURL}}),
 			},
 			Services: map[string]nativeui.ServiceRespond{"device": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
 				return nativeui.Result{Announcement: result.Message}, nil

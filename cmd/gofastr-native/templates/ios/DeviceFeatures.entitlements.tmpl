@@ -5,4 +5,5 @@
 {{if .AppGroup}}<key>com.apple.security.application-groups</key><array><string>{{xml .AppGroup}}</string></array>{{end}}
 {{if .SecureStorage}}<key>application-identifier</key><string>{{xml .ID}}</string>
 <key>keychain-access-groups</key><array><string>{{xml .ID}}</string></array>{{end}}
+{{if .AppLinkHosts}}<key>com.apple.developer.associated-domains</key><array>{{range .AppLinkHosts}}<string>applinks:{{xml .}}</string>{{end}}</array>{{end}}
 </dict></plist>
