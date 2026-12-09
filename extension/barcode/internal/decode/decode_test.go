@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"slices"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -35,7 +36,7 @@ func render(t *testing.T, writer gozxing.Writer, text string, format gozxing.Bar
 	return img
 }
 
-func TestLuminanceReadsEverySupportedSymbology(t *testing.T) {
+func TestLuminanceReadsGozxingWriterFormats(t *testing.T) {
 	for _, tc := range []struct {
 		format gozxing.BarcodeFormat
 		writer gozxing.Writer
@@ -85,14 +86,13 @@ func TestLongITFIsNotITF14(t *testing.T) {
 }
 
 func TestSupported(t *testing.T) {
-	if got := Supported(all); len(got) != 9 {
+	if got := Supported(all); len(got) != 11 {
 		t.Fatalf("all supported = %v", got)
 	}
-	if got := Supported(scanner.Request{Title: "Scan", Symbologies: []scanner.Symbology{scanner.PDF417, scanner.Aztec}}); len(got) != 0 {
-		t.Fatalf("PDF417 and Aztec should be unsupported, got %v", got)
-	}
-	if got := Supported(scanner.Request{Title: "Scan", Symbologies: []scanner.Symbology{scanner.PDF417, scanner.QR}}); len(got) != 1 || got[0] != scanner.QR {
-		t.Fatalf("mixed request = %v", got)
+	for _, want := range [][]scanner.Symbology{{scanner.Aztec, scanner.PDF417}, {scanner.QR, scanner.PDF417}} {
+		if got := Supported(scanner.Request{Title: "Scan", Symbologies: want}); !slices.Equal(got, want) {
+			t.Fatalf("Supported(%v) = %v", want, got)
+		}
 	}
 }
 

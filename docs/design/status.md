@@ -1793,10 +1793,10 @@ the QR image/Vision fixture and cancellation through the real service wire.
 Hardware camera acceptance: **NOT RUN**; simulator checks do not establish
 physical barcode, permission, interruption or accessibility acceptance.
 Native Android serves the same `scanner/v1` request through the opt-in
-`extension/barcode` adapter, which decodes one camera photo or selected image
-offline in Go. Go decoder tests and the Android SDK compile check pass;
-emulator and hardware runs are **NOT RUN**. Android cannot read PDF417 or
-Aztec. WebView has no scanner adapter.
+`extension/barcode` adapter. It decodes live camera frames, a still photo or a
+selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
+Java lifecycle tests and the Android SDK compile check pass. Emulator and
+hardware runs are **NOT RUN**. WebView has no scanner adapter.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2172,11 +2172,12 @@ reading the next seven days. Permission prompts/hardware acceptance: NOT RUN.
 
 The negotiated renderer contract reports those calendar operations and
 [scanner modes](../scanner.md). UIKit reports live scanning when available.
-The compiled Android barcode adapter reports image selection and adds still
-photo capture when the build enables the camera and the device has one. Go
-tests cover screen access to these facts. On-device operation discovery and
-scanner acceptance for this change: NOT RUN. `inspect` also covers AppKit,
-Win32, GTK and GPU using [synthetic profiles](../debugging.md#profiles).
+The compiled Android barcode adapter reports image selection and adds live
+preview when the build enables the camera and the device has one. Still photo
+capture also needs a system camera app. Go and Java tests cover operation
+discovery. On-device operation discovery and scanner acceptance: **NOT RUN**.
+`inspect` also covers AppKit, Win32, GTK and GPU using
+[synthetic profiles](../debugging.md#profiles).
 
 Follow the [milestones and acceptance gates](mobile-roadmap.md#build-order-and-acceptance-gates):
 

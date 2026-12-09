@@ -197,8 +197,18 @@ func TestBarcodeExtensionCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(manifest, []byte(`"android.permission.CAMERA"`)) {
-		t.Fatal("delegated camera capture should not declare CAMERA")
+	wellFormed(t, "barcode Android manifest", manifest)
+	if got := bytes.Count(manifest, []byte(`<uses-permission android:name="android.permission.CAMERA" />`)); got != 1 {
+		t.Errorf("manifest declares CAMERA %d times", got)
+	}
+	for _, expected := range []string{
+		`<uses-feature android:name="android.hardware.camera" android:required="false" />`,
+		`<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />`,
+		`<intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>`,
+	} {
+		if !bytes.Contains(manifest, []byte(expected)) {
+			t.Errorf("manifest omits %s", expected)
+		}
 	}
 }
 

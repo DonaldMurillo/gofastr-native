@@ -11,6 +11,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/barcode/barcodebind"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/fabiomarini/zxinggo"
+	"github.com/fabiomarini/zxinggo/aztec"
+	"github.com/fabiomarini/zxinggo/pdf417"
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
 )
@@ -76,12 +79,63 @@ func TestBindingReturnsAcceptedScannerResult(t *testing.T) {
 	if _, err := barcodebind.Decode(string(encoded), blank[:len(blank)-1], 640, 480); err == nil {
 		t.Fatal("malformed image became a no-code result")
 	}
-	for _, invalid := range []string{`{"title":""}`, `{"title":"Scan","symbologies":["pdf417"]}`, `not json`} {
+	for _, invalid := range []string{`{"title":""}`, `{"title":"Scan","symbologies":["unknown"]}`, `not json`} {
 		if barcodebind.Supports(invalid) {
 			t.Fatalf("supported %s", invalid)
 		}
 	}
 	if _, err := barcodebind.Decode(`{"title":""}`, blank, 640, 480); err == nil {
 		t.Fatal("decoded with an invalid request")
+	}
+}
+
+func TestBindingDecodesAztecAndPDF417Fixtures(t *testing.T) {
+	for _, tc := range []struct {
+		format    zxinggo.Format
+		symbology scanner.Symbology
+		value     string
+		writer    zxinggo.Writer
+	}{
+		{zxinggo.FormatAztec, scanner.Aztec, "AZTEC lot-1234", aztec.NewWriter()},
+		{zxinggo.FormatPDF417, scanner.PDF417, "PDF417 boarding pass 0123456789", pdf417.NewPDF417Writer()},
+	} {
+		t.Run(string(tc.symbology), func(t *testing.T) {
+			matrix, err := tc.writer.Encode(tc.value, tc.format, 640, 480, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img := zxinggo.BitMatrixToImage(matrix)
+			for _, requested := range [][]scanner.Symbology{{tc.symbology}, nil, {scanner.QR}} {
+				request := scanner.Request{Title: "Scan code", Symbologies: requested}
+				encoded, _ := json.Marshal(request)
+				if !barcodebind.Supports(string(encoded)) {
+					t.Fatalf("unsupported request %s", encoded)
+				}
+				payload, err := barcodebind.Decode(string(encoded), img.Pix, img.Bounds().Dx(), img.Bounds().Dy())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(requested) == 1 && requested[0] == scanner.QR {
+					if payload != "" {
+						t.Fatalf("QR-only request decoded %s", payload)
+					}
+					continue
+				}
+				var result scanner.Result
+				if err := json.Unmarshal([]byte(payload), &result); err != nil || result != (scanner.Result{Value: tc.value, Symbology: tc.symbology}) {
+					t.Fatalf("payload %q: %+v, %v", payload, result, err)
+				}
+			}
+			// Camera luma follows sensor orientation even when the preview is rotated.
+			if err := matrix.Rotate(90); err != nil {
+				t.Fatal(err)
+			}
+			rotated := zxinggo.BitMatrixToImage(matrix)
+			payload, err := barcodebind.Decode(`{"title":"Scan code"}`, rotated.Pix, rotated.Bounds().Dx(), rotated.Bounds().Dy())
+			var result scanner.Result
+			if err != nil || json.Unmarshal([]byte(payload), &result) != nil || result != (scanner.Result{Value: tc.value, Symbology: tc.symbology}) {
+				t.Fatalf("rotated fixture: %q, %v", payload, err)
+			}
+		})
 	}
 }
