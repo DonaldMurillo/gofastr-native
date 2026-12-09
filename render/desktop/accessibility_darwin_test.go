@@ -395,3 +395,25 @@ func TestAXButtonFrameMatchesDrawnControl(t *testing.T) {
 		t.Fatalf("button frame %v, drawn control %v, cell %v", e.Box, item.controlBox(), item.box)
 	}
 }
+
+// A point on an open menu finds the menu item, even over a control that
+// comes after the menu's button in the scene.
+func TestAXHitPrefersOpenMenu(t *testing.T) {
+	snap := accSnapshot{
+		Size:  image.Pt(400, 300),
+		Focus: -1,
+		Elements: []accElement{
+			{Key: "more", Row: -1, Role: accMenuButtonRole, Enabled: true, Expanded: true, Box: image.Rect(300, 10, 380, 40), Parent: -1},
+			{Key: "more", Row: -2, Role: accMenuRole, Enabled: true, Box: image.Rect(220, 44, 380, 108), Parent: 0},
+			{Key: "more", Row: 0, Role: accMenuItemRole, Name: "Export", Enabled: true, Box: image.Rect(220, 44, 380, 76), Parent: 1},
+			{Key: "more", Row: 1, Role: accMenuItemRole, Name: "Delete", Enabled: true, Box: image.Rect(220, 76, 380, 108), Parent: 1},
+			{Key: "body", Row: -1, Role: accAreaRole, Enabled: true, Box: image.Rect(0, 40, 400, 300), Parent: -1},
+		},
+	}
+	if i := axHit(&snap, image.Pt(300, 90)); i != 3 {
+		t.Errorf("point on Delete hit %d, want 3", i)
+	}
+	if i := axHit(&snap, image.Pt(50, 200)); i != 4 {
+		t.Errorf("point beside the menu hit %d, want the body 4", i)
+	}
+}

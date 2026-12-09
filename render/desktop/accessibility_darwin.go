@@ -427,12 +427,23 @@ func axScenePoint(p cgPoint, size image.Point, bounds cgRect, flipped bool) imag
 }
 
 // axHit returns the index of the innermost element under the point, or -1.
-// Children follow their parents and open menus follow everything they
-// cover, so the last match is the innermost and topmost one.
+// An open menu is drawn over the whole scene, so its items and the menu
+// are checked first. Otherwise children follow their parents, so the last
+// match is the innermost one.
 func axHit(snap *accSnapshot, p image.Point) int {
-	for i := len(snap.Elements) - 1; i >= 0; i-- {
+	under := func(i int) bool {
 		e := &snap.Elements[i]
-		if !e.Offscreen && p.In(e.Box) {
+		return !e.Offscreen && p.In(e.Box)
+	}
+	for _, role := range []accRole{accMenuItemRole, accMenuRole} {
+		for i := len(snap.Elements) - 1; i >= 0; i-- {
+			if snap.Elements[i].Role == role && under(i) {
+				return i
+			}
+		}
+	}
+	for i := len(snap.Elements) - 1; i >= 0; i-- {
+		if under(i) {
 			return i
 		}
 	}
