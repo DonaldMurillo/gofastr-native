@@ -2179,6 +2179,13 @@ and recovers retired live reads without replaying writes or replacing inputs.
 
 ## What has been verified
 
+- **Fresh native app workflow.** On December 9, 2026, an app generated
+  outside the repository with `init` built, installed and launched on an
+  iOS 26.5 simulator and an Android 15/API 35 emulator. A new item's title
+  and body survived saving and process restart on both. The generated
+  module used its checkout replacement and pinned CLI with `GOWORK=off`.
+  See [the commands and acceptance limits](../developer-workflow.md#fresh-native-starter-acceptance).
+
 - **Shared Go definitions in real WKWebView (iOS 26.5 simulator).** Fresh bind,
   build, install, and launch; New, invalid/corrected save, retained validation
   fields, reopen, search, and About dismissal use `notesscreens` over the bridge.

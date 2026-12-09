@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - Fresh native starter uses its pinned CLI
+- Scope: scaffolding, build, mobile.
+- Trigger: validating a generated app independently of existing example setup.
+- Approach: generate outside the repository, keep the checkout replacement, use `go tool gofastr-native` with `GOWORK=off`, and pass `--renderer native` explicitly.
+- Evidence: iOS 26.5 simulator and Android 15 emulator both built, installed, launched and retained a saved item after process restart. See [fresh starter acceptance](../developer-workflow.md#fresh-native-starter-acceptance).
+- Next time: verify saved data after a process restart and uninstall only the disposable verification app after recording the result.
+- Status: active.
+
 ## 2026-12-09 - Capture startup is not encoded-media readiness
 - Scope: WebView, capture, e2e.
 - Trigger: `TestCaptureWebViewRecords` intermittently stopped a session with zero frames and no saved segment after the recording status and location fix appeared.
