@@ -135,6 +135,14 @@ struct MobileReply: Decodable {
     let appEvents: Bool?
 }
 extension MobileResponse {
+    static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
+        guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
+              response.version == 1, let screen = response.screen, response.navigation == nil,
+              response.presentation == nil, response.files == nil, response.service == nil, response.share == nil,
+              (screen.requires ?? []).allSatisfy({ available.contains($0.capability) }) else { return nil }
+        return screen
+    }
+
     /// The failure reported when a versioned-only foreground task reaches a
     /// backend without the mobile command protocol.
     func unsupportedFailure(legacy: Bool) -> MobileFailure? {
@@ -427,9 +435,18 @@ public final class GofastrNativeRenderer {
 
     @discardableResult
     public func openURL(_ url: URL) -> Bool {
-        guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openURL(url) } }
-        guard !stopped, window != nil, host.backend.command != nil,
-              let route = MobileLocalRoute.normalize(url), queuedRoutes.isEmpty else { return false }
+        guard let route = MobileLocalRoute.normalize(url) else { return false }
+        return openLocalRoute(route)
+    }
+
+    @discardableResult
+    public func openUniversalLink(_ activity: NSUserActivity, allowedHosts: [String]) -> Bool {
+        MobileUniversalLink.open(activity, allowedHosts: allowedHosts, route: openLocalRoute)
+    }
+
+    private func openLocalRoute(_ route: String) -> Bool {
+        guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openLocalRoute(route) } }
+        guard !stopped, window != nil, host.backend.command != nil, queuedRoutes.isEmpty else { return false }
         if !starting {
             if let tabs = window?.rootViewController as? MobileTabController {
                 guard tabs.canOpenRoute else { return false }
@@ -442,13 +459,10 @@ public final class GofastrNativeRenderer {
             + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
             + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
         let target = host.queue.sync { () -> MobileScreen? in
-            guard let encoded = try? self.host.backend.render(route, "{}"),
-                  let response = try? JSONDecoder().decode(MobileResponse.self, from: Data(encoded.utf8)),
-                  response.version == 1, let screen = response.screen, response.navigation == nil,
-                  response.presentation == nil, response.files == nil, response.service == nil, response.share == nil else { return nil }
+            guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
             let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
             let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
-            return (screen.requires ?? []).allSatisfy { available.contains($0.capability) } ? screen : nil
+            return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
         if starting { queuedRoutes.append((route, target.form?.draft?.key)) }

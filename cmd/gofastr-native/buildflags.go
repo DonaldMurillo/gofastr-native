@@ -56,7 +56,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		microphoneUsage:   fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		speechUsage:       fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
 		urlScheme:         fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
-		appLinkHosts:      fs.String("app-link-hosts", "", "comma-separated verified App Link hosts (native Android)"),
+		appLinkHosts:      fs.String("app-link-hosts", "", "comma-separated Universal Link or App Link hosts (native iOS and Android)"),
 		receiveShares:     fs.Bool("receive-shares", false, "enable the private incoming-share inbox"),
 		secureStorage:     fs.Bool("secure-storage", false, "enable secure storage and authentication"),
 		biometricUsage:    fs.String("biometric-usage", "", "Face ID purpose text"),
@@ -178,8 +178,8 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--url-scheme requires --renderer native")
 		return 2
 	}
-	if *f.appLinkHosts != "" && (*f.platform != "android-emu" || *f.renderer != "native") {
-		fmt.Fprintln(stderr, "--app-link-hosts requires an Android --platform (android-emu or android-device) and --renderer native")
+	if *f.appLinkHosts != "" && (*f.renderer != "native" || (*f.platform != "android-emu" && *f.platform != "ios-sim" && *f.platform != "ios-device")) {
+		fmt.Fprintln(stderr, "--app-link-hosts requires an iOS or Android --platform and --renderer native")
 		return 2
 	}
 	if _, err := parseAppLinkHosts(*f.appLinkHosts); err != nil {

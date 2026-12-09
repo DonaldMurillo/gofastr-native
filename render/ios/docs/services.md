@@ -166,6 +166,14 @@ Safari-open and completed-screen screenshots. The default Go test run skips
 this opt-in simulator test.
 Physical-device and VoiceOver acceptance: NOT RUN.
 
+### External web URLs
+
+The native UIKit runner exposes `ServiceRequest.OpenURL` as `open-url/v1`.
+It settles from the `UIApplication.open` callback on main. A true callback
+reports `completed` and a false callback reports `failed`. See
+[iOS web links](../../../docs/ios-web-links.md) for typed requests, associated
+domains, and device acceptance.
+
 `GofastrServiceRunner` is ordinary Swift source, embedded unchanged by
 `sources.go`, with no gomobile binding imports or application-specific code:
 

@@ -37,6 +37,7 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		}
 		ext := a
 		ext.ID, ext.Exe = a.ID+"."+f.name, f.name
+		ext.AppLinkHosts = nil
 		ext.SecureStorage = false
 		ext.SignInWithApple = false
 		ext.Calendar = false
