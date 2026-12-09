@@ -49,7 +49,7 @@ func (s *screens) watch(screen nativeui.Render, more func(context.Context, nativ
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			current, err := screen(ctx, r)
+			current, err := screen(keptOnly(ctx), r)
 			if err != nil {
 				return "", err
 			}
@@ -64,6 +64,18 @@ func (s *screens) watch(screen nativeui.Render, more func(context.Context, nativ
 		}
 	}
 }
+
+type keptOnlyKey struct{}
+
+// keptOnly marks ctx so the screens draw from the kept lists without
+// reading the tools when a list is older than listTTL. The watch reads
+// the tools itself, on its own schedule; a read that keeps failing must
+// not run again on every tick, or change the screen it compares.
+func keptOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keptOnlyKey{}, true)
+}
+
+func isKeptOnly(ctx context.Context) bool { return ctx.Value(keptOnlyKey{}) != nil }
 
 // readDevices reads the device list again when the kept one is older
 // than devicesEvery. A read cut short by ctx keeps the old list, so a
@@ -99,8 +111,14 @@ func (s *screens) readApps(ctx context.Context, r nativeui.Request) {
 		}
 	}
 	cached, ok := s.apps[id]
+	now := s.now()
+	due := d.ID != "" && d.Ready() && (!ok || (now.Sub(cached.loaded) >= appsEvery && now.Sub(cached.tried) >= appsEvery))
+	if due {
+		cached.tried = now
+		s.apps[id] = cached
+	}
 	s.mu.Unlock()
-	if d.ID == "" || !d.Ready() || (ok && s.now().Sub(cached.loaded) < appsEvery) {
+	if !due {
 		return
 	}
 	apps, err := s.src.Apps(ctx, d)
@@ -109,6 +127,6 @@ func (s *screens) readApps(ctx context.Context, r nativeui.Request) {
 	}
 	apps = named(apps, s.builds())
 	s.mu.Lock()
-	s.apps[id] = appList{apps: apps, loaded: s.now()}
+	s.apps[id] = appList{apps: apps, loaded: s.now(), tried: now}
 	s.mu.Unlock()
 }
