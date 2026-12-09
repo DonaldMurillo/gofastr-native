@@ -1,0 +1,284 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
+)
+
+func TestAndroidAppEventWiring(t *testing.T) {
+	source, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity := string(source)
+	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
+	for _, declaration := range []string{
+		`"deviceinfo", "lifecycle"`,
+		`if(networkStatusEnabled())caps.put("network/v1", "available");`,
+		`if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));`,
+	} {
+		if !strings.Contains(hello, declaration) {
+			t.Errorf("missing event capability declaration %s", declaration)
+		}
+	}
+	if strings.Contains(hello, "NetworkStatus.") {
+		t.Fatal("capability discovery ran the network provider")
+	}
+	for _, wiring := range []string{
+		`eventSource = reply.optBoolean("appEvents");`,
+		`canObserve = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
+		`events.visibility(appVisible);`,
+		`events.visibility(true);`,
+		`events.visibility(false);`,
+		`canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null`,
+	} {
+		if !strings.Contains(activity, wiring) {
+			t.Errorf("missing lifecycle wiring %s", wiring)
+		}
+	}
+	destroy := androidJavaSection(t, activity, "protected void onDestroy()", "JSONObject command(JSONObject request)")
+	stopLocal := strings.Index(destroy, "events.close()")
+	closeGo := strings.Index(destroy, `"events-close"`)
+	release := strings.Index(destroy, "BackendRuntime.release")
+	if stopLocal < 0 || closeGo <= stopLocal || release <= closeGo {
+		t.Fatal("activity destroy must revoke its observer and close its Go event source before releasing the backend")
+	}
+}
+
+func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+	dir := t.TempDir()
+	sources := map[string]string{}
+	for _, name := range []string{"AppEventRelay.java", "NetworkStatus.java"} {
+		raw, err := renderandroid.Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = string(raw)
+	}
+	stubs := map[string]string{
+		"Context.java": `package android.content;
+public class Context {
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    private final Object manager;
+    public Context(Object manager) { this.manager = manager; }
+    public Object getSystemService(String name) { return manager; }
+}`,
+		"ConnectivityManager.java": `package android.net;
+public class ConnectivityManager {
+    public static class NetworkCallback {
+        public void onAvailable(Network n) {}
+        public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {}
+        public void onLost(Network n) {}
+    }
+    public Network active = new Network();
+    public NetworkCapabilities caps = new NetworkCapabilities();
+    public NetworkCallback callback;
+    public int registrations, removals;
+    public Network getActiveNetwork() { return active; }
+    public NetworkCapabilities getNetworkCapabilities(Network n) { return caps; }
+    public void registerDefaultNetworkCallback(NetworkCallback next) {
+        if (callback != null) throw new AssertionError("duplicate provider registration");
+        callback = next; registrations++;
+    }
+    public void unregisterNetworkCallback(NetworkCallback old) {
+        if (callback != old) throw new AssertionError("removed wrong callback");
+        callback = null; removals++;
+        old.onAvailable(new Network());
+    }
+}`,
+		"Network.java": `package android.net; public class Network {}`,
+		"NetworkCapabilities.java": `package android.net;
+public class NetworkCapabilities {
+    public static final int TRANSPORT_WIFI=1, TRANSPORT_CELLULAR=2, TRANSPORT_ETHERNET=3, TRANSPORT_VPN=4;
+    public static final int NET_CAPABILITY_NOT_METERED=1, NET_CAPABILITY_VALIDATED=2;
+    public int transport = TRANSPORT_WIFI;
+    public boolean validated = true;
+    public boolean hasTransport(int value) { return transport == value; }
+    public boolean hasCapability(int value) { return value == NET_CAPABILITY_VALIDATED && validated; }
+}`,
+		"Handler.java": `package android.os;
+import java.util.ArrayDeque;
+public class Handler {
+    public final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+    public boolean post(Runnable task) { return tasks.add(task); }
+    public void removeCallbacks(Runnable task) { tasks.remove(task); }
+    public void drain() { while (!tasks.isEmpty()) tasks.remove().run(); }
+}`,
+		"Log.java": `package android.util;
+public class Log {
+    public static void w(String tag, String message, Throwable error) { throw new AssertionError(message, error); }
+}`,
+		"JSONObject.java": `package org.json;
+import java.util.HashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String,Object> fields = new HashMap<>();
+    public void put(String key, Object value) { fields.put(key, value); }
+    public int length() { return fields.size(); }
+    public boolean has(String key) { return fields.containsKey(key); }
+    public JSONObject optJSONObject(String key) { return (JSONObject) fields.get(key); }
+    public String optString(String key) { return (String) fields.get(key); }
+    public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
+    public long optLong(String key) { return ((Number) fields.get(key)).longValue(); }
+    public boolean equals(Object other) { return other instanceof JSONObject && fields.equals(((JSONObject)other).fields); }
+}`,
+		"JSON.java": `package dev.gofastr.nativeui;
+import org.json.JSONObject;
+public class JSON {
+    public static JSONObject object(Object... fields) {
+        JSONObject result = new JSONObject();
+        for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+        return result;
+    }
+}`,
+		"AppEventChecks.java": androidAppEventChecks,
+	}
+	for name, source := range stubs {
+		sources[name] = source
+	}
+	args := []string{"--release", "11", "-d", dir}
+	for name, source := range sources {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, path)
+	}
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile Android app event checks: %v\n%s", err, output)
+	}
+	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AppEventChecks").CombinedOutput(); err != nil {
+		t.Fatalf("Android app event checks: %v\n%s", err, output)
+	}
+}
+
+const androidAppEventChecks = `
+package dev.gofastr.nativeui;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Handler;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONObject;
+
+public class AppEventChecks {
+    final Handler main = new Handler();
+    final ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>();
+    final ConnectivityManager manager = new ConnectivityManager();
+    final Context context = new Context(manager);
+    final List<String> phases = new ArrayList<>();
+    final List<JSONObject> changes = new ArrayList<>();
+    long generation = 1;
+    boolean wanted;
+    int interestCalls;
+    final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
+            change -> NetworkStatus.observe(context, main, change));
+
+    JSONObject call(JSONObject request) {
+        check("connection".equals(request.optString("connection")), "owner connection");
+        switch (request.optString("kind")) {
+            case "lifecycle":
+                phases.add(request.optString("lifecycle"));
+                return JSON.object();
+            case "network-interest":
+                interestCalls++;
+                return JSON.object("networkWatch", JSON.object("generation", generation, "active", wanted));
+            case "network-change":
+                check(request.optLong("eventGeneration") == generation, "current lease");
+                changes.add(request.optJSONObject("networkChange"));
+                return JSON.object();
+            default:
+                throw new AssertionError(request);
+        }
+    }
+    static void check(boolean condition, String description) {
+        if (!condition) throw new AssertionError(description);
+    }
+    void control() { while (!control.isEmpty()) control.remove().run(); }
+    void demand(boolean active) {
+        wanted = active;
+        generation++;
+        waits.remove().run();
+        main.drain();
+        control();
+    }
+    void run() throws Exception {
+        JSONObject snapshot = NetworkStatus.perform(context, JSON.object("operation", "status")).optJSONObject("network");
+        check(manager.registrations == 0 && snapshot.optBoolean("validated"), "snapshot performs one read");
+        relay.visibility(true);
+        check(waits.isEmpty(), "wait for foreground admission");
+        control();
+        main.drain();
+        demand(false);
+        check(phases.equals(List.of("foreground")) && manager.registrations == 0, "no observer without demand");
+        demand(true);
+        check(manager.registrations == 1 && changes.equals(List.of(snapshot)), "one registration and initial snapshot");
+
+        ConnectivityManager.NetworkCallback first = manager.callback;
+        manager.caps.transport = NetworkCapabilities.TRANSPORT_CELLULAR;
+        manager.caps.validated = false;
+        first.onCapabilitiesChanged(manager.active, manager.caps);
+        main.drain();
+        control();
+        check(changes.size() == 2 && "cellular".equals(changes.get(1).optString("transport")) &&
+              !changes.get(1).optBoolean("validated"), "change reads active default");
+        Network before = manager.active;
+        manager.active = null;
+        first.onLost(before);
+        main.drain();
+        control();
+        check(changes.size() == 3 && "none".equals(changes.get(2).optString("transport")), "loss clears default network");
+
+        demand(false);
+        first.onAvailable(before);
+        main.drain();
+        control();
+        check(manager.callback == null && manager.removals == 1 && changes.size() == 3, "cancel fences late callbacks");
+        demand(true);
+        check(manager.registrations == 2 && changes.size() == 4, "new demand starts new observer");
+        manager.callback.onAvailable(before);
+        main.drain();
+        relay.visibility(false);
+        check(manager.callback == null && manager.removals == 2, "background unregisters immediately");
+        control();
+        check(changes.size() == 4, "queued status cannot overtake background");
+        int beforeBackground = interestCalls;
+        waits.remove().run();
+        main.drain();
+        check(waits.isEmpty() && interestCalls == beforeBackground, "background discards queued polls");
+
+        relay.visibility(true);
+        control();
+        main.drain();
+        demand(true);
+        check(phases.equals(List.of("foreground", "background", "foreground")) && manager.registrations == 3, "resume restores observation");
+        int beforeClose = changes.size();
+        manager.callback.onAvailable(before);
+        main.drain();
+        waits.remove().run();
+        relay.close();
+        main.drain();
+        control();
+        check(changes.size() == beforeClose && manager.removals == 3 && waits.isEmpty(), "destroy discards queued provider and demand callbacks");
+        relay.visibility(true);
+        check(control.isEmpty(), "closed owner cannot restart");
+    }
+    public static void main(String[] args) throws Exception { new AppEventChecks().run(); }
+}
+`

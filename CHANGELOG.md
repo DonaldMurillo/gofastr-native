@@ -17,6 +17,12 @@ This repository holds two Go modules, tagged separately:
   locale, app version and battery) with no permission or build flag. See
   [network status](docs/network-status.md) and
   [device info](docs/deviceinfo.md).
+- `nativeui.AppEvents.SubscribeLifecycle` delivers foreground and background
+  transitions from native Android and UIKit through `lifecycle/v1`.
+  `SubscribeNetwork` delivers changes from Android builds that enable
+  `--network-status` and advertise `network.Observe`. The Android observer runs
+  while the renderer is visible and Go has a subscriber. See
+  [app lifecycle](docs/mobile-lifecycle.md) and [network status](docs/network-status.md).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for

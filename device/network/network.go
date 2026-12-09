@@ -1,9 +1,13 @@
-// Package network defines one-shot observations of the active network.
+// Package network defines observations of the active network.
 package network
 
 import "errors"
 
 const Status = "status"
+
+// Observe identifies network change subscription support in renderer contracts.
+// Use nativeui.AppEvents to subscribe. A one-shot Request uses Status.
+const Observe = "observe"
 
 type Request struct {
 	Operation string `json:"operation"`
