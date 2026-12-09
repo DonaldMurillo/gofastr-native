@@ -232,4 +232,18 @@ func TestUpAndDownKeepTheCaretsXInProportionalText(t *testing.T) {
 	if b.keepGoal {
 		t.Fatal("a move kept the vertical goal")
 	}
+
+	// So does Select All: Up after it starts from the caret at the end
+	// of the text, not from the x an earlier Up aimed for.
+	b.move(third+len("WWW mmm"), false)
+	up()
+	b.selectAll()
+	if b.keepGoal {
+		t.Fatal("Select All kept the vertical goal")
+	}
+	up()
+	want := w.stopNear(item, 1, text.Advance("WWW mmm iii", body))
+	if b.cursor != want {
+		t.Fatalf("Up after Select All put the caret at %d, want %d", b.cursor, want)
+	}
 }

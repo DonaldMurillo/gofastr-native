@@ -291,7 +291,7 @@ func (w *gpuWindow) inputKeys() bool {
 	switch {
 	case ctrl && just(ebiten.KeyA):
 		restart()
-		b.anchor, b.cursor = 0, len(b.value)
+		b.selectAll()
 		w.revealCaret(item)
 	case ctrl && just(ebiten.KeyC):
 		w.copyMessage(b.value[start:end])
