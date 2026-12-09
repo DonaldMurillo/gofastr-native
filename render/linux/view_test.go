@@ -1,6 +1,7 @@
 package linux
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -62,8 +63,7 @@ func TestMapFrameListTabsAndActions(t *testing.T) {
 		t.Errorf("rows: %+v", content.Rows)
 	}
 
-	// A row opens its screen; its form shows as text until editing is
-	// built, with a notice saying so.
+	// A row opens its screen and its form.
 	c.OpenRow(content.Level, 1)
 	v = mapFrame(c.Frame(false))
 	if !v.Back || v.BackCloses || v.Content.Key == content.Key || v.Content.Level != 1 {
@@ -72,13 +72,28 @@ func TestMapFrameListTabsAndActions(t *testing.T) {
 	if len(v.Buttons) != 1 || v.Buttons[0] != (button{ID: "save", Label: "Done", Suggested: true}) || !slices.Equal(ids(v.Menu), []string{"copy", "top"}) {
 		t.Errorf("form actions: %+v %+v", v.Buttons, v.Menu)
 	}
-	for _, want := range []string{"Title: Trip", "Note: first\nsecond", "Pinned: Off", "Tag: Work", "Saved on this device"} {
-		if !strings.Contains(v.Content.Text, want) {
-			t.Errorf("form text lacks %q:\n%s", want, v.Content.Text)
-		}
+	f := v.Content.Form
+	if f == nil || v.Content.Notice != "" || v.Content.List || v.Content.Text != "" {
+		t.Fatalf("form content: %+v", v.Content)
 	}
-	if v.Content.Notice != noticeForm || v.Content.List {
-		t.Errorf("form notice: %+v", v.Content)
+	if !f.Document || f.DetailsTitle != "Note details" || f.Status != "Saved on this device" || f.Key != v.Content.Key {
+		t.Errorf("form: %+v", f)
+	}
+	want := []field{
+		{Key: "title", Label: "Title", Kind: "text", Placeholder: "Title", Value: "Trip", Required: true, Title: true, Full: true},
+		{Key: "body", Label: "Note", Kind: "multiline", Placeholder: "Start writing", Value: "first\nsecond", Full: true},
+		{Key: "pinned", Label: "Pinned", Kind: "toggle", Value: "false", Detail: true},
+		{Key: "tag", Label: "Tag", Kind: "select", Value: "work", Detail: true, Options: []option{{Value: "", Label: "No tag"}, {Value: "work", Label: "Work"}}},
+		{Key: "day", Label: "Reminder date", Kind: "date", Detail: true},
+		{Key: "hour", Label: "Reminder time", Kind: "time", Detail: true},
+	}
+	if !reflect.DeepEqual(f.Fields, want) {
+		t.Errorf("fields:\n got %+v\nwant %+v", f.Fields, want)
+	}
+	// A saved note has no empty text field, so the focus goes to its
+	// body, as in the Win32 window.
+	if key := f.focusField(); key != "body" {
+		t.Errorf("focus %q", key)
 	}
 
 	c.Back()
@@ -133,13 +148,162 @@ func TestMapFrameNoticesForListParts(t *testing.T) {
 	}
 }
 
-func TestFormTextShowsChoices(t *testing.T) {
-	text := formText(nativeframe.FormView{Fields: []nativeframe.FieldView{
-		{Key: "done", Label: "Done", Kind: "toggle", Value: "true"},
-		{Key: "tag", Kind: "select", Value: "w", Options: []nativeframe.OptionView{{Value: "w", Label: "Work"}}},
-	}})
-	if text != "Done: On\ntag: Work" {
-		t.Errorf("form text %q", text)
+// TestFormTypingKeepsShape edits every kind of field through the
+// controller, as the window reports typing, and checks that each frame
+// keeps the form's shape and version, so the window leaves its widgets
+// alone, while the draft notice appears.
+func TestFormTypingKeepsShape(t *testing.T) {
+	c, s := started(t)
+	c.Action(0, "new")
+	v := mapFrame(c.Frame(false))
+	f := v.Content.Form
+	if f == nil || v.Content.Level != 1 {
+		t.Fatalf("new note: %+v", v.Content)
+	}
+	if key := f.focusField(); key != "title" {
+		t.Errorf("a new note focuses %q, want the empty title", key)
+	}
+	before := v.Content
+	edits := map[string]string{"title": "Tr", "body": "one\ntwo", "pinned": "true", "tag": "", "day": "2026-12-08", "hour": "09:30"}
+	for _, key := range []string{"title", "body", "pinned", "tag", "day", "hour"} {
+		c.Edit(1, key, edits[key])
+		next := mapFrame(c.Frame(false))
+		if next.Content.Key != before.Key || !sameShape(next.Content, before) || next.Content.Form.Version != f.Version {
+			t.Fatalf("editing %s changed the form's shape or version:\n%+v\n%+v", key, next.Content.Form, f)
+		}
+		if got := valueOf(next.Content.Form, key); got != edits[key] {
+			t.Errorf("%s = %q, want %q", key, got, edits[key])
+		}
+		before = next.Content
+	}
+	state, _ := c.State(1)
+	if !state.Dirty || state.Values["hour"] != "09:30" {
+		t.Errorf("state after edits: %+v", state)
+	}
+	if status := before.Form.Status; status != "Unsaved changes, draft kept" {
+		t.Errorf("draft notice %q", status)
+	}
+
+	// A save the app refuses shows the field's error without touching
+	// the values; the error is not part of the shape either.
+	c.Edit(1, "title", "T")
+	c.Action(1, "save")
+	refused := mapFrame(c.Frame(false))
+	if fl := fieldOf(refused.Content.Form, "title"); fl.Error != "Use at least two characters." || fl.Value != "T" {
+		t.Errorf("title after a refused save: %+v", fl)
+	}
+	if refused.Content.Form.Status != "Check the highlighted field." || !sameShape(refused.Content, before) {
+		t.Errorf("refused save: %+v", refused.Content.Form)
+	}
+	if len(s.alerts) != 0 {
+		t.Errorf("alerts %v", s.alerts)
+	}
+
+	// A good title saves the note, which pops back to the list.
+	c.Edit(1, "title", "Trip two")
+	if fl := fieldOf(mapFrame(c.Frame(false)).Content.Form, "title"); fl.Value != "Trip two" {
+		t.Errorf("title while typing again: %+v", fl)
+	}
+	c.Action(1, "save")
+	saved := mapFrame(c.Frame(false))
+	if saved.Content.Form != nil || !saved.Content.List || !slices.ContainsFunc(saved.Content.Rows, func(r row) bool { return r.Title == "Trip two" }) {
+		t.Errorf("after save: %+v", saved.Content)
+	}
+}
+
+func valueOf(f *form, key string) string { return fieldOf(f, key).Value }
+
+func fieldOf(f *form, key string) field {
+	for _, fl := range f.Fields {
+		if fl.Key == key {
+			return fl
+		}
+	}
+	return field{}
+}
+
+func TestMapFormPlainDisabledAndErrors(t *testing.T) {
+	frame := nativeframe.Frame{Title: "Item", ActiveTab: -1, Panes: []nativeframe.PaneView{{Key: "4", Level: 1, CanGoBack: true,
+		Form: &nativeframe.FormView{Key: "4", Version: 2, Status: "Saved", Fields: []nativeframe.FieldView{
+			{Key: "id", Label: "ID", Kind: "text", Value: "A-1", Disabled: true},
+			{Key: "name", Label: "", Kind: "text", Value: "Desk", Error: "Too short"},
+			{Key: "notes", Label: "Notes", Kind: "multiline", Placeholder: "More"},
+			{Key: "size", Label: "Size", Kind: "select", Value: "xl", Options: []nativeframe.OptionView{
+				{Value: "s", Label: "Small"}, {Value: "xl", Label: "Extra large", Disabled: true}, {Value: "xs", Label: "Tiny", Disabled: true}}},
+		}}}}}
+	v := mapFrame(frame)
+	f := v.Content.Form
+	if f == nil || f.Document || f.Version != 2 || f.Status != "Saved" || v.Content.Notice != "" {
+		t.Fatalf("form: %+v", v.Content)
+	}
+	// A plain form shows every field with a label, none full width.
+	for _, fl := range f.Fields {
+		if fl.Full || fl.Detail || fl.Title {
+			t.Errorf("plain field %+v", fl)
+		}
+	}
+	if id := fieldOf(f, "id"); !id.Disabled || id.Value != "A-1" {
+		t.Errorf("disabled field: %+v", id)
+	}
+	if name := fieldOf(f, "name"); name.Label != "name" || name.Error != "Too short" {
+		t.Errorf("a field without a label is named by its key and keeps its error: %+v", name)
+	}
+	// The first enabled empty text field takes the focus, skipping the
+	// disabled one and the filled one.
+	if key := f.focusField(); key != "notes" {
+		t.Errorf("focus %q", key)
+	}
+	// A disabled option is listed only while it is the value.
+	size := fieldOf(f, "size")
+	if got := size.choices(size.Value); len(got) != 2 || got[1].Value != "xl" {
+		t.Errorf("choices for xl: %+v", got)
+	}
+	if got := size.choices("s"); len(got) != 1 {
+		t.Errorf("choices for s: %+v", got)
+	}
+	// With every text field filled, the first enabled multiline field
+	// takes the focus; without one, the first enabled field does.
+	filled := &form{Fields: []field{{Key: "on", Kind: "toggle"}, {Key: "name", Kind: "text", Value: "x"},
+		{Key: "off", Kind: "multiline", Value: "y", Disabled: true}, {Key: "notes", Kind: "multiline", Value: "z"}}}
+	if key := filled.focusField(); key != "notes" {
+		t.Errorf("filled form: focus %q, want the body", key)
+	}
+	filled.Fields = filled.Fields[:2]
+	if key := filled.focusField(); key != "on" {
+		t.Errorf("no multiline field: focus %q, want the first field", key)
+	}
+	// Only disabled fields: nothing to focus.
+	if key := (&form{Fields: []field{{Key: "a", Kind: "text", Disabled: true}}}).focusField(); key != "" {
+		t.Errorf("all disabled: focus %q", key)
+	}
+	// Changing a field's kind or disabled state changes the shape; the
+	// window builds the form again.
+	changed := v.Content
+	changed.Form = &form{Key: f.Key, Version: f.Version, Fields: slices.Clone(f.Fields)}
+	changed.Form.Fields[0].Disabled = false
+	if sameShape(changed, v.Content) {
+		t.Error("enabling a field kept the shape")
+	}
+}
+
+func TestWireDatesAndTimes(t *testing.T) {
+	if when, ok := parseWire("date", "2026-02-28"); !ok || when.Day() != 28 || formatWire("date", when.Year(), int(when.Month()), when.Day(), 0, 0) != "2026-02-28" {
+		t.Errorf("date: %v %v", when, ok)
+	}
+	if when, ok := parseWire("time", "07:05"); !ok || formatWire("time", 0, 0, 0, when.Hour(), when.Minute()) != "07:05" {
+		t.Errorf("time: %v %v", when, ok)
+	}
+	for _, bad := range []string{"", "2026-2-28", "2026-02-30", "7:05"} {
+		kind := "date"
+		if bad == "7:05" {
+			kind = "time"
+		}
+		if _, ok := parseWire(kind, bad); ok {
+			t.Errorf("%s %q parsed", kind, bad)
+		}
+	}
+	if (field{Kind: "time"}).emptyChoice() != "No time" || (field{Kind: "date", Placeholder: "Pick a day"}).emptyChoice() != "Pick a day" {
+		t.Error("empty choices")
 	}
 }
 
@@ -159,9 +323,12 @@ func TestRendererAdvertises(t *testing.T) {
 	if _, err := nativeui.Negotiate(nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: renderer.Name, Capabilities: renderer.Capabilities}); err != nil {
 		t.Errorf("the runtime refuses the hello: %v", err)
 	}
-	// This step draws no editable forms, sheets or presentations, so it
-	// offers no drafts, sheets or presentations.
-	for _, capability := range []nativeui.Capability{nativeui.CapabilityDrafts, nativeui.CapabilitySheets, nativeui.CapabilityPresentation} {
+	// Forms are editable and their drafts kept, so the window offers
+	// drafts. It draws no sheets or presentations yet.
+	if renderer.Capabilities[nativeui.CapabilityDrafts] != nativeui.SupportAvailable || renderer.Capabilities[nativeui.CapabilityEditor] != nativeui.SupportAvailable {
+		t.Error("the editor and drafts are not advertised")
+	}
+	for _, capability := range []nativeui.Capability{nativeui.CapabilitySheets, nativeui.CapabilityPresentation} {
 		if _, ok := renderer.Capabilities[capability]; ok {
 			t.Errorf("%s is advertised", capability)
 		}

@@ -56,6 +56,11 @@ type window struct {
 	afterRuns  map[uintptr]func()
 	dialogs    map[uintptr]func(int)
 	nextDialog uintptr
+	// form is the form on screen, or nil. reconciling is set while the
+	// window writes values into it, so its signals report no edits.
+	form        *formWidgets
+	reconciling bool
+	nextField   uintptr
 }
 
 // Signal and source handlers, made once.
@@ -70,6 +75,12 @@ var (
 	onIdle       uintptr // g_idle_add
 	onTimer      uintptr // g_timeout_add
 	onAnswered   uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
+	// onField handles a form widget's signals with two arguments:
+	// GtkEditable::changed, GtkTextBuffer::changed, GtkCalendar::day-selected,
+	// GtkSpinButton::value-changed, GtkButton::clicked and GtkWidget::show.
+	onField uintptr
+	// onFieldNotify handles notify::active and notify::selected.
+	onFieldNotify uintptr
 )
 
 // Action handler data and list factory handler data.
@@ -126,6 +137,16 @@ func makeHandlers() {
 	onItem = purego.NewCallback(func(factory, item, data uintptr) {
 		if w := current; w != nil {
 			w.item(item, data == itemBind)
+		}
+	})
+	onField = purego.NewCallback(func(instance, data uintptr) {
+		if w := current; w != nil {
+			w.fieldEvent(data)
+		}
+	})
+	onFieldNotify = purego.NewCallback(func(instance, spec, data uintptr) {
+		if w := current; w != nil {
+			w.fieldEvent(data)
 		}
 	})
 	onIdle = purego.NewCallback(func(data uintptr) uintptr {
@@ -297,27 +318,37 @@ func (w *window) Changed() {
 		w.showTab(active)
 	}
 	newScreen := !w.drawn || v.Content.Key != w.shown.Content.Key
-	if newScreen || !reflect.DeepEqual(v.Content, w.shown.Content) {
+	switch {
+	case newScreen || !sameShape(v.Content, w.shown.Content):
 		// Clear the focus first if it is in the old content, so GTK does
 		// not pass it to the next focusable widget, such as a selectable
 		// label, which would select all its text.
 		focus := gtkWindowGetFocus(w.win)
 		focusInside := focus != 0 && gtkWidgetIsAncestor(focus, w.content)
+		field := w.focusedField()
 		if focusInside {
 			gtkWindowSetFocus(w.win, 0)
 		}
 		w.shown.Content = v.Content
 		w.setContent(v.Content)
 		// A new screen's list takes the focus on its first row, so the
-		// arrow keys and Enter work at once. A screen without a list
-		// gives it to Back, when there is one.
+		// arrow keys and Enter work at once. A new form focuses its first
+		// empty text field; a form drawn again keeps the focused field. A
+		// screen without either gives the focus to Back, when there is
+		// one.
 		switch {
+		case w.form != nil && newScreen && w.focusForm(v.Content.Form.focusField()):
+		case w.form != nil && focusInside && w.focusForm(field):
 		case w.list != 0 && (newScreen || focusInside):
 			gtkListViewScrollTo(w.list, 0, listScrollFocus, 0)
 			gtkWidgetGrabFocus(w.list)
 		case w.list == 0 && focusInside && v.Back:
 			gtkWidgetGrabFocus(w.back)
 		}
+	case v.Content.Form != nil:
+		// Only values, errors or the status changed: typing, a checkpoint
+		// or a failed save. The widgets stay.
+		w.updateForm(v.Content.Form)
 	}
 	gtkLabelSetText(w.status, v.Status)
 	gtkWidgetSetVisible(w.status, v.Status != "")
@@ -454,7 +485,7 @@ func (w *window) tabChanged() {
 // setContent rebuilds the content box for c.
 func (w *window) setContent(c content) {
 	removeChildren(w.content)
-	w.list = 0
+	w.list, w.form = 0, nil
 	margins(w.content, 12, 12)
 	if c.Notice != "" {
 		notice := gtkLabelNew(c.Notice)
@@ -498,7 +529,7 @@ func (w *window) setContent(c content) {
 		text := wrapped(c.Text)
 		gtkLabelSetSelectable(text, true)
 		gtkWidgetSetValign(text, alignStart)
-		if !c.List {
+		if !c.List && c.Form == nil {
 			scroller := gtkScrolledWindowNew()
 			gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
 			gtkScrolledWindowSetChild(scroller, text)
@@ -507,6 +538,15 @@ func (w *window) setContent(c content) {
 		} else {
 			gtkBoxAppend(w.content, text)
 		}
+	}
+	if c.Form != nil {
+		box := gtkBoxNew(orientationVertical, 12)
+		w.buildForm(box, c.Form)
+		scroller := gtkScrolledWindowNew()
+		gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
+		gtkScrolledWindowSetChild(scroller, box)
+		gtkWidgetSetVexpand(scroller, true)
+		gtkBoxAppend(w.content, scroller)
 	}
 }
 

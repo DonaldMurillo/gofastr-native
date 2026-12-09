@@ -1,7 +1,11 @@
 package linux
 
 import (
+	"fmt"
+	"reflect"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -68,6 +72,54 @@ type content struct {
 	Empty  string
 	Footer string
 	Text   string
+	// Form is the screen's form, drawn as editable widgets, or nil.
+	Form *form
+}
+
+// form is a form as the window draws it. The window builds its widgets
+// when Key or the form's shape changes, and writes Values into them only
+// when Version changes, so a frame that only echoes typing leaves the
+// widgets, the caret and any input method composition alone.
+type form struct {
+	Key     string
+	Version int
+	// Document forms show their title and body full width without
+	// labels, and their detail fields in an expander named DetailsTitle.
+	Document     bool
+	DetailsTitle string
+	Fields       []field
+	// Status is the line under the form: an error, the draft's state or
+	// the form's own status.
+	Status string
+}
+
+// field is one form field.
+type field struct {
+	Key   string
+	Label string
+	// Kind is text, multiline, toggle, select, date or time.
+	Kind        string
+	Placeholder string
+	Value       string
+	Error       string
+	Options     []option
+	Required    bool
+	Disabled    bool
+	// Title is a document's title field, drawn in a larger font.
+	Title bool
+	// Full fields span the form without a visible label: a document's
+	// title and body.
+	Full bool
+	// Detail fields sit in the document's details expander.
+	Detail bool
+}
+
+// option is one choice of a select field. A disabled option is listed
+// only while it is the field's value.
+type option struct {
+	Value    string
+	Label    string
+	Disabled bool
 }
 
 // row is one list row. Only an Enabled row opens a screen.
@@ -79,7 +131,6 @@ type row struct {
 
 // Notices for the parts of a screen this step does not draw.
 const (
-	noticeForm     = "Editing is not available in this window yet; the form's fields are shown as text."
 	noticeSearch   = "Search is not available in this window yet."
 	noticeFilters  = "Filters are not available in this window yet."
 	noticePaging   = "Only the first page of this list is shown in this window yet."
@@ -142,43 +193,125 @@ func mapFrame(frame nativeframe.Frame) view {
 		}
 	}
 	if pane.Form != nil {
-		notices = append(notices, noticeForm)
-		c.Text = joinBlocks(c.Text, formText(*pane.Form))
+		c.Form = mapForm(*pane.Form)
 	}
 	c.Notice = strings.Join(notices, " ")
 	v.Content = c
 	return v
 }
 
-// formText shows a form's fields as text until the window draws form
-// controls: one "Label: value" line a field.
-func formText(form nativeframe.FormView) string {
-	var lines []string
-	for _, field := range form.Fields {
-		value := field.Value
-		switch field.Kind {
-		case "toggle":
-			value = "Off"
-			if field.Value == "true" {
-				value = "On"
-			}
-		case "select":
-			for _, option := range field.Options {
-				if option.Value == field.Value {
-					value = option.Label
-				}
-			}
-		}
-		label := field.Label
+// mapForm maps a form's fields to what the window draws.
+func mapForm(f nativeframe.FormView) *form {
+	out := &form{Key: f.Key, Version: f.Version, Document: f.Document, DetailsTitle: f.DetailsTitle, Status: f.Status}
+	for _, spec := range f.Fields {
+		label := spec.Label
 		if label == "" {
-			label = field.Key
+			label = spec.Key
 		}
-		lines = append(lines, label+": "+value)
+		mapped := field{Key: spec.Key, Label: label, Kind: spec.Kind, Placeholder: spec.Placeholder, Value: spec.Value, Error: spec.Error,
+			Required: spec.Required, Disabled: spec.Disabled, Title: spec.Title, Detail: spec.Detail,
+			Full: f.Document && !spec.Detail && (spec.Title || spec.Kind == "multiline")}
+		for _, o := range spec.Options {
+			mapped.Options = append(mapped.Options, option{Value: o.Value, Label: o.Label, Disabled: o.Disabled})
+		}
+		out.Fields = append(out.Fields, mapped)
 	}
-	if form.Status != "" {
-		lines = append(lines, form.Status)
+	return out
+}
+
+// shape is c without what changes while the person types: form values,
+// errors, status and version. The window rebuilds the content only when
+// the shape changes, and updates a form in place otherwise.
+func (c content) shape() content {
+	if c.Form == nil {
+		return c
 	}
-	return strings.Join(lines, "\n")
+	f := *c.Form
+	f.Version, f.Status = 0, ""
+	f.Fields = slices.Clone(f.Fields)
+	for i := range f.Fields {
+		f.Fields[i].Value, f.Fields[i].Error = "", ""
+	}
+	c.Form = &f
+	return c
+}
+
+// sameShape reports whether a and b differ only in what shape leaves out.
+func sameShape(a, b content) bool {
+	return reflect.DeepEqual(a.shape(), b.shape())
+}
+
+// focusField is the field a newly shown form focuses, as in the Win32
+// window: the first enabled empty text field (a new note's title),
+// otherwise the first enabled multiline field (a saved note's body),
+// otherwise the first enabled field. It returns "" when every field is
+// disabled.
+func (f *form) focusField() string {
+	var body, first string
+	for _, fl := range f.Fields {
+		if fl.Disabled {
+			continue
+		}
+		if (fl.Kind == "text" || fl.Kind == "multiline") && fl.Value == "" {
+			return fl.Key
+		}
+		if fl.Kind == "multiline" && body == "" {
+			body = fl.Key
+		}
+		if first == "" {
+			first = fl.Key
+		}
+	}
+	if body != "" {
+		return body
+	}
+	return first
+}
+
+// choices are the options a select field lists when its value is value:
+// the enabled ones, and a disabled one only while it is the value.
+func (fl field) choices(value string) []option {
+	var out []option
+	for _, o := range fl.Options {
+		if !o.Disabled || o.Value == value {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// Dates and times cross the wire as text: YYYY-MM-DD and 24-hour HH:MM,
+// with no time zone. parseWire reads one; ok is false for "" or a value
+// in another form.
+func parseWire(kind, value string) (when time.Time, ok bool) {
+	layout := "2006-01-02"
+	if kind == "time" {
+		layout = "15:04"
+	}
+	when, err := time.Parse(layout, value)
+	if err != nil || when.Format(layout) != value {
+		return time.Time{}, false
+	}
+	return when, true
+}
+
+// formatWire writes a date or time in the wire form.
+func formatWire(kind string, year, month, day, hour, minute int) string {
+	if kind == "time" {
+		return fmt.Sprintf("%02d:%02d", hour, minute)
+	}
+	return fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+}
+
+// emptyChoice is what a date or time button shows with no value.
+func (fl field) emptyChoice() string {
+	if fl.Placeholder != "" {
+		return fl.Placeholder
+	}
+	if fl.Kind == "time" {
+		return "No time"
+	}
+	return "No date"
 }
 
 func joinBlocks(blocks ...string) string {
