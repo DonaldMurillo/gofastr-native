@@ -497,18 +497,25 @@ func (w *screens) filterNodes(p nativeframe.PaneView) []Node {
 	return nodes
 }
 
-// choiceNode is a select box over a field's options. A disabled field's
+// choiceNode is a select box over a field's options. It lists a disabled
+// option only while it is the field's value, so a form that opens on a
+// retired choice shows it without offering it again. A disabled field's
 // box takes no input.
 func (w *screens) choiceNode(key string, field nativeframe.FieldView, change func(string)) Node {
-	labels := make([]string, len(field.Options))
+	var options []nativeframe.OptionView
+	for _, option := range field.Options {
+		if !option.Disabled || option.Value == field.Value {
+			options = append(options, option)
+		}
+	}
+	labels := make([]string, len(options))
 	selected := -1
-	for i, option := range field.Options {
+	for i, option := range options {
 		labels[i] = option.Label
 		if option.Value == field.Value {
 			selected = i
 		}
 	}
-	options := field.Options
 	choice := Choice{Options: labels, Selected: selected}
 	if !field.Disabled {
 		choice.Change = func(i int) {

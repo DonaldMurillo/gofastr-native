@@ -6,10 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	// Common controls 6 and per-monitor DPI awareness, as in a built app.
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
@@ -475,4 +478,58 @@ func routeAt(w *window, level int) string {
 func sameInstance(w *window, level int, was nativeframe.ScreenState) bool {
 	state, ok := w.controller.State(level)
 	return ok && state.Instance == was.Instance
+}
+
+// TestWindowSelectDropsADisabledOptionOncePicked keeps a draft whose tag
+// is Old, retires Old, and opens the note again. The combo box lists Old
+// while it is the value and drops it once the person picks another tag,
+// so it cannot go on showing a choice the runtime refuses.
+func TestWindowSelectDropsADisabledOptionOncePicked(t *testing.T) {
+	f, w, list := setup(t)
+	w.ask = func(nativeframe.LeavePrompt) string { return "keep" }
+	f.OldTag = true
+	selectListRow(list, 1)
+	pump(t, w)
+	p1 := w.panes[1]
+	tag := control(t, p1, "tag")
+	labels := func() []string {
+		var out []string
+		for i := range int(send(tag, 0x0146, 0, 0)) { // CB_GETCOUNT
+			buf := make([]uint16, 64)
+			sendPtr(tag, 0x0148, uintptr(i), unsafe.Pointer(&buf[0])) // CB_GETLBTEXT
+			out = append(out, windows.UTF16ToString(buf))
+		}
+		return out
+	}
+	selected := func() int { return int(int32(send(tag, cbGetCurSel, 0, 0))) }
+	pick := func(i int) {
+		send(tag, cbSetCurSel, uintptr(i), 0)
+		send(w.hwnd, wmCommand, uintptr(cbnSelChange)<<16, tag)
+		pump(t, w)
+	}
+	if got := labels(); !slices.Equal(got, []string{"No tag", "Work", "Old"}) {
+		t.Fatalf("test setup: options %q", got)
+	}
+	pick(2)
+	// Leave with the draft kept, retire Old, and come back.
+	selectListRow(list, 0)
+	pump(t, w)
+	f.RetiredOldTag = true
+	selectListRow(list, 1)
+	pump(t, w)
+	tag = control(t, p1, "tag")
+	if s, _ := w.controller.State(1); s.Values["tag"] != "old" {
+		t.Fatalf("test setup: the draft reopened with tag %q", s.Values["tag"])
+	}
+	if got := labels(); !slices.Equal(got, []string{"No tag", "Work", "Old"}) || selected() != 2 {
+		t.Fatalf("reopened on Old: options %q, selected %d", got, selected())
+	}
+	pick(1)
+	if s, _ := w.controller.State(1); s.Values["tag"] != "work" {
+		t.Fatalf("picked Work, the runtime has %q", s.Values["tag"])
+	}
+	if got := labels(); !slices.Equal(got, []string{"No tag", "Work"}) || selected() != 1 {
+		t.Fatalf("after picking Work: options %q, selected %d", got, selected())
+	}
+	w.close()
 }
