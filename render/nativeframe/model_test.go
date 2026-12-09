@@ -266,6 +266,33 @@ func TestEditKeepsADisabledFieldsValue(t *testing.T) {
 	}
 }
 
+// TestEditRefusesADisabledOption covers a select whose value was a
+// disabled option when the form opened: once the person picks another
+// option, picking the disabled one again is refused and the window is
+// asked to draw the value it keeps.
+func TestEditRefusesADisabledOption(t *testing.T) {
+	_, c, r := started(t)
+	c.OpenRow(0, 0)
+	tag := &c.stack[1].screen.Form.Fields[3]
+	if tag.Key != "tag" {
+		t.Fatalf("field 3 is %q", tag.Key)
+	}
+	tag.Options = append(tag.Options, nativeui.Option{Value: "old", Label: "Old", Disabled: true})
+	c.stack[1].values["tag"] = "old"
+	c.Edit(1, "tag", "")
+	if got := c.stack[1].values["tag"]; got != "" {
+		t.Fatalf("an enabled option was refused: %q", got)
+	}
+	before := r.changes
+	c.Edit(1, "tag", "old")
+	if got := c.stack[1].values["tag"]; got != "" {
+		t.Fatalf("a disabled option was taken: %q", got)
+	}
+	if r.changes == before {
+		t.Error("a refused option did not ask the window to draw again")
+	}
+}
+
 func TestFirstNoteStaysOpenWhenWide(t *testing.T) {
 	f := framefixture.New(t)
 	f.Notes, f.Order, f.NoArchived = map[string]string{}, nil, true

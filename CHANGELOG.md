@@ -71,7 +71,9 @@ This repository holds two Go modules, tagged separately:
   accessible name is its label, with its error as the description. Edits
   go to the shared controller, which checkpoints drafts; leaving or closing
   with unsaved changes asks to keep or discard them. A new form focuses its
-  first empty text field. The renderer now offers drafts in `hello`.
+  first empty text field, or a saved note's body. The renderer now offers
+  drafts in `hello`. The shared controller refuses a select's disabled
+  option in `Edit`, for every renderer.
 - The Windows renderer draws list search (a search box), select and
   toggle filters (a Filter menu), Load More paging and multiple selection,
   whose row IDs go to the list's actions. `sheet` navigation opens an

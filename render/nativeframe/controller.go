@@ -517,14 +517,20 @@ func (c *Controller) Close(proceed func()) {
 }
 
 // Edit records a change to field key of the form at level. A disabled
-// field keeps its value.
+// field keeps its value, and a select refuses a disabled option: a window
+// may still list one that was the value when the form opened.
 func (c *Controller) Edit(level int, key string, value string) {
 	s := c.at(level)
 	if s == nil || !s.isForm() {
 		return
 	}
 	fields := s.screen.Form.Fields
-	if i := slices.IndexFunc(fields, func(f nativeui.Field) bool { return f.Key == key }); i < 0 || fields[i].Disabled {
+	i := slices.IndexFunc(fields, func(f nativeui.Field) bool { return f.Key == key })
+	if i < 0 || fields[i].Disabled {
+		return
+	}
+	if fields[i].Kind == "select" && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
+		c.surface.Changed()
 		return
 	}
 	if old, ok := s.values[key]; !ok || old == value {

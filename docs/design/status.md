@@ -225,14 +225,21 @@ Form fields are GTK widgets, following the GNOME HIG:
   placeholder while it is empty. Tab leaves the text view rather than
   inserting a tab, so the Tab order follows the fields.
 - `toggle` is a `GtkSwitch`, and `select` a `GtkDropDown`. A disabled
-  option is listed only while it is the field's value.
+  option is listed only while it is the field's value; once the value
+  moves to another option, the drop-down's list is rebuilt without it. The
+  shared controller's `Edit` also refuses a select's disabled option, for
+  every renderer. The runtime opens such a value only on a disabled
+  field, so this guards a window that lists one by mistake.
 - `date` and `time` are a `GtkMenuButton` showing the value, or the
   placeholder ("No date", "No time") when there is none. Its popover holds
   a `GtkCalendar` for a date, or hour and minute `GtkSpinButton`s for a
-  time, and a Clear button when the field is optional. The date shows in
-  the locale's short form (`%x`); the time as 24-hour HH:MM. Opening the
-  popover of an empty field sets it to the day or hour the popover shows,
-  so the field holds what the person sees; Clear empties it again.
+  time, a Set button, and a Clear button when the field is optional. The
+  date shows in the locale's short form (`%x`); the time as 24-hour HH:MM.
+  Opening and closing the popover changes nothing. Clicking a day other
+  than the selected one sets the date, and changing a spin button sets the
+  time. Set commits what the popover shows, which is how the day or hour
+  it opened on is picked: GTK 4.18 emits no `day-selected` for a click on
+  the day already selected.
 
 A plain form has its labels in a column to the left of the controls. A
 `document` form shows its title (in the `title-2` style) and body full
@@ -259,8 +266,10 @@ updates the errors and the status line in place. Values are written into
 the widgets only when the controller's form version changes, and then only
 into a widget that shows something else, so the caret and an input
 method's composition are left alone. A new form screen focuses its first
-enabled empty text field (a new note's title), or its first enabled field;
-an entry takes the focus without selecting its text. The primary action
+enabled empty text field (a new note's title), as the Win32 window does;
+with none empty, its first enabled multiline field (a saved note's body),
+and otherwise its first enabled field. An entry takes the focus without
+selecting its text. The primary action
 (Done or Save) is the header bar's suggested button. Leaving a form with
 unsaved changes by Back, Alt+Left, another tab or the window's close button
 asks the form's question in a `GtkAlertDialog`: Keep Editing (the default),
@@ -334,6 +343,33 @@ controller and check that the form keeps its shape and version, so the
 window leaves its widgets alone, and they check the focus choice and the
 date and time wire format. They run on every operating system. `go vet`
 for linux/amd64 and linux/arm64 passed on macOS.
+
+After review, the date and time popovers stopped setting a value when
+they open, a saved note focuses its body, and the controller refuses a
+select's disabled option. These were checked again in a fresh container
+of the same kind, with the small check app (a form with a draft) and
+Notes:
+
+- Opening an empty date and pressing Escape, and the same for a time,
+  left both fields empty and the status line at the form's own status, so
+  the form stayed clean.
+- Clicking the day the calendar showed selected left the date empty. Set
+  in the date popover then set it to that day and closed the popover, and
+  the status line changed to "Unsaved changes". Clicking another day set
+  it to that day at once.
+- Set in the time popover set 00:00, the time it showed, and closed it.
+- A save sent the picked date and time. The drop-down listed only the
+  enabled options.
+- In Notes, a saved note opened with the focus in its body (AT-SPI
+  reported the focused text as "Note"), and typed text went there; a new
+  note opened with the focus in its title.
+- The first popover a run opened still drew as a black square under bare
+  Xvfb, the drop-down's included; the next open drew it.
+
+A select whose value is a disabled option on an enabled field could not
+be checked in the window: the runtime refuses to open such a form
+("Choose an available option."). The unit tests cover the refusal and the
+list the drop-down shows.
 
 NOT RUN for step 2:
 
