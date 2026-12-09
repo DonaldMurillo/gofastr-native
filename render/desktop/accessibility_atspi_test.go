@@ -188,6 +188,27 @@ func TestATSPITextBoundaries(t *testing.T) {
 	if got, _, _ := atspiTextAround(text, 7, atspiBoundaryWordStart, -1); got != "Héllo" {
 		t.Errorf("word before: %q", got)
 	}
+	words := []struct {
+		text        string
+		offset, dir int
+		want        string
+		start, end  int
+	}{
+		{"hello world", 1, 1, "world", 6, 11},
+		{"hello world", 5, 1, "world", 6, 11},
+		{"hello world", 7, 1, "", 11, 11},
+		{"one,  two", 1, 1, "two", 6, 9},
+		{"one,  two", 4, 1, "two", 6, 9},
+		{"one,  two", 7, -1, "one", 0, 3},
+		{"one,  two", 5, -1, "one", 0, 3},
+		{"one,  two", 1, -1, "", 0, 0},
+	}
+	for _, c := range words {
+		got, start, end := atspiTextAround(c.text, c.offset, atspiBoundaryWordStart, c.dir)
+		if got != c.want || start != c.start || end != c.end {
+			t.Errorf("%q offset %d dir %d: %q [%d,%d), want %q [%d,%d)", c.text, c.offset, c.dir, got, start, end, c.want, c.start, c.end)
+		}
+	}
 	if got, _, _ := atspiTextAround(text, 27, atspiBoundaryLineStart, -1); got != "Héllo wörld. Second line\n" {
 		t.Errorf("line before: %q", got)
 	}
@@ -411,5 +432,30 @@ func TestATSPISliderValue(t *testing.T) {
 	slider.Enabled = false
 	if _, ok := atspiSetValue(slider, 0.5); ok {
 		t.Error("a disabled slider accepted a value")
+	}
+}
+
+// A point on an open menu finds the menu item, though the menu lies
+// outside its button's box and over another control.
+func TestATSPIHitTestFindsOpenMenuItems(t *testing.T) {
+	snap := accSnapshot{
+		Size:  image.Pt(400, 300),
+		Focus: -1,
+		Elements: []accElement{
+			{Key: "more", Row: -1, Role: accMenuButtonRole, Name: "More", Enabled: true, Expanded: true, Box: image.Rect(300, 10, 380, 40), Parent: -1},
+			{Key: "more", Row: -2, Role: accMenuRole, Name: "More", Enabled: true, Box: image.Rect(220, 44, 380, 108), Parent: 0},
+			{Key: "more", Row: 0, Role: accMenuItemRole, Name: "Export", Enabled: true, Box: image.Rect(220, 44, 380, 76), Parent: 1},
+			{Key: "more", Row: 1, Role: accMenuItemRole, Name: "Delete", Enabled: true, Box: image.Rect(220, 76, 380, 108), Parent: 1},
+			{Key: "body", Row: -1, Role: accAreaRole, Name: "Body", Enabled: true, Box: image.Rect(0, 40, 400, 300), Parent: -1},
+		},
+	}
+	tree := newATSPITree()
+	tree.set(snap)
+	frame := atspiNode{kind: atspiFrameNode}
+	if at, ok := tree.at(frame, 300, 90, atspiCoordWindow); !ok || at != tree.nodeOf(3) {
+		t.Errorf("point on Delete found %v %v, want %v", at, ok, tree.nodeOf(3))
+	}
+	if at, ok := tree.at(frame, 50, 200, atspiCoordWindow); !ok || at != tree.nodeOf(4) {
+		t.Errorf("point beside the menu found %v %v, want the body %v", at, ok, tree.nodeOf(4))
 	}
 }

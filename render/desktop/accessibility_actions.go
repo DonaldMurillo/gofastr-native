@@ -12,6 +12,7 @@ type accPending struct {
 	verb  string // one of the cases in accActions.run
 	key   string
 	row   int
+	end   int // edittext: replace runes [row, end) with text
 	text  string
 	value float64
 }
@@ -24,6 +25,7 @@ type accActions struct {
 	SetMenu   func(key string, expanded bool)
 	Toggle    func(key string)
 	SetText   func(key, value string)
+	EditText  func(key string, start, end int, insert string)
 	Select    func(key string, row int)
 	SetFocus  func(key string)
 	SetRange  func(key string, value float64)
@@ -55,6 +57,10 @@ func (a accActions) run(it accPending) {
 	case "settext":
 		if a.SetText != nil {
 			a.SetText(it.key, it.text)
+		}
+	case "edittext":
+		if a.EditText != nil {
+			a.EditText(it.key, it.row, it.end, it.text)
 		}
 	case "select":
 		if a.Select != nil {
@@ -162,6 +168,18 @@ func (w *gpuWindow) accDefaultActions() accActions {
 				w.refresh()
 			}
 		},
+		EditText: func(key string, start, end int, insert string) {
+			item, ok := w.accessibleControl(key)
+			if !ok {
+				return
+			}
+			if f, ok := item.node.value.(Field); ok && f.editable() {
+				w.confirmInput()
+				w.scene.focus = key
+				f.Change(accSplice(f.Value, start, end, insert))
+				w.refresh()
+			}
+		},
 		Select: func(key string, row int) {
 			if item, ok := w.accessibleControl(key); ok {
 				w.confirmInput()
@@ -194,4 +212,16 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			}
 		},
 	}
+}
+
+// accSplice replaces the runes [start, end) of text with insert. Both
+// offsets are clamped to the text; an end of -1 or past the text means
+// its end.
+func accSplice(text string, start, end int, insert string) string {
+	runes := []rune(text)
+	if end < 0 || end > len(runes) {
+		end = len(runes)
+	}
+	start = max(0, min(start, end))
+	return string(runes[:start]) + insert + string(runes[end:])
 }
