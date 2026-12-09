@@ -89,6 +89,10 @@ func TestStreamImportUsesOneOwnedHandle(t *testing.T) {
 		t.Fatal(reply.Error)
 	}
 	t.Cleanup(func() { imported.Close() })
+	// Settlement ends adapter access before the renderer acknowledges it.
+	if filebridge.Check(issued.FileID) == nil {
+		t.Fatal("adapter access survived the file result")
+	}
 	if reply := send(outcome); reply.Error != nil || calls != 1 {
 		t.Fatalf("result ran %d times: %+v", calls, reply)
 	}

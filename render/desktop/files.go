@@ -143,18 +143,8 @@ func transferStream(id, path, dir string, pick *files.StreamPick) nativeui.Effec
 	if pick != nil {
 		err = importStream(id, path, dir, pick.MaxBytes)
 	} else {
-		err = writeFile(path, func(file *os.File) error {
-			buf := make([]byte, filebridge.ChunkSize)
-			for {
-				n, err := filebridge.ReadExport(id, buf)
-				if err != nil || n == 0 {
-					return err
-				}
-				if _, err := file.Write(buf[:n]); err != nil {
-					return err
-				}
-			}
-		}, func() error { return filebridge.Check(id) })
+		err = writeFile(path, func(file *os.File) error { return copyExport(id, file) },
+			func() error { return filebridge.Check(id) })
 	}
 	switch {
 	case err == nil:
@@ -165,6 +155,21 @@ func transferStream(id, path, dir string, pick *files.StreamPick) nativeui.Effec
 		return nativeui.EffectDenied
 	default:
 		return nativeui.EffectFailed
+	}
+}
+
+// copyExport writes the source until it ends cleanly. A failed write
+// stops the export, so a short file is never renamed into place.
+func copyExport(id string, file io.Writer) error {
+	buf := make([]byte, filebridge.ChunkSize)
+	for {
+		n, err := filebridge.ReadExport(id, buf)
+		if err != nil || n == 0 {
+			return err
+		}
+		if _, err := file.Write(buf[:n]); err != nil {
+			return err
+		}
 	}
 }
 

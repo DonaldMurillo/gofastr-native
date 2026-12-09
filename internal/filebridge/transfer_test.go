@@ -2,8 +2,10 @@ package filebridge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,6 +19,9 @@ func TestInterruptedImportDiscardsScratchFile(t *testing.T) {
 			if err := BeginImport(id, dir, "test.bin", "application/octet-stream"); err != nil {
 				t.Fatal(err)
 			}
+			// The scratch name is already unlinked on Linux and Android, so
+			// the open descriptor is what holds the disk space.
+			scratch := task.imported.blob.file
 			if err := WriteImport(id, []byte("123")); err != nil {
 				t.Fatal(err)
 			}
@@ -36,6 +41,9 @@ func TestInterruptedImportDiscardsScratchFile(t *testing.T) {
 			Release(id)
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 				t.Fatalf("scratch file survived: %v, %v", entries, err)
+			}
+			if _, err := scratch.Stat(); !errors.Is(err, os.ErrClosed) || task.imported != nil {
+				t.Fatalf("scratch descriptor survived release: %v", err)
 			}
 		})
 	}
@@ -69,5 +77,203 @@ func TestStreamExportCancelUnblocksRead(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancel did not close the pending reader")
+	}
+}
+
+// script is an export source that returns its reads in order, then EOF.
+type script struct {
+	reads    []scriptRead
+	onRead   func()
+	closeErr error
+	closed   atomic.Bool
+}
+
+type scriptRead struct {
+	data string
+	err  error
+}
+
+func (s *script) Read(p []byte) (int, error) {
+	if s.onRead != nil {
+		s.onRead()
+	}
+	if len(s.reads) == 0 {
+		return 0, io.EOF
+	}
+	next := s.reads[0]
+	s.reads = s.reads[1:]
+	return copy(p, next.data), next.err
+}
+
+func (s *script) Close() error {
+	s.closed.Store(true)
+	return s.closeErr
+}
+
+func TestStreamExportEndings(t *testing.T) {
+	disconnected := errors.New("source disconnected")
+	for _, test := range []struct {
+		name     string
+		source   *script
+		complete bool
+	}{
+		{"data with EOF", &script{reads: []scriptRead{{"abc", io.EOF}}}, true},
+		{"data then EOF", &script{reads: []scriptRead{{"abc", nil}}}, true},
+		// A reader may return data with an error. The next call must report
+		// that error, not read on and settle a shorter file as complete.
+		{"data with error", &script{reads: []scriptRead{{"abc", disconnected}}}, false},
+		{"close fails", &script{reads: []scriptRead{{"abc", nil}}, closeErr: disconnected}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := t.Name()
+			task := ClaimExport(id, func(context.Context) (io.ReadCloser, error) { return test.source, nil })
+			t.Cleanup(func() { Release(id) })
+			buf := make([]byte, ChunkSize)
+			if n, err := ReadExport(id, buf); n != 3 || err != nil {
+				t.Fatalf("first read: %d, %v", n, err)
+			}
+			n, err := ReadExport(id, buf)
+			if n != 0 || (err == nil) != test.complete || task.ExportReady() != test.complete || !test.source.closed.Load() {
+				t.Fatalf("end of export: %d, %v, ready %t, closed %t", n, err, task.ExportReady(), test.source.closed.Load())
+			}
+		})
+	}
+}
+
+func TestStreamExportRejectsFailedOpen(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		open func(id string, source *script) (io.ReadCloser, error)
+	}{
+		{"reader with error", func(_ string, source *script) (io.ReadCloser, error) {
+			return source, errors.New("permission denied")
+		}},
+		{"cancelled while opening", func(id string, source *script) (io.ReadCloser, error) {
+			Cancel(id)
+			return source, nil
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := t.Name()
+			source := &script{reads: []scriptRead{{"abc", nil}}}
+			task := ClaimExport(id, func(context.Context) (io.ReadCloser, error) { return test.open(id, source) })
+			t.Cleanup(func() { Release(id) })
+			if n, err := ReadExport(id, make([]byte, ChunkSize)); n != 0 || err == nil || task.ExportReady() || !source.closed.Load() {
+				t.Fatalf("failed open was read: %d, %v, closed %t", n, err, source.closed.Load())
+			}
+		})
+	}
+}
+
+func TestStreamExportCancelledDuringRead(t *testing.T) {
+	id := t.Name()
+	source := &script{reads: []scriptRead{{"abc", nil}}, onRead: func() { Cancel(id) }}
+	task := ClaimExport(id, func(context.Context) (io.ReadCloser, error) { return source, nil })
+	defer Release(id)
+	if n, err := ReadExport(id, make([]byte, ChunkSize)); n != 0 || err == nil || task.ExportReady() {
+		t.Fatalf("read after cancel returned %d, %v", n, err)
+	}
+}
+
+type stalled struct{}
+
+func (stalled) Read([]byte) (int, error) { return 0, nil }
+func (stalled) Close() error             { return nil }
+
+func TestStreamExportStopsWithoutProgress(t *testing.T) {
+	id := t.Name()
+	task := ClaimExport(id, func(context.Context) (io.ReadCloser, error) { return stalled{}, nil })
+	defer Release(id)
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReadExport(id, make([]byte, ChunkSize))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || task.ExportReady() {
+			t.Fatalf("stalled source settled: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a source that never progresses held the worker")
+	}
+}
+
+func TestStreamImportChecksMetadataAndChunks(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	refused := errors.New("refused name")
+	var checked []string
+	task := ClaimImport(id, 1<<20, func(name, mediaType string) error {
+		checked = append(checked, name)
+		if name != "ok.bin" {
+			return refused
+		}
+		return nil
+	})
+	defer Release(id)
+	if err := BeginImport(id, dir, "../escape.bin", "application/octet-stream"); !errors.Is(err, refused) || task.imported != nil {
+		t.Fatalf("refused metadata opened a scratch file: %v", err)
+	}
+	if err := BeginImport(id, dir, "ok.bin", "application/octet-stream"); err != nil || len(checked) != 2 {
+		t.Fatalf("accepted metadata: %v, checked %v", err, checked)
+	}
+	if err := WriteImport(id, make([]byte, ChunkSize+1)); err == nil {
+		t.Fatal("oversized chunk was accepted")
+	}
+	if err := WriteImport(id, []byte("1")); err == nil {
+		t.Fatal("import resumed after a failed write")
+	}
+}
+
+func TestStreamImportStopsAfterCancel(t *testing.T) {
+	for _, finished := range []bool{false, true} {
+		id, dir := t.Name(), t.TempDir()
+		task := ClaimImport(id, 8, func(string, string) error { return nil })
+		if err := BeginImport(id, dir, "test.bin", "application/octet-stream"); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteImport(id, []byte("123")); err != nil {
+			t.Fatal(err)
+		}
+		if finished {
+			if err := FinishImport(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		Cancel(id)
+		if !finished {
+			if err := WriteImport(id, []byte("4")); err == nil {
+				t.Fatal("write accepted after cancel")
+			}
+		} else if handle := task.TakeImport(); handle != nil {
+			handle.Close()
+			t.Fatal("cancelled import was published")
+		}
+		Release(id)
+	}
+}
+
+func TestHandleReaderAfterClose(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	task := ClaimImport(id, 8, func(string, string) error { return nil })
+	defer Release(id)
+	for _, step := range []func() error{
+		func() error { return BeginImport(id, dir, "test.bin", "application/octet-stream") },
+		func() error { return WriteImport(id, []byte("123")) },
+		func() error { return FinishImport(id) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handle := task.TakeImport()
+	defer handle.Close()
+	reader, err := handle.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	if n, err := reader.Read(make([]byte, 3)); n != 0 || err == nil {
+		t.Fatalf("closed reader returned %d, %v", n, err)
 	}
 }
