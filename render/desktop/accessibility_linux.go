@@ -779,14 +779,15 @@ func (h atspiTextHandler) GetDefaultAttributeSet(msg dbus.Message) (map[string]s
 // or disabled field.
 type atspiEditableHandler struct{ b *atspiBridge }
 
-// edit replaces runes [start, end) with insert and queues the new text.
+// edit queues a replacement of runes [start, end) with insert. The UI
+// thread applies it to the field's value at that moment, so two edits
+// that arrive before the next frame both land.
 func (h atspiEditableHandler) edit(msg dbus.Message, start, end int, insert string) (bool, *dbus.Error) {
 	var p accPending
 	ok := false
 	err := h.b.element(msg, atspiEditableText, func(_ atspiNode, e accElement) {
-		var value string
-		if value, ok = atspiEdit(e, start, end, insert); ok {
-			p = accPending{verb: "settext", key: e.Key, text: value}
+		if ok = atspiEditable(e); ok {
+			p = accPending{verb: "edittext", key: e.Key, row: start, end: end, text: insert}
 		}
 	})
 	if err != nil || !ok {

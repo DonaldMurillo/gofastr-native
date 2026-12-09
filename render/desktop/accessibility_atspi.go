@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // AT-SPI roles (AtspiRole in at-spi2-core's atspi-constants.h).
@@ -375,9 +374,7 @@ func atspiEdit(e accElement, start, end int, insert string) (string, bool) {
 	if !atspiEditable(e) {
 		return "", false
 	}
-	runes := []rune(e.Value)
-	start, end = atspiClampRange(len(runes), start, end)
-	return string(runes[:start]) + insert + string(runes[end:]), true
+	return accSplice(e.Value, start, end, insert), true
 }
 
 // atspiClampRange clamps [start, end) to [0, n]; an end of -1 or past
@@ -433,9 +430,7 @@ func atspiStringAt(text string, offset int, granularity uint32) (string, int, in
 		}
 		end = offset + 1
 	case atspiGranularityWord:
-		word := func(i int) bool {
-			return unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) || runes[i] == '\'' || runes[i] == '_'
-		}
+		word := func(i int) bool { return atspiWordRune(runes[i]) }
 		if offset == n || !word(offset) {
 			// Between words: the word before the offset, if the offset
 			// ends one, else nothing.
@@ -502,23 +497,43 @@ func atspiBoundaryGranularity(boundary uint32) uint32 {
 	return atspiGranularityChar
 }
 
+// atspiWordRune reports whether r belongs to a word.
+func atspiWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' || r == '_'
+}
+
 // atspiTextAround implements GetTextBeforeOffset (dir -1),
-// GetTextAtOffset (0) and GetTextAfterOffset (+1).
+// GetTextAtOffset (0) and GetTextAfterOffset (+1). Before and after step
+// over the unit at offset, and for words over the spaces and punctuation
+// between words, to the neighbouring unit.
 func atspiTextAround(text string, offset int, boundary uint32, dir int) (string, int, int) {
 	g := atspiBoundaryGranularity(boundary)
 	s, start, end := atspiStringAt(text, offset, g)
+	runes := []rune(text)
+	n := len(runes)
+	gap := func(i int) bool { return g == atspiGranularityWord && !atspiWordRune(runes[i]) }
 	switch {
 	case dir < 0:
-		if start == 0 {
+		i := start - 1
+		if start == end {
+			i = min(offset, n) - 1
+		}
+		for i >= 0 && gap(i) {
+			i--
+		}
+		if i < 0 {
 			return "", 0, 0
 		}
-		return atspiStringAt(text, start-1, g)
+		return atspiStringAt(text, i, g)
 	case dir > 0:
-		if end >= utf8.RuneCountInString(text) || end == start {
-			n := utf8.RuneCountInString(text)
+		i := end
+		for i < n && gap(i) {
+			i++
+		}
+		if i >= n {
 			return "", n, n
 		}
-		return atspiStringAt(text, end, g)
+		return atspiStringAt(text, i, g)
 	}
 	return s, start, end
 }
@@ -727,19 +742,32 @@ func (t *atspiTree) extents(n atspiNode, coord uint32) (x, y, w, h int32) {
 }
 
 // at returns the deepest node under a point, or false when the point is
-// outside the window.
+// outside the window. An open menu is drawn over the controls and lies
+// outside its button's box, so a point on it finds the menu or its item
+// first.
 func (t *atspiTree) at(within atspiNode, x, y int32, coord uint32) (atspiNode, bool) {
 	p := atspiPoint(x, y, t.origin, t.scale, coord)
 	if coord == atspiCoordParent {
 		p = p.Add(t.box(within).Min)
+	}
+	under := func(c atspiNode) bool {
+		e, _, _ := t.element(c.id)
+		return c.kind == atspiElementNode && !e.Offscreen && p.In(e.Box)
+	}
+	if menu, ok := t.openMenuWithin(within); ok && under(menu) {
+		for _, item := range t.childNodes(menu) {
+			if under(item) {
+				return item, true
+			}
+		}
+		return menu, true
 	}
 	found := false
 	var best atspiNode
 	var walk func(n atspiNode)
 	walk = func(n atspiNode) {
 		for _, c := range t.childNodes(n) {
-			e, _, _ := t.element(c.id)
-			if c.kind == atspiElementNode && !e.Offscreen && p.In(e.Box) {
+			if under(c) {
 				best, found = c, true
 				walk(c)
 				return
@@ -748,6 +776,28 @@ func (t *atspiTree) at(within atspiNode, x, y int32, coord uint32) (atspiNode, b
 	}
 	walk(within)
 	return best, found
+}
+
+// openMenuWithin returns the open menu among within's descendants, or
+// false when none is open there.
+func (t *atspiTree) openMenuWithin(within atspiNode) (atspiNode, bool) {
+	var menu atspiNode
+	found := false
+	var walk func(n atspiNode)
+	walk = func(n atspiNode) {
+		for _, c := range t.childNodes(n) {
+			if found {
+				return
+			}
+			if e, _, ok := t.element(c.id); ok && c.kind == atspiElementNode && e.Role == accMenuRole {
+				menu, found = c, true
+				return
+			}
+			walk(c)
+		}
+	}
+	walk(within)
+	return menu, found
 }
 
 // selected returns the selected child indexes (within the container's
