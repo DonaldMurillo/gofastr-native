@@ -58,14 +58,20 @@ func (w *gpuWindow) caret(item placedNode) image.Point {
 }
 
 func (w *gpuWindow) revealCaret(item placedNode) {
+	w.keepCaret(item)
+	// A field in a scroll area comes back into view as it is edited.
+	w.scene.reveal(item.node.key)
+}
+
+// keepCaret scrolls a field's text so its caret is inside the field. It
+// leaves any scroll area holding the field where it is.
+func (w *gpuWindow) keepCaret(item placedNode) {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
 	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.theme.mono))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
-	// A field in a scroll area comes back into view as it is edited.
-	w.scene.reveal(item.node.key)
 }
 
 // revealPreedit keeps the composition visible: the caret an IME user sees sits
@@ -195,6 +201,20 @@ func (w *gpuWindow) replaceInput(item placedNode, start, end int, value string) 
 	}
 }
 
+// resumeInput starts an input session for the focused text field when it
+// has none: after the focus moved to it, or after its scroll area moved and
+// ended the old session. Either way the area stays put. The focus change
+// already brought the field into view, and scrolling the area back here
+// would undo the wheel, the scroll bar and Page Up and Page Down.
+func (w *gpuWindow) resumeInput(item placedNode) {
+	if w.text.key == item.node.key {
+		return
+	}
+	w.confirmInput()
+	w.keepCaret(item)
+	w.startInput(item.node.key)
+}
+
 func (w *gpuWindow) inputKeys() bool {
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok || !item.isText() || !item.focusable() || !ebiten.IsFocused() {
@@ -204,11 +224,7 @@ func (w *gpuWindow) inputKeys() bool {
 	if w.drag == item.node.key {
 		return true
 	}
-	if w.text.key != item.node.key {
-		w.confirmInput()
-		w.revealCaret(item)
-		w.startInput(item.node.key)
-	}
+	w.resumeInput(item)
 	handled, err := w.text.composer.Update()
 	if err != nil {
 		w.err = err
