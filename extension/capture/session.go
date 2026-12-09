@@ -50,8 +50,8 @@ type Info struct {
 	Wall  time.Time `json:"wall"`
 }
 
-// WallTime converts a device clock value (Android elapsedRealtimeNanos) to
-// wall time using the pair read at start.
+// WallTime converts the adapter's device clock to wall time using the pair
+// read at start.
 func (info Info) WallTime(clock int64) time.Time {
 	return info.Wall.Add(time.Duration(clock - info.Clock))
 }
@@ -109,6 +109,8 @@ type Session struct {
 	recorder  *mp4Writer
 	lastTick  time.Time
 	ended     time.Time
+
+	iosRecording bool
 
 	// segment is the index being recorded and segmentStarted when Go learnt
 	// it began. cutting is true from asking for a new segment until one
@@ -213,6 +215,7 @@ func (s *Session) Stop() {
 	s.mu.Lock()
 	switch s.state {
 	case Pending:
+		s.state = Stopping // Prevent late permission/start callbacks from starting capture.
 		s.mu.Unlock()
 		s.finish(Stopped, "requested", "")
 		return
@@ -339,6 +342,7 @@ func (s *Session) finish(state State, reason, message string) {
 	}
 	s.finishing, s.state = true, Stopping
 	sinks, sidecar, recorder, last := s.sinks, s.sidecar, s.recorder, s.segment
+	iosRecording := s.iosRecording
 	s.sinks, s.sidecar, s.recorder = nil, nil, nil
 	s.mu.Unlock()
 	// Sinks get a moment to flush and hang up. The caller may be the device's
@@ -373,7 +377,13 @@ func (s *Session) finish(state State, reason, message string) {
 		recording, pending := s.recording()
 		recording.State, recording.Reason, recording.Ended = state, reason, ended
 		if directory := s.directory(); directory != "" && !recording.Started.IsZero() {
-			if err := saveManifest(directory, recording, pending); err != nil {
+			var err error
+			if iosRecording && len(recording.Segments) == 0 {
+				err = os.RemoveAll(directory)
+			} else {
+				err = saveManifest(directory, recording, pending)
+			}
+			if err != nil {
 				state, reason, message = Failed, "storage", "The recording could not be finalized: "+err.Error()
 			}
 		}

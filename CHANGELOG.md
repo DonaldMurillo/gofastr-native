@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- UIKit builds can record bounded foreground video through
+  `extension/capture`, with optional AAC audio and Core Location sidecars
+  in the shared Go recording catalog. See [video capture](docs/capture.md#the-uikit-adapter).
 - Native iOS apps with `--calendar` can open the prefilled system event editor,
   report confirmed saves and cancellation, list writable calendars, and update
   or delete modifiable nonrecurring events. See [calendar events](docs/calendar-events.md).

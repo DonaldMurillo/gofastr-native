@@ -2039,10 +2039,20 @@ captures with WebCodecs and pauses in the background. Live streaming uses WHIP.
 Recordings are split into segment files, with loop recording under a storage
 budget and locks by hand or on an impact. A killed process loses only the
 segment being written, which without segments is the whole recording.
-`examples/capture` exercises both renderers, and
+`examples/capture` exercises both Android renderers, and
 `examples/dashcam` is a dash cam on the native renderer. All have run on one
 Android 14 emulator only. The WebView adapter has not recorded microphone
-audio or cut segments on Android. There is no iOS adapter.
+audio or cut segments on Android.
+
+UIKit builds support bounded foreground [video recording](../capture.md#the-uikit-adapter)
+with optional AAC audio and Core Location telemetry. The host advertises
+the physical camera modes and configured optional inputs, and settles files
+through the shared Go recording catalog. The example linked against the
+iOS device and simulator SDKs with generated Go bindings. Interactive iOS
+simulator acceptance: **NOT RUN**. Physical iPhone recording, permissions
+and interruption acceptance: **NOT RUN**. The shared `ar/v1` service for
+UIKit remains open in [#109](https://github.com/DonaldMurillo/gofastr-native/issues/109).
+
 The headless Chromium recording check waits for a nonzero encoded-frame
 count before stopping. On December 9, 2026, it passed 30 consecutive runs
 with both saved tracks decoded by `ffprobe`; the earlier readiness check

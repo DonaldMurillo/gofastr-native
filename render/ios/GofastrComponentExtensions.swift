@@ -174,9 +174,15 @@ final class MobileComponentReconciler<Resource> {
     }
 
     func disposeAll() {
-        let retired = resources
-        entries.removeAll()
-        order.removeAll()
+        dispose(where: { _ in true })
+    }
+
+    func dispose(where shouldDispose: (Resource) -> Bool) {
+        let removed = order.filter { identifier in
+            entries[identifier].map { shouldDispose($0.resource) } ?? false
+        }
+        let retired = removed.compactMap { entries.removeValue(forKey: $0)?.resource }
+        order.removeAll { entries[$0] == nil }
         retired.forEach(dispose)
     }
 
@@ -188,14 +194,24 @@ import UIKit
 
 protocol MobileComponentExtensionView: AnyObject {
     var view: UIView { get }
+    var awaitingSystemPermission: Bool { get }
     func update(payload: String, emit: @escaping (String) -> Void) throws
     func dispose()
+}
+
+extension MobileComponentExtensionView {
+    var awaitingSystemPermission: Bool { false }
 }
 
 protocol MobileComponentExtensionFactory {
     static var name: String { get }
     static func capabilities() -> [String: String]
+    static func operations() -> [String]
     static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView
+}
+
+extension MobileComponentExtensionFactory {
+    static func operations() -> [String] { [] }
 }
 
 enum MobileComponentExtensions {
@@ -212,6 +228,15 @@ enum MobileComponentExtensions {
         precondition(Thread.isMainThread)
         return factories.values.reduce(into: [:]) { result, factory in
             result.merge(factory.capabilities()) { first, _ in first }
+        }
+    }
+
+    static func operations() -> [String: [String]] {
+        precondition(Thread.isMainThread)
+        return factories.values.reduce(into: [:]) { result, factory in
+            guard factory.capabilities()[factory.name] == "available" else { return }
+            let modes = factory.operations()
+            if !modes.isEmpty { result[factory.name] = modes }
         }
     }
 
@@ -278,6 +303,14 @@ final class MobileComponentViews: UIStackView {
     func dispose() {
         active = false
         clear()
+    }
+
+    func suspendForPermissionPrompts() {
+        active = false
+        reconciler.dispose(where: { !$0.awaitingSystemPermission })
+        let views = reconciler.resources.map(\.view)
+        replaceArrangedSubviews(views)
+        isHidden = views.isEmpty
     }
 
     private func clear() {

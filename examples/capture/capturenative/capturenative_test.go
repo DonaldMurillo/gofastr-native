@@ -90,3 +90,61 @@ func TestLiveScreensSettle(t *testing.T) {
 		}
 	}
 }
+
+func TestUIKitCaptureUsesOnlyAdvertisedModes(t *testing.T) {
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(command nativeui.Command) nativeui.Reply {
+		t.Helper()
+		command.Version = nativeui.ProtocolVersion
+		reply := runtime.Handle(context.Background(), command)
+		if reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		return reply
+	}
+	connect := func(support nativeui.Support, modes ...string) string {
+		hello := nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "uikit",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation:     nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:         nativeui.SupportAvailable,
+				nativeui.Capability(capture.Name): support,
+			},
+		}
+		if len(modes) > 0 {
+			hello.Operations = map[nativeui.Capability][]string{nativeui.Capability(capture.Name): modes}
+		}
+		return send(nativeui.Command{Kind: "hello", Hello: &hello}).Connection
+	}
+	unavailable := send(nativeui.Command{Kind: "open", Connection: connect(nativeui.SupportUnavailable), Route: root}).Screen
+	if len(unavailable.Components) != 0 || len(unavailable.Actions) != 1 || unavailable.Actions[0].ID != "recordings" {
+		t.Fatalf("unavailable screen = %+v", unavailable)
+	}
+	connection := connect(nativeui.SupportAvailable, "record", "front-camera", "location")
+	settings := send(nativeui.Command{Kind: "open", Connection: connection, Route: settingsRoute}).Screen
+	if fields := settings.Form.Fields; len(fields) != 2 || fields[0].Key != "quality" || fields[1].Key != "location" {
+		t.Fatalf("UIKit fields = %+v", fields)
+	}
+	opened := send(nativeui.Command{Kind: "open", Connection: connection, Route: root})
+	if !strings.Contains(opened.Screen.Text, "front camera") || !strings.Contains(opened.Screen.Text, "ends when you leave") {
+		t.Fatalf("UIKit capture screen = %+v", opened.Screen)
+	}
+	send(nativeui.Command{Kind: "action", Connection: connection, Instance: opened.Instance, Revision: opened.Revision,
+		RequestID: "capture-start", Action: "start"})
+	session := capture.Current()
+	if session == nil || !session.State().Active() {
+		t.Fatal("Start did not enqueue a session")
+	}
+	defer session.Stop()
+	config := session.Config()
+	if config.Camera != capture.Front || !config.Record || !config.Location || config.Stream || config.Audio || config.Motion {
+		t.Fatalf("UIKit session = %+v", config)
+	}
+}

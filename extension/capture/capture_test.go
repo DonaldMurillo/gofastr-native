@@ -73,14 +73,14 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	}
 }
 
-func TestDefinitionHasAndroidAndWebViewAdapters(t *testing.T) {
+func TestDefinitionHasNativeAndWebViewAdapters(t *testing.T) {
 	definition := Definition()
 	manifest := definition.Manifest
 	if manifest.Name != Name || manifest.Kind != extension.ComponentKind || manifest.Android == nil {
 		t.Fatalf("manifest = %+v", manifest)
 	}
-	if manifest.HasIOS() || !manifest.HasWebView() {
-		t.Fatal("capture has Android and WebView adapters and no iOS adapter")
+	if !manifest.HasIOS() || !manifest.HasWebView() || strings.Join(manifest.IOS.Bind, ",") != "capturebind" {
+		t.Fatalf("capture adapter declarations = %+v", manifest)
 	}
 	if got := strings.Join(manifest.WebView.Permissions, ","); got != "camera,geolocation" {
 		t.Fatalf("WebView permissions = %s", got)
@@ -91,10 +91,16 @@ func TestDefinitionHasAndroidAndWebViewAdapters(t *testing.T) {
 	if len(manifest.Android.Bind) != 1 || manifest.Android.Bind[0] != "capturebind" {
 		t.Fatalf("bind = %v", manifest.Android.Bind)
 	}
-	if _, err := extension.New(definition); err != nil {
+	registry, err := extension.New(definition)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range manifest.Android.Sources {
+	definition.Manifest.IOS.Bind[0] = "other"
+	registry.Definitions()[0].Manifest.IOS.Bind[0] = "changed"
+	if got := registry.Definitions()[0].Manifest.IOS.Bind[0]; got != "capturebind" {
+		t.Fatalf("registry exposed mutable iOS binding metadata: %q", got)
+	}
+	for _, source := range append(manifest.Android.Sources, manifest.IOS.Sources...) {
 		if _, err := definition.Assets.Open(source); err != nil {
 			t.Errorf("source %s is not embedded: %v", source, err)
 		}

@@ -1,8 +1,8 @@
 // Package capturenative is a camera capture app built on the capture
 // extension. It records video with location and camera direction, streams
-// it over WHIP, or both. Under the native renderer capture keeps running in
-// the background. The native host calls Start, Stop, Root, Render, Dispatch
-// and Command.
+// it over WHIP, or both, on Android. UIKit offers foreground local recording
+// with optional sound and location. The native host calls Start, Stop, Root,
+// Render, Dispatch and Command.
 package capturenative
 
 import (
@@ -41,8 +41,8 @@ func Start(dataDir string) error {
 	return nil
 }
 
-// Stop releases the screens. A running capture session keeps going: it
-// belongs to the foreground service, not to the screens.
+// Stop releases the screens. The Android foreground service owns any
+// background capture; UIKit stops capture when it disposes the screen.
 func Stop() error {
 	host.Lock()
 	defer host.Unlock()
@@ -83,8 +83,8 @@ func Command(payload string) (string, error) {
 	return host.runtime.CommandJSON(context.Background(), payload)
 }
 
-// New returns the capture screens for the native renderer, whose capture
-// keeps running in the background.
+// New returns the native capture screens. They use the connected UIKit
+// renderer's advertised modes when one is present.
 func New() (*nativeui.App, error) {
 	return nativeui.NewWithExtensions(root, []extension.Definition{capture.Definition()}, routes(true)...)
 }

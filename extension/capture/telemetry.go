@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// Clock values are nanoseconds on Android's elapsedRealtimeNanos clock, the
-// clock camera frames, sensor events and location fixes share. Info.WallTime
-// converts them.
+// Clock values are nanoseconds on the adapter's media and telemetry clock.
+// Info.WallTime converts them.
 
 // Location is one position fix.
 type Location struct {
