@@ -75,6 +75,20 @@ func closedEvents[T any](t *testing.T, ch <-chan T) {
 	}
 }
 
+func needExpiredInterest(t *testing.T, done <-chan Reply) {
+	t.Helper()
+	synctest.Wait()
+	// Check before waiting on the reply, which can advance the fake clock to the timeout.
+	select {
+	case reply := <-done:
+		if reply.Error == nil || reply.Error.Code != "expired" {
+			t.Fatalf("closed event source returned %+v, want expired", reply)
+		}
+	default:
+		t.Fatal("network interest still waiting after close")
+	}
+}
+
 func TestAppEventsLifecycleAndDiscovery(t *testing.T) {
 	events := new(AppEvents)
 	t.Cleanup(events.Close)
@@ -142,7 +156,11 @@ func TestAppEventsNetworkDemandAndOwnership(t *testing.T) {
 		foreground := Command{Kind: "lifecycle", Lifecycle: Foreground}
 		send(foreground)
 		interest := Command{Kind: "network-interest"}
+		started := time.Now()
 		initial := send(interest).NetworkWatch
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("stale network interest waited %s for the current generation", elapsed)
+		}
 		if initial == nil || initial.Active {
 			t.Fatalf("foreground without subscribers started network work: %+v", initial)
 		}
@@ -219,9 +237,33 @@ func TestAppEventsNetworkDemandAndOwnership(t *testing.T) {
 		waiting = wait()
 		events.Close()
 		closedEvents(t, results)
-		if reply := <-waiting; reply.Error == nil || reply.Error.Code != "expired" {
-			t.Fatalf("owner close did not release a pending wait: %+v", reply)
+		needExpiredInterest(t, waiting)
+	})
+}
+
+func TestAppEventsSourceCloseWakesNetworkInterest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := new(AppEvents)
+		defer events.Close()
+		runtime := eventRuntime(t, events, nil)
+		hello := eventHello(runtime, "android", true, network.Status, network.Observe)
+		send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
+
+		interest := Command{Kind: "network-interest"}
+		initial := send(interest)
+		if initial.Error != nil || initial.NetworkWatch == nil {
+			t.Fatalf("initial network interest: %+v", initial)
 		}
+		interest.EventGeneration = initial.NetworkWatch.Generation
+		done := make(chan Reply, 1)
+		go func() { done <- send(interest) }()
+		synctest.Wait()
+		noEvent(t, done)
+
+		if reply := send(Command{Kind: "events-close"}); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		needExpiredInterest(t, done)
 	})
 }
 
