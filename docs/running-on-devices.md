@@ -225,48 +225,47 @@ configuration directory (`~/Library/Application Support` on macOS). Set
 The file is trimmed to its newest records past 2 MiB. History starts with
 builds made by this version; older `dist/` folders are not scanned.
 
-`gofastr-devices` opens a window over the same tools on macOS:
+`gofastr-devices` opens a window over the same tools:
 
 ```sh
 go run ./cmd/gofastr-devices
 ```
 
+It draws the companion's screens in the GPU window, so it runs from
+source on macOS, Windows and Linux.
+
 - **Devices** lists iPhones `devicectl` knows (over USB or the local
   network), iOS simulators, and Android emulators and phones `adb` sees,
   with what stands between each one and an install: not paired, Developer
-  Mode off, unreachable, USB debugging not allowed.
-- **Apps** lists the apps a developer installed on the chosen device.
-  **Launch** starts one; **Install latest build** installs the newest build
-  of that app in the history that fits the device; **Log** reads its recent
-  log lines on a simulator or Android device; **Uninstall…** asks first and
-  then removes the app and its data. An iPhone's log is in Console.app;
-  `devicectl` cannot read it.
-- **Builds** lists the history, newest first, and installs a chosen build
-  on the chosen device. A build does not install where it cannot run: an
-  iPhone build whose profile does not list the phone or has expired, an
-  App Store build, an Android App Bundle, a build for another platform, or
-  one whose files are gone or were replaced by a later build at the same
-  path (each record keeps the build's modification time).
+  Mode off, unreachable, USB debugging not allowed. **Refresh** reads the
+  devices again; the list is otherwise kept for 30 seconds.
+- A device opens to its apps, which are searchable. An app opens to a
+  screen with **Launch**, **Install** (the latest build in the history
+  that fits the device), **Show Log** (its recent log lines on a
+  simulator or Android device) and **Uninstall…**, which asks first and
+  returns to the app list. An iPhone's app screen says to read its log in
+  Console.app, since `devicectl` cannot read it.
+- **Builds** lists the history, newest first. A phone build's screen
+  offers **Install…**, which asks for a device and disables the ones the
+  build cannot run on, saying why: an iPhone build whose profile does not
+  list the phone or has expired, an App Store build, an Android App
+  Bundle, a build for another platform, or one whose files are gone or
+  were replaced by a later build at the same path (each record keeps the
+  build's modification time).
 
-The window reads devices every 15 seconds and the history every 2 seconds
-when it changes; actions run one at a time and never block the window.
+Actions run only when you ask for them, and an iPhone that does not
+answer over Wi-Fi is tried once more before the companion asks you to
+unlock it.
 
-The same companion is also a `nativeui` app, drawn by the desktop
-renderers instead of `render/desktop`. On macOS:
+The same screens build into an app drawn by a native desktop renderer
+(AppKit, Win32 or GTK 4). On macOS:
 
 ```sh
 go run ./cmd/gofastr-native build --platform macos --renderer native \
   --pkg ./cmd/gofastr-devices/devicesnative --name Devices --id dev.gofastr.devices
 ```
 
-It has the same Devices and Builds tabs. A device's apps are searchable;
-an app opens to a screen with **Launch**, **Install** (the latest build
-that fits), **Show Log** and **Uninstall…**, which asks first and returns
-to the app list. A build's screen offers **Install…** for phone builds,
-which asks for a device and disables the ones the build cannot run on,
-saying why. **Refresh** reads the devices again; the list is otherwise
-kept for 30 seconds. An iPhone's app screen says to read its log in
-Console.app instead of offering **Show Log**.
+Use `--platform windows` or `--platform linux` for the others.
 
 ## Release builds and other topics
 

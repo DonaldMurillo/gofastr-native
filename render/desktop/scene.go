@@ -507,7 +507,7 @@ func (p placedNode) focusable() bool {
 		return p.node.value.(Detail).Copy != ""
 	case inputNode, areaNode:
 		f := p.node.value.(Field)
-		return f.Change != nil && !f.Disabled
+		return (f.Change != nil || f.ReadOnly) && !f.Disabled
 	case checkboxNode, switchNode:
 		t := p.node.value.(Toggle)
 		return t.Change != nil && !t.Disabled
@@ -521,6 +521,12 @@ func (p placedNode) focusable() bool {
 		return r.Change != nil && !r.Disabled && r.Max > r.Min && !math.IsInf(r.Min, 0) && !math.IsInf(r.Max, 0)
 	}
 	return false
+}
+
+// editable reports whether the node is a text field that takes edits.
+func (p placedNode) editable() bool {
+	f, ok := p.node.value.(Field)
+	return ok && p.isText() && f.editable()
 }
 
 func (s *scene) find(key string) (placedNode, bool) {

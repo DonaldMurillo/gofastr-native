@@ -158,7 +158,8 @@ func (w *gpuWindow) startInput(key string) {
 	w.text.composer = textinput.Composer{
 		OnNewSession: func() *textinput.SessionOptions {
 			item, ok := w.scene.find(key)
-			if !ok || !item.isText() || !item.focusable() {
+			if !ok || !item.editable() {
+				// A read-only field starts no input method session.
 				return nil
 			}
 			b := item.state.edit
@@ -217,7 +218,7 @@ func (w *gpuWindow) preeditChanged(key, text string, selStart, selEnd int) {
 // checked against the current buffer so a stale session cannot corrupt it.
 func (w *gpuWindow) commitInput(key, text string, replaced bool, prefix, suffix string) {
 	item, ok := w.scene.find(key)
-	if !ok || !item.isText() || !item.focusable() {
+	if !ok || !item.editable() {
 		return
 	}
 	b := item.state.edit
@@ -231,6 +232,9 @@ func (w *gpuWindow) commitInput(key, text string, replaced bool, prefix, suffix 
 }
 
 func (w *gpuWindow) replaceInput(item placedNode, start, end int, value string) {
+	if !item.editable() {
+		return
+	}
 	b := item.state.edit
 	value = cleanInput(value, item.node.kind == areaNode)
 	if b.replace(start, end, value) {
@@ -296,12 +300,12 @@ func (w *gpuWindow) inputKeys() bool {
 	case ctrl && just(ebiten.KeyC):
 		w.copyMessage(b.value[start:end])
 	case ctrl && just(ebiten.KeyX):
-		if start != end && w.copyText(b.value[start:end]) {
+		if start != end && item.editable() && w.copyText(b.value[start:end]) {
 			restart()
 			w.replaceInput(item, start, end, "")
 		}
 	case ctrl && just(ebiten.KeyV):
-		if value, ok := readClipboard(); ok {
+		if value, ok := readClipboard(); ok && item.editable() {
 			restart()
 			w.replaceInput(item, start, end, value)
 		}
