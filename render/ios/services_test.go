@@ -91,8 +91,8 @@ func TestNotificationRoutesRetryAfterRendererResume(t *testing.T) {
 func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrServiceRunner.swift": {
-			"request.deviceInfo != nil", `status: "unsupported", message: "Device snapshots are unavailable on this renderer."`,
-			"public final class GofastrServiceRunner", "public init(presenter: UIViewController, openRoute: @escaping (String) -> Bool)",
+			"if !nativeServices", "GofastrDeviceSnapshot.read(deviceInfo)", "GofastrNetworkSnapshot()",
+			"public final class GofastrServiceRunner", "public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool)",
 			"public static func capabilities() -> [String: String]", "public func perform(requestJSON: String, completion: @escaping (String) -> Void)", "public func cancel()",
 			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.pending = route", "completionHandler([.banner, .sound])",
 			"request.scheduledDate()", "requestAuthorization(options: [.alert, .sound])", "getPendingNotificationRequests", "removePendingNotificationRequests",
@@ -108,7 +108,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"let service: MobileServiceRequest?", "let serviceId: String?", "let live: MobileLive?", "let dataVersion: String?", "let changed: Bool?",
 			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire])`,
 			"serviceID: reply.serviceId", "observedServices.insert(serviceID).inserted", "reply.response?.service != nil", "response.service == nil",
-			`"live/v1": "available"`, "GofastrServiceRunner.capabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
+			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
 			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "self.selection.reconcile(model.list?.rows ?? [])",
 			"restoreListScroll(anchor)", "private func cancelListRead()", "private func cancelWatch()", "operation.cancel()", "watchWorkers", `"native.list.retry"`, `"native.list.cancel"`,
 			"liveReadRecovery.recover(error.code)", "self.reloadList()", "liveReadRecovery.reset()",

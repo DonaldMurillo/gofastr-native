@@ -73,6 +73,7 @@ Flags (build, run):
   --camera-usage  camera purpose text (default: user-initiated photo capture;
                 empty disables native camera access)
   --microphone-usage  optional microphone purpose text; empty disables recording
+  --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage
                 and Android speech recognition
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --app-link-hosts  comma-separated verified App Link hosts (native Android)

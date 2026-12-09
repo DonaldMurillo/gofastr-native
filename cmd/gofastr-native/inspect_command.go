@@ -25,6 +25,9 @@ import (
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -91,8 +94,8 @@ func inspectProfiles() []inspectProfile {
 	}
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "live", "privacy",
-		"browser", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login")
-	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "widgets")
+		"browser", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech")
+	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "calendar", "deviceinfo", "open-url")
 	setSupport(android, "unavailable", "ar", "audio", "background-refresh", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
@@ -102,7 +105,11 @@ func inspectProfiles() []inspectProfile {
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
 	profiles := []inspectProfile{
-		{Name: "uikit", Renderer: "uikit", Caps: uikit},
+		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
+			string(nativeui.CapabilityNetwork):      {network.Status},
+			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
+		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{string(nativeui.CapabilityCalendar): {string(calendar.Edit)}}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},

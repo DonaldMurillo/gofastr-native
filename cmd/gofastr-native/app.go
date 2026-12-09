@@ -77,6 +77,7 @@ type app struct {
 	Renderer        string
 	CameraUsage     string
 	MicrophoneUsage string
+	SpeechUsage     string
 	URLScheme       string
 	AppLinkHosts    []string
 	ReceiveShares   bool
