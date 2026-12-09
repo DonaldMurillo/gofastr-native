@@ -155,3 +155,18 @@ func TestScrollLeavesTablesTheirOwnPageKeysAndWheel(t *testing.T) {
 		t.Fatalf("the wheel over a table moved the area to %d and the rows to %d", area.state.offset, table.state.viewport.top)
 	}
 }
+
+func TestTypingBringsAScrolledFieldBack(t *testing.T) {
+	window, _ := scrollWindow(t)
+	window.scene.focus = "field-0"
+	window.scene.scrollTo("form", 1000)
+	if field, _ := window.scene.find("field-0"); field.box.Overlaps(field.clip) {
+		t.Fatal("test setup: field 0 is still in view")
+	}
+	window.commitInput("field-0", "x", false, "", "")
+	window.scene.layout(window.scene.size)
+	field, _ := window.scene.find("field-0")
+	if !field.box.In(field.clip) {
+		t.Fatalf("typed into field 0 at %v, outside the area %v", field.box, field.clip)
+	}
+}
