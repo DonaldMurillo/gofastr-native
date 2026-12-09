@@ -64,6 +64,8 @@ func (w *gpuWindow) revealCaret(item placedNode) {
 	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.theme.mono))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
+	// A field in a scroll area comes back into view as it is edited.
+	w.scene.reveal(item.node.key)
 }
 
 // revealPreedit keeps the composition visible: the caret an IME user sees sits
@@ -78,6 +80,7 @@ func (w *gpuWindow) revealPreedit(item placedNode) {
 	x := int(text.Advance(b.value[lo:from]+w.text.preedit, w.theme.mono))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
+	w.scene.reveal(item.node.key)
 }
 
 func (w *gpuWindow) textPosition(item placedNode, point image.Point) int {
