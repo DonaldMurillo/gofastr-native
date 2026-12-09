@@ -62,9 +62,10 @@ WorkManager, AndroidX, or Gradle dependency is added.
   locale, app version, battery percentage, charging source/state and power-save
   mode through `deviceinfo/v1`. No permission or build flag is required; reads
   are snapshots, not subscriptions.
-- [Network status](network-status.md) offers snapshots and foreground changes
-  through `network/v1` with `--network-status`. The renderer observes changes
-  while the activity is visible and Go has an active subscription.
+- [Network status](network-status.md) offers snapshots and advertises
+  `network.Observe` under `network/v1` with `--network-status`. Changes arrive
+  over `lifecycle/v1` while the activity is visible and Go has an active
+  subscription.
 - Clipboard writes and rich sharing require an admitted Go action. Sharing uses
   private, randomly named content URIs with temporary grants. Transfer storage is
   capped and old transfers expire after 24 hours. Closing the share sheet does not
