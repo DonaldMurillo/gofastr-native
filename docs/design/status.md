@@ -1320,11 +1320,13 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- The Windows GPU host advertises `files/v1` for one document up to
-  1 MiB. It opens Windows Open and Save As dialogs for `FileRequest.Pick`
-  and `FileRequest.Export`. The host sends the runtime a file result
-  and keeps the selected path private. Export leaves the note draft open.
-  The macOS and Linux GPU hosts still report file requests as unavailable.
+- The Windows GPU host opens Windows Open and Save As dialogs for small
+  `files/v1` documents up to 1 MiB. Export leaves the note draft open.
+  Windows GPU and native Android also advertise `files/v1` operation
+  `stream` for one file through the same picker lifecycle. Gallery exported
+  and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
+  Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
+  The macOS and Linux GPU hosts report file requests as unavailable.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
   used for a screen's text. `Dialog.Focus` names the control a dialog
   focuses when it opens: the keep-or-discard question opens on Keep
@@ -1922,13 +1924,17 @@ physical devices and accessibility are NOT RUN. WebView is unsupported.
 iOS renderer. Android and WebView explicitly report the service as unsupported.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 
-[Network status](../network-status.md) has an opt-in Android native adapter and
-a device-features demo action. It reports one snapshot, with no subscriptions.
-iOS and WebView are not implemented.
+[Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
+are available in UIKit and native Android. The device-features demo exercises
+one-shot reads. UIKit reports unknown internet validation on connected paths and
+unknown battery details when the OS cannot supply them. WebView is unsupported.
 
-[Speech services](../android.md#speech) provide foreground text-to-speech and
-single-utterance dictation through the native Android renderer. UIKit and
-WebView do not have these adapters.
+[Speech services](../speech.md) provide foreground text-to-speech and
+single-utterance dictation through UIKit and native Android. UIKit requires both
+purpose strings for dictation and waits for authorization after an explicit
+action. Executable Swift checks cover the wire format, authorization, denial,
+cancellation and backgrounding with a mocked provider. iOS simulator and
+physical-device acceptance for snapshots and speech are **NOT RUN**.
 
 The [Notes integrations](../../examples/notes/docs/device-features.md) add reviewed shared
 imports, explicitly selected note widgets, and biometric-protected text notes.

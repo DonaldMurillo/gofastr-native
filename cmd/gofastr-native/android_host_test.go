@@ -119,7 +119,7 @@ func androidHostSources(t *testing.T, a *app) (string, []string) {
 		}
 		sources = append(sources, path)
 	}
-	bindings := gobindPackageOut(t, a.androidBindPackages()...)
+	bindings := gobindPackageOut(t, a.androidRuntimeBindPackages()...)
 	java, err := listFiles(filepath.Join(bindings, "java"), ".java")
 	if err != nil {
 		t.Fatal(err)
