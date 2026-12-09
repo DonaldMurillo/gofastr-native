@@ -224,7 +224,7 @@ func (h *Host) Start() error {
 		if shutdownDone != nil {
 			h.cancelBridge()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err = errors.Join(err, h.app.Shutdown(ctx))
+			err = errors.Join(err, h.app.Shutdown(ctx), h.waitDatabase(ctx))
 			cancel()
 			h.closeTransport()
 		}
@@ -264,7 +264,10 @@ func (h *Host) Start() error {
 }
 
 // Stop drains the app (OnStop hooks, batteries, open streams) and waits
-// for Run or Serve to return within ctx. Concurrent calls share one result.
+// for Run or Serve to return within ctx. It then waits until no
+// connection to Config.Data's database is in use or still opening (see
+// waitDatabase), so no query runs on the data directory after Stop
+// returns. Concurrent calls share one result.
 func (h *Host) Stop(ctx context.Context) error {
 	h.mu.Lock()
 	if done := h.stopDone; done != nil {
@@ -290,9 +293,36 @@ func (h *Host) Stop(ctx context.Context) error {
 			err = errors.Join(err, ctx.Err())
 		}
 	}
+	err = errors.Join(err, h.waitDatabase(ctx))
 	h.stopErr = err
 	close(h.stopDone)
 	return err
+}
+
+// waitDatabase waits until no connection to Config.Data's database is in
+// use or still opening. sql.DB.Close closes idle connections only: a
+// connection a query still holds closes when the query ends, and one still
+// opening opens after Close returns. GoFastr's erasure-retention sweep runs
+// such a query on a goroutine App.Shutdown does not wait for. A SQLite
+// connection that opens after the caller has deleted the data directory's
+// files creates app.db again. Once the app's stop hooks have closed the
+// database no new connection can start, so after this returns no
+// connection is left.
+func (h *Host) waitDatabase(ctx context.Context) error {
+	db := h.cfg.Data.DB
+	if db == nil || db.Stats().InUse == 0 {
+		return nil
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for db.Stats().InUse > 0 {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("mobilehost: database connections still in use after shutdown: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	return nil
 }
 
 func (h *Host) closeTransport() {
