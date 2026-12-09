@@ -90,6 +90,9 @@ func buildMacOS(r *runner, a app, out string) (string, error) {
 	if err := r.run("compile the Swift host and link the Go framework", "xcrun", args...); err != nil {
 		return "", err
 	}
+	if err := addMacIcon(r, a, contents, work); err != nil {
+		return "", err
+	}
 	if err := r.do("write Info.plist into the bundle", func() error {
 		return writeRendered("templates/macos/Info.plist.tmpl", filepath.Join(contents, "Info.plist"), a)
 	}); err != nil {
