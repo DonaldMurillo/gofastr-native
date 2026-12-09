@@ -32,6 +32,7 @@ var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", 
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+	nativeui.CapabilityLive:         nativeui.SupportAvailable,
 }}
 
 // MainScreens runs RunScreens until the window closes and returns the

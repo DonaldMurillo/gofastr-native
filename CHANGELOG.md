@@ -234,6 +234,14 @@ This repository holds two Go modules, tagged separately:
   are 13 Lucide SVG icons (ISC), stroked with Ebitengine's `vector`
   package at the display's scale. See
   [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
+- The GPU screens window, the Windows renderer and the Linux renderer
+  advertise `live/v1`. A list whose screen declares `Live` refreshes
+  itself while it is on view and no form, sheet or dialog is open: the
+  `render/nativeframe` controller watches its data through the runtime
+  and reads the list again with the same query when it changes, keeping
+  the selection and the scroll position. The status line says "Live
+  updates", or "Live updates stopped." with the reason after a failed
+  watch.
 
 #### Fixed
 

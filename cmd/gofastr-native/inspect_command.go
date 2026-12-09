@@ -115,8 +115,12 @@ func inspectProfiles() []inspectProfile {
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
 	for _, renderer := range []string{"appkit", "win32", "gtk", "gpu"} {
-		profiles = append(profiles, inspectProfile{Name: renderer, Renderer: renderer,
-			Caps: available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")})
+		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
+		// The windows on render/nativeframe watch live lists; AppKit does not yet.
+		if renderer != "appkit" {
+			setSupport(caps, "available", "live")
+		}
+		profiles = append(profiles, inspectProfile{Name: renderer, Renderer: renderer, Caps: caps})
 	}
 	return profiles
 }
