@@ -1,27 +1,22 @@
 package webview2
 
 import (
-	_ "embed"
 	"encoding/base64"
 	"encoding/json"
-	"strconv"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 )
 
 // WebView2 reads a WebResourceRequested response's body to the end before
 // the page sees any of it, so an endless Server-Sent Events answer served
 // that way never delivers an event. The host instead runs eventsource.js
-// in every document: an EventSource for the app's origin asks the host,
+// in every document (render/internal/webhost/eventsource.js): an EventSource for the app's origin asks the host,
 // over web messages, to open the stream with Open, and the host posts the
 // body back in chunks.
 
-//go:embed eventsource.js
-var eventSourceJS string
-
 // documentScript is the script the host adds to every document.
-func documentScript() string {
-	return strings.Replace(eventSourceJS, "__ORIGIN__", strconv.Quote(Origin), 1)
-}
+func documentScript() string { return webhost.EventSourceScript(Origin) }
 
 // streamMessage is one eventsource.js message, either way.
 type streamMessage struct {

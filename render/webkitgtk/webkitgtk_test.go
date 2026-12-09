@@ -1,10 +1,10 @@
 package webkitgtk
 
 import (
-	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 )
 
 func TestOrigin(t *testing.T) {
@@ -16,25 +16,25 @@ func TestOrigin(t *testing.T) {
 func TestClassify(t *testing.T) {
 	for _, tc := range []struct {
 		uri  string
-		want navigation
+		want webhost.Navigation
 	}{
-		{Origin, navAllow},
-		{Origin + "/", navAllow},
-		{Origin + "/notes/1?x=2", navAllow},
-		{"about:blank", navAllow},
-		{"data:text/html,hi", navAllow},
-		{"blob:" + Origin + "/abc", navAllow},
-		{"https://example.com/page", navExternal},
-		{"http://example.com", navExternal},
-		{"HTTPS://Example.com", navExternal},
-		{"mailto:someone@example.com", navExternal},
-		{"gofastr://app.example.com/", navBlock},
-		{"gofastr://other/", navBlock},
-		{"file:///etc/passwd", navBlock},
-		{"ghelp:gnome-help", navBlock},
-		{"javascript:alert(1)", navBlock},
-		{"https:///nohost", navBlock},
-		{"%zz", navBlock},
+		{Origin, webhost.Allow},
+		{Origin + "/", webhost.Allow},
+		{Origin + "/notes/1?x=2", webhost.Allow},
+		{"about:blank", webhost.Allow},
+		{"data:text/html,hi", webhost.Allow},
+		{"blob:" + Origin + "/abc", webhost.Allow},
+		{"https://example.com/page", webhost.External},
+		{"http://example.com", webhost.External},
+		{"HTTPS://Example.com", webhost.External},
+		{"mailto:someone@example.com", webhost.External},
+		{"gofastr://app.example.com/", webhost.Block},
+		{"gofastr://other/", webhost.Block},
+		{"file:///etc/passwd", webhost.Block},
+		{"ghelp:gnome-help", webhost.Block},
+		{"javascript:alert(1)", webhost.Block},
+		{"https:///nohost", webhost.Block},
+		{"%zz", webhost.Block},
 	} {
 		if got := classify(tc.uri); got != tc.want {
 			t.Errorf("classify(%q) = %v, want %v", tc.uri, got, tc.want)
@@ -71,31 +71,6 @@ func TestShortcuts(t *testing.T) {
 	}
 }
 
-func TestWantsStream(t *testing.T) {
-	if !wantsStream("Accept: text/event-stream\n") || !wantsStream("x: y\naccept: text/html, text/event-stream\n") {
-		t.Error("an event-stream Accept was not recognized")
-	}
-	if wantsStream("Accept: text/html\n") || wantsStream("X-Accept: text/event-stream\n") || wantsStream("") {
-		t.Error("a request that does not accept an event stream was routed as one")
-	}
-}
-
-func TestHeaderPairs(t *testing.T) {
-	got := headerPairs("Content-Type: text/html\n\n: empty name\nX-Bad: a\rb\x00c\nBad Name: x\nSet-Cookie: a=1\r\nNo-Colon\n")
-	want := [][2]string{{"Content-Type", "text/html"}, {"X-Bad", "abc"}, {"Set-Cookie", "a=1"}}
-	if len(got) != len(want) {
-		t.Fatalf("headerPairs = %q, want %q", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("pair %d = %q, want %q", i, got[i], want[i])
-		}
-	}
-	if v := headerValue("content-type: text/css\nContent-Type: other\n", "Content-Type"); v != "text/css" {
-		t.Errorf("headerValue = %q", v)
-	}
-}
-
 func TestRedirectTarget(t *testing.T) {
 	for _, tc := range []struct {
 		status  int
@@ -122,7 +97,7 @@ func TestRedirectTarget(t *testing.T) {
 func TestRedirectPage(t *testing.T) {
 	r := redirectPage(Origin + "/landed?a=1&b=</script><script>alert(1)</script>")
 	body := string(r.Body)
-	if r.Status != 200 || headerValue(r.Headers, "Content-Type") != "text/html; charset=utf-8" || headerValue(r.Headers, "Cache-Control") != "no-store" {
+	if r.Status != 200 || webhost.HeaderValue(r.Headers, "Content-Type") != "text/html; charset=utf-8" || webhost.HeaderValue(r.Headers, "Cache-Control") != "no-store" {
 		t.Errorf("redirectPage answer = %d %q", r.Status, r.Headers)
 	}
 	if !strings.Contains(body, `location.replace("gofastr://app/landed?a=1\u0026b=\u003c/script\u003e`) {
@@ -201,19 +176,5 @@ func TestValidate(t *testing.T) {
 		if a.Validate() == nil {
 			t.Errorf("%s: Validate passed", name)
 		}
-	}
-}
-
-func TestShownReply(t *testing.T) {
-	var ok, bad map[string]any
-	if err := json.Unmarshal([]byte(shownReply(nil)), &ok); err != nil || ok["navigate"] != true {
-		t.Errorf("shownReply(nil) = %v, %v", ok, err)
-	}
-	_ = json.Unmarshal([]byte(shownReply(errors.New("boom"))), &bad)
-	if msg, _ := bad["error"].(string); !strings.Contains(msg, "boom") || bad["navigate"] != nil {
-		t.Errorf("shownReply(err) = %v", bad)
-	}
-	if got := headerLines([][2]string{{"Content-Type", "text/html"}, {"X", "1"}}); got != "Content-Type: text/html\nX: 1\n" {
-		t.Errorf("headerLines = %q", got)
 	}
 }

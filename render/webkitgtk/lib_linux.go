@@ -39,8 +39,9 @@ const (
 	portalTimeoutMillis     = 1000
 	sourceRemove            = 0 // G_SOURCE_REMOVE
 	webProcessCrashed       = 0 // WEBKIT_WEB_PROCESS_CRASHED
-	loadCommitted           = 2 // WEBKIT_LOAD_COMMITTED
 	loadFinished            = 3 // WEBKIT_LOAD_FINISHED
+	injectTopFrame          = 1 // WEBKIT_USER_CONTENT_INJECT_TOP_FRAME
+	injectAtDocumentStart   = 0 // WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
 	webProcessExceededLimit = 1 // WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT
 )
 
@@ -140,7 +141,11 @@ var (
 	webkitSecurityManagerRegisterCORSEnabled    func(manager uintptr, scheme string)
 	webkitUserContentManagerNew                 func() uintptr
 	webkitUserContentManagerGetType             func() uintptr
-	webkitUserContentManagerRegisterWithReply   func(manager uintptr, name string, world *byte) bool
+	webkitUserContentManagerRegisterWithReply   func(manager uintptr, name string, world string) bool
+	webkitUserContentManagerAddScript           func(manager, script uintptr)
+	webkitUserScriptNew                         func(source string, frames, time int32, allow, block uintptr) uintptr
+	webkitUserScriptNewForWorld                 func(source string, frames, time int32, world string, allow, block uintptr) uintptr
+	webkitUserScriptUnref                       func(script uintptr)
 	webkitWebViewGetType                        func() uintptr
 	webkitWebViewLoadURI                        func(view uintptr, uri string)
 	webkitWebViewReload                         func(view uintptr)
@@ -307,6 +312,10 @@ func loadWebKit() error {
 		{&webkitUserContentManagerNew, "webkit_user_content_manager_new"},
 		{&webkitUserContentManagerGetType, "webkit_user_content_manager_get_type"},
 		{&webkitUserContentManagerRegisterWithReply, "webkit_user_content_manager_register_script_message_handler_with_reply"},
+		{&webkitUserContentManagerAddScript, "webkit_user_content_manager_add_script"},
+		{&webkitUserScriptNew, "webkit_user_script_new"},
+		{&webkitUserScriptNewForWorld, "webkit_user_script_new_for_world"},
+		{&webkitUserScriptUnref, "webkit_user_script_unref"},
 		{&webkitWebViewGetType, "webkit_web_view_get_type"},
 		{&webkitWebViewLoadURI, "webkit_web_view_load_uri"},
 		{&webkitWebViewReload, "webkit_web_view_reload"},

@@ -6,28 +6,30 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 )
 
 func TestClassify(t *testing.T) {
 	for _, tc := range []struct {
 		uri  string
-		want navigation
+		want webhost.Navigation
 	}{
-		{Origin, navAllow},
-		{Origin + "/notes/1?x=2", navAllow},
-		{"about:blank", navAllow},
-		{"data:text/html,hi", navAllow},
-		{"blob:" + Origin + "/abc", navAllow},
-		{"https://example.com/page", navExternal},
-		{"http://example.com", navExternal},
-		{"HTTPS://Example.com", navExternal},
-		{"mailto:someone@example.com", navExternal},
-		{"https://app.gofastr.invalid.example.com/", navExternal},
-		{"file:///C:/Windows/win.ini", navBlock},
-		{"ms-settings:display", navBlock},
-		{"javascript:alert(1)", navBlock},
-		{"https:///nohost", navBlock},
-		{"%zz", navBlock},
+		{Origin, webhost.Allow},
+		{Origin + "/notes/1?x=2", webhost.Allow},
+		{"about:blank", webhost.Allow},
+		{"data:text/html,hi", webhost.Allow},
+		{"blob:" + Origin + "/abc", webhost.Allow},
+		{"https://example.com/page", webhost.External},
+		{"http://example.com", webhost.External},
+		{"HTTPS://Example.com", webhost.External},
+		{"mailto:someone@example.com", webhost.External},
+		{"https://app.gofastr.invalid.example.com/", webhost.External},
+		{"file:///C:/Windows/win.ini", webhost.Block},
+		{"ms-settings:display", webhost.Block},
+		{"javascript:alert(1)", webhost.Block},
+		{"https:///nohost", webhost.Block},
+		{"%zz", webhost.Block},
 	} {
 		if got := classify(tc.uri); got != tc.want {
 			t.Errorf("classify(%q) = %v, want %v", tc.uri, got, tc.want)
@@ -57,15 +59,6 @@ func TestShortcut(t *testing.T) {
 		if got := shortcut(tc.vk, tc.ctrl, tc.alt, tc.shift); got != tc.want {
 			t.Errorf("%s: shortcut = %v, want %v", tc.name, got, tc.want)
 		}
-	}
-}
-
-func TestWantsStream(t *testing.T) {
-	if !wantsStream("Accept: text/event-stream\n") || !wantsStream("x: y\naccept: text/html, text/event-stream\n") {
-		t.Error("an event-stream Accept was not recognized")
-	}
-	if wantsStream("Accept: text/html\n") || wantsStream("X-Accept: text/event-stream\n") || wantsStream("") {
-		t.Error("a request that does not accept an event stream was routed as one")
 	}
 }
 
@@ -139,18 +132,6 @@ func TestValidate(t *testing.T) {
 		if a.Validate() == nil {
 			t.Errorf("%s: Validate passed", name)
 		}
-	}
-}
-
-func TestShownReply(t *testing.T) {
-	var ok, bad map[string]any
-	_ = json.Unmarshal([]byte(shownReply("r1", nil)), &ok)
-	if ok["id"] != "r1" || ok["navigate"] != true {
-		t.Errorf("shownReply(ok) = %v", ok)
-	}
-	_ = json.Unmarshal([]byte(shownReply("r2", errors.New("boom"))), &bad)
-	if bad["id"] != "r2" || !strings.Contains(bad["error"].(string), "boom") {
-		t.Errorf("shownReply(err) = %v", bad)
 	}
 }
 

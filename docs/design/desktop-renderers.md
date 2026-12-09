@@ -174,7 +174,8 @@ later.
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
   WebKitGTK), the same pages the phone WebView host shows. The Windows
   host is `render/webview2` and the Linux host `render/webkitgtk`, both
-  in Go with no cgo.
+  in Go with no cgo. What they share (link classification, headers, form
+  answers, the `EventSource` replacement) is in `render/internal/webhost`.
 - GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
   the Ebitengine renderer draws the same app with the same navigation,
   drafts, sheets and presentations as the Win32 window.
