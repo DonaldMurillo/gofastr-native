@@ -84,6 +84,8 @@ route metadata is bounded.
 ```swift
 @discardableResult
 public func openURL(_ url: URL) -> Bool
+@discardableResult
+public func openUniversalLink(_ activity: NSUserActivity, allowedHosts: [String]) -> Bool
 public func checkpoint()
 ```
 
@@ -97,11 +99,15 @@ forwards each allowlisted `UIOpenURLContext.url` from the connection options
 `makeWindow(scene:)` moves the existing window to it rather than starting the
 backend again. `makeWindow()` remains for hosts without scenes, which iOS
 stops at launch once they are built with the iOS 27 SDK. The
-parent owns `CFBundleURLTypes`/`--url-scheme` and delegate/scene glue; no bootstrap
-or application-specific code is added here.
+parent owns `CFBundleURLTypes`/`--url-scheme` and delegate/scene glue.
+For [Universal Links](../../../docs/ios-web-links.md), forward
+`options.userActivities` and `scene(_:continue:)` to `openUniversalLink` using
+the same exact domains signed into the app. That entry validates the browsing-web
+activity, HTTP(S) host/port and local path/query before calling the same guarded
+Go route entry as `openURL`.
 
 `notesapp://notes/new?tag=work` normalizes to `/notes/new?tag=work`; local URLs
-such as `URL(string: "/notes")` are also supported. HTTP(S), file and other
+such as `URL(string: "/notes")` are also supported by `openURL`. HTTP(S), file and other
 external-service schemes, userinfo, ports, fragments, nonlocal paths, traversal,
 encoded slashes/control characters, and malformed/bounded-out input return false.
 No bootstrap domain validator is required: a synchronous, read-only backend

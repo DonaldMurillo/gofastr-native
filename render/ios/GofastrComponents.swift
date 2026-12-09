@@ -114,6 +114,14 @@ struct MobileRequirement: Decodable {
 }
 
 enum MobileLocalRoute {
+    static func screen(from encoded: String, available: Set<String>) -> MobileScreen? {
+        guard let response = try? JSONDecoder().decode(MobileResponse.self, from: Data(encoded.utf8)),
+              response.version == 1, let screen = response.screen, response.navigation == nil,
+              response.presentation == nil, response.files == nil, response.service == nil, response.share == nil,
+              (screen.requires ?? []).allSatisfy({ available.contains($0.capability) }) else { return nil }
+        return screen
+    }
+
     static func normalize(_ url: URL) -> String? {
         guard url.baseURL == nil, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.fragment == nil, parts.user == nil, parts.password == nil, parts.port == nil else { return nil }

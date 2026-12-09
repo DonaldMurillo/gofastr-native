@@ -114,7 +114,8 @@ func TestAppLinkHostValidation(t *testing.T) {
 		}
 	}
 	for _, flags := range [][]string{
-		{"--platform", "ios-sim", "--renderer", "native", "--app-link-hosts", "example.org"},
+		{"--platform", "ios-sim", "--renderer", "webview", "--app-link-hosts", "example.org"},
+		{"--platform", "ios-sim", "--renderer", "native", "--app-link-hosts", "*.example.org"},
 		{"--platform", "android", "--renderer", "webview", "--app-link-hosts", "example.org"},
 		{"--platform", "android", "--renderer", "native", "--app-link-hosts", "*.example.org"},
 	} {
@@ -122,6 +123,47 @@ func TestAppLinkHostValidation(t *testing.T) {
 		args := append([]string{"build", "--pkg", "./unused", "--dry-run"}, flags...)
 		if code := run(context.Background(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--app-link-hosts") || stdout.Len() != 0 {
 			t.Fatalf("invalid hosts reached build: %v: %d %s %s", flags, code, &stdout, &stderr)
+		}
+	}
+}
+
+func TestIOSUniversalLinkPackaging(t *testing.T) {
+	application := nativeApp(t)
+	application.URLScheme = "notes-demo"
+	for _, hosts := range [][]string{nil, {"links.example.org", "xn--bcher-kva.example"}} {
+		application.AppLinkHosts = hosts
+		plist, err := render("templates/ios/DeviceFeatures.entitlements.tmpl", application)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entitlements, err := parseEntitlements(plist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for _, host := range hosts {
+			want = append(want, "applinks:"+host)
+		}
+		got, present := entitlements[entAssociatedDomains]
+		if domains, _ := got.([]string); !slices.Equal(domains, want) || present != (len(hosts) != 0) {
+			t.Fatalf("simulator associated domains = %v, want %v", got, want)
+		}
+		swift, err := render("templates/ios/App.swift.tmpl", application)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, token := range []string{
+			`appLinkHosts = ["links.example.org", "xn--bcher-kva.example"]`,
+			"options.userActivities.forEach { renderer.openUniversalLink($0, allowedHosts: appLinkHosts) }",
+			"continue userActivity: NSUserActivity",
+			"renderer.openUniversalLink(userActivity, allowedHosts: appLinkHosts)",
+		} {
+			if bytes.Contains(swift, []byte(token)) != (len(hosts) != 0) {
+				t.Errorf("Universal Link scene delivery %q does not match hosts %v", token, hosts)
+			}
+		}
+		if !bytes.Contains(swift, []byte("renderer.openURL(url)")) {
+			t.Fatal("Universal Link support removed custom-scheme delivery")
 		}
 	}
 }
@@ -146,7 +188,7 @@ func TestInspectRecognizesOpenURLCapability(t *testing.T) {
 	}
 	for _, profile := range inspectProfiles() {
 		want := ""
-		if profile.Name == "android" {
+		if profile.Name == "android" || profile.Name == "uikit" {
 			want = "available"
 		}
 		if got := profile.Caps["open-url/v1"]; got != want {

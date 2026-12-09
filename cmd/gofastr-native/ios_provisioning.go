@@ -106,6 +106,8 @@ type provisioningProfile struct {
 	AppGroups       []string
 	SignInWithApple []string
 	CertSHA1s       []string
+
+	AssociatedDomains []string
 }
 
 func plistRoot(content []byte) (provisioningNode, error) {
@@ -161,6 +163,7 @@ func parseProvisioningProfile(content []byte) (provisioningProfile, error) {
 	p.KeychainGroups = entitlements.field("keychain-access-groups").strings()
 	p.AppGroups = entitlements.field("com.apple.security.application-groups").strings()
 	p.SignInWithApple = entitlements.field(entSignInWithApple).strings()
+	p.AssociatedDomains = entitlements.field(entAssociatedDomains).strings()
 	for _, cert := range root.field("DeveloperCertificates").Children {
 		if cert.XMLName.Local != "data" {
 			continue
@@ -196,7 +199,7 @@ func (p provisioningProfile) kind() string {
 type profileRequirement struct {
 	bundleID, teamID, appGroup string
 	wantKind                   string // development for debug, ad-hoc for release
-	exact                      bool   // an app group or extension is involved
+	exact                      bool   // the bundle needs an explicit App ID
 	keychain                   bool   // the bundle gets a private Keychain group
 	identitySHA1               string // "" when not resolved (dry run)
 }
@@ -234,7 +237,7 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 	wantApp := p.Prefix + "." + req.bundleID
 	switch {
 	case strings.HasSuffix(p.AppIdentifier, "*") && req.exact:
-		problems = append(problems, fmt.Sprintf("wildcard App ID %s cannot carry app groups or extensions; use an explicit App ID for %s", p.AppIdentifier, req.bundleID))
+		problems = append(problems, fmt.Sprintf("wildcard App ID %s cannot carry the requested capabilities; use an explicit App ID for %s", p.AppIdentifier, req.bundleID))
 	case !patternMatches(p.AppIdentifier, wantApp):
 		problems = append(problems, fmt.Sprintf("profile App ID %s does not cover %s", p.AppIdentifier, wantApp))
 	}
@@ -270,6 +273,8 @@ const (
 	entKeychainGroups  = "keychain-access-groups"
 	entAppGroups       = "com.apple.security.application-groups"
 	entSignInWithApple = "com.apple.developer.applesignin"
+
+	entAssociatedDomains = "com.apple.developer.associated-domains"
 )
 
 // deviceEntitlements builds the entitlements for one bundle. Only the app
@@ -329,6 +334,10 @@ func (e entitlementSet) allowedBy(p provisioningProfile) error {
 					granted = contains(p.AppGroups, item)
 				case entSignInWithApple:
 					granted = contains(p.SignInWithApple, item)
+				case entAssociatedDomains:
+					for _, pattern := range p.AssociatedDomains {
+						granted = granted || patternMatches(pattern, item)
+					}
 				}
 				if !granted {
 					problems = append(problems, key+" "+item+" not granted")
