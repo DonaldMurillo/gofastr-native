@@ -1,27 +1,32 @@
 package nativeui
 
+import "github.com/DonaldMurillo/gofastr-native/device/network"
+
 // Command is a local renderer request. Connection and instance IDs are issued
 // by Runtime; caller revisions order buffer checkpoints, not repository writes.
 type Command struct {
-	Version        int               `json:"version"`
-	Kind           string            `json:"kind"`
-	Connection     string            `json:"connection,omitempty"`
-	Instance       string            `json:"instance,omitempty"`
-	RequestID      string            `json:"requestId,omitempty"`
-	Route          string            `json:"route,omitempty"`
-	Action         string            `json:"action,omitempty"`
-	Values         map[string]string `json:"values,omitempty"`
-	Revision       uint64            `json:"revision"`
-	Choice         string            `json:"choice,omitempty"`
-	Hello          *Hello            `json:"hello,omitempty"`
-	Receipt        *EffectReceipt    `json:"receipt,omitempty"`
-	PresentationID string            `json:"presentationId,omitempty"`
-	Selected       []string          `json:"selected,omitempty"`
-	FileID         string            `json:"fileId,omitempty"`
-	FileResult     *FileResult       `json:"fileResult,omitempty"`
-	ServiceID      string            `json:"serviceId,omitempty"`
-	ServiceResult  *ServiceResult    `json:"serviceResult,omitempty"`
-	DataVersion    string            `json:"dataVersion,omitempty"`
+	Version         int               `json:"version"`
+	Kind            string            `json:"kind"`
+	Connection      string            `json:"connection,omitempty"`
+	Instance        string            `json:"instance,omitempty"`
+	RequestID       string            `json:"requestId,omitempty"`
+	Route           string            `json:"route,omitempty"`
+	Action          string            `json:"action,omitempty"`
+	Values          map[string]string `json:"values,omitempty"`
+	Revision        uint64            `json:"revision"`
+	Choice          string            `json:"choice,omitempty"`
+	Hello           *Hello            `json:"hello,omitempty"`
+	Receipt         *EffectReceipt    `json:"receipt,omitempty"`
+	PresentationID  string            `json:"presentationId,omitempty"`
+	Selected        []string          `json:"selected,omitempty"`
+	FileID          string            `json:"fileId,omitempty"`
+	FileResult      *FileResult       `json:"fileResult,omitempty"`
+	ServiceID       string            `json:"serviceId,omitempty"`
+	ServiceResult   *ServiceResult    `json:"serviceResult,omitempty"`
+	DataVersion     string            `json:"dataVersion,omitempty"`
+	Lifecycle       LifecycleState    `json:"lifecycle,omitempty"`
+	NetworkChange   *network.Result   `json:"networkChange,omitempty"`
+	EventGeneration uint64            `json:"eventGeneration,omitempty"`
 }
 
 // EditorState is the renderer-facing result of shared Go editor policy.
@@ -61,4 +66,13 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
+	AppEvents      bool              `json:"appEvents,omitempty"`
+	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
+}
+
+// NetworkWatch tells the renderer whether Go wants a foreground observation.
+// The generation fences callbacks from a stopped observer.
+type NetworkWatch struct {
+	Generation uint64 `json:"generation"`
+	Active     bool   `json:"active"`
 }

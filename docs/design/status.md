@@ -1785,10 +1785,101 @@ NOT RUN: a Linux desktop, Wayland (XWayland included), a GPU driver
 only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
 `wl-copy` and `xsel`, and a display scale other than 1.
 
-Known gaps on Linux: no screen reader access, since the accessibility
-tree is not published over AT-SPI and Orca sees an empty window; no dark
-title bar; copy and paste need one of the command-line clipboard tools;
-no packaging beyond the binary.
+Known gaps on Linux: no dark title bar; copy and paste need one of the
+command-line clipboard tools; no packaging beyond the binary.
+
+### Screen reader access over AT-SPI
+
+The GPU window publishes its accessibility tree on the AT-SPI2 bus, in
+pure Go with `github.com/godbus/dbus/v5` (BSD-2-Clause) and no cgo or
+ATK. On the first frame it asks the session bus's `org.a11y.Bus` for
+the accessibility bus (or reads `AT_SPI_BUS_ADDRESS`), connects on its
+own goroutine, and embeds the application through
+`org.a11y.atspi.Socket.Embed`. `NO_AT_BRIDGE=1` turns it off.
+
+The tree is the application, a frame named by the view's title, and
+the snapshot `accessibility.go` builds for UI Automation, so both
+platforms see the same controls, and a modal dialog hides the controls
+behind it on both. Roles: push button, check box, combo box, entry,
+text (a text area), list and list item (a table and its visible rows),
+page tab list and page tab, menu and menu item, slider, heading, label,
+status bar and separator. Each object implements `Accessible` and
+`Component` (extents in screen, window and parent coordinates, hit
+testing, `GrabFocus`); buttons, toggles, choices, menu items, tabs and
+rows add `Action`; fields and static text add `Text`; fields add
+`EditableText`, which returns false and changes nothing when the field
+is read-only or disabled; lists and tab strips add `Selection`; sliders
+add `Value`, whose `CurrentValue` can be set. Field
+errors are the accessible description and set the invalid-entry state.
+Actions are queued and run on the UI thread through the same code as
+the keyboard, like the Windows bridge. Each frame the snapshot is
+compared with the last one, and the bridge emits
+`org.a11y.atspi.Event.Object` signals for focus, checked, expanded,
+enabled, selected and showing state changes, names, children added and
+removed, inserted and deleted text, caret moves in a focused field,
+selection changes, and an announcement when the status line changes,
+plus `Event.Window` Activate and Deactivate as the window gains and
+loses the keyboard focus.
+
+Unit tests (`accessibility_atspi_test.go`) check roles, state sets,
+interfaces, actions, the read-only refusal, slider values, text
+boundaries, extents
+at scales 1 and 2, tree navigation and hit testing, and the events a
+change raises. They need no bus.
+
+Checked in the same kind of container as above (Debian trixie
+linux/arm64, Xvfb at 1400 by 900, Mesa's software OpenGL, no window
+manager) with at-spi2-core 2.56.2 started by `dbus-run-session`. The
+Notes example was built on macOS with
+`GOARCH=arm64 go run ./cmd/gofastr-native build --platform linux --renderer gpu --pkg ./examples/notes/notesnative`
+and read and driven from Python with `python3-gi` and
+`gir1.2-atspi-2.0`:
+
+- The desktop listed the application "Notes" with toolkit "gofastr" and
+  one frame, "Notes", active. The frame's screen extents, 140,66
+  1120 by 700, matched `xdotool getwindowgeometry`. Under it: the tab
+  list with Notes selected and focused, the heading, New note, About
+  Notes, More (collapsed, has-popup), the search entry (editable,
+  single-line), three combo boxes, the labels and the status bar.
+- `do_action(0)` ("click") on New note opened the form: the frame's
+  name became "New note", and the Title entry was focused. Clients got
+  children removed and added on the frame, a name change and inserted
+  text on the heading, and focus moving from the Notes tab.
+- `EditableText.set_text_contents("Shopping list")` and
+  `insert_text(9, "X")` gave "Shopping Xlist", read back through
+  `Text`; the word at offset 10 was "Xlist". The second edit raised one
+  `text-changed:insert` of "X" at 9, and the draft label's text change
+  followed.
+- More's action opened its menu: More became expanded, a menu with five
+  items appeared under it, and the focus moved to the first item. The
+  action again closed it.
+- `Selection.select_child(1)` on the tab list asked to switch to Files.
+  The unsaved form asked "Keep your draft?": the tree then held only
+  the dialog's heading, message and three buttons, with Keep Draft
+  focused. Keep Draft's action closed it and the Files tab was
+  selected.
+- A hit test at the centre of the Files screen's first button returned
+  that button.
+- In Settings, `select_child` on the list selected "Backup and
+  restore", which shows its text in a read-only text area (multi-line,
+  read-only, not editable). `set_text_contents`, `insert_text` and
+  `delete_text` all returned false and the text stayed the same.
+
+Started with no session bus, the window ran as before, with no bridge.
+
+An event whose object is gone by the time a client reads it, such as a
+status line a screen change replaced, reads as "the accessible object
+no longer exists". The signal's own data still carries the text.
+
+NOT RUN: Orca listening to the window (it needs a person), a Linux
+desktop session and Wayland, GNOME's accessibility inspector, a second
+monitor, and a slider read or set over the bus (Notes has none, and the
+`stems` example, which has, has no sound output on Linux and exits).
+Known gaps: lines in `Text` break at newlines, not where a text area
+wraps them; `Text` has no character extents or text attributes, and
+setting its caret or selection is refused; `ScrollTo` does nothing;
+and screen extents take the window's monitor as the screen origin, so
+they are off on a second monitor (window extents stay right).
 
 ## Desktop multi-track audio
 
@@ -1975,9 +2066,17 @@ iOS renderer. Android and WebView explicitly report the service as unsupported.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
-are available in UIKit and native Android. The device-features demo exercises
-one-shot reads. UIKit reports unknown internet validation on connected paths and
-unknown battery details when the OS cannot supply them. WebView is unsupported.
+are available in UIKit and native Android. UIKit reports unknown internet
+validation on connected paths and unknown battery details when the OS cannot
+supply them. WebView is unsupported.
+
+[App lifecycle subscriptions](../mobile-lifecycle.md#foreground-and-background-events)
+use UIKit and native Android foreground and background events. The Android
+`--network-status` opt-in also enables network change subscriptions. The
+device-features demo reads the latest event alongside its existing snapshot
+action. Go and mocked Android provider tests cover delivery and cancellation.
+Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
+accessibility acceptance for these subscriptions are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both

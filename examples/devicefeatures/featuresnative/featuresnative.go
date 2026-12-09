@@ -36,6 +36,7 @@ import (
 var lifecycle sync.RWMutex
 var runtime *nativeui.Runtime
 var screens *nativeui.App
+var appEvents *nativeui.AppEvents
 var stateDir string
 
 // background records when the OS last ran the demo's refresh. A real app
@@ -79,25 +80,32 @@ func Start(dataDir string) error {
 	if runtime != nil {
 		return errors.New("featuresnative: already started")
 	}
-	app, err := newApp()
+	observations := new(deviceObservations)
+	app, err := newApp(observations)
 	if err != nil {
 		return err
 	}
-	r, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	events := new(nativeui.AppEvents)
+	r, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Events: events})
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	screens, runtime, stateDir = app, r, dataDir
+	observations.lifecycle, _ = events.SubscribeLifecycle()
+	observations.network, _ = events.SubscribeNetwork()
+	screens, runtime, appEvents, stateDir = app, r, events, dataDir
 	return nil
 }
 
 func Stop() error {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
-	screens, runtime, stateDir = nil, nil, ""
+	if appEvents != nil {
+		appEvents.Close()
+	}
+	screens, runtime, appEvents, stateDir = nil, nil, nil, ""
 	return nil
 }
 func Root() string { return "/features" }
@@ -127,7 +135,49 @@ func Dispatch(route, action, values string) (string, error) {
 	return screens.DispatchJSON(context.Background(), route, action, values)
 }
 
-func newApp() (*nativeui.App, error) {
+type deviceObservations struct {
+	mu        sync.Mutex
+	lifecycle <-chan nativeui.LifecycleState
+	network   <-chan network.Result
+	phase     nativeui.LifecycleState
+	status    network.Result
+}
+
+func (o *deviceObservations) text(ctx context.Context) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	select {
+	case o.phase = <-o.lifecycle:
+	default:
+	}
+	select {
+	case o.status = <-o.network:
+	default:
+	}
+	text := "Check the active network."
+	if o.phase != "" {
+		text += fmt.Sprintf("\nApp state when this screen opened was %s.", o.phase)
+	}
+	contract, _ := nativeui.RendererContract(ctx)
+	if contract.OperationSupport(nativeui.CapabilityNetwork, network.Observe) == nativeui.SupportAvailable {
+		if o.status.Transport != "" {
+			text += "\nLast observed network. " + networkMessage(o.status)
+		} else {
+			text += "\nWaiting for the first network observation. Reopen this screen to refresh."
+		}
+	}
+	return text
+}
+
+func networkMessage(result network.Result) string {
+	validation := fmt.Sprint(result.Validated)
+	if result.ValidationUnknown {
+		validation = "unknown"
+	}
+	return fmt.Sprintf("Connected: %t; transport: %s; metered: %t; validated: %s.", result.Connected, result.Transport, result.Metered, validation)
+}
+
+func newApp(observations *deviceObservations) (*nativeui.App, error) {
 	var inboxMu sync.Mutex
 	var next *sharein.Item
 	var pushed *push.Message
@@ -156,11 +206,7 @@ func newApp() (*nativeui.App, error) {
 		if result.Status == nativeui.EffectCompleted {
 			switch {
 			case result.Network != nil:
-				validation := fmt.Sprint(result.Network.Validated)
-				if result.Network.ValidationUnknown {
-					validation = "unknown"
-				}
-				message = fmt.Sprintf("Connected: %t; transport: %s; metered: %t; validated: %s.", result.Network.Connected, result.Network.Transport, result.Network.Metered, validation)
+				message = networkMessage(*result.Network)
 			case result.DeviceInfo != nil:
 				message = snapshotText(*result.DeviceInfo)
 			case result.Scan != nil:
@@ -248,6 +294,15 @@ func newApp() (*nativeui.App, error) {
 	if goruntime.GOOS == "ios" {
 		linkPlatform, linkLabel, linkURL = "iOS", "Open Universal Links guide", "https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app"
 	}
+	networkRoute := nativeui.Route{
+		Path: "/features/network",
+		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Network status", Text: observations.text(ctx),
+				Actions: []nativeui.Action{{ID: "status", Label: "Check network status", Primary: true}}}, nil
+		},
+		Actions:  map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})},
+		Services: map[string]nativeui.ServiceRespond{"device": respond},
+	}
 	routes := []nativeui.Route{{Path: Root(), Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		rows := []nativeui.Row{
 			{ID: "device", Title: "Device and battery", Destination: "/features/device"},
@@ -271,7 +326,7 @@ func newApp() (*nativeui.App, error) {
 			defer inboxMu.Unlock()
 			return nativeui.Screen{Title: "Scan result", Text: scanMessage}, nil
 		}},
-		deviceRoute("/features/network", "Network status", "Check the active network. Re-query after changing connectivity or resuming the app.", []nativeui.Action{{ID: "status", Label: "Check network status", Primary: true}}, map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})}),
+		networkRoute,
 		deviceRoute("/features/device", "Device and battery", "Read a device or battery snapshot without granting a permission.", []nativeui.Action{
 			{ID: "info", Label: "Device info", Primary: true}, {ID: "battery", Label: "Battery"},
 		}, map[string]nativeui.Handle{
