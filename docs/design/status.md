@@ -1311,6 +1311,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   arrive.
 - Form fields are text inputs, text areas, switches and select boxes.
   Date and time fields are text inputs showing `YYYY-MM-DD` and `HH:MM`.
+- A screen's text alone in a pane, such as the devices companion's app
+  log, is a read-only text area: the wheel and the arrow keys scroll it,
+  and its text can be selected and copied. Page Up and Page Down do not
+  move it yet. Lines do not wrap; a line wider than the pane scrolls
+  sideways with the caret. Beside a list or a form, and in a sheet, the text is a
+  paragraph as before.
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
@@ -2048,7 +2054,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   API 35 emulator by its AVD name. A physical Android phone: NOT RUN. A
   paired iPhone that `devicectl` cannot reach is taken to report no
   `transportType`; that case was not observed: NOT RUN.
-- Build history and `gofastr-devices`. `run` recorded Chord Harp builds
+- Build history and `gofastr-devices`. (This run used the hand-built
+  window `gofastr-devices` opened before it moved to the `devicesnative`
+  screens; the run of those screens is the next item.) `run` recorded Chord Harp builds
   for the iPhone (with the development profile's team, expiry and device
   list), the iOS 26.5 simulator and an API 35 emulator. On one Mac the
   window listed all three devices and the app on the iPhone. Driven

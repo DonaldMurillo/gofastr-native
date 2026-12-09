@@ -49,11 +49,12 @@ reload. Use `--platform ios-sim` for the iOS simulator.
 
 See [getting started](docs/getting-started.md) and
 [running on a simulator, emulator or device](docs/running-on-devices.md).
-On macOS, `go run ./cmd/gofastr-devices` opens a window with the devices
-this computer reaches, the apps on them and the builds you made, and
-launches, installs, uninstalls and reads the log of an app. The same
-companion is a `nativeui` app in `cmd/gofastr-devices/devicesnative`, which
-`build --platform macos --renderer native` turns into a Mac app.
+`go run ./cmd/gofastr-devices` opens a window with the devices this
+computer reaches, the apps on them and the builds you made, and launches,
+installs, uninstalls and reads the log of an app. Its screens are a
+`nativeui` app in `cmd/gofastr-devices/devicesnative`: `go run` draws them
+in the GPU window, and `build --renderer native` turns them into an app for
+macOS, Windows or Linux.
 
 ## Try the terminal library
 
@@ -90,7 +91,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `render/desktop/` | A GoFastr desktop host for Windows, macOS and Linux with composable Go views, custom GPU drawing, and optional Windows controls. |
 | `mobilehost/` | Runs a GoFastr app inside the phone app's process, with the native bridge (`bridge.js`). |
 | `cmd/gofastr-native/` | The CLI: `doctor`, `init`, `dev`, `build`, `run`, `inspect`, `extension`. |
-| `cmd/gofastr-devices/` | A macOS window over devices, installed apps and the build history, and the same companion as a `nativeui` app (`devicesnative`). |
+| `cmd/gofastr-devices/` | The devices companion: a window over devices, installed apps and the build history, whose screens are a `nativeui` app (`devicesnative`). |
 | `tui/` | The terminal UI library, a separate module. |
 | `internal/` | Private file helpers, the Chromium phone simulator used by tests (`browsersim`), the integration tests that drive it (`simtest`), and the repository checks (`repocheck`, and the `release` command that checks and publishes versions). |
 | `scripts/` | Android emulator smoke tests. |

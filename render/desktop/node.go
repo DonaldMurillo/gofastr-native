@@ -131,9 +131,17 @@ type Field struct {
 	Label, Value, Placeholder, Error string
 	Disabled                         bool
 	Mono                             bool
-	Change                           func(string)
-	Submit                           func()
+	// ReadOnly fields take the focus, select, copy and scroll, but refuse
+	// every edit: typing, input methods, cut, paste, Backspace, Delete and
+	// Enter. Change is not called. A read-only TextArea is how a long
+	// passage, such as a log, scrolls without a Scroll container.
+	ReadOnly bool
+	Change   func(string)
+	Submit   func()
 }
+
+// editable reports whether the field takes edits.
+func (f Field) editable() bool { return f.Change != nil && !f.Disabled && !f.ReadOnly }
 
 func TextInput(key string, field Field) Node {
 	return Node{kind: inputNode, key: key, value: field}

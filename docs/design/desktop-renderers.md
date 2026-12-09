@@ -303,7 +303,9 @@ entry says which; a container run leaves the desktop run NOT RUN.
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
-   on macOS and Windows).
+   on macOS and Windows). `go run ./cmd/gofastr-devices` draws the same
+   screens in the GPU window; the hand-built `render/desktop` window it
+   used to open is gone.
 5. Web (built: `--platform macos|windows|linux --renderer webview`),
    then GPU
    (`desktop.RunScreens` and `build --renderer gpu` built for macOS,

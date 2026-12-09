@@ -58,6 +58,7 @@ type accElement struct {
 	Value     string // committed field text, selected option, or row cells
 	Help      string // field error text, exposed as UIA HelpText
 	Enabled   bool
+	ReadOnly  bool // a field that takes the focus but refuses edits
 	Checked   bool
 	Selected  bool
 	Expanded  bool
@@ -235,7 +236,8 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			}
 			add(accElement{
 				Key: item.node.key, Role: role, Name: name, Value: f.Value,
-				Help: f.Error, Enabled: f.Change != nil && !f.Disabled,
+				Help: f.Error, Enabled: (f.Change != nil || f.ReadOnly) && !f.Disabled,
+				ReadOnly:  f.ReadOnly,
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 		case tableNode:
@@ -298,9 +300,9 @@ func (s *accSnapshot) hash() {
 	for i := range s.Elements {
 		e := &s.Elements[i]
 		fmt.Fprintf(structure, "%d|%s|%d|%d|%d;", i, e.Key, e.Row, e.Role, e.Parent)
-		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%d,%d,%d,%d;",
+		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d,%d,%d;",
 			i, e.Key, e.Role, e.Name, e.Value, e.Help,
-			e.Enabled, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
+			e.Enabled, e.ReadOnly, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
 			e.Box.Min.X, e.Box.Min.Y, e.Box.Max.X, e.Box.Max.Y)
 	}
 	fmt.Fprintf(state, "focus=%d|size=%d,%d", s.Focus, s.Size.X, s.Size.Y)

@@ -514,6 +514,12 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	if p.Text != "" {
 		text := Paragraph(p.Text)
 		switch {
+		case !sheet && p.List == nil && p.Form == nil:
+			// Text alone fills the pane, and may run past it, as a
+			// log does: a read-only area scrolls it and lets it be
+			// selected and copied. The placeholder, never drawn under
+			// text, names the area for assistive technology.
+			text = TextArea(paneKey(p)+"-text", Field{Placeholder: p.Heading, Value: p.Text, ReadOnly: true})
 		case sheet:
 			text = text.Height(22 * paragraphLines(p.Text, 64))
 		case p.List != nil || p.Form != nil:
