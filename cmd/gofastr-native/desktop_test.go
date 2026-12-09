@@ -22,12 +22,12 @@ func TestDesktopPlatformFlags(t *testing.T) {
 		// webview is the default renderer, and Windows has a web host: the
 		// native package is refused for lacking its API, not the flag.
 		{[]string{"--platform", "windows"}, 1, "does not export Handle, Open, Bridge"},
-		{[]string{"--platform", "linux", "--renderer", "webview"}, 2, "supports only --renderer native"},
+		{[]string{"--platform", "linux", "--renderer", "webview"}, 1, "does not export Handle, Open, Bridge"},
 		{[]string{"--platform", "windows", "--renderer", "native", "--url-scheme", "notes"}, 2, "--url-scheme applies only to phone platforms"},
 		{[]string{"--platform", "linux", "--renderer", "native", "--device", "x"}, 2, "--device applies only to phone platforms"},
 		{[]string{"--platform", "macos", "--renderer", "native", "--profile", "release"}, 2, "release builds for --platform macos are not supported yet"},
 		{[]string{"--platform", "beos", "--renderer", "native"}, 2, "macos, windows, or linux"},
-		{[]string{"--platform", "linux", "--renderer", "gpu"}, 2, "supports only --renderer native so far"},
+		{[]string{"--platform", "linux", "--renderer", "gpu"}, 2, "supports only --renderer native or webview so far"},
 		{[]string{"--platform", "windows", "--renderer", "webview"}, 1, "does not export Handle, Open, Bridge"},
 		{[]string{"--platform", "ios-sim", "--renderer", "gpu"}, 2, "--renderer gpu is for --platform macos and windows"},
 	}

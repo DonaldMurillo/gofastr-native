@@ -13,10 +13,9 @@ package linux
 
 import (
 	"fmt"
-	"os"
-	"path"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -69,30 +68,15 @@ const (
 // ~/.local/share/<id> when XDG_DATA_HOME is unset or not absolute,
 // created if missing.
 func DataDir(id string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil && os.Getenv("XDG_DATA_HOME") == "" {
-		return "", err
-	}
-	dir, err := dataDir(id, os.Getenv("XDG_DATA_HOME"), home)
+	dir, err := xdg.DataDir(id)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("linux: %w", err)
 	}
-	return dir, os.MkdirAll(dir, 0o700)
+	return dir, nil
 }
 
 // dataDir picks the data directory for id from XDG_DATA_HOME and the home
-// directory, following the XDG Base Directory specification: a relative
-// XDG_DATA_HOME is ignored. Paths are slash-separated Linux paths, so it
-// gives the same answer when its tests run on another system.
+// directory (see xdg.Dir).
 func dataDir(id, xdgDataHome, home string) (string, error) {
-	if id == "" || id != path.Base(id) || id == "." || id == ".." {
-		return "", fmt.Errorf("linux: app ID %q is not a directory name", id)
-	}
-	if path.IsAbs(xdgDataHome) {
-		return path.Join(xdgDataHome, id), nil
-	}
-	if home == "" {
-		return "", fmt.Errorf("linux: no home directory for the app's data")
-	}
-	return path.Join(home, ".local", "share", id), nil
+	return xdg.Dir(id, xdgDataHome, home)
 }

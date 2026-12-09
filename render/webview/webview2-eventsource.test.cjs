@@ -1,5 +1,5 @@
 // Tests for the WebView2 host's EventSource replacement
-// (render/webview2/eventsource.js), run with a fake chrome.webview.
+// (render/internal/webhost/eventsource.js), run with a fake chrome.webview.
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -8,7 +8,7 @@ const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 
 const origin = 'https://app.gofastr.invalid';
-const script = readFileSync(join(__dirname, '..', 'webview2', 'eventsource.js'), 'utf8').replace('__ORIGIN__', JSON.stringify(origin));
+const script = readFileSync(join(__dirname, '..', 'internal', 'webhost', 'eventsource.js'), 'utf8').replace('__ORIGIN__', JSON.stringify(origin));
 
 const page = () => {
   const sent = [], listeners = [], timers = [];
