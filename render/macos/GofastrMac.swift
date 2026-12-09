@@ -1200,6 +1200,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.pane(session)?.showStatus(session)
             }
             if let announcement = response.announcement, !announcement.isEmpty {
+                // A sheet that the action ends cannot show it; the screen
+                // under the sheet does.
+                let pane = column == .sheet && macStep(for: response, from: column) == .pop(.sheet)
+                    ? (self.detailStack.isEmpty ? self.content : self.detail) : self.pane(session)
+                pane?.showNote(announcement)
                 NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
                                      userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
@@ -1238,8 +1243,21 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     : NSButton(checkboxWithTitle: option.label, target: nil, action: nil)
                 button.state = chosen.contains(option.id) ? .on : .off
                 button.isEnabled = option.disabled != true
-                button.toolTip = option.detail
                 stack.addArrangedSubview(button)
+                // Why a choice is off, or what it means, shows under it:
+                // a tooltip never appears for the keyboard.
+                if let detail = option.detail, !detail.isEmpty {
+                    button.setAccessibilityHelp(detail)
+                    let note = NSTextField(wrappingLabelWithString: detail)
+                    note.font = .preferredFont(forTextStyle: .footnote)
+                    note.textColor = .secondaryLabelColor
+                    note.setAccessibilityElement(false)
+                    let indent = NSStackView(views: [note])
+                    indent.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+                    note.preferredMaxLayoutWidth = 260
+                    stack.addArrangedSubview(indent)
+                    stack.setCustomSpacing(2, after: button)
+                }
                 boxes.append((option.id, button))
             }
             stack.frame.size = stack.fittingSize

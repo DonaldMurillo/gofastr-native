@@ -90,6 +90,13 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     private let prompt = NSTextField(wrappingLabelWithString: "")
     private let header = NSTextField(labelWithString: "")
     private let footer = NSTextField(wrappingLabelWithString: "")
+    /// What the last action said, such as "Launched Chord Harp on D's
+    /// iPhone.": VoiceOver hears it, and this shows it to everyone else.
+    private let note = NSTextField(wrappingLabelWithString: "")
+    /// The routes the note belongs to; showing any other clears it.
+    private var noteRoutes: Set<String> = []
+    /// The action's own navigation, if any, has yet to show its screen.
+    private var noteAdopts = false
     private let loadMore = NSButton(title: "Load More", target: nil, action: nil)
     private let scroll = NSScrollView()
     private let table = MacTableView()
@@ -148,6 +155,9 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         header.textColor = .secondaryLabelColor
         footer.font = .preferredFont(forTextStyle: .footnote)
         footer.textColor = .secondaryLabelColor
+        note.font = .preferredFont(forTextStyle: .callout)
+        note.textColor = .labelColor
+        note.isHidden = true
         message.alignment = .center
         message.font = .preferredFont(forTextStyle: .title3)
         message.textColor = .tertiaryLabelColor
@@ -163,7 +173,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadMore.controlSize = .small
         loadMore.target = self
         loadMore.action = #selector(loadMoreClicked(_:))
-        let footerRow = NSStackView(views: [footer, loadMore])
+        let footerRow = NSStackView(views: [note, footer, loadMore])
         footerRow.orientation = .vertical
         footerRow.alignment = .leading
         footerRow.spacing = 6
@@ -216,6 +226,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         self.screen = screen
         instance = session.instance
         stack.isHidden = false
+        if noteAdopts {
+            noteRoutes.insert(screen.route)
+            noteAdopts = false
+        } else if !noteRoutes.contains(screen.route) {
+            note.stringValue = ""
+            note.isHidden = true
+            noteRoutes = []
+        }
         // In the content column the window title already names the screen,
         // and a document's title field is its heading.
         let titled = column != .content && screen.form?.isDocument != true
@@ -235,7 +253,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             loadMore.isHidden = next.isEmpty
             loadMore.isEnabled = true
             header.superview?.isHidden = header.stringValue.isEmpty
-            footer.superview?.isHidden = footer.isHidden && loadMore.isHidden
+            footer.superview?.isHidden = footer.isHidden && loadMore.isHidden && note.isHidden
             scroll.isHidden = false
             textScroll.isHidden = true
             // Several rows at once only where the list takes a selection.
@@ -258,7 +276,9 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         selectedIDs = []
         table.reloadData()
         header.superview?.isHidden = true
-        footer.superview?.isHidden = true
+        footer.isHidden = true
+        loadMore.isHidden = true
+        footer.superview?.isHidden = note.isHidden
         scroll.isHidden = true
         textScroll.isHidden = (screen.text ?? "").isEmpty || screen.form != nil
         (textScroll.documentView as? NSTextView)?.string = screen.text ?? ""
@@ -324,6 +344,18 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     func showStatus(_ session: MacSession) {
         form?.setStatus(session.status, note: session.screen.hasUndrawnContent ? "Attachments and media are not shown on the Mac yet." : nil)
+    }
+
+    /// Shows what an action said under the screen that ran it. It stays
+    /// through the screen the action itself opens or reads again, and
+    /// clears when another screen shows.
+    func showNote(_ text: String) {
+        loadViewIfNeeded()
+        note.stringValue = text
+        note.isHidden = false
+        footer.superview?.isHidden = false
+        noteRoutes = screen.map { [$0.route] } ?? []
+        noteAdopts = true
     }
 
     func showMessage(_ text: String) { form?.setStatus(text, note: nil, emphasized: true) }

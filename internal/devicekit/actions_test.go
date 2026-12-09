@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -182,5 +183,41 @@ func TestPhoneAppsReadAgainWhenEmpty(t *testing.T) {
 	}
 	if apps, err := tools.Apps(context.Background(), testPhone); err != nil || len(apps) != 0 || reads != 2 {
 		t.Fatalf("empty phone: apps %d, reads %d, err %v", len(apps), reads, err)
+	}
+}
+
+// An iPhone whose Wi-Fi connection dropped answers the second try; one
+// that still does not answer gets a plain reason, not devicectl's output.
+func TestIPhoneThatDoesNotAnswerIsTriedAgain(t *testing.T) {
+	defer func(d time.Duration) { unreachableRetry = d }(unreachableRetry)
+	unreachableRetry = time.Millisecond
+	dropped := errors.New("xcrun devicectl device process launch: exit status 1: ERROR: A connection to a remote process could not be established. (com.apple.dt.CoreDeviceError error 4000 (0xFA0))")
+	tries := 0
+	answers := 1
+	tools := Tools{Exec: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		tries++
+		if tries <= answers {
+			return nil, dropped
+		}
+		return nil, nil
+	}}
+	if err := tools.Launch(context.Background(), testPhone, "dev.example.notes"); err != nil || tries != 2 {
+		t.Fatalf("after one drop: err %v, tries %d", err, tries)
+	}
+
+	tries, answers = 0, 2
+	err := tools.Uninstall(context.Background(), testPhone, "dev.example.notes")
+	if !errors.Is(err, ErrUnreachable) || tries != 2 || strings.Contains(err.Error(), "CoreDeviceError") || !strings.Contains(err.Error(), "Phone did not answer. Unlock it") {
+		t.Fatalf("after two drops: err %v, tries %d", err, tries)
+	}
+
+	// Any other failure is not tried again.
+	tries = 0
+	tools.Exec = func(context.Context, string, ...string) ([]byte, error) {
+		tries++
+		return nil, errors.New("exit status 1: ERROR: The application is not installed")
+	}
+	if err := tools.Launch(context.Background(), testPhone, "dev.example.notes"); err == nil || tries != 1 {
+		t.Fatalf("other failure: err %v, tries %d", err, tries)
 	}
 }
