@@ -231,3 +231,31 @@ func TestIMEFocusSwitchRestartsSession(t *testing.T) {
 		t.Fatalf("session key = %q, want second", w.text.key)
 	}
 }
+
+// A read-only area takes the focus and selects and copies, but no input
+// method session starts in it and no edit reaches its value.
+func TestReadOnlyAreaRefusesEdits(t *testing.T) {
+	const log = "first line\nsecond line"
+	w, focus := newIMETestWindow(t, func() Node {
+		return TextArea("log", Field{Value: log, ReadOnly: true})
+	})
+	focus("log")
+	item, ok := w.scene.find("log")
+	if !ok || !item.focusable() || item.editable() {
+		t.Fatalf("found %v, focusable %v, editable %v", ok, item.focusable(), item.editable())
+	}
+	if opts := w.text.composer.OnNewSession(); opts != nil {
+		t.Fatal("an input method session started in a read-only area")
+	}
+	b := focusedBuffer(t, w, "log")
+	b.move(0, false)
+	b.move(5, true)
+	w.commitInput("log", "typed", false, "", "")
+	w.replaceInput(item, 0, len(log), "")
+	if b.value != log {
+		t.Fatalf("value = %q", b.value)
+	}
+	if start, end := b.selection(); start != 0 || end != 5 {
+		t.Fatalf("selection = [%d,%d), want [0,5)", start, end)
+	}
+}

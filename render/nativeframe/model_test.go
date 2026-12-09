@@ -83,7 +83,7 @@ func TestMapScreenListAndText(t *testing.T) {
 	if list.Header != "All" || list.Footer != "2 notes" || list.Empty != "Nothing here yet." || list.Selected != -1 {
 		t.Errorf("list: %+v", list)
 	}
-	want := []RowView{{Title: "One", Detail: "Body · Pinned · work", Enabled: true}, {Title: "Two"}, {Title: "Three"}}
+	want := []RowView{{Title: "One", Detail: "Body · Pinned · work", Subtitle: "Body", Metadata: "Pinned · work", Enabled: true}, {Title: "Two"}, {Title: "Three"}}
 	for i, row := range want {
 		if list.Rows[i] != row {
 			t.Errorf("row %d: %+v, want %+v", i, list.Rows[i], row)

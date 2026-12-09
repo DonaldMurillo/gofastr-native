@@ -514,7 +514,7 @@ func (w *gpuWindow) click(point image.Point) {
 		switch {
 		case point.In(rows):
 			w.scene.focus = item.node.key
-			w.selectRow(item, item.state.viewport.top+(point.Y-rows.Min.Y)/rowHeight)
+			w.selectRow(item, item.state.viewport.top+(point.Y-rows.Min.Y)/item.node.value.(Table).rowHeight())
 		case point.In(scroll):
 			w.scene.focus = item.node.key
 			w.drag = item.node.key

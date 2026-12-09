@@ -893,7 +893,7 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 		case accComboRole:
 			*out = accVarBool(true)
 		case accInputRole, accAreaRole:
-			*out = accVarBool(!el.Enabled)
+			*out = accVarBool(!el.Enabled || el.ReadOnly)
 		}
 	case accPropSelection:
 		if el.Role.selectionContainer() {
@@ -1291,7 +1291,7 @@ func accCbValueSet(self unsafe.Pointer, val unsafe.Pointer) uintptr {
 	if dead {
 		return accHRElementGone
 	}
-	if !el.Enabled || el.Role == accComboRole {
+	if !el.Enabled || el.ReadOnly || el.Role == accComboRole {
 		return accHRFalse
 	}
 	obj.provider.enqueue(accPending{verb: "settext", key: el.Key, text: accBSTRString(val)})
@@ -1312,9 +1312,9 @@ func accCbValueReadOnly(self unsafe.Pointer, pval unsafe.Pointer) uintptr {
 	iface := (*accIface)(self)
 	obj := iface.el
 	obj.provider.mu.Lock()
-	enabled, role := obj.el.Enabled, obj.el.Role
+	enabled, readOnly, role := obj.el.Enabled, obj.el.ReadOnly, obj.el.Role
 	obj.provider.mu.Unlock()
-	readonly := role == accComboRole || !enabled
+	readonly := role == accComboRole || !enabled || readOnly
 	v := int32(0)
 	if readonly {
 		v = 0xFFFF
@@ -1811,7 +1811,7 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			if !ok {
 				return
 			}
-			if f, ok := item.node.value.(Field); ok && f.Change != nil && !f.Disabled {
+			if f, ok := item.node.value.(Field); ok && f.editable() {
 				w.confirmInput()
 				w.scene.focus = key
 				f.Change(value)

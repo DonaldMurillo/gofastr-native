@@ -213,6 +213,7 @@ func TestAccSnapshotFieldsAndToggles(t *testing.T) {
 		TextInput("title", Field{Label: "Title", Value: "hello", Change: func(string) {}}),
 		TextInput("draft", Field{Placeholder: "Name", Error: "required", Change: func(string) {}}),
 		TextArea("body", Field{Label: "Note", Value: "line", Disabled: true, Change: func(string) {}}),
+		TextArea("log", Field{Placeholder: "Log", Value: "started", ReadOnly: true}),
 		Checkbox("pin", Toggle{Label: "Pin", Checked: true, Change: func(bool) {}}),
 		Switch("auto", Toggle{Label: "Auto", Disabled: true, Change: func(bool) {}}),
 		Text("plain"),
@@ -236,6 +237,13 @@ func TestAccSnapshotFieldsAndToggles(t *testing.T) {
 	body := accFind(t, snap, "body", -1)
 	if body.Role != accAreaRole || body.Enabled || body.Focused {
 		t.Errorf("disabled area: %+v", body)
+	}
+	log := accFind(t, snap, "log", -1)
+	if log.Role != accAreaRole || log.Name != "Log" || log.Value != "started" || !log.Enabled || !log.ReadOnly || !log.Focusable {
+		t.Errorf("read-only area: %+v", log)
+	}
+	if title.ReadOnly {
+		t.Errorf("an editable field is read-only: %+v", title)
 	}
 	pin := accFind(t, snap, "pin", -1)
 	if pin.Role != accToggleRole || !pin.Checked || !pin.Enabled {
@@ -286,5 +294,26 @@ func TestAccIDStable(t *testing.T) {
 	}
 	if accID("a", -1) == accID("b", -1) {
 		t.Errorf("distinct keys collided")
+	}
+}
+
+// A table of list rows reads each row as its title, subtitle and trailing
+// text, and its rows are the list row's height.
+func TestAccSnapshotListRows(t *testing.T) {
+	titles := []string{"Phone", "Simulator"}
+	view := View{Title: "Devices", Table: Table{
+		Key: "devices", Columns: []Column{{Title: "Devices"}}, Count: 2,
+		Cell:     func(row, _ int) string { return titles[row] },
+		Subtitle: func(row int) string { return []string{"iPhone · Wi-Fi", ""}[row] },
+		Trailing: func(row int) string { return []string{"Ready", "Shut down"}[row] },
+		Select:   func(int) {},
+	}}
+	snap := accScene(t, view, image.Pt(800, 600))
+	phone, sim := accFind(t, snap, "table", 0), accFind(t, snap, "table", 1)
+	if phone.Name != "Phone, iPhone · Wi-Fi, Ready" || sim.Name != "Simulator, Shut down" {
+		t.Fatalf("names %q, %q", phone.Name, sim.Name)
+	}
+	if phone.Box.Dy() != listRowHeight || sim.Box.Min.Y != phone.Box.Max.Y {
+		t.Fatalf("row boxes %v, %v", phone.Box, sim.Box)
 	}
 }
