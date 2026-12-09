@@ -179,6 +179,12 @@ This repository holds two Go modules, tagged separately:
   the right, instead of a monospace table that cut the subtitle and
   dropped the metadata. `nativeframe.RowView` carries `Subtitle` and
   `Metadata` beside the joined `Detail`.
+- `desktop.Field.ReadOnly` makes a text input or area that takes the
+  focus, selects, copies and scrolls but refuses typing, input methods,
+  cut, paste and deletion; screen readers hear it as read-only. The
+  screens window draws a screen's text alone in a pane as a read-only
+  area, so a text longer than the window, such as an app's log in the
+  devices companion, scrolls instead of being cut off.
 - `desktop.Scroll` is a vertical scroll area for the GPU window, with a
   scroll bar while its content overflows. The wheel, the trackpad, the
   bar, and Page Up and Page Down scroll it, and Tab or a focus request
