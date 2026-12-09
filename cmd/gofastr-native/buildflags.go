@@ -22,6 +22,7 @@ type buildFlags struct {
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
+	speechUsage                                                     *string
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	arcoreAAR                                                       *string
@@ -53,6 +54,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		renderer:          fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu on desktop"),
 		cameraUsage:       fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
 		microphoneUsage:   fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
+		speechUsage:       fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
 		urlScheme:         fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
 		appLinkHosts:      fs.String("app-link-hosts", "", "comma-separated verified App Link hosts (native Android)"),
 		receiveShares:     fs.Bool("receive-shares", false, "enable the private incoming-share inbox"),
@@ -196,6 +198,20 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if err := validateUsage("speech-usage", *f.speechUsage, "disables speech recognition"); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if strings.TrimSpace(*f.speechUsage) != "" {
+		if *f.renderer != "native" || (*f.platform != "ios-sim" && *f.platform != "ios-device") {
+			fmt.Fprintln(stderr, "--speech-usage requires iOS and --renderer native")
+			return 2
+		}
+		if strings.TrimSpace(*f.microphoneUsage) == "" {
+			fmt.Fprintln(stderr, "--speech-usage requires nonempty --microphone-usage")
+			return 2
+		}
+	}
 	if *f.icon != "" {
 		if *f.platform != "macos" {
 			fmt.Fprintln(stderr, "--icon applies only to --platform macos")
@@ -248,6 +264,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.DebugTrace = *f.debugTrace
 	a.CameraUsage = strings.TrimSpace(*f.cameraUsage)
 	a.MicrophoneUsage = strings.TrimSpace(*f.microphoneUsage)
+	a.SpeechUsage = strings.TrimSpace(*f.speechUsage)
 	a.URLScheme = *f.urlScheme
 	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets

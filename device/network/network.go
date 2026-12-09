@@ -14,6 +14,9 @@ type Result struct {
 	Transport string `json:"transport"`
 	Metered   bool   `json:"metered"`
 	Validated bool   `json:"validated"`
+	// ValidationUnknown distinguishes an unobservable internet validation
+	// status from a provider reporting that a usable path was not validated.
+	ValidationUnknown bool `json:"validationUnknown,omitempty"`
 }
 
 func (request Request) Validate() error {
@@ -32,7 +35,9 @@ func (request Request) Accept(result Result) error {
 	default:
 		return errors.New("network: unknown transport")
 	}
-	if result.Connected == (result.Transport == "none") || !result.Connected && (result.Metered || result.Validated) {
+	if result.Connected == (result.Transport == "none") ||
+		!result.Connected && (result.Metered || result.Validated || result.ValidationUnknown) ||
+		result.Validated && result.ValidationUnknown {
 		return errors.New("network: inconsistent connection status")
 	}
 	return nil

@@ -1,9 +1,9 @@
 # Device and battery snapshots
 
 `device/deviceinfo` defines bounded, snapshot-only reads. Native Android API 24+
-implements `deviceinfo/v1` without permissions or build flags. iOS and WebView
-validate requests and return `unsupported` if dispatched; neither advertises
-the capability. There are no subscriptions or background monitors.
+and UIKit implement `deviceinfo/v1` without permissions or build flags. WebView
+validates requests and returns `unsupported` if dispatched. There are no
+subscriptions or background monitors.
 
 Return a service from an admitted Go action and register its continuation:
 
@@ -24,14 +24,20 @@ only an operation; they never trigger a prompt.
 - `Result.Info`: platform (`android` or `ios`), manufacturer, model, OS version,
   API level (zero where not applicable), BCP-47 locale, and app version.
   Android reads Build metadata, the default locale and PackageManager's
-  versionName; app version can be empty. Text is plain and at most 128 bytes.
+  versionName. UIKit uses the device family (such as `iPhone`), OS version,
+  locale (or `und` when unavailable), and app bundle's short version. iOS uses
+  API level zero. App version can be empty. Text is plain and at most 128 bytes.
 - `Result.Battery`: `levelKnown`, integer `level` from 0 to 100, `state`,
   `powerSource`, and `powerSave`. An unknown level is zero with
   `levelKnown=false`; zero and false are always present in JSON.
 - States: `charging`, `discharging`, `full`, `not_charging`, `unknown`.
   Sources: `ac`, `usb`, `wireless`, `none`, `unknown`. An absent sticky
-  battery intent produces unknown level/state/source. Power-save mode comes
-  from PowerManager independently of the battery intent.
+  battery intent produces unknown level/state/source on Android. UIKit reads
+  battery status with monitoring enabled for the snapshot, then restores the
+  previous setting. An unplugged iOS device reports `none` for its power source.
+  iOS reports `unknown` when it cannot distinguish charging sources or determine
+  battery state. Low Power Mode comes from ProcessInfo independently of the
+  battery reading, as it does from PowerManager on Android.
 
 `Request.Accept` rejects missing, mixed or mismatched snapshots, invalid text,
 platforms, locale shape, API levels, enum values and battery levels. Battery
@@ -50,6 +56,7 @@ Device info and Battery actions. The latter displays, for example,
 
 ```sh
 GOWORK=off go test ./device/deviceinfo ./nativeui ./examples/devicefeatures/featuresnative
+GOWORK=off go test ./render/ios -run TestDeviceSnapshotsAndSpeechSwiftContract
 GOWORK=off go test ./cmd/gofastr-native -run TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings
 python scripts/android_smoke.py --serial emulator-5580 --package dev.gofastr.devicefeatures --deviceinfo
 ```
@@ -59,5 +66,6 @@ emulator. It compares model/API with getprop, injects a 42% AC-charging battery
 state, checks the rendered result, and resets battery simulation in a finally
 block. Screenshots, XML and results go to the selected `--out` directory.
 Android 14 x86-64 emulator acceptance matched model/API to system properties and
-displayed the injected 42% AC-charging result. Physical-device battery behavior
-and iOS runtime acceptance are NOT RUN.
+displayed the injected 42% AC-charging result. The Swift check exercises unknown
+iOS battery fields and validates the serialized result in Go. iOS simulator
+and physical-device acceptance are NOT RUN.

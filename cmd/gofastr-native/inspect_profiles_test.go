@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,8 +42,19 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		return facts
 	}
 
-	ios := dictionaryFacts(block(read("render/ios/GofastrNative.swift"), "let capabilities = [", "].merging("))
-	maps.Copy(ios, dictionaryFacts(block(read("render/ios/GofastrServiceRunner.swift"), "public static func capabilities()", "public func perform(")))
+	iosSource := read("render/ios/GofastrNative.swift")
+	ios := dictionaryFacts(block(iosSource, "let capabilities = [", "].merging("))
+	runner := read("render/ios/GofastrServiceRunner.swift")
+	maps.Copy(ios, dictionaryFacts(block(runner, "public static func capabilities()", "public func perform(")))
+	maps.Copy(ios, dictionaryFacts(block(runner, "static func nativeCapabilities()", "private static var speechCapabilities")))
+	maps.Copy(ios, dictionaryFacts(block(read("render/ios/GofastrSpeechSession.swift"), "var facts:", "enum MobileSpeechPermission")))
+	iosOperations := make(map[string][]string)
+	quoted := regexp.MustCompile(`"([a-z-]+)"`)
+	for _, match := range regexp.MustCompile(`operations\["([a-z-]+/v1)"\] = \[([^\]]+)\]`).FindAllStringSubmatch(iosSource, -1) {
+		for _, operation := range quoted.FindAllStringSubmatch(match[2], -1) {
+			iosOperations[match[1]] = append(iosOperations[match[1]], operation[1])
+		}
+	}
 	android := make(map[string]string)
 	activity := read("render/android/GofastrActivity.java")
 	androidHello := block(activity, "Map<String,String> caps =", "caps.putAll(")
@@ -102,6 +114,22 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			if profile.Name == "android" {
 				if modes := profile.Operations["calendar/v1"]; len(modes) != 1 || modes[0] != calendarEdit[1] {
 					t.Errorf("calendar operations are %v in the profile and %q in the renderer", modes, calendarEdit[1])
+				}
+			}
+			if profile.Name == "uikit" {
+				for capability, declared := range iosOperations {
+					expected := declared
+					if profile.Caps[capability] != "available" {
+						expected = nil
+					}
+					if assumed := profile.Operations[capability]; !slices.Equal(assumed, expected) {
+						t.Errorf("%s operations are %v in the profile and %v in the renderer", capability, assumed, declared)
+					}
+				}
+				for capability := range profile.Operations {
+					if _, ok := iosOperations[capability]; !ok {
+						t.Errorf("%s operations are declared only in the profile", capability)
+					}
 				}
 			}
 			facts := declarations[profile.Name]

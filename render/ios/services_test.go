@@ -91,13 +91,15 @@ func TestNotificationRoutesRetryAfterRendererResume(t *testing.T) {
 func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrServiceRunner.swift": {
-			"request.deviceInfo != nil", `status: "unsupported", message: "Device snapshots are unavailable on this renderer."`,
-			"public final class GofastrServiceRunner", "public init(presenter: UIViewController, openRoute: @escaping (String) -> Bool)",
+			"if !nativeServices", "GofastrDeviceSnapshot.read(deviceInfo)", "GofastrNetworkSnapshot()",
+			"public final class GofastrServiceRunner", "public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool)",
 			"public static func capabilities() -> [String: String]", "public func perform(requestJSON: String, completion: @escaping (String) -> Void)", "public func cancel()",
 			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.pending = route", "completionHandler([.banner, .sound])",
 			"request.scheduledDate()", "requestAuthorization(options: [.alert, .sound])", "getPendingNotificationRequests", "removePendingNotificationRequests",
 			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)", "UIPasteboard.general.string = clipboard.text",
 			"settlement.finish(token)", "queue.async", "DispatchQueue.main.async",
+			"guard speech.operation == .speak || Self.speechCapabilities.recognitionConfigured else",
+			"guard MobileSpeechController.isActive(window.windowScene) else",
 		},
 		"GofastrAudio.swift": {
 			"AVAudioRecorder", "requestRecordPermission", "recorder?.pause()", "record(forDuration:", "recorder.stop()", "configure(previewButton,", "configure(useButton,",
@@ -108,10 +110,11 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"let service: MobileServiceRequest?", "let serviceId: String?", "let live: MobileLive?", "let dataVersion: String?", "let changed: Bool?",
 			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire])`,
 			"serviceID: reply.serviceId", "observedServices.insert(serviceID).inserted", "reply.response?.service != nil", "response.service == nil",
-			`"live/v1": "available"`, "GofastrServiceRunner.capabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
+			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
 			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "self.selection.reconcile(model.list?.rows ?? [])",
 			"restoreListScroll(anchor)", "private func cancelListRead()", "private func cancelWatch()", "operation.cancel()", "watchWorkers", `"native.list.retry"`, `"native.list.cancel"`,
 			"liveReadRecovery.recover(error.code)", "self.reloadList()", "liveReadRecovery.reset()",
+			`if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }`,
 		},
 		"GofastrForeground.swift":  {"final class MobileServiceTask: MobileForegroundTask", "runner.perform(requestJSON: json)", "runner.cancel()", "focus.restore(source)"},
 		"GofastrAttachments.swift": {"let audio: MobileAudioDocument?", "MobileAudioPreview(audio, identifier: file.id)", "players.forEach { $0.stop() }"},
@@ -119,6 +122,13 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	runner, _ := Sources.ReadFile("GofastrServiceRunner.swift")
 	if strings.Contains(string(runner), "UIPasteboard.general.string\n") || strings.Contains(string(runner), "import Go") {
 		t.Fatal("runner must not read clipboard or import application bindings")
+	}
+	speech := string(runner)
+	configured := strings.Index(speech, "Self.speechCapabilities.recognitionConfigured else")
+	foreground := strings.Index(speech, "guard MobileSpeechController.isActive(window.windowScene) else")
+	created := strings.Index(speech, "MobileSpeechController(speech, scene:")
+	if configured < 0 || foreground <= configured || created <= foreground {
+		t.Fatal("dictation must check purpose text and an active scene before creating the speech controller")
 	}
 	native, _ := Sources.ReadFile("GofastrNative.swift")
 	start := strings.Index(string(native), "private func serviceResult(")
