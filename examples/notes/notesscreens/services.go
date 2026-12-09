@@ -130,6 +130,14 @@ func serviceOutcome(kind string, outcome nativeui.ServiceResult) nativeui.Result
 			message = "Share sheet finished. Recipient delivery is not confirmed."
 		case "calendar":
 			message = "Calendar editor closed. Saving is not confirmed."
+			if outcome.Calendar != nil {
+				switch outcome.Calendar.EditorOutcome {
+				case calendar.EditorSaved:
+					message = "Calendar event saved."
+				case calendar.EditorDeleted:
+					message = "Calendar event deleted."
+				}
+			}
 		case "copy":
 			message = "Device reports text copied."
 		case "reminder-schedule":

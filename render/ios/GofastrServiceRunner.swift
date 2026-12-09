@@ -20,6 +20,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var cancellingSchedule = false
     private let calendar = GofastrCalendar()
     private var calendarActive = false
+    private var imageScanner: MobileImageScanner?
     private let secureStorage = GofastrSecureStorage()
     private var secureStorageActive = false
     private let location = GofastrLocation(isForeground: { UIApplication.shared.applicationState != .background })
@@ -28,7 +29,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
     private var networkSnapshot: GofastrNetworkSnapshot?
-    private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] in self?.cancel() }
+    private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] presented in
+        guard let self, self.controller === presented else { return }
+        self.cancel()
+    }
 
     public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool) {
         self.init(presenter: presenter, openRoute: openRoute, nativeServices: false)
@@ -60,7 +64,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if #available(iOS 15.0, *) { iap = "available" } else { iap = "unavailable" }
         return ["browser/v1": "available", "contacts/v1": "available", "notifications/v1": "available", "sharing/v1": "available", "clipboard/v1": "available",
                 "iap/v1": iap,
-                "scanner/v1": MobileScannerController.available ? "available" : "unavailable",
+                "scanner/v1": MobileScannerController.operations.isEmpty ? "unavailable" : "available",
                 "calendar/v1": GofastrCalendar.enabled ? "available" : "unavailable",
                 "push/v1": Bundle.main.object(forInfoDictionaryKey: "GofastrPush") as? Bool == true ? "available" : "unavailable",
                 "secure-storage/v1": GofastrSecureStorage.enabled ? "available" : "unavailable",
@@ -107,6 +111,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     public func cancel() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.cancel() }; return }
         guard let token = settlement.active else { return }
+        if let imageScanner { imageScanner.cancel(); return }
         if let scanner = (controller as? UINavigationController)?.viewControllers.first as? MobileScannerController { scanner.cancel(); return }
         if let speech = (controller as? UINavigationController)?.viewControllers.first as? MobileSpeechController { speech.cancel(); return }
         if calendarActive { calendar.cancel(); return }
@@ -148,9 +153,18 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let request = request.calendar {
             calendarActive = true
-            calendar.perform(request) { [weak self] result in
-                self?.calendarActive = false
-                self?.finish(token, result)
+            calendar.perform(request, presentEditor: { [weak self] editor in
+                guard let self, self.settlement.active == token,
+                      let presenter = self.presenter, presenter.viewIfLoaded?.window != nil,
+                      presenter.presentedViewController == nil else { return false }
+                self.controller = editor
+                presenter.present(editor, animated: true)
+                editor.presentationController?.delegate = self.dismissalDelegate
+                return true
+            }) { [weak self] result in
+                guard let self, self.settlement.active == token else { return }
+                self.calendarActive = false
+                self.finish(token, result)
             }
             return
         }
@@ -263,13 +277,33 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             navigation.presentationController?.delegate = dismissalDelegate
         }
         else if let scan = request.scan {
-            guard MobileScannerController.available else { finish(token, MobileServiceResult(status: "unsupported")); return }
-            let scanner = MobileScannerController(request: scan) { [weak self] result in self?.finish(token, result) }
-            let navigation = UINavigationController(rootViewController: scanner)
-            navigation.isModalInPresentation = true
-            controller = navigation
-            presenter.present(navigation, animated: true)
-            navigation.presentationController?.delegate = dismissalDelegate
+            guard UIApplication.shared.applicationState != .background, window.windowScene?.activationState != .background else {
+                finish(token, MobileServiceResult(status: "cancelled"))
+                return
+            }
+            guard let mode = scan.selectedMode(in: MobileScannerController.operations) else {
+                finish(token, MobileServiceResult(status: "unsupported", message: "The requested scan mode is unavailable."))
+                return
+            }
+            if mode == .image {
+                let scanner = MobileImageScanner(request: scan) { [weak self] result in
+                    guard let self, self.settlement.active == token else { return }
+                    self.imageScanner = nil
+                    self.finish(token, result)
+                }
+                let picker = scanner.makePicker()
+                imageScanner = scanner
+                controller = picker
+                presenter.present(picker, animated: true)
+                picker.presentationController?.delegate = dismissalDelegate
+            } else {
+                let scanner = MobileScannerController(request: scan) { [weak self] result in self?.finish(token, result) }
+                let navigation = UINavigationController(rootViewController: scanner)
+                navigation.isModalInPresentation = true
+                controller = navigation
+                presenter.present(navigation, animated: true)
+                navigation.presentationController?.delegate = dismissalDelegate
+            }
         }
         else if let signIn = request.authentication {
             let task = MobileAuthentication(anchor: window) { [weak self] result in
@@ -547,9 +581,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 }
 
 private final class MobileServiceDismissalDelegate: NSObject, UIAdaptivePresentationControllerDelegate {
-    private let cancel: () -> Void
-    init(cancel: @escaping () -> Void) { self.cancel = cancel }
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { cancel() }
+    private let didDismiss: (UIViewController) -> Void
+    init(didDismiss: @escaping (UIViewController) -> Void) { self.didDismiss = didDismiss }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        didDismiss(presentationController.presentedViewController)
+    }
 }
 
 public enum GofastrPush {

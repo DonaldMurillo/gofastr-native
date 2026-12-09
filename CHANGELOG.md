@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native iOS apps with `--calendar` can open the prefilled system event editor,
+  report confirmed saves and cancellation, list writable calendars, and update
+  or delete modifiable nonrecurring events. See [calendar events](docs/calendar-events.md).
+- The UIKit barcode scanner can scan an image selected from Photos without
+  camera or photo-library permission. Go apps can discover and request an
+  explicit scan mode. See [barcode scanner](docs/scanner.md).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See

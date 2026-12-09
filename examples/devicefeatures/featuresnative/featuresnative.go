@@ -303,7 +303,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		Actions:  map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})},
 		Services: map[string]nativeui.ServiceRespond{"device": respond},
 	}
-	routes := []nativeui.Route{{Path: Root(), Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+	routes := []nativeui.Route{{Path: Root(), Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
 		rows := []nativeui.Row{
 			{ID: "device", Title: "Device and battery", Destination: "/features/device"},
 			{ID: "inbox", Title: "Shared inbox", Destination: "/features/inbox"},
@@ -319,8 +319,29 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		if goruntime.GOOS == "android" || goruntime.GOOS == "ios" {
 			rows = append(rows, nativeui.Row{ID: "links", Title: "Web links", Destination: "/features/links"})
 		}
-		return nativeui.Screen{Title: "Device features", Prompt: "The same Go screens run on Android and iOS.", Actions: []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}, List: &nativeui.List{Rows: rows}}, nil
-	}, Actions: map[string]nativeui.Handle{"scan": service(nativeui.ServiceRequest{Scan: &scanner.Request{Title: "Scan code"}})}, Services: map[string]nativeui.ServiceRespond{"device": scanRespond}},
+		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
+		if contract, ok := nativeui.RendererContract(ctx); ok {
+			actions = nil
+			for _, action := range []struct{ mode, id, label string }{
+				{scanner.ModeLive, "scan-live", "Scan code"},
+				{scanner.ModeImage, "scan-image", "Scan selected image"},
+				{scanner.ModePhoto, "scan-photo", "Scan a photo"},
+			} {
+				if contract.OperationSupport(nativeui.CapabilityScanner, action.mode) == nativeui.SupportAvailable {
+					actions = append(actions, nativeui.Action{ID: action.id, Label: action.label, Primary: len(actions) == 0})
+				}
+			}
+			if len(actions) == 0 && contract.Capabilities[nativeui.CapabilityScanner] == nativeui.SupportAvailable && len(contract.Operations[nativeui.CapabilityScanner]) == 0 {
+				actions = []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
+			}
+		}
+		return nativeui.Screen{Title: "Device features", Prompt: "The same Go screens run on Android and iOS.", Actions: actions, List: &nativeui.List{Rows: rows}}, nil
+	}, Actions: map[string]nativeui.Handle{
+		"scan":       service(nativeui.ServiceRequest{Scan: &scanner.Request{Title: "Scan code"}}),
+		"scan-live":  service(nativeui.ServiceRequest{Scan: &scanner.Request{Title: "Scan code", Mode: scanner.ModeLive}}),
+		"scan-image": service(nativeui.ServiceRequest{Scan: &scanner.Request{Title: "Scan selected image", Mode: scanner.ModeImage}}),
+		"scan-photo": service(nativeui.ServiceRequest{Scan: &scanner.Request{Title: "Scan a photo", Mode: scanner.ModePhoto}}),
+	}, Services: map[string]nativeui.ServiceRespond{"device": scanRespond}},
 		nativeui.Route{Path: "/features/scanned", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			inboxMu.Lock()
 			defer inboxMu.Unlock()
@@ -360,7 +381,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			Services: map[string]nativeui.ServiceRespond{"sign-in": func(_ context.Context, _ nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
 				return nativeui.Result{Announcement: "Sign-in result: " + string(outcome.Status) + ". No app account was created."}, nil
 			}}},
-		withService(deviceRoute("/features/calendar", "Calendar events", "Add a sample event to your default calendar, then read the next seven days. Calendar access is enabled with --calendar on iOS. On Android, Open calendar editor shows the system editor; closing it does not confirm a save.", []nativeui.Action{
+		withService(deviceRoute("/features/calendar", "Calendar events", "Add a sample event to your default calendar, then read the next seven days. Open calendar editor to review the sample event before saving. The iOS build needs --calendar.", []nativeui.Action{
 			{ID: "calendar-add", Label: "Add sample event", Primary: true},
 			{ID: "calendar-status", Label: "Calendar status"},
 			{ID: "calendar-read", Label: "Read next 7 days"},
@@ -473,10 +494,16 @@ func snapshotText(result deviceinfo.Result) string {
 	return "Device snapshot unavailable."
 }
 
-// calendarEditorRespond reports the Android editor outcome. The editor does
-// not say whether the person saved the event.
 func calendarEditorRespond(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
 	if result.Status == nativeui.EffectCompleted {
+		if result.Calendar != nil {
+			switch result.Calendar.EditorOutcome {
+			case calendar.EditorSaved:
+				return nativeui.Result{Announcement: "Calendar event saved."}, nil
+			case calendar.EditorDeleted:
+				return nativeui.Result{Announcement: "Calendar event deleted."}, nil
+			}
+		}
 		return nativeui.Result{Announcement: "Calendar editor closed. Saving is not confirmed."}, nil
 	}
 	return nativeui.Result{Announcement: "Calendar editor: " + string(result.Status)}, nil

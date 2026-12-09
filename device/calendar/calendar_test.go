@@ -1,6 +1,7 @@
 package calendar
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -72,10 +73,12 @@ func TestEditContract(t *testing.T) {
 	if err := edit.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit.Accept(Result{}); err != nil {
-		t.Fatal(err)
+	for _, outcome := range []EditorOutcome{"", EditorClosed, EditorSaved, EditorDeleted} {
+		if err := edit.Accept(Result{EditorOutcome: outcome}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, result := range []Result{{Identifier: "event-1"}, {Authorization: "full"}, {Events: []Event{}}} {
+	for _, result := range []Result{{EditorOutcome: "guessed"}, {Identifier: "event-1"}, {Authorization: "full"}, {Events: []Event{}}} {
 		if edit.Accept(result) == nil {
 			t.Fatalf("accepted %#v", result)
 		}
@@ -103,5 +106,107 @@ func TestEditContract(t *testing.T) {
 		if request.Validate() == nil {
 			t.Fatalf("accepted %#v", request)
 		}
+	}
+}
+
+func TestWritableCalendarOperations(t *testing.T) {
+	start := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	event := &Event{Title: "Review", Start: start, End: start.Add(time.Hour)}
+	destination := Destination{Identifier: "work", Title: "Work"}
+	for _, test := range []struct {
+		request Request
+		result  Result
+	}{
+		{Request{Operation: Calendars}, Result{Calendars: []Destination{destination}}},
+		{Request{Operation: Add, CalendarIdentifier: destination.Identifier, Event: event}, Result{Identifier: "new"}},
+		{Request{Operation: Edit, CalendarIdentifier: destination.Identifier, Event: event}, Result{EditorOutcome: EditorSaved}},
+		{Request{Operation: Update, Identifier: "old", CalendarIdentifier: destination.Identifier, Event: event}, Result{Identifier: "moved"}},
+		{Request{Operation: Delete, Identifier: "old"}, Result{}},
+	} {
+		if err := test.request.Accept(test.result); err != nil {
+			t.Errorf("%s: %v", test.request.Operation, err)
+		}
+	}
+
+	for _, request := range []Request{
+		{Operation: Status, Identifier: "old"},
+		{Operation: Calendars, CalendarIdentifier: destination.Identifier},
+		{Operation: Update, Event: event},
+		{Operation: Update, Identifier: "old"},
+		{Operation: Add, CalendarIdentifier: " ", Event: event},
+		{Operation: Delete, Identifier: "old", Event: event},
+		{Operation: Delete, Identifier: "old", CalendarIdentifier: destination.Identifier},
+	} {
+		if err := request.Validate(); err == nil {
+			t.Errorf("accepted %+v", request)
+		}
+	}
+
+	for _, result := range []Result{
+		{Calendars: []Destination{destination, destination}},
+		{Calendars: []Destination{{Identifier: "", Title: "Work"}}},
+		{Calendars: []Destination{{Identifier: "work", Title: " "}}},
+		{Events: []Event{}},
+	} {
+		if err := (Request{Operation: Calendars}).Accept(result); err == nil {
+			t.Errorf("accepted %+v", result)
+		}
+	}
+}
+
+func TestCalendarUpdateRejectsInvalidEventFields(t *testing.T) {
+	noon := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name  string
+		event Event
+	}{
+		{"all-day event with a non-midnight start", Event{
+			Title: "Day", Start: noon, End: noon.Add(12 * time.Hour), AllDay: true,
+		}},
+		{"result-only canModify on input", Event{
+			Title: "Meeting", Start: noon, End: noon.Add(time.Hour), CanModify: true,
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := Request{Operation: Update, Identifier: "event-1", Event: &test.event}
+			if err := request.Validate(); err == nil {
+				t.Fatal("accepted invalid update event")
+			}
+		})
+	}
+}
+
+func TestCalendarRejectsUnexpectedAndInvalidResults(t *testing.T) {
+	start := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	destinations := make([]Destination, MaxLimit+1)
+	for i := range destinations {
+		destinations[i] = Destination{Identifier: strconv.Itoa(i), Title: "Calendar"}
+	}
+	list := Request{Operation: Calendars}
+	if err := list.Accept(Result{Calendars: destinations[:MaxLimit]}); err != nil {
+		t.Fatalf("rejected the maximum allowed destinations: %v", err)
+	}
+	for _, test := range []struct {
+		name    string
+		request Request
+		result  Result
+	}{
+		{"identifier on delete", Request{Operation: Delete, Identifier: "event-1"}, Result{Identifier: "event-1"}},
+		{"editor outcome on update", Request{
+			Operation: Update, Identifier: "event-1", Event: &Event{Title: "Meeting", Start: start, End: end},
+		}, Result{Identifier: "event-1", EditorOutcome: EditorSaved}},
+		{"destinations on read", Request{Operation: Read, From: start, To: end}, Result{Calendars: []Destination{}}},
+		{"too many destinations", list, Result{Calendars: destinations}},
+		{"destination title with a control character", list, Result{Calendars: []Destination{{Identifier: "work", Title: "Work\nCalendar"}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.request.Validate(); err != nil {
+				t.Fatalf("invalid test request: %v", err)
+			}
+			if err := test.request.Accept(test.result); err == nil {
+				t.Fatal("accepted invalid calendar result")
+			}
+		})
 	}
 }

@@ -50,6 +50,12 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
             return;
         }
         List<String> modes = modes(host);
+        String requested = request.optString("mode");
+        if (!requested.isEmpty()) {
+            if (modes.contains(requested)) start(host, request.optString("title"), scan, requested, result);
+            else result.accept(Services.outcome("unsupported", "The requested scan mode is unavailable."));
+            return;
+        }
         String[] choices = new String[modes.size()];
         for (int i = 0; i < choices.length; i++) {
             switch (modes.get(i)) {
@@ -62,14 +68,17 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
         AlertDialog dialog = new AlertDialog.Builder(host.activity()).setTitle(request.optString("title"))
             .setItems(choices, (d, which) -> {
                 chosen[0] = true;
-                String mode = modes.get(which);
-                if (LIVE.equals(mode)) new GofastrLiveBarcode(host, request.optString("title"), scan, result).start();
-                else startStill(host, scan, PHOTO.equals(mode), result);
+                start(host, request.optString("title"), scan, modes.get(which), result);
             })
             .setNegativeButton("Cancel", null)
             .create();
         dialog.setOnDismissListener(d -> { if (!chosen[0]) result.accept(Services.outcome("cancelled", "Scan cancelled.")); });
         dialog.show();
+    }
+
+    private static void start(ExtensionHost host, String title, String scan, String mode, Consumer<JSONObject> result) {
+        if (LIVE.equals(mode)) new GofastrLiveBarcode(host, title, scan, result).start();
+        else startStill(host, scan, PHOTO.equals(mode), result);
     }
 
     private static void startStill(ExtensionHost host, String scan, boolean camera, Consumer<JSONObject> result) {

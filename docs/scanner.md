@@ -1,14 +1,14 @@
 # Barcode scanner
 
 `device/scanner` defines a one-shot `scanner/v1` device service. The native iOS
-renderer presents a live camera sheet. The opt-in `extension/barcode` adapter
-on native Android scans through a live preview, from a still photo, or from a
-selected image. WebView reports the service as unsupported.
+renderer scans from a live camera preview or an image selected from Photos.
+The opt-in `extension/barcode` adapter on native Android also supports taking
+a still photo. WebView reports the service as unsupported.
 
 ```go
 request := nativeui.ServiceRequest{
     ID: "scan",
-    Scan: &scanner.Request{Title: "Scan code", Symbologies: []scanner.Symbology{scanner.QR}},
+    Scan: &scanner.Request{Title: "Scan selected image", Mode: scanner.ModeImage, Symbologies: []scanner.Symbology{scanner.QR}},
 }
 ```
 
@@ -25,12 +25,14 @@ selection, and `scanner.ModePhoto` for a still camera photo.
 ```go
 contract, ok := nativeui.RendererContract(ctx)
 canScanLive := ok && contract.OperationSupport(nativeui.CapabilityScanner, scanner.ModeLive) == nativeui.SupportAvailable
+canScanImage := ok && contract.OperationSupport(nativeui.CapabilityScanner, scanner.ModeImage) == nativeui.SupportAvailable
 ```
 
-The renderer still chooses how to present the request. An older renderer may
-advertise `scanner/v1` without listing modes. Check the capability to retain
-the generic scan action for those renderers. Permission and cancellation are
-reported when the action runs.
+Set `Request.Mode` to an advertised mode to start that operation directly.
+An explicit unavailable mode returns `unsupported`. Omit `Mode` to use the
+renderer default. Older renderers may advertise `scanner/v1` without listing
+modes. Keep the generic scan action for them. Permission and cancellation
+are reported when the action runs.
 
 The title is required, plain UTF-8 text without control characters, at most 200
 bytes. Empty symbologies means all supported formats: `qr`, `ean13`, `ean8`,
@@ -42,18 +44,27 @@ control characters; treat them as untrusted data.
 
 ## iOS permissions and lifecycle
 
-`scanner/v1` is advertised only when a camera exists and the app includes a
-nonblank `NSCameraUsageDescription`. Permission is requested only after the
-sheet appears, never during capability discovery. Denial reports `denied`;
-missing hardware or purpose text reports `unsupported`. The first accepted code
-stops the capture session before dismissal and settles once. Cancel,
-backgrounding and capture interruption settle as cancelled; capture errors
-report failed. No image or video is saved.
+`image` uses the system Photos picker without requesting access to the photo
+library or camera. `live` is additionally available when the app has nonblank
+`NSCameraUsageDescription` and the device has a camera. A request without a
+mode opens live scanning when available and otherwise opens the picker.
+Live scanning asks for camera permission after the sheet appears. A refusal
+reports `denied`. The first accepted code stops capture before dismissal.
+Cancel, backgrounding and capture interruption report `cancelled`. Capture
+errors report `failed`.
 
-The CLI already includes camera purpose text by default. Prefer an accurate
-scanner purpose with `--camera-usage 'Scan a code when you choose Scan code.'`.
-An empty `--camera-usage` disables camera-backed scanning. No additional
-entitlement, extension or App Group is needed.
+The picker accepts one image. Closing it without a selection reports
+`cancelled`. The adapter reads up to 16 MiB from the provider's temporary
+file, rejects sources over 100 megapixels and applies the image orientation
+when sampling to at most 2048 pixels per side. Vision decodes the sampled
+image off the main thread. An unreadable, oversized, timed-out or
+code-free image reports `failed`. Revoked access reports `denied`.
+Cancellation retires the provider work and ignores late callbacks. A scan
+settles once. Go receives the code and format. The app saves no image or video.
+
+The CLI includes camera purpose text by default. Use an accurate purpose such
+as `--camera-usage 'Scan a code when you choose Scan code.'`. An empty
+`--camera-usage` leaves image scanning available.
 
 ## Android adapter
 
@@ -68,8 +79,8 @@ builds ignore it because it has no UIKit adapter. Without it, Android reports
 `scanner/v1` unavailable and a scan settles as `unsupported`. The adapter
 accepts no file operations; scans always go through `ServiceRequest.Scan`.
 
-A scan opens a dialog titled with `Request.Title`. The available choices match
-the advertised operations.
+A scan without a mode opens a dialog titled with `Request.Title`. The choices
+match the advertised operations. An explicit mode opens its scanner directly.
 
 - **Scan live** (`live`) opens a camera preview when the build enables the
   camera and Android reports one for preview. It prefers the rear camera.
@@ -123,8 +134,9 @@ Distribute the adapter with the
 
 ## Simulator UI checks
 
-The device-features example has a **Scan code** action and displays the value
-and symbology or the honest terminal status. Run on a Mac with an installed
+The device-features example shows actions for the negotiated modes, including
+**Scan code** for live scanning and **Scan selected image**. It displays the
+value and symbology or the terminal status. Run on a Mac with an installed
 simulator runtime:
 
 ```sh
@@ -144,6 +156,8 @@ fixture bypasses camera permission and hardware discovery, but not Go result
 validation. Non-QR-only requests cannot complete from this QR fixture. The
 environment hook and test button are compiled out of physical-device builds.
 
-iOS hardware camera acceptance: **NOT RUN**. Simulator fixture checks do not verify
-camera optics, focus, permission prompts, physical barcode formats, interruption
-behavior or accessibility on hardware.
+Executable macOS Swift checks exercise a generated QR image through the
+bounded Vision decoder, format filtering, picker cancellation and duplicate
+settlement. Go binding tests cover discovery and the cancellation continuation.
+The new iOS picker flow, camera behavior and accessibility on simulator and
+hardware are **NOT RUN**.
