@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -231,12 +232,12 @@ func TestStreamFileProgressCancelStopsTransfer(t *testing.T) {
 }
 
 func TestStreamFileDismissedChooserCopiesNothing(t *testing.T) {
-	for _, request := range []nativeui.FileRequest{
+	for i, request := range []nativeui.FileRequest{
 		{StreamPick: &files.StreamPick{Title: "Import", MaxBytes: 16}},
 		{StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain"}},
 	} {
 		dir := t.TempDir()
-		id := t.Name()
+		id := fmt.Sprintf("%s-%d", t.Name(), i)
 		opened := false
 		if request.StreamPick != nil {
 			filebridge.ClaimImport(id, 16, func(string, string) error { opened = true; return nil })
