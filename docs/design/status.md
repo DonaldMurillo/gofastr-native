@@ -1319,10 +1319,9 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   focuses when it opens: the keep-or-discard question opens on Keep
   Draft or Keep Editing, never Discard, and a presentation on its
   default choice.
-- In the list pane of a split, the actions stay beside the heading
-  while they fit (about one or two icon buttons beside a short heading)
-  and otherwise go on a row under it, and the filters go one a row, so
-  the heading is not squeezed out.
+- In the list pane of a split, the actions go on a row under the
+  heading and the filters one a row, so the heading is not squeezed
+  out.
 - New note focuses the empty Title, as the Win32 window does, through
   the new `View.Focus`. Opening a saved note leaves the focus on the
   list.
