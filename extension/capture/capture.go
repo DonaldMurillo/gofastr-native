@@ -1,6 +1,7 @@
 // Package capture records and streams camera video with GPS position and
 // device orientation. With the native renderer, Android runs the camera,
-// encoders and sensors in a foreground service. With the WebView renderer,
+// encoders and sensors in a foreground service. UIKit records locally while
+// the capture screen is in the foreground. With the WebView renderer,
 // the page runs them through getUserMedia and WebCodecs and reports to
 // WebViewHandler, and capture stops with the page. Go owns sessions, the
 // telemetry sidecar, recordings and network sinks such as WHIP.
@@ -31,13 +32,12 @@ import (
 // Name is the component and capability name.
 const Name = "gofastr.capture/v1"
 
-//go:embed gofastr-native.extension.json *.java capture.js
+//go:embed gofastr-native.extension.json *.java *.swift capture.js
 var assets embed.FS
 
 func init() { webassets.Register(Definition()) }
 
-// Definition registers the Android and WebView adapters. iOS reports the
-// capability as missing.
+// Definition registers the Android, UIKit and WebView adapters.
 func Definition() extension.Definition {
 	content, _ := assets.ReadFile(extension.ManifestName)
 	manifest, _ := extension.ParseManifest(content)
@@ -147,8 +147,9 @@ func (config Config) Validate() error {
 // sensing reports whether a motion sensor runs at MotionRate.
 func (config Config) sensing() bool { return config.Motion || config.Gyroscope || config.Acceleration }
 
-// View is what one screen shows. Preview alone opens the camera without
-// recording; Session attaches the preview to a session and starts it.
+// View is what one screen shows. Session starts capture when mounted, with
+// a camera preview if Preview is true. Android and WebView also offer a
+// preview with no session.
 type View struct {
 	Session *Session
 	Preview bool

@@ -6,7 +6,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     let renderer = GofastrNativeRenderer(backend: GofastrNativeBackend(
         start: { directory in
             var error: NSError?
-            guard {{.Prefix}}Start(directory, &error) else {
+{{if .IOSCaptureBinding}}            guard CapturebindAttach((directory as NSString).appendingPathComponent("capture"), &error) else {
+                throw error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t open capture storage."])
+            }
+{{end}}            guard {{.Prefix}}Start(directory, &error) else {
                 throw error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t finish. Please try again."])
             }
         },
@@ -39,7 +42,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         GofastrPush.prepare()
-        GofastrCompiledExtensions.install()
+{{if .IOSCaptureBinding}}        GofastrCaptureComponent.bridge = IOSCaptureBridge(
+            pending: { CapturebindIOSPending($0) },
+            path: { CapturebindIOSRecordingPath($0) },
+            event: { CapturebindIOSEvent($0, $1, $2) }
+        )
+{{end}}        GofastrCompiledExtensions.install()
         // Here, not in the scene delegate: a background launch connects no scene.
         renderer.start()
 {{if .BackgroundRefresh}}        GofastrBackgroundRefresh.register(ready: renderer.afterStart, run: { timeoutMillis in

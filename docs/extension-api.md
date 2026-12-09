@@ -51,6 +51,7 @@ it. Unknown fields and trailing content are rejected.
 | `capabilities` | Capabilities the library reports. A component declares exactly its `name`. A service declares its `name` (unless it only replaces a core capability, like `extension/barcode`, and then supplies no callbacks), plus any core capability it lists in `replaces`. At most 8. |
 | `replaces` | Core capabilities the library intentionally serves instead of the renderer: `photos/v1` and `camera/v1` for a file extension, `scanner/v1` for a service extension. Each must also be in `capabilities`. Claiming a core capability without listing it here is an error. |
 | `ios.factory`, `ios.sources` | The Swift type and up to 16 Swift files. Omit `ios` for a library without a UIKit adapter. |
+| `ios.bind` | Up to 4 package-relative Go packages that gomobile binds beside the app for the generated native iOS host. Adapters with binding-independent Swift accept injected closures from the host, as capture does. |
 | `android.factory` | A Java class with a public no-argument constructor. Use a fully qualified name in your own package, such as `acme.steps.v1.AcmeStepsV1Service`. A bare name means package `dev.gofastr.nativeui`, which only built-in extensions should use. |
 | `android.sources` | Up to 16 Java files. |
 | `android.bind` | Up to 4 package-relative Go packages that gomobile binds beside the app, so the library's Java can call the library's Go. |
@@ -182,6 +183,12 @@ File adapters may also use `MobileFileExtension`, `MobileFilePick`,
 `MobileComponentFailure` and read `MobileComponent.maximumPayloadBytes`. Other
 renderer types are internal. The generated catalog checks each factory's
 `name` and `capabilities()` keys against the manifest when the app starts.
+
+A component factory can define `static operations() -> [String]` to list
+supported modes under its capability in the renderer contract. The default
+returns no modes. A component view can report `awaitingSystemPermission`
+while an explicit OS permission prompt is in flight. The renderer then
+retains it across app inactivity and disposes it on background or navigation.
 
 Swift can only be compiled on macOS with Xcode. `extension check` checks the
 factory declaration's text on any platform, not method signatures; the

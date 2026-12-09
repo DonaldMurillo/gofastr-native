@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,9 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 		}
 		a.Extensions = definitions
 	}
+	if a.IOSCaptureBinding() && a.CameraUsage == defaultCameraUsage {
+		a.CameraUsage = "Use the camera when you choose to take a photo or record video."
+	}
 	work := filepath.Join(out, "work")
 	bin := filepath.Join(work, "bin")
 	if err := bootstrapGomobile(r, bin); err != nil {
@@ -94,7 +98,8 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 	if release {
 		bindArgs = append(bindArgs, "-tags="+releaseTag)
 	}
-	if err := r.run(bindDesc, filepath.Join(bin, "gomobile"), append(bindArgs, "-o", xcf, a.PkgPath)...); err != nil {
+	bindArgs = append(append(bindArgs, "-o", xcf), a.iosBindPackages()...)
+	if err := r.run(bindDesc, filepath.Join(bin, "gomobile"), bindArgs...); err != nil {
 		return "", err
 	}
 	slice := filepath.Join(xcf, "<simulator-slice>")
@@ -182,6 +187,22 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 		return "", err
 	}
 	return appDir, nil
+}
+
+func (a app) iosBindPackages() []string {
+	packages := []string{a.PkgPath}
+	if a.Renderer == "native" && a.HostTemplate == "" {
+		for _, definition := range a.Extensions {
+			for _, bind := range definition.manifest.IOS.Bind {
+				packages = append(packages, definition.importPath+"/"+bind)
+			}
+		}
+	}
+	return packages
+}
+
+func (a app) IOSCaptureBinding() bool {
+	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/capture/capturebind")
 }
 
 func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
