@@ -522,7 +522,10 @@ func stateLabel(d devicekit.Device) string {
 		case !d.Available:
 			return "Runtime not installed"
 		case d.State == "Booted":
-			return "Booted"
+			// Started, it takes installs like a ready phone does.
+			return "Ready"
+		case d.State == "Shutdown":
+			return "Shut down"
 		}
 		return dash(d.State)
 	}

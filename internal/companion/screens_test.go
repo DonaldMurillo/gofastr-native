@@ -344,3 +344,25 @@ func TestIPhoneLogsAndDesktopBuilds(t *testing.T) {
 		t.Fatalf("a Mac build offers %+v", build.Actions)
 	}
 }
+
+// A started simulator reads as ready like a phone, and an app the device
+// names only by its ID shows that ID once.
+func TestDeviceAndAppLabels(t *testing.T) {
+	shutDown := sim
+	shutDown.ID, shutDown.State = "SIM2", "Shutdown"
+	unnamed := devicekit.App{ID: "dev.example.bare"}
+	src := &fakeSource{devices: []devicekit.Device{sim, shutDown, emu},
+		apps: map[string][]devicekit.App{"emulator-5554": {unnamed, notes}}}
+	r := newRenderer(t, src, "")
+	var states []string
+	for _, row := range r.open("/devices", nil).Screen.List.Rows {
+		states = append(states, row.Metadata)
+	}
+	if got := strings.Join(states, ","); got != "Ready,Shut down,Ready" {
+		t.Fatalf("states %q", got)
+	}
+	rows := r.open("/devices/emulator-5554", nil).Screen.List.Rows
+	if rows[0].Title != "dev.example.bare" || rows[0].Subtitle != "" || rows[1].Subtitle != "dev.example.notes · 1.0" {
+		t.Fatalf("app rows %+v", rows)
+	}
+}
