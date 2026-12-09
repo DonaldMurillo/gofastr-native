@@ -91,7 +91,11 @@ func TestCaptureWebViewRecords(t *testing.T) {
 		chromedp.Evaluate[chromedp.Void](`window.__capture = { root: document.querySelector('[data-gfw-screen]'), video: document.querySelector('[data-gfw-capture] video'),
 			text: document.querySelector('[data-gfw-screen]').innerText }`),
 		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').innerText !== window.__capture.text &&
-			document.querySelector('[data-gfw-screen]').innerText.includes('Location 48.858400, 2.294500')`, chromedp.WithPollingTimeout(15*time.Second)))
+			document.querySelector('[data-gfw-screen]').innerText.includes('Location 48.858400, 2.294500')`, chromedp.WithPollingTimeout(15*time.Second)),
+		// The started report and location can arrive before the encoder's
+		// first output. Wait for recorded frames, rather than stopping an
+		// empty session as soon as its status says Recording.
+		chromedp.Poll[chromedp.Void](`/\b[1-9]\d* frames,/.test(document.querySelector('[data-gfw-screen]').innerText)`, chromedp.WithPollingTimeout(15*time.Second)))
 	type keptState struct {
 		Root, Video, Playing bool
 		Components           int

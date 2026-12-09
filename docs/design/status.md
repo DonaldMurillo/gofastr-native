@@ -2042,6 +2042,11 @@ segment being written, which without segments is the whole recording.
 `examples/dashcam` is a dash cam on the native renderer. All have run on one
 Android 14 emulator only. The WebView adapter has not recorded microphone
 audio or cut segments on Android. There is no iOS adapter.
+The headless Chromium recording check waits for a nonzero encoded-frame
+count before stopping. On December 9, 2026, it passed 30 consecutive runs
+with both saved tracks decoded by `ffprobe`; the earlier readiness check
+failed once in 12 runs after stopping with zero frames. See
+[capture checks](../capture.md).
 
 The WebView renderer live-refreshes screens without a collection too: a data
 change reads the screen's markup again and swaps it into place, keeping
