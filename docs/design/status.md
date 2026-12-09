@@ -1086,6 +1086,15 @@ mode), driven through UI Automation and keystrokes sent to the window:
   blocked; a bridge form answer was shown as the next page; an
   `EventSource` on the app's origin kept receiving events.
 
+After link classification, header handling, form answers and the
+`EventSource` script moved to `render/internal/webhost`, the Notes flow
+above (list, New note, Done, open, Alt+Left, Alt+Right, Ctrl+R,
+relaunch) passed again on the same PC, as did a new throwaway app: a
+`POST` body reached `Handle`, an `EventSource` received three events, a
+302 landed on its target, and a bridge form answer for `/native#result`
+was shown, found by its URL without the fragment. A response with an
+invalid header name and a NUL in a value still loaded.
+
 Go tests check the build plan, the generated host (including that a
 build that is not debuggable has no DevTools), link classification,
 shortcuts, header handling, the saved placement, the stream messages and
