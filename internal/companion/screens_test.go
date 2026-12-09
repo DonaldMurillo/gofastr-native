@@ -153,8 +153,17 @@ func TestDeviceScreenListsAndSearchesApps(t *testing.T) {
 	if row.Destination != "/devices/SIM/apps/dev.example.notes" || len(row.TrailingActions) != 3 || row.TrailingActions[2].Role != "destructive" {
 		t.Fatalf("row %+v", row)
 	}
-	if got := rowTitles(r.open("/devices/SIM", map[string]string{"search": "map"})); strings.Join(got, ",") != "Maps" {
+	searched := r.open("/devices/SIM", map[string]string{"search": "map"})
+	if got := rowTitles(searched); strings.Join(got, ",") != "Maps" {
 		t.Fatalf("search: %q", got)
+	}
+	// A search counts what it shows out of all the apps.
+	if want := fmt.Sprintf("1 of %d apps", len(apps.Screen.List.Rows)); searched.Screen.List.Footer != want {
+		t.Fatalf("searched footer %q, want %q", searched.Screen.List.Footer, want)
+	}
+	// Beside the device list's Refresh, this one says what it reads.
+	if got := apps.Screen.Actions[0]; got.ID != "refresh" || got.Label != "Refresh Apps" {
+		t.Fatalf("device refresh %+v", got)
 	}
 	// A device that is not ready says why instead of listing.
 	blocked := r.open("/devices/R5CT", nil)
@@ -256,7 +265,7 @@ func TestBuildInstallsOnTheDeviceChosen(t *testing.T) {
 	build := r.open(rows[0].Destination, nil)
 	asked := r.act(build, "install", nil)
 	options := asked.Response.Presentation.Selection.Options
-	if len(options) != 2 || !options[0].Disabled || options[0].Detail != "built for ios-sim, not an iPhone" || options[1].Disabled {
+	if len(options) != 2 || !options[0].Disabled || options[0].Detail != "built for the iOS Simulator, not an iPhone" || options[1].Disabled {
 		t.Fatalf("options %+v", options)
 	}
 	refused := r.answer(build, asked, "install", []string{"PHONE"}, nil)

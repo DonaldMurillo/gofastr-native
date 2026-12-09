@@ -7,10 +7,50 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrUnsupported marks an action the platform tools cannot do for a device.
 var ErrUnsupported = errors.New("not supported")
+
+// ErrUnreachable marks an iPhone that devicectl lists but could not open a
+// connection to, which happens when the phone is locked or its Wi-Fi
+// connection to this Mac has just dropped.
+var ErrUnreachable = errors.New("did not answer")
+
+// unreachableRetry is how long an action waits before trying an iPhone
+// that did not answer a second time.
+var unreachableRetry = 2 * time.Second
+
+// devicectl runs an action on iPhone d, trying once more when the phone
+// did not answer: over Wi-Fi the first try after a quiet spell often finds
+// the connection gone, and the next one opens it again.
+func (t Tools) devicectl(ctx context.Context, d Device, args ...string) ([]byte, error) {
+	args = append([]string{"devicectl"}, args...)
+	out, err := t.run(ctx, "xcrun", args...)
+	if err == nil || !unreachable(err) {
+		return out, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(unreachableRetry):
+	}
+	out, err = t.run(ctx, "xcrun", args...)
+	if err != nil && unreachable(err) {
+		return nil, fmt.Errorf("%s %w. Unlock it, check that it is on the same Wi-Fi network as this Mac or connect its cable, and try again", d.Name, ErrUnreachable)
+	}
+	return out, err
+}
+
+// unreachable reports whether devicectl failed because it could not open
+// a connection to the phone, rather than because the action failed.
+func unreachable(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "CoreDeviceError error 4000") ||
+		strings.Contains(msg, "connection to a remote process could not be established") ||
+		strings.Contains(msg, "XPC connection to remoteService was unavailable")
+}
 
 // LogLines is how many of the most recent log lines Logs returns.
 const LogLines = 400
@@ -23,7 +63,7 @@ func (t Tools) Launch(ctx context.Context, d Device, appID string) error {
 	}
 	switch {
 	case d.Platform == IOS && d.Kind == Physical:
-		_, err := t.run(ctx, "xcrun", "devicectl", "device", "process", "launch", "--device", d.ID, "--terminate-existing", appID)
+		_, err := t.devicectl(ctx, d, "device", "process", "launch", "--device", d.ID, "--terminate-existing", appID)
 		return wrap(err, "launch %s on %s", appID, d.Name)
 	case d.Platform == IOS && d.Kind == Simulator:
 		_, err := t.run(ctx, "xcrun", "simctl", "launch", "--terminate-running-process", d.ID, appID)
@@ -68,7 +108,7 @@ func (t Tools) Install(ctx context.Context, d Device, path string) error {
 	}
 	switch {
 	case d.Platform == IOS && d.Kind == Physical:
-		_, err := t.run(ctx, "xcrun", "devicectl", "device", "install", "app", "--device", d.ID, path)
+		_, err := t.devicectl(ctx, d, "device", "install", "app", "--device", d.ID, path)
 		return wrap(err, "install on %s", d.Name)
 	case d.Platform == IOS && d.Kind == Simulator:
 		_, err := t.run(ctx, "xcrun", "simctl", "install", d.ID, path)
@@ -97,7 +137,7 @@ func (t Tools) Uninstall(ctx context.Context, d Device, appID string) error {
 	}
 	switch {
 	case d.Platform == IOS && d.Kind == Physical:
-		_, err := t.run(ctx, "xcrun", "devicectl", "device", "uninstall", "app", "--device", d.ID, appID)
+		_, err := t.devicectl(ctx, d, "device", "uninstall", "app", "--device", d.ID, appID)
 		return wrap(err, "uninstall %s from %s", appID, d.Name)
 	case d.Platform == IOS && d.Kind == Simulator:
 		_, err := t.run(ctx, "xcrun", "simctl", "uninstall", d.ID, appID)

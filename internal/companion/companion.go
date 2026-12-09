@@ -339,6 +339,20 @@ func (w *Window) readLogs(d devicekit.Device, a devicekit.App) {
 	}, nil)
 }
 
+// builtFor names the platform a build is for, in a reason it cannot
+// install: "built for the iOS Simulator".
+func builtFor(platform string) string {
+	switch platform {
+	case "ios-sim", "android-emu", "macos":
+		return "built for the " + platformLabel(platform)
+	case "ios-device", "android-device":
+		return "built for an " + platformLabel(platform)
+	case "":
+		return "built for another platform"
+	}
+	return "built for " + platformLabel(platform)
+}
+
 // Compatible reports whether build r can be installed on d now, and if not,
 // why.
 func Compatible(r buildhistory.Record, d devicekit.Device, now time.Time) (bool, string) {
@@ -346,7 +360,7 @@ func Compatible(r buildhistory.Record, d devicekit.Device, now time.Time) (bool,
 	switch {
 	case d.Platform == devicekit.IOS && d.Kind == devicekit.Physical:
 		if r.Platform != "ios-device" {
-			return false, "built for " + r.Platform + ", not an iPhone"
+			return false, builtFor(r.Platform) + ", not an iPhone"
 		}
 		if s := r.Signing; s != nil {
 			switch {
@@ -360,11 +374,11 @@ func Compatible(r buildhistory.Record, d devicekit.Device, now time.Time) (bool,
 		}
 	case d.Kind == devicekit.Simulator:
 		if r.Platform != "ios-sim" {
-			return false, "built for " + r.Platform + ", not the simulator"
+			return false, builtFor(r.Platform) + ", not the simulator"
 		}
 	case d.Platform == devicekit.Android:
 		if !strings.HasPrefix(r.Platform, "android") {
-			return false, "built for " + r.Platform + ", not Android"
+			return false, builtFor(r.Platform) + ", not Android"
 		}
 		if path == "" {
 			return false, "an App Bundle, which installs only through Google Play"
@@ -436,6 +450,15 @@ func oneLine(err error) string {
 		s = s[:297] + "…"
 	}
 	return s
+}
+
+// matched counts a searched list: "3 of 90 builds" while a search hides
+// some rows, "90 builds" otherwise.
+func matched(shown, total int, query, noun string) string {
+	if query == "" || shown == total {
+		return count(total, noun)
+	}
+	return fmt.Sprintf("%d of %s", shown, count(total, noun))
 }
 
 // count writes n with a noun in the singular or plural.

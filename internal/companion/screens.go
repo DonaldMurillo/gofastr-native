@@ -100,6 +100,10 @@ var tabs = []nativeui.Tab{
 
 var refreshAction = nativeui.Action{ID: "refresh", Label: "Refresh", Icon: nativeui.IconRefresh}
 
+// refreshAppsAction reads one device's apps again. Beside the device list
+// on a wide window both show at once, so its label says which it reads.
+var refreshAppsAction = nativeui.Action{ID: "refresh", Label: "Refresh Apps", Icon: nativeui.IconRefresh}
+
 func push(route string) nativeui.Result {
 	return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: route}}
 }
@@ -285,7 +289,7 @@ func (s *screens) deviceScreen(ctx context.Context, r nativeui.Request) (nativeu
 		return nativeui.Screen{}, err
 	}
 	screen := nativeui.Screen{Title: d.Name, Prompt: kindLabel(d) + " · " + osLabel(d) + " · " + stateLabel(d),
-		Actions: []nativeui.Action{refreshAction, {ID: "about", Label: "Device Details", Icon: nativeui.IconInfo}}}
+		Actions: []nativeui.Action{refreshAppsAction, {ID: "about", Label: "Device Details", Icon: nativeui.IconInfo}}}
 	list := &nativeui.List{Header: "Apps", SearchKey: "search", SearchPlaceholder: "Search apps"}
 	if !d.Ready() {
 		list.Empty = "Apps are listed when the device is ready: " + stateLabel(d) + "."
@@ -310,7 +314,7 @@ func (s *screens) deviceScreen(ctx context.Context, r nativeui.Request) (nativeu
 	if query != "" {
 		list.Empty = "No apps match."
 	}
-	list.Footer = count(len(apps), "app")
+	list.Footer = matched(len(list.Rows), len(apps), query, "app")
 	if readErr != nil {
 		list.Footer += " · Couldn’t read the apps: " + oneLine(readErr)
 	}
@@ -553,7 +557,7 @@ func (s *screens) buildsScreen(_ context.Context, r nativeui.Request) (nativeui.
 	if query != "" {
 		list.Empty = "No builds match."
 	}
-	list.Footer = count(len(builds), "build")
+	list.Footer = matched(len(list.Rows), len(builds), query, "build")
 	return nativeui.Screen{Title: "Builds", Prompt: "Made with gofastr-native", Tabs: tabs, ActiveTab: "builds", List: list}, nil
 }
 

@@ -318,6 +318,17 @@ enum MacStep: Equatable {
     case reload
 }
 
+/// The routes an action's note stays on in the pane that ran it: the
+/// screen it ran on, and the one it pushes there. A step that leaves the
+/// pane (a pop) is handled by the pane it returns to.
+func macNoteRoutes(_ step: MacStep, current: String) -> Set<String> {
+    switch step {
+    case .push(let route): return [current, route]
+    case .pop: return []
+    case .show, .present, .replace, .reload: return [current]
+    }
+}
+
 func macStep(for response: MacResponse, from column: MacColumn) -> MacStep {
     switch response.navigation?.kind {
     case "push", "sheet":
@@ -1200,10 +1211,35 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.pane(session)?.showStatus(session)
             }
             if let announcement = response.announcement, !announcement.isEmpty {
+                self.note(announcement, for: response, from: column, session: session)
                 NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
                                      userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
             self.apply(response, from: column, session: session)
+        }
+    }
+
+    /// Shows what an action said on the pane that shows its outcome, for
+    /// as long as that pane shows the screen the action led to.
+    private func note(_ text: String, for response: MacResponse, from column: MacColumn, session: MacSession) {
+        let step = macStep(for: response, from: column)
+        switch (column, step) {
+        case (.sheet, .pop(.sheet)) where response.navigation?.kind == "pop" && sheetStack.count > 1:
+            sheet?.pane.showNote(text, routes: [sheetStack[sheetStack.count - 2].screen.route])
+        case (.sheet, .pop(.sheet)):
+            // The sheet ends; the screen under it shows what changed.
+            if let top = detailStack.last {
+                detail.showNote(text, routes: [top.screen.route])
+            } else if let list = contentSession {
+                content.showNote(text, routes: [list.screen.route])
+            }
+        case (.detail, .pop(.detail)) where detailStack.count > 1:
+            detail.showNote(text, routes: [detailStack[detailStack.count - 2].screen.route])
+        case (.detail, .pop(.detail)):
+            // The detail closes; the list it came from shows it.
+            if let list = contentSession { content.showNote(text, routes: [list.screen.route]) }
+        default:
+            pane(session)?.showNote(text, routes: macNoteRoutes(step, current: session.screen.route))
         }
     }
 
@@ -1238,8 +1274,21 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     : NSButton(checkboxWithTitle: option.label, target: nil, action: nil)
                 button.state = chosen.contains(option.id) ? .on : .off
                 button.isEnabled = option.disabled != true
-                button.toolTip = option.detail
                 stack.addArrangedSubview(button)
+                // Why a choice is off, or what it means, shows under it:
+                // a tooltip never appears for the keyboard.
+                if let detail = option.detail, !detail.isEmpty {
+                    button.setAccessibilityHelp(detail)
+                    let note = NSTextField(wrappingLabelWithString: detail)
+                    note.font = .preferredFont(forTextStyle: .footnote)
+                    note.textColor = .secondaryLabelColor
+                    note.setAccessibilityElement(false)
+                    let indent = NSStackView(views: [note])
+                    indent.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+                    note.preferredMaxLayoutWidth = 260
+                    stack.addArrangedSubview(indent)
+                    stack.setCustomSpacing(2, after: button)
+                }
                 boxes.append((option.id, button))
             }
             stack.frame.size = stack.fittingSize

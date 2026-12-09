@@ -2054,8 +2054,20 @@ and recovers retired live reads without replaying writes or replacing inputs.
   list opened, an app's screen showed Launch and a More menu with Install
   and Uninstall…, the uninstall question had no default button and
   Escape cancelled it, and the Builds tab showed Mac and Windows builds
-  with their sizes. Launch, install and uninstall on a device from this
-  app on macOS, and any simulator or emulator from the Mac: NOT RUN. The
+  with their sizes. On 9 Dec 2026, built for macOS and driven through
+  accessibility against an iPhone on iOS 27.2.1 over Wi-Fi, with its owner
+  watching the phone: Launch started Chord Harp (`devicectl device info
+  processes` listed it); Uninstall… asked, and once confirmed removed it
+  from the phone and returned to an empty app list; on the Builds tab a
+  search for "Chord" counted "3 of 91 builds", and Install… on the iPhone
+  build offered the phone and disabled the simulator with its reason, and
+  installed it; Launch then started the new copy. The window showed
+  "Launched Chord Harp on <phone name>." under the app's screen. One Launch
+  failed because the phone's Wi-Fi connection had dropped (devicectl's
+  CoreDeviceError 4000); the same command run again a few seconds later
+  worked, so iPhone actions now try once more on that error, which a unit
+  test covers. The retry was not seen working against the phone. Any
+  simulator or emulator from the Mac: NOT RUN. The
   Windows renderer drew it and installed and uninstalled a build on an
   Android emulator (see [Windows native renderer](#windows-native-renderer)).
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
