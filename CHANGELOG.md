@@ -12,6 +12,17 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
+  (connection, transport and metered state; device family, OS version,
+  locale, app version and battery) with no permission or build flag. See
+  [network status](docs/network-status.md) and
+  [device info](docs/deviceinfo.md).
+- The UIKit renderer speaks text through `text-to-speech/v1` and takes one
+  dictated utterance through `speech-recognition/v1` while the app is in
+  the foreground. Dictation needs the new `--speech-usage` flag for
+  `NSSpeechRecognitionUsageDescription` together with
+  `--microphone-usage`; without both, UIKit advertises only `speak`. See
+  [speech](docs/speech.md). iOS simulator and device runs: NOT RUN.
 - `build` and `run` record each finished build in a local history
   (`builds.jsonl` in the user configuration directory; set
   `GOFASTR_NATIVE_HISTORY` to another path or `off`): app, version,

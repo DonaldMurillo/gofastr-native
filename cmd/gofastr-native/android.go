@@ -194,7 +194,8 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		binder.dir = compatibilityDir
 		binder.env = append(append([]string(nil), r.env...), "GOWORK=off")
 	}
-	linkname, err := androidLinknameFlags(&binder, a.androidBindPackages())
+	packages := a.androidRuntimeBindPackages()
+	linkname, err := androidLinknameFlags(&binder, packages)
 	if err != nil {
 		return "", err
 	}
@@ -205,7 +206,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	if err := binder.run("bind the Go app as an Android library",
 		filepath.Join(bin, executableName("gomobile")), append(bindArgs,
-			append([]string{"-androidapi", strconv.Itoa(a.MinSDK), "-o", aar}, a.androidBindPackages()...)...)...); err != nil {
+			append([]string{"-androidapi", strconv.Itoa(a.MinSDK), "-o", aar}, packages...)...)...); err != nil {
 		return "", err
 	}
 	r.step = binder.step

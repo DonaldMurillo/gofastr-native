@@ -27,6 +27,10 @@ public final class Services {
     private final SecureStorage secureStorage;
     private final DeviceLocation location;
     private final Speech speech;
+    private final StreamFiles.Bridge fileBridge;
+    private StreamFiles stream;
+    private AlertDialog streamDialog;
+    private String streamId;
     private Consumer<JSONObject> result;
     private Consumer<Uri> picked;
     private Consumer<Intent> arActivity;
@@ -43,13 +47,16 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host){this.host=host;this.location=new DeviceLocation(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);TransferProvider.clean(host);}
+    boolean supportsFileStreams() { return fileBridge != null; }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
     private void finish(JSONObject outcome) {
         if(disposed)return;
         if(fileTask){JSONObject file=outcome.optJSONObject("file");outcome=JSON.object("status",outcome.optString("status","failed"));if(file!=null)GofastrActivity.put(outcome,"file",file);}
         Consumer<JSONObject> callback=result;result=null;picked=null;arActivity=null;permissionGranted=null;activityCode=0;
+        stream=null;
+        if(streamDialog!=null){streamDialog.dismiss();streamDialog=null;}
         fileTask=false;
         if(callback!=null)callback.accept(outcome);
     }
@@ -80,10 +87,14 @@ public final class Services {
         host.workers.execute(()->{try{JSONObject value=operation.get();host.main.post(()->finish(value));}catch(Exception e){host.main.post(()->failed(e));}});
     }
     interface ThrowingSupplier {JSONObject get() throws Exception;}
-    public void files(JSONObject request,Consumer<JSONObject> callback) {
+    public void files(String id,JSONObject request,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         fileTask=true;
         try {
+            if (request.has("streamPick") || request.has("streamExport")) {
+                streamFiles(id, request);
+                return;
+            }
             JSONObject extension=request.optJSONObject("extension");
             if(extension!=null){Extensions.Factory factory=Extensions.get(extension.optString("name"));if(!(factory instanceof Extensions.FileFactory)){finish(JSON.object("status","unsupported"));return;}((Extensions.FileFactory)factory).acquire(host,new JSONObject(extension.optString("payload")),taskCallback(this::finish));return;}
             JSONObject pick=request.optJSONObject("pick"),export=request.optJSONObject("export");
@@ -102,6 +113,30 @@ public final class Services {
                 picked=uri->background(()->{byte[] bytes=Base64.decode(export.optString("data"),Base64.DEFAULT);if(bytes.length>1<<20)throw new IOException("Export too large");try(OutputStream output=host.getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new IOException("No export destination");output.write(bytes);}return JSON.object("status","completed");});activityCode=EXPORT;host.startActivityForResult(intent,EXPORT);
             }else finish(JSON.object("status","unsupported"));
         }catch(Exception e){failed(e);}
+    }
+    private void streamFiles(String id, JSONObject request) {
+        if (fileBridge == null || id.isEmpty()) { finish(outcome("unsupported","")); return; }
+        streamId = id;
+        JSONObject export = request.optJSONObject("streamExport");
+        boolean exporting = export != null;
+        String type = exporting ? Intent.normalizeMimeType(export.optString("mediaType")) : "*/*";
+        Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType(type);
+        intent.putExtra(Intent.EXTRA_TITLE, exporting ? export.optString("name") : request.optJSONObject("streamPick").optString("title"));
+        choose(intent, uri -> {
+            if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) { finish(outcome("failed", "")); return; }
+            StreamFiles task = new StreamFiles(fileBridge, id);
+            stream = task;
+            Consumer<JSONObject> settle = taskCallback(this::finish);
+            streamDialog = new AlertDialog.Builder(host)
+                .setTitle(exporting ? "Exporting file" : "Importing file")
+                .setNegativeButton("Cancel", (dialog, which) -> task.cancel(host.workers))
+                .setOnCancelListener(dialog -> task.cancel(host.workers)).show();
+            host.workers.execute(() -> {
+                String status = task.transfer(host.getContentResolver(), uri, host.getCacheDir().getAbsolutePath(), exporting);
+                settle.accept(outcome(status, ""));
+            });
+        });
     }
     public void choose(Intent intent,Consumer<Uri> callback) {
         if(result==null || picked!=null)throw new IllegalStateException("choose needs a running file or service task with no other picker open");
@@ -377,10 +412,10 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    boolean back(){if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void dispose(){disposed=true;speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void pause(){foreground=false;if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    void dispose(){disposed=true;if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(outcome("completed","Calendar editor closed. Android does not confirm the event was saved."));return;}

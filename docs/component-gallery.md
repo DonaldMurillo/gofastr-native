@@ -31,6 +31,12 @@ On a device or simulator, bind `gallerynative` the same way as Notes:
 gofastr-native run --platform android-emu --renderer native --pkg ./examples/gallery/gallerynative
 ```
 
+On Windows GPU, run `gofastr-native run --platform windows --renderer gpu
+--pkg ./examples/gallery/gallerynative`. On either of these renderers, open
+**Device → Files**, export the 2 MiB sample, then import that file with
+**Import large file**. Compare the reported size and SHA-256 with the
+saved file.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -60,7 +66,7 @@ The root has four tabs.
 | `/feedback/sheet` | Sheet open and dismiss | sheets (fallback allowed) |
 | `/feedback/text`, `/feedback/images` | Plain text; two PNGs drawn by Go | none |
 | `/device/capabilities` | The negotiated contract as text | none |
-| `/device/files` | Export and import; the import reports only size and media type | files |
+| `/device/files` | Small-file import and export, plus streams where advertised | files |
 | `/device/clipboard`, `/device/share-text` | Clipboard and system share through device services | clipboard, sharing |
 | `/device/protected` | A protected screen with a lock route | privacy |
 

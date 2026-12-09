@@ -251,7 +251,7 @@ final class MobileHost {
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available"
-        ].merging(GofastrServiceRunner.capabilities()) { _, service in service }
+        ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
@@ -261,6 +261,10 @@ final class MobileHost {
             completion(result)
         }
         var operations: [String: [String]] = [:]
+        operations["network/v1"] = ["status"]
+        operations["deviceinfo/v1"] = ["info", "battery"]
+        operations["text-to-speech/v1"] = ["speak"]
+        if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
         if capabilities["scanner/v1"] == "available", MobileScannerController.available { operations["scanner/v1"] = ["live"] }
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = ["status", "add", "read"] }
         guard !operations.isEmpty else {
@@ -407,7 +411,7 @@ public final class GofastrNativeRenderer {
                   let response = try? JSONDecoder().decode(MobileResponse.self, from: Data(encoded.utf8)),
                   response.version == 1, let screen = response.screen, response.navigation == nil,
                   response.presentation == nil, response.files == nil, response.service == nil, response.share == nil else { return nil }
-            let services = GofastrServiceRunner.capabilities().filter { $0.value == "available" }.map(\.key)
+            let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
             let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
             return (screen.requires ?? []).allSatisfy { available.contains($0.capability) } ? screen : nil
         }

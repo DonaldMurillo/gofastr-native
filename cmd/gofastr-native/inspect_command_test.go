@@ -778,13 +778,23 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectDeviceInfoCapability(t *testing.T) {
+func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if got := profile.Caps["deviceinfo/v1"]; (got == "available") != (profile.Name == "android") {
-			t.Errorf("%s deviceinfo support = %q", profile.Name, got)
+		uikit := profile.Name == "uikit"
+		for capability, available := range map[string]bool{
+			"deviceinfo/v1":         uikit || profile.Name == "android",
+			"network/v1":            uikit,
+			"text-to-speech/v1":     uikit,
+			"speech-recognition/v1": false,
+		} {
+			if got := profile.Caps[capability]; (got == "available") != available {
+				t.Errorf("%s %s support = %q", profile.Name, capability, got)
+			}
 		}
 	}
-	if !slices.Contains(inspectCapabilities, "deviceinfo/v1") {
-		t.Fatal("deviceinfo missing from report capabilities")
+	for _, capability := range []string{"deviceinfo/v1", "network/v1", "text-to-speech/v1", "speech-recognition/v1"} {
+		if !slices.Contains(inspectCapabilities, capability) {
+			t.Errorf("%s missing from report capabilities", capability)
+		}
 	}
 }
