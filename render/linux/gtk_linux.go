@@ -2,6 +2,7 @@ package linux
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -34,10 +35,13 @@ const (
 	phaseCapture          = 1
 	accessibleDescription = 1          // GTK_ACCESSIBLE_PROPERTY_DESCRIPTION
 	accessibleLabel       = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
+	accessibleModal       = 6          // GTK_ACCESSIBLE_PROPERTY_MODAL
+	accessibleMultiSelect = 8          // GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE
 	accessibleRequired    = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
 	accessibleInvalid     = 5          // GTK_ACCESSIBLE_STATE_INVALID
 	wrapWordChar          = 3          // GTK_WRAP_WORD_CHAR
 	invalidListPosition   = 0xffffffff // GTK_INVALID_LIST_POSITION
+	listScrollNone        = 0          // GTK_LIST_SCROLL_NONE
 	listScrollFocus       = 1          // GTK_LIST_SCROLL_FOCUS
 	sourceRemove          = 0          // G_SOURCE_REMOVE
 )
@@ -46,16 +50,18 @@ var (
 	gtkGetMinorVersion func() uint32
 	gtkGetMajorVersion func() uint32
 
-	gApplicationIDIsValid func(id string) bool
-	gtkApplicationNew     func(id *byte, flags uint32) uintptr
-	gApplicationRun       func(app uintptr, argc int32, argv uintptr) int32
-	gSignalConnectData    func(instance uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
-	gObjectUnref          func(object uintptr)
-	gObjectRefSink        func(object uintptr) uintptr
-	gIdleAdd              func(function, data uintptr) uint32
-	gTimeoutAdd           func(interval uint32, function, data uintptr) uint32
-	gSourceRemove         func(id uint32) bool
-	gErrorFree            func(err uintptr)
+	gApplicationIDIsValid    func(id string) bool
+	gtkApplicationNew        func(id *byte, flags uint32) uintptr
+	gApplicationRun          func(app uintptr, argc int32, argv uintptr) int32
+	gSignalConnectData       func(instance uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
+	gSignalHandlerDisconnect func(instance uintptr, handler uint64)
+	gtkWidgetGetFrameClock   func(widget uintptr) uintptr
+	gObjectUnref             func(object uintptr)
+	gObjectRefSink           func(object uintptr) uintptr
+	gIdleAdd                 func(function, data uintptr) uint32
+	gTimeoutAdd              func(interval uint32, function, data uintptr) uint32
+	gSourceRemove            func(id uint32) bool
+	gErrorFree               func(err uintptr)
 
 	gSimpleActionNew        func(name string, parameterType uintptr) uintptr
 	gSimpleActionSetEnabled func(action uintptr, enabled bool)
@@ -137,6 +143,7 @@ var (
 
 	gtkEntryNew                       func() uintptr
 	gtkEntrySetPlaceholderText        func(entry uintptr, text string)
+	gtkEntrySetActivatesDefault       func(entry uintptr, activates bool)
 	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
 	gtkEditableGetText                func(editable uintptr) string
 	gtkEditableSetText                func(editable uintptr, text string)
@@ -198,7 +205,6 @@ var (
 	gtkStackSidebarSetStack     func(sidebar, stack uintptr)
 
 	gtkStringListNew                  func(strings uintptr) uintptr
-	gtkStringListAppend               func(list uintptr, value string)
 	gtkNoSelectionNew                 func(model uintptr) uintptr
 	gtkSignalListItemFactoryNew       func() uintptr
 	gtkListViewNew                    func(model, factory uintptr) uintptr
@@ -223,6 +229,46 @@ var (
 	gtkAlertDialogSetDefaultButton func(dialog uintptr, button int32)
 	gtkAlertDialogChoose           func(dialog, parent, cancellable, callback, data uintptr)
 	gtkAlertDialogChooseFinish     func(dialog, result, err uintptr) int32
+
+	// Step 3: search, filters, paging, selection, sheets and
+	// presentations.
+	gtkSearchEntryNew                func() uintptr
+	gtkSearchEntrySetPlaceholderText func(entry uintptr, text string)
+	gtkStringListSplice              func(list uintptr, position, removals uint32, additions uintptr)
+	gtkMultiSelectionNew             func(model uintptr) uintptr
+	gtkSelectionModelIsSelected      func(model uintptr, position uint32) bool
+	gtkSelectionModelSelectItem      func(model uintptr, position uint32, unselectRest bool) bool
+	gtkSelectionModelUnselectItem    func(model uintptr, position uint32) bool
+	gtkListItemGetSelected           func(item uintptr) bool
+	gtkListItemSetSelectable         func(item uintptr, selectable bool)
+	gtkCheckButtonNew                func() uintptr
+	gtkCheckButtonNewWithLabel       func(label string) uintptr
+	gtkCheckButtonSetActive          func(button uintptr, active bool)
+	gtkCheckButtonGetActive          func(button uintptr) bool
+	gtkCheckButtonSetGroup           func(button, group uintptr)
+	gtkToggleButtonNewWithLabel      func(label string) uintptr
+	gtkToggleButtonSetActive         func(button uintptr, active bool)
+	gtkToggleButtonGetActive         func(button uintptr) bool
+	gtkButtonSetLabel                func(button uintptr, label string)
+	gtkCallbackActionNew             func(callback, data, destroy uintptr) uintptr
+	gtkWindowGetType                 func() uintptr
+	gtkAccessibleRoleGetType         func() uintptr
+	gValueInit                       func(value *gValue, gtype uintptr) *gValue
+	gValueSetEnum                    func(value *gValue, v int32)
+	gValueUnset                      func(value *gValue)
+	gObjectNewWithProperties         func(gtype uintptr, n uint32, names uintptr, values *gValue) uintptr
+	gTypeClassRef                    func(gtype uintptr) uintptr
+	gTypeClassUnref                  func(class uintptr)
+	gEnumGetValueByNick              func(class uintptr, nick string) *gEnumValue
+	gtkWindowSetModal                func(window uintptr, modal bool)
+	gtkWindowSetTransientFor         func(window, parent uintptr)
+	gtkWindowSetDestroyWithParent    func(window uintptr, destroy bool)
+	gtkWindowSetDefaultWidget        func(window, widget uintptr)
+	gtkWindowSetDeletable            func(window uintptr, deletable bool)
+	gtkWindowSetResizable            func(window uintptr, resizable bool)
+	gtkHeaderBarSetShowTitleButtons  func(bar uintptr, show bool)
+	gSimpleActionGroupNew            func() uintptr
+	gtkWidgetInsertActionGroup       func(widget uintptr, name string, group uintptr)
 )
 
 // loadGTK opens GTK 4 and binds every function the window calls. It
@@ -242,6 +288,8 @@ func loadGTK() error {
 		{&gtkApplicationNew, "gtk_application_new"},
 		{&gApplicationRun, "g_application_run"},
 		{&gSignalConnectData, "g_signal_connect_data"},
+		{&gSignalHandlerDisconnect, "g_signal_handler_disconnect"},
+		{&gtkWidgetGetFrameClock, "gtk_widget_get_frame_clock"},
 		{&gObjectUnref, "g_object_unref"},
 		{&gObjectRefSink, "g_object_ref_sink"},
 		{&gIdleAdd, "g_idle_add"},
@@ -322,6 +370,7 @@ func loadGTK() error {
 		{&gFree, "g_free"},
 		{&gtkEntryNew, "gtk_entry_new"},
 		{&gtkEntrySetPlaceholderText, "gtk_entry_set_placeholder_text"},
+		{&gtkEntrySetActivatesDefault, "gtk_entry_set_activates_default"},
 		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
 		{&gtkEditableGetText, "gtk_editable_get_text"},
 		{&gtkEditableSetText, "gtk_editable_set_text"},
@@ -381,7 +430,6 @@ func loadGTK() error {
 		{&gtkStackSidebarNew, "gtk_stack_sidebar_new"},
 		{&gtkStackSidebarSetStack, "gtk_stack_sidebar_set_stack"},
 		{&gtkStringListNew, "gtk_string_list_new"},
-		{&gtkStringListAppend, "gtk_string_list_append"},
 		{&gtkNoSelectionNew, "gtk_no_selection_new"},
 		{&gtkSignalListItemFactoryNew, "gtk_signal_list_item_factory_new"},
 		{&gtkListViewNew, "gtk_list_view_new"},
@@ -404,6 +452,43 @@ func loadGTK() error {
 		{&gtkAlertDialogSetDefaultButton, "gtk_alert_dialog_set_default_button"},
 		{&gtkAlertDialogChoose, "gtk_alert_dialog_choose"},
 		{&gtkAlertDialogChooseFinish, "gtk_alert_dialog_choose_finish"},
+		{&gtkSearchEntryNew, "gtk_search_entry_new"},
+		{&gtkSearchEntrySetPlaceholderText, "gtk_search_entry_set_placeholder_text"},
+		{&gtkStringListSplice, "gtk_string_list_splice"},
+		{&gtkMultiSelectionNew, "gtk_multi_selection_new"},
+		{&gtkSelectionModelIsSelected, "gtk_selection_model_is_selected"},
+		{&gtkSelectionModelSelectItem, "gtk_selection_model_select_item"},
+		{&gtkSelectionModelUnselectItem, "gtk_selection_model_unselect_item"},
+		{&gtkListItemGetSelected, "gtk_list_item_get_selected"},
+		{&gtkListItemSetSelectable, "gtk_list_item_set_selectable"},
+		{&gtkCheckButtonNew, "gtk_check_button_new"},
+		{&gtkCheckButtonNewWithLabel, "gtk_check_button_new_with_label"},
+		{&gtkCheckButtonSetActive, "gtk_check_button_set_active"},
+		{&gtkCheckButtonGetActive, "gtk_check_button_get_active"},
+		{&gtkCheckButtonSetGroup, "gtk_check_button_set_group"},
+		{&gtkToggleButtonNewWithLabel, "gtk_toggle_button_new_with_label"},
+		{&gtkToggleButtonSetActive, "gtk_toggle_button_set_active"},
+		{&gtkToggleButtonGetActive, "gtk_toggle_button_get_active"},
+		{&gtkButtonSetLabel, "gtk_button_set_label"},
+		{&gtkCallbackActionNew, "gtk_callback_action_new"},
+		{&gtkWindowGetType, "gtk_window_get_type"},
+		{&gtkAccessibleRoleGetType, "gtk_accessible_role_get_type"},
+		{&gValueInit, "g_value_init"},
+		{&gValueSetEnum, "g_value_set_enum"},
+		{&gValueUnset, "g_value_unset"},
+		{&gObjectNewWithProperties, "g_object_new_with_properties"},
+		{&gTypeClassRef, "g_type_class_ref"},
+		{&gTypeClassUnref, "g_type_class_unref"},
+		{&gEnumGetValueByNick, "g_enum_get_value_by_nick"},
+		{&gtkWindowSetModal, "gtk_window_set_modal"},
+		{&gtkWindowSetTransientFor, "gtk_window_set_transient_for"},
+		{&gtkWindowSetDestroyWithParent, "gtk_window_set_destroy_with_parent"},
+		{&gtkWindowSetDefaultWidget, "gtk_window_set_default_widget"},
+		{&gtkWindowSetDeletable, "gtk_window_set_deletable"},
+		{&gtkWindowSetResizable, "gtk_window_set_resizable"},
+		{&gtkHeaderBarSetShowTitleButtons, "gtk_header_bar_set_show_title_buttons"},
+		{&gSimpleActionGroupNew, "g_simple_action_group_new"},
+		{&gtkWidgetInsertActionGroup, "gtk_widget_insert_action_group"},
 	}
 	// Check the version before binding the newer functions, so an old
 	// GTK gets a clear message rather than a missing symbol.
@@ -457,6 +542,40 @@ func cStrings(values []string) (array []*byte, first uintptr) {
 // alertText escapes s for gtk_alert_dialog_new, whose message is a printf
 // format.
 func alertText(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
+// gValue is a GValue: its type, then two 8-byte data slots.
+type gValue struct {
+	gtype uintptr
+	data  [2]uint64
+}
+
+// gEnumValue is the start of a GEnumValue: the value, then its names.
+type gEnumValue struct {
+	value int32
+}
+
+// newDialogWindow makes a GtkWindow whose accessible role is role, a
+// GtkAccessibleRole nick such as "dialog" or "alert-dialog". The role is
+// a construct-only property, and g_object_new is variadic, which purego
+// cannot call, so the window is made with g_object_new_with_properties.
+// It returns 0 if GTK does not know the role.
+func newDialogWindow(role string) uintptr {
+	roleType := gtkAccessibleRoleGetType()
+	class := gTypeClassRef(roleType)
+	defer gTypeClassUnref(class)
+	nick := gEnumGetValueByNick(class, role)
+	if nick == nil {
+		return 0
+	}
+	var value gValue
+	gValueInit(&value, roleType)
+	gValueSetEnum(&value, nick.value)
+	names, first := cStrings([]string{"accessible-role"})
+	window := gObjectNewWithProperties(gtkWindowGetType(), 1, first, &value)
+	runtime.KeepAlive(names)
+	gValueUnset(&value)
+	return window
+}
 
 // textIter has room for a GtkTextIter, which callers allocate: 14
 // pointer-sized and int fields, under 128 bytes on 64-bit systems.

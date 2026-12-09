@@ -103,10 +103,11 @@ an enabled Windows IME is NOT RUN.
 ## Linux GTK 4 renderer
 
 `render/linux` draws `nativeui` screens with GTK 4 widgets in the app's
-own process. This is steps 1 and 2 of the
+own process. This is steps 1 to 3 of the
 [desktop renderers](desktop-renderers.md) plan: the build pipeline, a
-window that draws lists, navigation, the title, actions and tabs, and
-editable forms with drafts.
+window that draws lists, navigation, the title, actions and tabs,
+editable forms with drafts, and list search, filters, paging, multiple
+selection, sheets and presentations.
 `build --platform linux --renderer native` writes the executable `<Exe>`,
 and `run` starts it on a Linux computer.
 
@@ -135,8 +136,9 @@ The window, following the GNOME HIG:
   a few short labels. The sidebar matches the macOS sidebar and the
   Windows navigation pane. It shows labels only, no icons.
 - Lists as a `GtkListView` over a `GtkStringList`, with a title line and a
-  dimmed detail line for each row. A single click or Enter opens a row;
-  disabled rows do not. A new screen's list takes the keyboard focus on
+  dimmed detail line for each row. A single click or Enter opens a row
+  (in a list with multiple selection, Enter or a double click); disabled
+  rows do not. A new screen's list takes the keyboard focus on
   its first row. An empty list shows its empty text.
 - Back and Alt+Left return. A shortcut controller in the capture phase
   sends Alt+Left to the `win.back` action, which the Back button uses too.
@@ -145,17 +147,14 @@ The window, following the GNOME HIG:
 - Data lives in `$XDG_DATA_HOME/<ID>`, or `~/.local/share/<ID>` when
   `XDG_DATA_HOME` is unset or relative.
 
-`hello` names the renderer `gtk` and offers navigation, editor, drafts
-and announcements. What the window does not draw yet, it says in a dimmed
-line above the screen:
+`hello` names the renderer `gtk` and offers navigation, editor, drafts,
+announcements, sheets and presentations. Alerts and the leave prompt use
+`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
+for what the window did not draw yet, and drew a `sheet` screen in place
+of the window's screen; step 3 removed the notices and opens sheets in
+their own window (see below).
 
-- List search, filters, Load More and multiple selection are not drawn.
-- A `sheet` screen shows in place of the window's screen, with Back
-  closing it and the sidebar disabled while it is open.
-- Alerts and the leave prompt use `GtkAlertDialog`. Presentations are not
-  offered to the runtime, so it does not send any.
-
-Checked in a Docker container, not on a Linux desktop: Debian trixie
+Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
 `librsvg2-common`, under Xvfb at 1280 × 800 with no window manager and a
 D-Bus session bus. `go run ./cmd/gofastr-native build --platform linux --renderer native --pkg ./examples/notes/notesnative`
@@ -210,8 +209,7 @@ NOT RUN:
 - HiDPI scaling, dark style and high contrast.
 - GTK older than 4.18; the 4.12 minimum comes from the API docs.
 
-Known gaps: no search, filters, paging or multiple selection; sheets are
-not dialogs; no master-detail in a wide window; Back focuses the list's
+Known gaps: no master-detail in a wide window; Back focuses the list's
 first row rather than the row that was open; no app icon, `.desktop` file
 or packaging.
 
@@ -383,10 +381,204 @@ NOT RUN for step 2:
 - Dark style, high contrast and HiDPI scaling of the form.
 
 Known gaps for step 2: the form is not made insensitive while a request
-runs. Return in an entry does not run the primary action. The time field
+runs. Return in an entry does not run the primary action, except in a
+sheet (step 3). The time field
 has no 12-hour display. A failed action's message on the status line is
 dimmed like any other status. Typing after a leave is approved but before
 the next screen opens is lost, as on macOS and Windows.
+
+### Sheets, search and presentations (step 3)
+
+Lists, following the GNOME HIG:
+
+- A list with search has a `GtkSearchEntry` above it, named by the
+  screen's placeholder ("Search your notes"). Every change goes to the
+  controller's `Search`, which reads the list again 300 ms after typing
+  stops. A frame that echoes the query writes the entry only when the
+  entry does not have the focus and no typed text is waiting, so replies
+  leave the text and the caret alone. Ctrl+F focuses the entry. Escape
+  clears it; Escape in an empty entry moves to the list's first row, or
+  closes the sheet the list is in.
+- Filters sit in a bar between the search entry and the list: a select
+  filter is a `GtkDropDown` after its label, which names it through the
+  labelled-by relation, and a switch filter is a toggle button. A bar was
+  picked over a filter popover: lists have a few filters, a bar keeps each
+  current value in view and one Tab away, and a popover would hide what
+  the list is filtered by.
+- Paging is a Load More button under the list, insensitive while the page
+  loads. The new rows are added to the end of the model, so the rows
+  already there are not drawn again, and the focus goes to the first new
+  row unless it moved elsewhere meanwhile. The list scrolls to that row
+  again once the next frame is painted, since a scroll made before the new
+  rows are laid out stops one row short.
+- A list with multiple selection uses `GtkMultiSelection` with a check
+  button in each row, named "Select" and the row's title. The list has the
+  multi-selectable accessible property. A click on a check button or a
+  Ctrl+click adds or removes a row; a plain click and the arrow keys select
+  as in other GTK lists. Enter or a double click opens a row. The check
+  buttons are not focusable, so Tab and the arrow keys move between rows.
+  Each change goes to the controller's `Select`, which refuses a pick past
+  the list's maximum and says so on the status line; the window then shows
+  the controller's picks again. The list's actions receive the picked IDs.
+- A list read again for a search, a filter, a sort, a page or an action
+  keeps its widgets: when the new list has the same route and the same
+  shape, the window updates the rows, the selection and the filter values
+  in place, so the search entry and the filters keep the focus, and the
+  controller keeps the picks for rows still listed. For this,
+  `nativeframe.PaneView` gained a `Route` field.
+
+Sheets:
+
+- A `sheet` screen opens a modal `GtkWindow` with the dialog accessible
+  role, transient for the main window and destroyed with it. libadwaita's
+  dialogs were not used, since that would add an LGPL dependency. The
+  sheet's header bar has no window buttons. At its start are the dismiss
+  button (the screen's dismiss label, or Close) and Back when the sheet has
+  screens of its own; at its end are the sheet's actions, the primary one
+  in the `suggested-action` style. The primary action is the window's
+  default, so Enter in a one-line field runs it. The content is drawn by
+  the same list and form code as the main window, with a status line
+  under it.
+- Escape and the dismiss button close the sheet through the controller's
+  `CloseSheet`, which first asks the leave question when the form has
+  unsaved changes. Alt+Left goes back within the sheet. Ctrl+F focuses the
+  sheet's search entry.
+- The main window stays drawn behind the sheet, with the sidebar
+  insensitive.
+- A new sheet focuses its first empty field or its list's first row. A
+  sheet with neither focuses its suggested action, else Back or the dismiss
+  button, rather than its first selectable text.
+- When a `GtkAlertDialog` (the leave question or an alert) is answered,
+  the window that asked is presented again.
+
+Presentations:
+
+- A presentation opens a modal window with the alert-dialog accessible
+  role over the top window. It shows the title in its header bar, the
+  message, the runtime's warning in the `error` style when an answer was
+  refused, the options as check buttons (multiple) or radio buttons
+  (single), and a row of buttons. The cancel button comes first, as in
+  GNOME dialogs. A destructive choice has the `destructive-action` style,
+  and the default choice the `suggested-action` style. `GtkAlertDialog`
+  was not used: it has no place for options or a warning, and one kind of
+  window for every presentation keeps them alike.
+- A cancellable presentation has a close button, and Escape answers it
+  with the cancel choice. One that is not cancellable has neither, and
+  Escape does nothing. A presentation with no safe default has no default
+  button, so Enter answers nothing; the focus goes to its first enabled
+  option, or to no widget when it has none. This matches the Windows
+  `checkDialog`.
+
+Checked in the same kind of container as steps 1 and 2, not on a Linux
+desktop: Debian trixie (linux/arm64), GTK 4.18, the Adwaita icon theme
+and `librsvg2-common`, Xvfb at 1280 × 800 with no window manager, a D-Bus
+session bus and the AT-SPI bus. The executables were built on macOS with
+`GOARCH=arm64 go run ./cmd/gofastr-native build --platform linux --renderer native`.
+The windows were driven with `xdotool` key and mouse events and captured
+with `import -window root`; the screenshots were looked at and are not
+committed. The accessibility tree was read over AT-SPI with `python3-gi`
+and `gir1.2-atspi-2.0`.
+
+Notes, with 14 notes saved first through the controller:
+
+- The list showed the search entry, the filter bar (View, Filter by tag
+  and Sort), a check button in each row, Load More, and "10 notes shown ·
+  Stored on this device · More available" under it.
+- Ctrl+F focused the search entry. "Garden" narrowed the list to two
+  notes and "Garden pl" to one. Two Left presses, "Z", a pause and "Q" gave
+  "Garden ZQpl": the caret stayed put while the replies redrew the list.
+  Escape cleared the entry and the list came back; a second Escape moved
+  the focus to the first row.
+- Sort set to Title reordered the list and kept the selected note
+  selected.
+- Load More showed all 14 notes, hid the button, kept the selection, and
+  moved the focus to the first new row with the list scrolled to show it.
+- A click on a check button selected a note and a Ctrl+click added
+  another, three in all. Tag selected in the More menu opened "Tag selected
+  notes": AT-SPI reported an alert that is modal, with the message, radio
+  buttons for No tag, Ideas, Work and Personal, and "Shared (not
+  configured)" disabled. Work and Apply tagged the three notes, the status
+  line read "Notes updated · 3 changed", and the three stayed selected.
+- The info button opened About Notes: a modal window with the dialog role,
+  Close at the start and Done focused at the end. Nothing placed the sheet,
+  so it covered the window's corner; moved aside with `xdotool`, it showed
+  the list drawn behind it and the sidebar dimmed. Escape closed it and the
+  focus went back to the info button.
+- AT-SPI named the search entry "Search your notes" and the drop-downs
+  View, Filter by tag and Sort; reported the list as multi-selectable,
+  each check box as "Select" and the note's title with its checked state,
+  and the focused row as focused and selected.
+
+A small app made for this check, and not committed: a list of three items
+with at most two picked, an Add item action opening a sheet with a
+required Name field, and Erase, a presentation with two destructive
+choices, no cancel, and a single choice among three options, one of them
+disabled.
+
+- Alpha and Beta were picked; picking Gamma was refused with "You can
+  select up to 2 items." on the status line, and Gamma stayed unchecked.
+  Count selected received `["alpha","beta"]`.
+- Erase opened an alert with no close button, both buttons in the
+  destructive style, no option picked, and the focus on the first option.
+  Escape did nothing. Enter picked that option and answered nothing.
+  Picking Beta and Erase answered "erase" with "b".
+- Add item opened "New item", a modal window with the dialog role, Cancel
+  at the start, Add as the suggested action, and the caret in Name. Add
+  and Enter with Name empty each showed "Required." under the field.
+- Typing a name and pressing Escape asked "Discard your changes?" with
+  Keep Editing focused. Keep Editing kept the text, and further typing
+  went into the field. Cancel asked the same question, and Discard Changes
+  closed the sheet with the focus back on the Add item button.
+- Add, and later Enter in Name, saved: the sheet closed, the new item was
+  listed, the picks stayed, and the status line read "Added" and the name.
+
+The gallery:
+
+- Multiple selection showed check buttons with Gray disabled. Three picks
+  were refused by the runtime: the dialog came back with the warning
+  "behavior: choose the required number of options" and the three picks.
+  Two picks answered "You chose choose. Selected: green, red." Escape
+  closed the dialog when it was opened again.
+- Sheet and dismiss opened a sheet with only text, and its Dismiss button
+  had the focus. Enter dismissed it and the focus went back to Open sheet.
+- No app printed GTK warnings or criticals.
+
+The run found four problems, fixed and checked again before this was
+written: Load More scrolled one row short of the first new row; after Keep
+Editing in a sheet the keyboard went nowhere, because under bare Xvfb
+nothing gave the sheet its focus back; a sheet with only text focused its
+label, which selected all of the text; and Enter in a sheet's field did
+not run the primary action.
+
+The unit tests in `render/linux` map frames from the fixture app and
+hand-built frames to what the window draws: the search entry and its
+value, filters with their labels and values, Load More and its loading
+state, multiple selection and its picks, a sheet over the list with the
+sidebar locked, and presentations, including one with no safe default.
+They check that a list read again for a new query keeps its shape, so the
+window keeps its widgets; how new rows are spliced into the model; and
+that a sheet's Next, Back, leave question and primary action go through
+the controller. They run on every operating system. `go vet` for
+linux/amd64 and linux/arm64 passed on macOS.
+
+NOT RUN for step 3:
+
+- A Linux desktop, a window manager or compositor, and Wayland. Sheets and
+  dialogs sat at the screen's corner because nothing placed them; centring
+  over the main window is the window manager's job and was not seen.
+- Orca. AT-SPI roles, names and states were read back, which is not a
+  screen reader pass.
+- amd64. Step 3 ran only on linux/arm64.
+- Typing in the search entry through an input method.
+- Dark style, high contrast and HiDPI scaling.
+- GTK older than 4.18.
+
+Known gaps for step 3: the filter bar does not wrap, so a narrow window or
+many filters clip it. Under bare Xvfb the first popover a run opens (a
+drop-down's included) still draws as a black square, and the next open
+draws it. Load More is a button under the list, not a row in it. The
+runtime's warning shows as it comes ("behavior: …"). There is no
+master-detail in a wide window.
 
 ## Windows native renderer
 
@@ -1545,8 +1737,9 @@ drafts, sheets, presentations, search, filters, paging and multiple
 selection (see [macOS native renderer](#macos-native-renderer-appkit)).
 Windows builds and runs the same three steps (see
 [Windows native renderer](#windows-native-renderer)). Linux builds and
-runs steps 1 and 2 in GTK 4, lists, navigation, tabs, forms and drafts (see
-[Linux GTK 4 renderer](#linux-gtk-4-renderer)); sheets and search are next.
+runs the same three steps in GTK 4 (see
+[Linux GTK 4 renderer](#linux-gtk-4-renderer)); it has been checked under
+Xvfb in a container, not on a Linux desktop.
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only
