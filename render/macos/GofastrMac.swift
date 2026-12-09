@@ -318,6 +318,17 @@ enum MacStep: Equatable {
     case reload
 }
 
+/// The routes an action's note stays on in the pane that ran it: the
+/// screen it ran on, and the one it pushes there. A step that leaves the
+/// pane (a pop) is handled by the pane it returns to.
+func macNoteRoutes(_ step: MacStep, current: String) -> Set<String> {
+    switch step {
+    case .push(let route): return [current, route]
+    case .pop: return []
+    case .show, .present, .replace, .reload: return [current]
+    }
+}
+
 func macStep(for response: MacResponse, from column: MacColumn) -> MacStep {
     switch response.navigation?.kind {
     case "push", "sheet":
@@ -1200,15 +1211,35 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.pane(session)?.showStatus(session)
             }
             if let announcement = response.announcement, !announcement.isEmpty {
-                // A sheet that the action ends cannot show it; the screen
-                // under the sheet does.
-                let pane = column == .sheet && macStep(for: response, from: column) == .pop(.sheet)
-                    ? (self.detailStack.isEmpty ? self.content : self.detail) : self.pane(session)
-                pane?.showNote(announcement)
+                self.note(announcement, for: response, from: column, session: session)
                 NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
                                      userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
             self.apply(response, from: column, session: session)
+        }
+    }
+
+    /// Shows what an action said on the pane that shows its outcome, for
+    /// as long as that pane shows the screen the action led to.
+    private func note(_ text: String, for response: MacResponse, from column: MacColumn, session: MacSession) {
+        let step = macStep(for: response, from: column)
+        switch (column, step) {
+        case (.sheet, .pop(.sheet)) where response.navigation?.kind == "pop" && sheetStack.count > 1:
+            sheet?.pane.showNote(text, routes: [sheetStack[sheetStack.count - 2].screen.route])
+        case (.sheet, .pop(.sheet)):
+            // The sheet ends; the screen under it shows what changed.
+            if let top = detailStack.last {
+                detail.showNote(text, routes: [top.screen.route])
+            } else if let list = contentSession {
+                content.showNote(text, routes: [list.screen.route])
+            }
+        case (.detail, .pop(.detail)) where detailStack.count > 1:
+            detail.showNote(text, routes: [detailStack[detailStack.count - 2].screen.route])
+        case (.detail, .pop(.detail)):
+            // The detail closes; the list it came from shows it.
+            if let list = contentSession { content.showNote(text, routes: [list.screen.route]) }
+        default:
+            pane(session)?.showNote(text, routes: macNoteRoutes(step, current: session.screen.route))
         }
     }
 
