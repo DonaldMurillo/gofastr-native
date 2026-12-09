@@ -10,7 +10,10 @@ import barcodebind.Barcodebind;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import org.json.JSONObject;
@@ -26,13 +29,22 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
         return capabilities;
     }
 
+    @Override public Map<String,List<String>> supportedOperations(ExtensionHost host) {
+        List<String> modes = canTakePhoto(host) ? Arrays.asList("image", "photo") : Collections.singletonList("image");
+        return Collections.singletonMap("scanner/v1", modes);
+    }
+
+    private static boolean canTakePhoto(ExtensionHost host) {
+        return host.canUseCamera() && host.activity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+    }
+
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
         String scan = request.toString();
         if (!Barcodebind.supports(scan)) {
             result.accept(Services.outcome("unsupported", "Android cannot read the requested code formats."));
             return;
         }
-        boolean camera = host.canUseCamera() && host.activity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+        boolean camera = canTakePhoto(host);
         String[] choices = camera ? new String[]{"Take photo", "Choose image"} : new String[]{"Choose image"};
         boolean[] chosen = {false};
         AlertDialog dialog = new AlertDialog.Builder(host.activity()).setTitle(request.optString("title"))

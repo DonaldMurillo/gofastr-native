@@ -23,6 +23,9 @@ import (
 	"text/template"
 	"time"
 	"unicode"
+
+	"github.com/DonaldMurillo/gofastr-native/device/calendar"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 //go:embed inspect_harness.txt
@@ -50,7 +53,7 @@ exports InspectApp() *nativeui.App, optionally behind the gofastr_inspect
 build tag.
 
   --pkg          package exporting Start, Stop, Root and Command (required)
-  --profile      uikit, android, webview, minimal or all (default all)
+  --profile      ` + inspectProfileNames + ` (default all)
   --route        first route to open (default: the app's Root)
   --depth        how many row/tab hops to follow (default 4)
   --max-screens  screens to open per profile (default 200)
@@ -59,53 +62,56 @@ build tag.
   --dry-run      print the plan; build and run nothing
 `
 
+const inspectProfileNames = "uikit, android, webview, minimal, appkit, win32, gtk, gpu or all"
+
 // inspectTag is passed to go list and go build so an app can keep its
 // InspectApp export out of gomobile and release builds.
 const inspectTag = "gofastr_inspect"
 
 const nativeuiImportPath = "github.com/DonaldMurillo/gofastr-native/nativeui"
 
-// inspectProfile is a capability set assumed for one renderer build. It
-// mirrors what the renderer source advertises with optional build flags
-// off and no device services host. It is not a device measurement.
+// inspectProfile records the renderer facts used in a synthetic Hello.
 type inspectProfile struct {
-	Name     string            `json:"name"`
-	Renderer string            `json:"renderer"`
-	Caps     map[string]string `json:"capabilities"`
+	Name       string              `json:"name"`
+	Renderer   string              `json:"renderer"`
+	Caps       map[string]string   `json:"capabilities"`
+	Operations map[string][]string `json:"operations,omitempty"`
 }
 
 func inspectProfiles() []inspectProfile {
+	setSupport := func(caps map[string]string, support string, names ...string) {
+		for _, name := range names {
+			caps[name+"/v1"] = support
+		}
+	}
 	available := func(names ...string) map[string]string {
 		caps := map[string]string{}
-		for _, name := range names {
-			caps[name+"/v1"] = "available"
-		}
+		setSupport(caps, "available", names...)
 		return caps
 	}
-	// render/ios/GofastrNative.swift, without services or extensions.
-	uikit := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "live", "privacy")
-	uikit["browser/v1"] = "available"
-	// render/android/GofastrActivity.java, with microphone, incoming shares,
-	// secure storage and widgets off.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "calendar", "deviceinfo")
-	uikit["location/v1"] = "unavailable"
-	for _, name := range []string{"browser", "audio", "incoming-shares", "secure-storage", "widgets", "location"} {
-		android[name+"/v1"] = "unavailable"
-	}
-	android["open-url/v1"] = "available"
-	// render/webview/webview.js in a browser without the device services
-	// host, navigator.share, navigator.vibrate or photo primitives.
+	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
+	uikit := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "live", "privacy",
+		"browser", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login")
+	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "widgets")
+	// Android without opt-ins, optional providers or compiled extensions.
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "calendar", "deviceinfo", "open-url")
+	setSupport(android, "unavailable", "ar", "audio", "background-refresh", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
+		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
+	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
-	webview["browser/v1"] = "unavailable"
-	for name, support := range map[string]string{"sheets": "fallback", "share": "fallback", "files": "fallback", "haptics": "unavailable", "photos": "unavailable", "camera": "unavailable"} {
-		webview[name+"/v1"] = support
-	}
-	return []inspectProfile{
+	setSupport(webview, "fallback", "files", "share", "sheets")
+	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
+	profiles := []inspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit},
-		{Name: "android", Renderer: "android", Caps: android},
+		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{string(nativeui.CapabilityCalendar): {string(calendar.Edit)}}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
+	for _, renderer := range []string{"appkit", "win32", "gtk", "gpu"} {
+		profiles = append(profiles, inspectProfile{Name: renderer, Renderer: renderer,
+			Caps: available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")})
+	}
+	return profiles
 }
 
 // The only capability names, reply codes and field kinds a report may
@@ -113,9 +119,13 @@ func inspectProfiles() []inspectProfile {
 // accepts and the field kinds validateFields accepts. Anything else becomes
 // "other" or is dropped.
 var (
-	inspectCapabilities = []string{"navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1",
-		"files/v1", "photos/v1", "camera/v1", "notifications/v1", "sharing/v1", "browser/v1", "clipboard/v1", "open-url/v1", "audio/v1", "live/v1", "incoming-shares/v1",
-		"calendar/v1", "secure-storage/v1", "widgets/v1", "location/v1", "background-refresh/v1", "push/v1", "privacy/v1", "network/v1", "deviceinfo/v1", "ar/v1"}
+	inspectCapabilities = func() []string {
+		var names []string
+		for _, capability := range nativeui.BuiltinCapabilities() {
+			names = append(names, string(capability))
+		}
+		return names
+	}()
 	inspectCodes = []string{"protocol", "busy", "expired", "unsupported", "pending", "superseded", "stale", "invalid_request", "internal", "unknown",
 		"conflict", "validation", "not_found", "forbidden", "draft", "cancelled", "unsaved_changes", "save_pending", "save_unknown", "stale_completion", "invalid_outcome"}
 	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select"}
@@ -284,7 +294,7 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 	}
 	if len(profiles) == 0 {
-		return usageErr("--profile must be uikit, android, webview, minimal or all")
+		return usageErr("--profile must be " + inspectProfileNames)
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
@@ -572,9 +582,13 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	}{DataDir: dataDir, ResultPath: resultPath, Start: route, Depth: depth, MaxScreens: maxScreens, MaxLinks: inspectMaxLinks,
 		Capabilities: inspectCapabilities, Codes: inspectCodes, FieldKinds: inspectFieldKinds}
 	for _, profile := range profiles {
-		plan.Profiles = append(plan.Profiles, planProfile{Name: profile.Name, Hello: map[string]any{
+		hello := map[string]any{
 			"minimum": 1, "maximum": 1, "renderer": profile.Renderer, "capabilities": profile.Caps,
-		}})
+		}
+		if len(profile.Operations) != 0 {
+			hello["operations"] = profile.Operations
+		}
+		plan.Profiles = append(plan.Profiles, planProfile{Name: profile.Name, Hello: hello})
 	}
 	input, err := json.Marshal(plan)
 	if err != nil {
@@ -656,7 +670,11 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 		return true
 	}
 	if failure != nil {
-		if !in(failure.Phase, inspectPhases) || failure.Profile != "" && !in(failure.Profile, []string{"uikit", "android", "webview", "minimal"}) || !id(failure.Screen, true) {
+		knownProfile := failure.Profile == ""
+		for _, profile := range profiles {
+			knownProfile = knownProfile || failure.Profile == profile.Name
+		}
+		if !in(failure.Phase, inspectPhases) || !knownProfile || !id(failure.Screen, true) {
 			return false
 		}
 		for _, part := range strings.Split(failure.Cause, ">") {
@@ -746,11 +764,13 @@ func inspectPrint(report inspectReport, asJSON bool, stdout, stderr io.Writer) i
 			}
 			sort.Strings(names)
 			fmt.Fprintf(stdout, "profile %s (renderer %s): %s\n", profile.Name, profile.Renderer, strings.Join(names, " "))
+			inspectPrintOperations(stdout, profile.Operations)
 		}
 		return 0
 	}
-	for _, result := range report.Results {
+	for i, result := range report.Results {
 		fmt.Fprintf(stdout, "\nprofile %s (renderer %s, assumed)\n", result.Profile, result.Renderer)
+		inspectPrintOperations(stdout, report.Profiles[i].Operations)
 		if !result.Connected {
 			fmt.Fprintf(stdout, "  hello refused: %s\n", result.Code)
 			continue
@@ -789,6 +809,18 @@ func inspectPrint(report inspectReport, asJSON bool, stdout, stderr io.Writer) i
 		fmt.Fprintf(stdout, "\nstopped: %s\n", report.Failure.describe())
 	}
 	return 0
+}
+
+func inspectPrintOperations(out io.Writer, operations map[string][]string) {
+	if len(operations) == 0 {
+		return
+	}
+	names := make([]string, 0, len(operations))
+	for capability, details := range operations {
+		names = append(names, capability+"="+strings.Join(details, ","))
+	}
+	sort.Strings(names)
+	fmt.Fprintf(out, "  operations %s\n", strings.Join(names, " "))
 }
 
 // summary prints an outline as one line of words and counts.
