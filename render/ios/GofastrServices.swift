@@ -1,13 +1,5 @@
 import Foundation
 
-struct MobileDeviceInfoRequest: Codable {
-    let operation: String
-
-    func validate() throws {
-        guard operation == "info" || operation == "battery" else { throw MobileServiceFailure.invalid }
-    }
-}
-
 struct MobilePushRequest: Codable {
     let operation: String
     var identifier: String? = nil
@@ -82,6 +74,8 @@ struct MobileServiceRequest: Codable {
     let incomingShare: MobileIncomingShareRequest?
     let secureStorage: MobileSecureStorageRequest?
     var deviceInfo: MobileDeviceInfoRequest? = nil
+    var network: MobileNetworkRequest? = nil
+    var speech: MobileSpeechRequest? = nil
     let location: MobileLocationRequest?
     var calendar: MobileCalendarRequest? = nil
     let widget: MobileWidgetRequest?
@@ -97,7 +91,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, push != nil, browser != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -111,6 +105,8 @@ struct MobileServiceRequest: Codable {
         try location?.validate()
         try widget?.validate()
         try deviceInfo?.validate()
+        try network?.validate()
+        try speech?.validate()
         try scan?.validate()
         try authentication?.validate()
         try calendar?.validate()
@@ -483,6 +479,9 @@ struct MobileServiceResult: Codable {
     var refresh: MobileRefreshState?
     var push: MobilePushState?
     var iap: MobileIAPResult?
+    var network: MobileNetworkResult?
+    var deviceInfo: MobileDeviceInfoResult?
+    var transcript: String?
     /// A completed service extension's JSON result, sent as "extension".
     var extensionResult: String?
 
@@ -496,6 +495,9 @@ struct MobileServiceResult: Codable {
             value["durationMillis"] = durationMillis
         }
         if status == "completed" {
+            if let network, let data = try? JSONEncoder().encode(network), let encoded = try? JSONSerialization.jsonObject(with: data) { value["network"] = encoded }
+            if let deviceInfo, let data = try? JSONEncoder().encode(deviceInfo), let encoded = try? JSONSerialization.jsonObject(with: data) { value["deviceInfo"] = encoded }
+            if let transcript { value["transcript"] = transcript }
             if let contacts, let data = try? JSONEncoder().encode(contacts), let encoded = try? JSONSerialization.jsonObject(with: data) { value["contacts"] = encoded }
             if let scan { value["scan"] = scan.wire }
             if let push, let data = try? JSONEncoder().encode(push), let encoded = try? JSONSerialization.jsonObject(with: data) { value["push"] = encoded }

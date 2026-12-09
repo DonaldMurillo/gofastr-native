@@ -1,5 +1,15 @@
 # UIKit device services and live collections
 
+## Snapshots and speech
+
+UIKit advertises [network status](../../../docs/network-status.md) and
+[device and battery reads](../../../docs/deviceinfo.md) without prompting.
+[Speech](../../../docs/speech.md) uses separate capabilities for synthesis and
+dictation. The speech sheet holds the foreground slot until capture or playback
+stops and UIKit dismisses it. A permission sheet can temporarily make the scene
+inactive. Wait for it to become active before continuing authorization or
+starting audio. Cancel on backgrounding and ignore retired provider callbacks.
+
 ## Barcode scanner
 
 `GofastrScanner.swift` implements the typed `scanner/v1` sheet using

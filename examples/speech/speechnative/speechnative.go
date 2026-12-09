@@ -79,7 +79,7 @@ func newApp() (*nativeui.App, error) {
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{
 				Title:  "Speech demo",
-				Prompt: "Speak the text below, or use the microphone to turn one utterance into text. Your Android speech provider may process input online.",
+				Prompt: "Speak the text below, or dictate one utterance. Your speech provider may process microphone audio online.",
 				Form: &nativeui.Form{Fields: []nativeui.Field{
 					{Key: "text", Label: "Text to speak", Kind: "multiline", Value: "Hello from the Go Fastr speech demo."},
 				}},
