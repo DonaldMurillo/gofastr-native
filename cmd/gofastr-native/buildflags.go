@@ -22,7 +22,7 @@ type buildFlags struct {
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
-	appGroup, device, shot, existingApp, require                    *string
+	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	arcoreAAR                                                       *string
 	appLinkHosts                                                    *string
@@ -71,6 +71,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		device:            fs.String("device", "", "simulator / device / AVD"),
 		shot:              fs.String("screenshot", "", "screenshot path"),
 		existingApp:       fs.String("app", "", "existing signed iOS device app (doctor only)"),
+		icon:              fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
 		require:           fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:           fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:              fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
@@ -100,6 +101,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		return 2
 	}
 	if sub == "doctor" {
+		if f.given("icon") {
+			fmt.Fprintln(stderr, "--icon applies only to build and run")
+			return 2
+		}
 		if f.given("arcore-aar") {
 			fmt.Fprintln(stderr, "--arcore-aar applies only to build, run, and dev")
 			return 2
@@ -191,6 +196,18 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if *f.icon != "" {
+		if *f.platform != "macos" {
+			fmt.Fprintln(stderr, "--icon applies only to --platform macos")
+			return 2
+		}
+		resolved, err := checkIcon(*f.icon)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		*f.icon = resolved
+	}
 	if *f.hostTemplate != "" {
 		resolved, err := filepath.Abs(*f.hostTemplate)
 		if err != nil {
@@ -226,6 +243,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 		a.CalendarUsage = strings.TrimSpace(*f.calendarUsage)
 	}
 	a.HostTemplate = *f.hostTemplate
+	a.Icon = *f.icon
 	a.Renderer = *f.renderer
 	a.DebugTrace = *f.debugTrace
 	a.CameraUsage = strings.TrimSpace(*f.cameraUsage)

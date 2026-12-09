@@ -27,8 +27,14 @@ type renderer struct {
 
 func newRenderer(t *testing.T, src Source, history string) *renderer {
 	t.Helper()
-	s := &screens{src: src, historyPath: history, apps: make(map[string]appList),
-		now: func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }}
+	return newRendererAt(t, src, history, func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) })
+}
+
+// newRendererAt is newRenderer on the clock now, which also says the
+// window can watch live screens.
+func newRendererAt(t *testing.T, src Source, history string, now func() time.Time) *renderer {
+	t.Helper()
+	s := &screens{src: src, historyPath: history, apps: make(map[string]appList), now: now}
 	app, err := s.routes()
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +45,7 @@ func newRenderer(t *testing.T, src Source, history string) *renderer {
 	}
 	r := &renderer{t: t, runtime: runtime}
 	available := map[nativeui.Capability]nativeui.Support{}
-	for _, c := range []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityPresentation, nativeui.CapabilityAnnouncement} {
+	for _, c := range []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityPresentation, nativeui.CapabilityAnnouncement, nativeui.CapabilityLive} {
 		available[c] = nativeui.SupportAvailable
 	}
 	hello := r.send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: available}})
