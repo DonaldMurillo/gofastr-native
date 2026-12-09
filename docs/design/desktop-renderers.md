@@ -1,13 +1,15 @@
 # Desktop renderers
 
-Status: the macOS, Windows and Linux native renderers (steps 1 to 3) and
-the macOS, Windows and Linux web hosts are built; see
+Status: the macOS, Windows and Linux native renderers (steps 1 to 3),
+the macOS, Windows and Linux web hosts, and the GPU window on all three
+are built; see
 [status](status.md#macos-native-renderer-appkit),
 [status](status.md#windows-native-renderer),
 [status](status.md#linux-gtk-4-renderer),
 [status](status.md#macos-web-host-wkwebview),
-[status](status.md#windows-web-host-webview2) and
-[status](status.md#linux-web-host-webkitgtk).
+[status](status.md#windows-web-host-webview2),
+[status](status.md#linux-web-host-webkitgtk) and
+[status](status.md#nativeui-screens-in-the-gpu-window).
 
 ## Goal
 
@@ -19,7 +21,7 @@ operating system gets three kinds of renderer:
 |---|---|---|---|
 | Native | AppKit (`render/macos`, Swift) | Win32 common controls (`render/windows`, Go) | GTK 4 (`render/linux`, Go) |
 | Web | WKWebView | WebView2 | WebKitGTK |
-| GPU | `render/desktop` | `render/desktop` | `render/desktop` (needs its Linux backend) |
+| GPU | `render/desktop` (Metal) | `render/desktop` (DirectX) | `render/desktop` (OpenGL on X11) |
 
 Native comes first. Web and GPU follow once the native renderers show
 what the desktop needs from the shared screen model.
@@ -169,6 +171,92 @@ operating system; GOARCH comes from the environment. `hello` names the
 renderer `gtk`. Packaging (a `.desktop` file, AppImage, Flatpak) comes
 later.
 
+## Linux: the GPU window
+
+`render/desktop` runs on Linux through Ebitengine's X11 backend and
+draws with OpenGL. In a Wayland session the window is an X11 window
+under XWayland. Ebitengine v2.10 binds libX11, its extensions and libGL
+with `purego`; its only cgo file is an opt-in check of its own struct
+layouts behind a build tag. So the GPU window builds with
+`CGO_ENABLED=0` and needs no X11 or GL headers.
+
+`build --platform linux --renderer gpu` therefore cross-compiles from any
+operating system, as the GTK renderer does: `GOOS=linux CGO_ENABLED=0`,
+GOARCH from the environment, and a plain `<Exe>` binary in the output
+directory. The plan considered three ways to handle a cgo build:
+building only on Linux with an error elsewhere, building inside a
+container when Docker is available, and cross-compiling with zig cc or
+a sysroot. All three answer a problem this Ebitengine version does not
+have, and each adds a requirement (a Linux machine, Docker, a C
+toolchain) that the binary does not need. If a later Ebitengine needs cgo
+on Linux again, the build fails at its compile step with `CGO_ENABLED=0`
+rather than producing a broken binary, and this choice gets revisited.
+
+The binary loads these libraries at startup: `libX11.so.6`,
+`libXrandr.so.2`, `libXcursor.so.1`, `libXinerama.so.1`, `libXi.so.6`,
+`libXrender.so.1`, `libXext.so.6`, and `libGL.so.1` (or `libOpenGL.so.0`
+with `libGLX.so.0`). On Debian and Ubuntu they come from `libx11-6`,
+`libxrandr2`, `libxcursor1`, `libxinerama1`, `libxi6`, `libxrender1`,
+`libxext6` and `libgl1`, which a desktop install already has.
+
+Platform pieces, against what macOS and Windows have:
+
+- Data in `$XDG_DATA_HOME/<ID>`, or `~/.local/share/<ID>`, through the
+  helper the GTK renderer and the WebKitGTK host use
+  (`render/internal/xdg`).
+- Ctrl for copy, cut, paste and select all. The clipboard goes through
+  `wl-copy` and `wl-paste` in a Wayland session, else `xclip` or `xsel`.
+  Ebitengine has no clipboard API. Without one of those tools copy and
+  paste do nothing.
+- No occlusion watch. X11 sends an Expose event when a covered part of
+  the window shows again, and that event wakes Ebitengine's wait for
+  events, which presents a frame. macOS needs the watch because
+  Ebitengine does not present while the window is covered.
+- No dark title bar. The window manager draws the title bar. GTK asks
+  for a dark one through the `_GTK_THEME_VARIANT` window property, but
+  Ebitengine does not expose the X11 window to set it on, so the title
+  bar keeps the window manager's default.
+- No screen reader access. The window keeps its accessibility tree
+  (`accessibility.go`) but does not publish it over AT-SPI, so Orca sees
+  an empty window. On Windows the tree goes out through UI Automation;
+  macOS has no bridge either.
+- Text input through Ebitengine's `exp/textinput`, which on X11 uses
+  XIM. IBus and Fcitx serve XIM when `XMODIFIERS` names them
+  (`@im=ibus`, `@im=fcitx`). With an input method that offers the
+  on-the-spot style the window draws the composition inline; with one
+  that offers only over-the-spot, the input method draws it and the
+  window gets the committed text. Neither has been tried with a real
+  input method.
+
+The checks ran under Xvfb in a Debian container with Mesa's software
+OpenGL. A container like it:
+
+```
+FROM golang:1.27.4-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libx11-6 libxrandr2 libxcursor1 libxinerama1 libxi6 libxrender1 \
+    libxext6 libgl1 libegl1 libgl1-mesa-dri \
+    xvfb openbox wmctrl xdotool xclip imagemagick
+```
+
+Then, inside it, with the repository mounted at `/src`:
+
+```
+cd /src
+go run ./cmd/gofastr-native build --platform linux --renderer gpu \
+    --pkg ./examples/notes/notesnative --out /work/out
+Xvfb :99 -screen 0 1400x900x24 & export DISPLAY=:99
+openbox &
+LIBGL_ALWAYS_SOFTWARE=1 /work/out/Notesnative &
+import -window root shot.png
+```
+
+xdotool clicks need a pause between press and release (`mousedown 1`,
+`sleep 0.15`, `mouseup 1`): Ebitengine reads the button once a frame, and
+a press and release inside one frame never shows as a press. The window
+manager is there so `wmctrl -c` can ask the window to close; xdotool's
+`windowclose` destroys it without asking.
+
 ## Web and GPU
 
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
@@ -183,8 +271,7 @@ later.
 ## CLI
 
 - `build` and `run --platform macos|windows|linux --renderer native`,
-  `--platform macos|windows|linux --renderer webview`, and `--platform
-  macos|windows --renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
+  `--renderer webview` and `--renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
   push, widgets, URL schemes, `--device` and the rest) are refused.
 - Each platform's build and run live in their own file:
   `desktopmac.go`, `desktopwin.go`, `desktoplinux.go`. Shared changes
@@ -219,5 +306,5 @@ entry says which; a container run leaves the desktop run NOT RUN.
    on macOS and Windows).
 5. Web (built: `--platform macos|windows|linux --renderer webview`),
    then GPU
-   (`desktop.RunScreens` and `build --renderer gpu` built for macOS and
-   Windows).
+   (`desktop.RunScreens` and `build --renderer gpu` built for macOS,
+   Windows and Linux).

@@ -21,7 +21,8 @@ import (
 // operating system. GOARCH comes from the environment, as for any go
 // build; set it to build for another architecture. With --renderer
 // webview the main package calls render/webkitgtk instead, which shows the
-// app's pages in WebKitGTK 6.0, opened the same way.
+// app's pages in WebKitGTK 6.0, opened the same way. --renderer gpu builds
+// through buildGPU (desktopgpu.go) and starts here like the others.
 
 // linuxMainDir is the overlay directory, under the app package, that holds
 // the generated main package.
@@ -186,8 +187,11 @@ func runLinux(r *runner, a app, artifact string, opts runOpts) error {
 	}
 	if linuxHostOS != "linux" && !r.dryRun {
 		needs := "GTK 4"
-		if a.Renderer == "webview" {
+		switch a.Renderer {
+		case "webview":
 			needs = "WebKitGTK 6.0"
+		case "gpu":
+			needs = "an X11 display (or XWayland) and OpenGL"
 		}
 		return fmt.Errorf("--platform linux: run needs a Linux computer with %s; copy %s to one", needs, artifact)
 	}

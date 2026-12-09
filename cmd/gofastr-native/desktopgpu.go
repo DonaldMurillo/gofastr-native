@@ -7,17 +7,21 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"text/template"
 )
 
 // --renderer gpu draws the app's screens in the GPU window
-// (render/desktop) on macOS and Windows. The executable is an ordinary Go
+// (render/desktop) on macOS, Windows and Linux. The executable is an ordinary Go
 // program: a generated main package that passes the app package's
 // functions to desktop.MainScreens, compiled from a build overlay as if it
 // were a subdirectory of the app package, so the app's own module resolves
 // every import and nothing is written into its source tree. On macOS the
 // executable goes into an .app bundle with an Info.plist and an ad-hoc
-// signature; on Windows it is <Exe>.exe with the renderer's manifest.
+// signature; on Windows it is <Exe>.exe with the renderer's manifest; on
+// Linux it is a plain <Exe> binary. Ebitengine opens X11 and OpenGL with
+// dlopen on Linux, so the Linux build needs no cgo and cross-compiles from
+// any operating system, as the GTK renderer's does.
 
 // gpuMainDir is the overlay directory, under the app package, that holds
 // the generated main package.
@@ -63,11 +67,11 @@ func gpuMainSource(a app, platform string) ([]byte, error) {
 }
 
 // buildGPU builds the app for --renderer gpu: dir/<Exe>.app on macOS,
-// dir/<Exe>.exe on Windows.
+// dir/<Exe>.exe on Windows and dir/<Exe> on Linux.
 func buildGPU(r *runner, a app, platform, dir string) (string, error) {
-	goos := map[string]string{"macos": "darwin", "windows": "windows"}[platform]
+	goos := map[string]string{"macos": "darwin", "windows": "windows", "linux": "linux"}[platform]
 	if goos == "" {
-		return "", fmt.Errorf("--renderer gpu supports --platform macos and windows")
+		return "", fmt.Errorf("--renderer gpu supports --platform macos, windows and linux")
 	}
 	if platform == "macos" && macHostOS != "darwin" && !r.dryRun {
 		return "", fmt.Errorf("--platform macos builds only on macOS (it signs the app with codesign)")
@@ -87,13 +91,19 @@ func buildGPU(r *runner, a app, platform, dir string) (string, error) {
 	}
 	exe := filepath.Join(dir, a.Exe+".exe")
 	env := []string{"GOOS=windows", "GOARCH=" + windowsGOARCH(), "CGO_ENABLED=0"}
-	ldflags := "-ldflags=-H=windowsgui"
+	flags := []string{"-ldflags=-H=windowsgui"}
 	appDir := filepath.Join(dir, a.Exe+".app")
 	contents := filepath.Join(appDir, "Contents")
-	if platform == "macos" {
+	switch platform {
+	case "linux":
+		// GOARCH comes from the environment, as for the GTK renderer.
+		exe = filepath.Join(dir, a.Exe)
+		env = []string{"GOOS=linux", "CGO_ENABLED=0"}
+		flags = nil
+	case "macos":
 		exe = filepath.Join(contents, "MacOS", a.Exe)
 		env = []string{"GOOS=darwin"}
-		ldflags = "-ldflags=-s -w"
+		flags = []string{"-ldflags=-s -w"}
 		if err := r.do("create "+appDir, func() error {
 			if err := os.RemoveAll(appDir); err != nil {
 				return err
@@ -105,12 +115,13 @@ func buildGPU(r *runner, a app, platform, dir string) (string, error) {
 	}
 	saved := r.env
 	r.env = append(append([]string(nil), r.env...), env...)
-	err = r.run(fmt.Sprintf("compile %s (%s)", filepath.Base(exe), env[0]), "go", "build", "-overlay", filepath.Join(work, "overlay.json"), ldflags, "-o", exe, a.PkgPath+"/"+gpuMainDir)
+	args := append(append([]string{"build", "-overlay", filepath.Join(work, "overlay.json")}, flags...), "-o", exe, a.PkgPath+"/"+gpuMainDir)
+	err = r.run(fmt.Sprintf("compile %s (%s)", filepath.Base(exe), strings.Join(env, " ")), "go", args...)
 	r.env = saved
 	if err != nil {
 		return "", err
 	}
-	if platform == "windows" {
+	if platform != "macos" {
 		return exe, nil
 	}
 	if err := r.do("write Info.plist into the bundle", func() error {
