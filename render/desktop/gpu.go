@@ -21,7 +21,10 @@ type gpuWindow struct {
 	dirty             atomic.Bool
 	accessibilityWake chan struct{}
 	// uncovered asks for a frame when the window is uncovered (macOS).
-	uncovered   chan struct{}
+	uncovered chan struct{}
+	// tooltipWake asks for the frame that shows a tooltip.
+	tooltipWake chan struct{}
+	tip         tooltipState
 	scene       scene
 	theme       gpuTheme
 	paintTheme  gpuTheme
@@ -66,6 +69,7 @@ func newGPUWindow(ctx context.Context, view func() View) (*gpuWindow, error) {
 		deviceScale: 1, firstFrame: true,
 		accessibilityWake: make(chan struct{}, 1),
 		uncovered:         make(chan struct{}, 1),
+		tooltipWake:       make(chan struct{}, 1),
 	}
 	if err := w.scene.set(workspaceContent(w.current)); err != nil {
 		return nil, err
@@ -138,6 +142,8 @@ func (w *gpuWindow) watch(updates <-chan struct{}, done <-chan struct{}, stopped
 		case <-w.uncovered:
 			// Draw again, so the window shows its current view.
 			w.dirty.Store(true)
+			requestFrame()
+		case <-w.tooltipWake:
 			requestFrame()
 		case <-ticks:
 			if w.dirty.Load() || w.ctx.Err() != nil {
@@ -330,7 +336,9 @@ func (w *gpuWindow) pointer(point image.Point) {
 	if ebiten.CursorShape() != cursor {
 		ebiten.SetCursorShape(cursor)
 	}
-	w.button(point, ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft), inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft))
+	pressed := ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft)
+	w.hover(hit, point, pressed, time.Now())
+	w.button(point, pressed, inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft))
 	if w.openChoice == "" && w.openMenu == "" {
 		_, delta := ebiten.Wheel()
 		w.wheel(hit, delta)

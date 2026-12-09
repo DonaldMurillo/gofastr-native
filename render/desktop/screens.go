@@ -423,7 +423,7 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 	key := paneKey(p)
 	bar := []Node{}
 	if p.CanGoBack {
-		bar = append(bar, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
+		bar = append(bar, PushButton(key+"-back", Button{Label: "Back", Icon: IconBack, Press: w.controller.Back}).Width(iconButtonWidth))
 	}
 	bar = append(bar, Heading(p.Heading))
 	rows := []Node{}
@@ -449,25 +449,49 @@ func scrolls(p nativeframe.PaneView) bool {
 }
 
 // actionNodes are a pane's actions as buttons, with the actions that have
-// no icon in a More menu. The primary action comes last.
+// no icon in a More menu. An action with an icon shows the icon, with its
+// label as the button's accessible name and tooltip. The primary action
+// comes last.
 func (w *screens) actionNodes(p nativeframe.PaneView) []Node {
 	key, level := paneKey(p), p.Level
 	var nodes []Node
 	act := func(id string) func() { return func() { w.controller.Action(level, id) } }
 	for _, command := range p.Commands {
-		nodes = append(nodes, PushButton(key+"-do-"+command.ID, Button{Label: command.Label, Press: act(command.ID)}).Width(buttonWidth(command.Label)))
+		button := Button{Label: command.Label, Press: act(command.ID)}
+		width := buttonWidth(command.Label)
+		if icon, ok := screenIcons[command.Icon]; ok {
+			button.Icon, width = icon, iconButtonWidth
+		}
+		nodes = append(nodes, PushButton(key+"-do-"+command.ID, button).Width(width))
 	}
 	if len(p.More) > 0 {
 		items := make([]MenuItem, len(p.More))
 		for i, more := range p.More {
 			items[i] = MenuItem{Label: more.Label, Action: act(more.ID)}
 		}
-		nodes = append(nodes, MenuButton(key+"-more", Menu{Label: "More", Items: items}))
+		nodes = append(nodes, MenuButton(key+"-more", Menu{Label: "More", Icon: IconMore, Items: items}).Width(iconButtonWidth))
 	}
 	if p.Primary != nil {
 		nodes = append(nodes, PushButton(key+"-do-"+p.Primary.ID, Button{Label: p.Primary.Label, Press: act(p.Primary.ID)}).Width(buttonWidth(p.Primary.Label)))
 	}
 	return nodes
+}
+
+// screenIcons are the window's icons for nativeui's semantic icons. They
+// follow the symbols the other renderers use: SF Symbols on macOS, Segoe
+// glyphs on Windows and freedesktop names in GTK.
+var screenIcons = map[nativeui.Icon]Icon{
+	nativeui.IconCompose:  IconCompose,
+	nativeui.IconInfo:     IconInfo,
+	nativeui.IconShare:    IconShare,
+	nativeui.IconFile:     IconFile,
+	nativeui.IconPhoto:    IconPhoto,
+	nativeui.IconAudio:    IconAudio,
+	nativeui.IconNotes:    IconNotes,
+	nativeui.IconSettings: IconSettings,
+	nativeui.IconRefresh:  IconRefresh,
+	nativeui.IconDevice:   IconDevice,
+	nativeui.IconBuild:    IconBuild,
 }
 
 // bodyNodes are a screen's content under its toolbar. In a sheet the
@@ -694,7 +718,7 @@ func (w *screens) sheetDialog(sheet nativeframe.SheetView) Dialog {
 	content := []Node{Scroll("sheet-scroll:"+p.Key, VStack(8, w.bodyNodes(p, true, false)...))}
 	var row []Node
 	if p.CanGoBack {
-		row = append(row, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
+		row = append(row, PushButton(key+"-back", Button{Label: "Back", Icon: IconBack, Press: w.controller.Back}).Width(iconButtonWidth))
 	}
 	row = append(row, Node{})
 	primary := p.Primary

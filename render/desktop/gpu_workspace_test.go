@@ -15,8 +15,8 @@ import (
 
 // testGPUWorkspace opens a real window: it checks the graphics library,
 // that the back buffer matches the window at the display's scale, a custom
-// paint node and the selected-row indicator in the back buffer, and that a
-// paused table keeps its viewport while rows arrive.
+// paint node, an icon button and the selected-row indicator in the back
+// buffer, and that a paused table keeps its viewport while rows arrive.
 func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 	const initial = 100_000
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -34,6 +34,7 @@ func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 		right := VStack(4,
 			Paint(func(c Canvas) { c.Fill(c.Bounds().Inset(-4), marker) }).Height(12),
 			Details("details", Detail{Title: "Entry details", Text: "Paused on the selected log entry."}),
+			HStack(0, PushButton("icon", Button{Label: "Share", Icon: IconShare, Press: func() {}}).Width(iconButtonWidth), Node{}),
 		)
 		return View{Title: library.String() + " graphics test", Content: Split("workspace", 68, right, VirtualTable("logs", table))}
 	})
@@ -83,6 +84,10 @@ func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 				fail(errors.New("custom canvas drew outside its bounds"))
 				return
 			}
+			if err := checkIconPixels(window, screen); err != nil {
+				fail(err)
+				return
+			}
 			cancel()
 			return
 		}
@@ -101,4 +106,39 @@ func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 		return fmt.Errorf("GPU run ended at %d entries after %d draws", count, drawn)
 	}
 	return nil
+}
+
+// checkIconPixels checks that the icon button drew its icon in the text
+// colour inside the icon's square, leaving the button's corner bare.
+func checkIconPixels(window *gpuWindow, screen *ebiten.Image) error {
+	item, ok := window.scene.find("icon")
+	if !ok {
+		return errors.New("the icon button was not placed")
+	}
+	box := window.deviceScale.rect(iconBox(item.controlBox()))
+	inked := 0
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		for x := box.Min.X; x < box.Max.X; x++ {
+			// Antialiased strokes at a scale of 1 rarely reach the
+			// full colour: count pixels nearer the text colour than
+			// the button's or the accent.
+			c := color.RGBAModel.Convert(screen.At(x, y)).(color.RGBA)
+			if d := distance(c, textColor); d < distance(c, control) && d < distance(c, accent) {
+				inked++
+			}
+		}
+	}
+	if inked < box.Dx() {
+		return fmt.Errorf("the icon inked %d pixels of %v in the text colour", inked, box)
+	}
+	corner := window.deviceScale.rect(item.controlBox().Inset(2)).Min
+	if got := color.RGBAModel.Convert(screen.At(corner.X, corner.Y)); got != control {
+		return fmt.Errorf("icon button corner = %v, want the control colour", got)
+	}
+	return nil
+}
+
+func distance(a, b color.RGBA) int {
+	d := func(x, y uint8) int { return (int(x) - int(y)) * (int(x) - int(y)) }
+	return d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)
 }
