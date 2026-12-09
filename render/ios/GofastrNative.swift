@@ -134,6 +134,14 @@ struct MobileReply: Decodable {
     let changed: Bool?
 }
 extension MobileResponse {
+    static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
+        guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
+              response.version == 1, let screen = response.screen, response.navigation == nil,
+              response.presentation == nil, response.files == nil, response.service == nil, response.share == nil,
+              (screen.requires ?? []).allSatisfy({ available.contains($0.capability) }) else { return nil }
+        return screen
+    }
+
     /// The failure reported when a versioned-only foreground task reaches a
     /// backend without the mobile command protocol.
     func unsupportedFailure(legacy: Bool) -> MobileFailure? {
@@ -419,7 +427,7 @@ public final class GofastrNativeRenderer {
             guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
             let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
             let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
-            return MobileLocalRoute.screen(from: encoded, available: available)
+            return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
         if starting { queuedRoutes.append((route, target.form?.draft?.key)) }
