@@ -19,6 +19,8 @@ import (
 
 type gpuTheme struct {
 	body, heading, title, mono *text.GoTextFace
+	// small is the secondary line of a list row.
+	small *text.GoTextFace
 }
 
 func (t gpuTheme) scaled(scale float64) gpuTheme {
@@ -30,7 +32,7 @@ func (t gpuTheme) scaled(scale float64) gpuTheme {
 		copy.Size *= scale
 		return &copy
 	}
-	return gpuTheme{body: resize(t.body), heading: resize(t.heading), title: resize(t.title), mono: resize(t.mono)}
+	return gpuTheme{body: resize(t.body), heading: resize(t.heading), title: resize(t.title), mono: resize(t.mono), small: resize(t.small)}
 }
 
 func newGPUTheme() (gpuTheme, error) {
@@ -51,6 +53,7 @@ func newGPUTheme() (gpuTheme, error) {
 		heading: &text.GoTextFace{Source: bold, Size: 14},
 		title:   &text.GoTextFace{Source: bold, Size: 22},
 		mono:    &text.GoTextFace{Source: mono, Size: 13},
+		small:   &text.GoTextFace{Source: regular, Size: 12},
 	}, nil
 }
 
@@ -258,18 +261,23 @@ func (w *gpuWindow) drawTable(p gpuPainter, item placedNode, focused bool) {
 		cell := cellRect(header, table.Columns, column)
 		p.label(cell, spec.Title, w.paintTheme.heading, textColor, 9)
 	}
+	height := table.rowHeight()
 	for i := 0; i < v.page; i++ {
 		row := v.top + i
 		if row >= table.Count || table.Cell == nil {
 			break
 		}
-		y := rows.Min.Y + i*rowHeight
-		line := image.Rect(rows.Min.X, y, rows.Max.X, y+rowHeight)
+		y := rows.Min.Y + i*height
+		line := image.Rect(rows.Min.X, y, rows.Max.X, y+height)
 		if row == table.Selected {
 			p.fill(line, selected)
-			p.fill(image.Rect(line.Min.X, y, line.Min.X+3, y+rowHeight), accent)
-		} else if row%2 == 1 {
+			p.fill(image.Rect(line.Min.X, y, line.Min.X+3, y+height), accent)
+		} else if row%2 == 1 && !table.listRows() {
 			p.fill(line, shaded)
+		}
+		if table.listRows() {
+			w.drawListRow(p, table, row, line)
+			continue
 		}
 		for column := range table.Columns {
 			cell := cellRect(line, table.Columns, column)
@@ -282,6 +290,35 @@ func (w *gpuWindow) drawTable(p gpuPainter, item placedNode, focused bool) {
 		p.fill(image.Rect(header.Min.X, header.Min.Y, header.Max.X, header.Min.Y+1), accent)
 	}
 	p.fill(scrollThumb(item), border)
+}
+
+// drawListRow draws a two-line list row: the title in the body face over
+// the subtitle in the small, muted one, and the trailing text at the right
+// in muted ink. The trailing text keeps its width; the title and subtitle
+// are cut to what is left.
+func (w *gpuWindow) drawListRow(p gpuPainter, table Table, row int, line image.Rectangle) {
+	const inset = 12
+	content := line
+	if table.Trailing != nil {
+		if trailing := table.Trailing(row); trailing != "" {
+			width := int(text.Advance(trailing, w.paintTheme.small)/float64(p.dpiScale)) + 2*inset
+			right := image.Rect(max(line.Min.X, line.Max.X-width), line.Min.Y, line.Max.X, line.Max.Y)
+			p.label(right, trailing, w.paintTheme.small, muted, inset)
+			content.Max.X = right.Min.X
+		}
+	}
+	title := table.Cell(row, 0)
+	subtitle := ""
+	if table.Subtitle != nil {
+		subtitle = table.Subtitle(row)
+	}
+	if subtitle == "" {
+		p.label(content, title, w.paintTheme.body, textColor, inset)
+		return
+	}
+	mid := line.Min.Y + line.Dy()/2 + 1
+	p.label(image.Rect(content.Min.X, line.Min.Y+4, content.Max.X, mid), title, w.paintTheme.body, textColor, inset)
+	p.label(image.Rect(content.Min.X, mid, content.Max.X, line.Max.Y-4), subtitle, w.paintTheme.small, muted, inset)
 }
 
 func cellRect(line image.Rectangle, columns []Column, column int) image.Rectangle {
