@@ -99,6 +99,13 @@ func (b *textBuffer) move(pos int, extend bool) {
 	}
 }
 
+// selectAll selects the whole value, caret at its end. Like any move
+// that is not Up or Down, it forgets the vertical goal.
+func (b *textBuffer) selectAll() {
+	b.keepGoal = false
+	b.anchor, b.cursor = 0, len(b.value)
+}
+
 func (b *textBuffer) replace(start, end int, value string) bool {
 	next := b.value[:start] + value + b.value[end:]
 	b.keepGoal = false
