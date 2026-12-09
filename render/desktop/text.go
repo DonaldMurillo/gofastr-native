@@ -118,13 +118,30 @@ func (b *textBuffer) wrap(width int, face any, measure func(string) float64) {
 			hi = hard[i+1] - 1
 		}
 		b.lines, b.soft = append(b.lines, lo), append(b.soft, false)
-		for lo < hi && measure(b.value[lo:hi]) > float64(width) {
-			// The stops after lo up to hi: the last one that fits ends the line.
+		fits := func(stop int) bool { return measure(b.value[lo:b.stops[stop]]) <= float64(width) }
+		for lo < hi {
+			// The stops after lo up to hi: the last one that fits ends the
+			// line. Probing 1, 2, 4… stops ahead, then searching between
+			// the last that fit and the first that did not, measures at
+			// most about twice the line, never the rest of a long line.
 			first, _ := slices.BinarySearch(b.stops, lo+1)
 			last, _ := slices.BinarySearch(b.stops, hi)
-			fit := first + sort.Search(last-first+1, func(n int) bool {
-				return measure(b.value[lo:b.stops[first+n]]) > float64(width)
-			}) - 1
+			good, bad := first-1, last+1
+			for n := 1; ; n *= 2 {
+				probe := min(first+n-1, last)
+				if !fits(probe) {
+					bad = probe
+					break
+				}
+				good = probe
+				if probe == last {
+					break
+				}
+			}
+			if good == last {
+				break // the rest of the line fits
+			}
+			fit := good + 1 + sort.Search(bad-good-1, func(n int) bool { return !fits(good + 1 + n) }) - 1
 			// A character wider than the line still takes one.
 			fit = max(fit, first)
 			end := b.stops[fit]

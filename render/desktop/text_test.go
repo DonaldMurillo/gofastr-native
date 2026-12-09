@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"image"
+	"strings"
 	"testing"
 )
 
@@ -123,5 +124,25 @@ func TestTextAreaWrapKeepsItsScroll(t *testing.T) {
 	b.wrap(100, "face", tenPixels)
 	if b.scrollLine != 1 || len(b.lines) != 4 {
 		t.Fatalf("at ten characters a line: scroll %d of %d lines", b.scrollLine, len(b.lines))
+	}
+}
+
+// Wrapping a long line measures about each visual line, not the rest of
+// the text each time.
+func TestTextAreaWrapMeasuresEachLineOnly(t *testing.T) {
+	var b textBuffer
+	b.sync(strings.Repeat("abcd ", 2000), true)
+	measured := 0
+	b.wrap(80, "face", func(s string) float64 {
+		measured += len(s)
+		return tenPixels(s)
+	})
+	if len(b.lines) != 2000 { // one "abcd " a line
+		t.Fatalf("%d lines", len(b.lines))
+	}
+	// Each line costs under a hundred measured bytes; the
+	// whole rest of the text each time would be millions.
+	if measured > 200_000 {
+		t.Fatalf("measured %d bytes to wrap 10000", measured)
 	}
 }
