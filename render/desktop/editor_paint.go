@@ -14,6 +14,7 @@ var fieldError = color.RGBA{250, 156, 147, 255}
 func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 	field := item.node.value.(Field)
 	edit, clip := item.editBox(), item.textClip()
+	w.wrapText(item)
 	b := item.state.edit
 	outline, ink := border, textColor
 	switch {

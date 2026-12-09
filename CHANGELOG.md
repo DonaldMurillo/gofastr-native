@@ -185,6 +185,10 @@ This repository holds two Go modules, tagged separately:
   screens window draws a screen's text alone in a pane as a read-only
   area, so a text longer than the window, such as an app's log in the
   devices companion, scrolls instead of being cut off.
+- Text areas in the GPU window wrap long lines to their width, at the
+  last space that fits, and keep the same text at the top when the
+  window is resized. Page Up and Page Down move the caret a page in a
+  text area; they did nothing there before.
 - `desktop.Scroll` is a vertical scroll area for the GPU window, with a
   scroll bar while its content overflows. The wheel, the trackpad, the
   bar, and Page Up and Page Down scroll it, and Tab or a focus request
