@@ -16,6 +16,11 @@ type textBuffer struct {
 	stops, lines        []int
 	cursor, anchor      int
 	scrollX, scrollLine int
+	// goalX is the caret's x, in logical pixels from the line's start,
+	// that Up and Down aim for while keepGoal is set: moving through a
+	// short line does not lose it.
+	goalX    float64
+	keepGoal bool
 }
 
 func cleanInput(value string, multiline bool) string {
@@ -87,14 +92,23 @@ func (b *textBuffer) selection() (int, int) {
 }
 
 func (b *textBuffer) move(pos int, extend bool) {
+	b.keepGoal = false
 	b.cursor = b.boundary(pos)
 	if !extend {
 		b.anchor = b.cursor
 	}
 }
 
+// selectAll selects the whole value, caret at its end. Like any move
+// that is not Up or Down, it forgets the vertical goal.
+func (b *textBuffer) selectAll() {
+	b.keepGoal = false
+	b.anchor, b.cursor = 0, len(b.value)
+}
+
 func (b *textBuffer) replace(start, end int, value string) bool {
 	next := b.value[:start] + value + b.value[end:]
+	b.keepGoal = false
 	b.cursor = start + len(value)
 	b.anchor = b.cursor
 	if next == b.value {
@@ -122,14 +136,4 @@ func (b *textBuffer) lineBounds(line int) (int, int) {
 		end = b.lines[line+1] - 1
 	}
 	return start, end
-}
-
-func (b *textBuffer) vertical(delta int) int {
-	current := b.line(b.cursor)
-	next := max(0, min(len(b.lines)-1, current+delta))
-	from, _ := slices.BinarySearch(b.stops, b.lines[current])
-	cursor, _ := slices.BinarySearch(b.stops, b.cursor)
-	start, end := b.lineBounds(next)
-	nextFrom, _ := slices.BinarySearch(b.stops, start)
-	return min(end, b.stops[min(len(b.stops)-1, nextFrom+cursor-from)])
 }

@@ -124,10 +124,13 @@ func Details(key string, detail Detail) Node {
 }
 
 // Field is a controlled text field. Change receives committed text. Submit
-// runs on Enter in TextInput or Ctrl+Enter in TextArea.
+// runs on Enter in TextInput or Ctrl+Enter in TextArea. Text is drawn in
+// the window's proportional UI font; Mono draws it in the monospaced font
+// instead, for code, logs or columns of figures.
 type Field struct {
 	Label, Value, Placeholder, Error string
 	Disabled                         bool
+	Mono                             bool
 	Change                           func(string)
 	Submit                           func()
 }

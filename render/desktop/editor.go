@@ -47,13 +47,30 @@ func (p placedNode) textClip() image.Rectangle {
 	return clip
 }
 
+// fieldFace is the face a field's text is measured in, in logical pixels:
+// the proportional UI face, or the monospaced face for a Mono field.
+func (w *gpuWindow) fieldFace(item placedNode) *text.GoTextFace {
+	if item.node.value.(Field).Mono {
+		return w.theme.mono
+	}
+	return w.theme.body
+}
+
+// fieldPaintFace is fieldFace at the display's scale, for drawing.
+func (w *gpuWindow) fieldPaintFace(item placedNode) *text.GoTextFace {
+	if item.node.value.(Field).Mono {
+		return w.paintTheme.mono
+	}
+	return w.paintTheme.body
+}
+
 func visibleTextLines(item placedNode) int { return max(1, item.textClip().Dy()/textLineHeight) }
 
 func (w *gpuWindow) caret(item placedNode) image.Point {
 	b := item.state.edit
 	clip := item.textClip()
 	line := b.line(b.cursor)
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.theme.mono))
+	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
 	return image.Pt(clip.Min.X+x-b.scrollX, clip.Min.Y+(line-b.scrollLine)*textLineHeight)
 }
 
@@ -69,7 +86,7 @@ func (w *gpuWindow) keepCaret(item placedNode) {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.theme.mono))
+	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 }
@@ -83,7 +100,7 @@ func (w *gpuWindow) revealPreedit(item placedNode) {
 	start, _ := b.selection()
 	lo, _ := b.lineBounds(line)
 	from := max(start, lo)
-	x := int(text.Advance(b.value[lo:from]+w.text.preedit, w.theme.mono))
+	x := int(text.Advance(b.value[lo:from]+w.text.preedit, w.fieldFace(item)))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 	w.scene.reveal(item.node.key)
@@ -93,16 +110,40 @@ func (w *gpuWindow) textPosition(item placedNode, point image.Point) int {
 	b := item.state.edit
 	clip := item.textClip()
 	line := max(0, min(len(b.lines)-1, b.scrollLine+(point.Y-clip.Min.Y)/textLineHeight))
+	return w.stopNear(item, line, float64(point.X-clip.Min.X+b.scrollX))
+}
+
+// stopNear returns the caret stop on a line nearest x, measured in the
+// field's face from the line's start: the first stop whose next
+// character's middle lies past x.
+func (w *gpuWindow) stopNear(item placedNode, line int, x float64) int {
+	b := item.state.edit
 	start, end := b.lineBounds(line)
 	left, _ := slices.BinarySearch(b.stops, start)
 	right, _ := slices.BinarySearch(b.stops, end)
-	x := float64(point.X - clip.Min.X + b.scrollX)
+	face := w.fieldFace(item)
 	i := sort.Search(right-left, func(i int) bool {
-		a := text.Advance(b.value[start:b.stops[left+i]], w.theme.mono)
-		z := text.Advance(b.value[start:b.stops[left+i+1]], w.theme.mono)
+		a := text.Advance(b.value[start:b.stops[left+i]], face)
+		z := text.Advance(b.value[start:b.stops[left+i+1]], face)
 		return (a+z)/2 >= x
 	})
 	return b.stops[left+i]
+}
+
+// verticalPosition is where Up (delta -1) or Down (+1) puts the caret in a
+// text area: the stop on the next line nearest the caret's x, or the x the
+// last Up or Down aimed for.
+func (w *gpuWindow) verticalPosition(item placedNode, delta int) int {
+	b := item.state.edit
+	line := b.line(b.cursor)
+	if !b.keepGoal {
+		b.goalX = text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item))
+	}
+	next := max(0, min(len(b.lines)-1, line+delta))
+	if next == line {
+		return b.cursor
+	}
+	return w.stopNear(item, next, b.goalX)
 }
 
 func (w *gpuWindow) confirmInput() {
@@ -250,7 +291,7 @@ func (w *gpuWindow) inputKeys() bool {
 	switch {
 	case ctrl && just(ebiten.KeyA):
 		restart()
-		b.anchor, b.cursor = 0, len(b.value)
+		b.selectAll()
 		w.revealCaret(item)
 	case ctrl && just(ebiten.KeyC):
 		w.copyMessage(b.value[start:end])
@@ -276,10 +317,15 @@ func (w *gpuWindow) inputKeys() bool {
 			pos = end
 		}
 		move(pos)
-	case just(ebiten.KeyArrowUp) && item.node.kind == areaNode:
-		move(b.vertical(-1))
-	case just(ebiten.KeyArrowDown) && item.node.kind == areaNode:
-		move(b.vertical(1))
+	case (just(ebiten.KeyArrowUp) || just(ebiten.KeyArrowDown)) && item.node.kind == areaNode:
+		delta := 1
+		if just(ebiten.KeyArrowUp) {
+			delta = -1
+		}
+		pos := w.verticalPosition(item, delta)
+		goal := b.goalX
+		move(pos)
+		b.goalX, b.keepGoal = goal, true
 	case just(ebiten.KeyHome):
 		move(b.lines[b.line(b.cursor)])
 	case just(ebiten.KeyEnd):
