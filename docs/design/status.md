@@ -912,9 +912,28 @@ NOT RUN: a screen reader and a real input method. On
 macOS key events typed only with key codes; characters sent without one
 did not reach Ebitengine's text input.
 
-Known gaps: the GPU window does not scroll, so a long form or a long
-list with multiple selection is cut off at the bottom. Screens are
-always drawn in the wide layout. Buttons are sized from their label's
+A form, a list with multiple selection, a sheet's content and a
+presentation's options sit in a `desktop.Scroll` area under the
+toolbar, so a long one scrolls instead of being cut off. Unit tests
+check the area's layout and clipping, hit tests after scrolling, the
+wheel, the scroll bar, Page Up and Page Down, Tab and focus requests
+scrolling the control into view, and the offscreen flag and clipped
+bounds in the accessibility snapshot. A screens test opens a new note
+in a window 420 pixels high and tabs to its last field.
+On an Apple silicon Mac the Notes example's new note, in an 820 by 432
+point window, showed the scroll bar and clipped the form under the
+toolbar. Key events sent to its process moved the focus with Tab from
+the title to the reminder time, each field coming into view, then
+through the toolbar and back to the title at the top. Page Down showed
+the end of the form and Page Up its top. Wheel events sent to the
+process did not scroll it: the window reads the pointer's real
+position, which was outside it.
+
+NOT RUN for scrolling: the mouse wheel and trackpad on a live window,
+dragging the scroll bar by hand, Windows, and UI Automation's offscreen
+and bounds reports, which need a Windows run with a client.
+
+Known gaps: screens are always drawn in the wide layout. Buttons are sized from their label's
 length, not measured. Icons are not drawn. A list with multiple
 selection draws its rows as check boxes, with no highlight beyond the
 check. Inputs use the toolkit's monospaced font.

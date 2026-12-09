@@ -337,7 +337,20 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 	} else {
 		rows = append(rows, HStack(8, append(bar, actions...)...).Height(44))
 	}
-	return VStack(8, append(rows, w.bodyNodes(p, false, narrow)...)...).Padding(12)
+	body := w.bodyNodes(p, false, narrow)
+	if scrolls(p) {
+		// The toolbar stays put while a form or a list of check boxes
+		// scrolls under it.
+		body = []Node{Scroll(key+"-scroll:"+p.Key, VStack(8, body...))}
+	}
+	return VStack(8, append(rows, body...)...).Padding(12)
+}
+
+// scrolls reports whether a screen's content goes in a scroll area: a
+// form, or a list with multiple selection, which draws a check box a row.
+// A list with single selection is a table, which scrolls its own rows.
+func scrolls(p nativeframe.PaneView) bool {
+	return p.Form != nil || (p.List != nil && p.List.Multiple)
 }
 
 // actionNodes are a pane's actions as buttons, with the actions that have
@@ -567,7 +580,9 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 func (w *screens) sheetDialog(sheet nativeframe.SheetView) Dialog {
 	p := sheet.Pane
 	key, level := paneKey(p), p.Level
-	content := w.bodyNodes(p, true, false)
+	// The sheet's content scrolls when it is taller than the window has
+	// room for; its buttons stay below it.
+	content := []Node{Scroll("sheet-scroll:"+p.Key, VStack(8, w.bodyNodes(p, true, false)...))}
 	var row []Node
 	if p.CanGoBack {
 		row = append(row, PushButton(key+"-back", Button{Label: "Back", Press: w.controller.Back}).Width(buttonWidth("Back")))
@@ -592,12 +607,12 @@ func (w *screens) sheetDialog(sheet nativeframe.SheetView) Dialog {
 // choices as buttons.
 func (w *screens) presentDialog(p *screensPresent) Dialog {
 	view := p.view
-	var content []Node
-	content = append(content, textLines(view.Message)...)
-	content = append(content, textLines(view.Warning)...)
+	var options []Node
+	options = append(options, textLines(view.Message)...)
+	options = append(options, textLines(view.Warning)...)
 	for i, option := range view.Options {
 		id := option.ID
-		content = append(content, Checkbox(fmt.Sprintf("present-option-%d", i), Toggle{Label: option.Label, Checked: slices.Contains(p.picked, id), Disabled: option.Disabled,
+		options = append(options, Checkbox(fmt.Sprintf("present-option-%d", i), Toggle{Label: option.Label, Checked: slices.Contains(p.picked, id), Disabled: option.Disabled,
 			Change: func(on bool) {
 				switch {
 				case !view.Multiple:
@@ -620,7 +635,8 @@ func (w *screens) presentDialog(p *screensPresent) Dialog {
 		id := choice.ID
 		buttons = append(buttons, PushButton(fmt.Sprintf("present-choice-%d", i), Button{Label: choice.Label, Disabled: choice.Disabled, Press: func() { answer(id) }}).Width(buttonWidth(choice.Label)))
 	}
-	content = append(content, HStack(8, buttons...).Height(34))
+	// A long list of options scrolls above the buttons.
+	content := []Node{Scroll("present-scroll", VStack(8, options...)), HStack(8, buttons...).Height(34)}
 	focus := ""
 	if view.Default >= 0 {
 		focus = fmt.Sprintf("present-choice-%d", view.Default)

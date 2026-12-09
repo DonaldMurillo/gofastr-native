@@ -32,6 +32,7 @@ const (
 	surfaceNode
 	sliderNode
 	paragraphNode
+	scrollNode
 )
 
 // Node is a value that describes part of a desktop view. Build a new tree
@@ -66,6 +67,31 @@ func Split(key string, percent int, first, second Node) Node {
 		kind: splitNode, key: key, ratio: clampSplit(percent),
 		children: []Node{first, second},
 	}
+}
+
+// Scroll shows child in an area that scrolls vertically, with a scroll
+// bar at its right edge while the content is taller than the area. The
+// renderer keeps the scroll position by key, so give the area a key that
+// changes when it shows other content, such as another record.
+//
+// The child is laid out at its full height: the heights its nodes ask
+// for, plus gaps and padding. Stacks, rows, splits, panels and tab strips
+// are measured through to their children. Inside a scroll area a child with a
+// flexible height gets at least 120 logical pixels (an empty node, used
+// as a spacer, gets none), and when the content is shorter than the area
+// the flexible children share the room left over, as they do in a stack.
+//
+// The mouse wheel and the trackpad scroll the area, except over a table
+// or a text area that has rows of its own to scroll; so do dragging the
+// scroll bar, and Page Up and Page Down while a control inside the area
+// other than a table or a text area has the focus. Moving the focus with
+// Tab, Shift+Tab or View.Focus scrolls the focused control into view.
+// Content is clipped to the area, for painting, clicks and accessibility.
+//
+// A Scroll inside another Scroll is refused, except in a dialog's panel,
+// which is a separate layer.
+func Scroll(key string, child Node) Node {
+	return Node{kind: scrollNode, key: key, children: []Node{child}}
 }
 
 func Panel(child Node) Node {

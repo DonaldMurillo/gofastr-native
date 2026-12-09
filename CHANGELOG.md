@@ -128,6 +128,12 @@ This repository holds two Go modules, tagged separately:
   WebView2 does not stream an intercepted response. `bridge.js` also
   talks to `window.chrome.webview`. See
   [status](docs/design/status.md#windows-web-host-webview2).
+- `desktop.Scroll` is a vertical scroll area for the GPU window, with a
+  scroll bar while its content overflows. The wheel, the trackpad, the
+  bar, and Page Up and Page Down scroll it, and Tab or a focus request
+  scrolls the focused control into view. The screens window puts forms,
+  lists with multiple selection, sheets and presentation options in one,
+  so a long form is no longer cut off at the bottom.
 
 #### Fixed
 
