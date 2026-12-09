@@ -193,3 +193,70 @@ func TestStreamFileReportsLateCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamFileProgressCancelStopsTransfer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "input.bin")
+	if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := t.Name()
+	task := filebridge.ClaimImport(id, 16, func(string, string) error { return nil })
+	defer filebridge.Release(id)
+	var w *screens
+	// The person presses Cancel in the progress dialog before the worker
+	// starts copying.
+	run := func(work func() func()) {
+		if w.presenting == nil {
+			t.Fatal("no progress dialog was shown")
+		}
+		w.presenting.answer("cancel", nil)
+		work()()
+	}
+	w = newScreens(nativeframe.App{}, dir, run, nil, func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+		return path, nativeui.EffectCompleted
+	})
+	var got []nativeui.EffectStatus
+	w.StreamFile(id, nativeui.FileRequest{StreamPick: &files.StreamPick{Title: "Import", MaxBytes: 16}}, func(result nativeui.FileResult) {
+		got = append(got, result.Status)
+	})
+	w.fileWorkers.Wait()
+	if handle := task.TakeImport(); handle != nil {
+		handle.Close()
+		t.Fatal("a cancelled import was published")
+	}
+	if len(got) != 1 || got[0] != nativeui.EffectCancelled {
+		t.Fatalf("Cancel in the progress dialog answered %v", got)
+	}
+}
+
+func TestStreamFileDismissedChooserCopiesNothing(t *testing.T) {
+	for _, request := range []nativeui.FileRequest{
+		{StreamPick: &files.StreamPick{Title: "Import", MaxBytes: 16}},
+		{StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain"}},
+	} {
+		dir := t.TempDir()
+		id := t.Name()
+		opened := false
+		if request.StreamPick != nil {
+			filebridge.ClaimImport(id, 16, func(string, string) error { opened = true; return nil })
+		} else {
+			filebridge.ClaimExport(id, func(context.Context) (io.ReadCloser, error) {
+				opened = true
+				return io.NopCloser(bytes.NewReader([]byte("data"))), nil
+			})
+		}
+		ran := false
+		run := func(work func() func()) { ran = true; work()() }
+		w := newScreens(nativeframe.App{}, dir, run, nil, func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+			return "", nativeui.EffectCancelled
+		})
+		var got []nativeui.EffectStatus
+		w.StreamFile(id, request, func(result nativeui.FileResult) { got = append(got, result.Status) })
+		w.fileWorkers.Wait()
+		filebridge.Release(id)
+		if len(got) != 1 || got[0] != nativeui.EffectCancelled || ran || opened || w.presenting != nil {
+			t.Fatalf("dismissed chooser answered %v, worker ran %t, source opened %t, progress shown %t", got, ran, opened, w.presenting != nil)
+		}
+	}
+}
