@@ -271,3 +271,44 @@ func TestLiveShutdownEndsTheWatch(t *testing.T) {
 		t.Fatal("shutdown waited for the watch")
 	}
 }
+
+// A watch does not wait its turn in the command order, so it can reach
+// the runtime after the checkpoint meant to end it. Shutdown still ends
+// it at once rather than waiting out nativeui.WatchTimeout.
+func TestLiveShutdownEndsAWatchThatArrivesLate(t *testing.T) {
+	f := framefixture.New(t)
+	f.First = "/live"
+	arrived, gate := make(chan string, 1), make(chan struct{})
+	app := appOf(f)
+	command := app.Command
+	app.Command = func(payload string) (string, error) {
+		if strings.Contains(payload, `"kind":"watch"`) {
+			arrived <- "watch"
+			<-gate
+		}
+		return command(payload)
+	}
+	b := newBackground()
+	surface := &recorder{}
+	c := NewController(testRenderer, app, surface, b.run)
+	c.Start(t.TempDir())
+	b.settle(t, c.Started)
+	started, _ := blockingWatch(f)
+	surface.fire()
+	receive(t, arrived, "no watch was sent")
+	done := make(chan error, 1)
+	begun := time.Now()
+	go func() { done <- c.Shutdown() }()
+	// Let the first checkpoint reach the runtime before the watch does.
+	time.Sleep(200 * time.Millisecond)
+	close(gate)
+	receive(t, started, "the watch did not reach the runtime")
+	select {
+	case err := <-done:
+		if err != nil || time.Since(begun) > 3*time.Second {
+			t.Fatalf("shutdown: %v after %v", err, time.Since(begun))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown waited for the late watch")
+	}
+}

@@ -170,14 +170,13 @@ type Controller struct {
 
 	// opened counts screens opened. watched is the live list being
 	// watched, or nil; liveGen changes whenever watching stops, so the
-	// reply to an older watch is ignored. liveRunning is set while a
-	// watch is with the runtime, and livePause cancels the wait before
-	// the next one.
-	opened      uint64
-	watched     *session
-	liveGen     uint64
-	liveRunning bool
-	livePause   func()
+	// reply to an older watch is ignored. live is the watch sent and not
+	// yet answered, and livePause cancels the wait before the next one.
+	opened    uint64
+	watched   *session
+	liveGen   uint64
+	live      *liveCall
+	livePause func()
 
 	// Commands run in the order they were sent, one at a time.
 	order   sync.Mutex
@@ -264,12 +263,8 @@ func (c *Controller) Shutdown() error {
 	for _, s := range c.stack {
 		s.stopCheckpoint()
 	}
-	// A watch can wait for seconds; a checkpoint for its list ends it.
-	if s := c.watched; s != nil && c.liveRunning && !s.closed {
-		c.liveGen++
-		c.liveRunning = false
-		c.send(s, "checkpoint", nil, func(nativeui.Reply, error) {})
-	}
+	// A watch can wait for seconds; stopping it ends it in the runtime.
+	c.stopLive()
 	c.calls.Wait()
 	if !c.appStarted.Load() {
 		return nil

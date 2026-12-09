@@ -1,7 +1,9 @@
 package nativeframe
 
 import (
+	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -113,6 +115,37 @@ func (c *Controller) updateLive() {
 	c.watchAfter(LivePause)
 }
 
+// liveCall is one watch sent to the runtime. It runs outside the command
+// order, so stopping it must not depend on which reaches the runtime
+// first: a watch stopped before it starts never starts, and one that has
+// started is checkpointed until it returns.
+type liveCall struct {
+	mu                 sync.Mutex
+	started, cancelled bool
+	done               chan struct{}
+}
+
+// begin reports whether the watch may go to the runtime, and marks it
+// started if so.
+func (w *liveCall) begin() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.started = !w.cancelled
+	return w.started
+}
+
+// cancel stops the watch and reports whether it had already started.
+func (w *liveCall) cancel() (started bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cancelled = true
+	return w.started
+}
+
+// liveEndEvery is how often a stopped watch that has not returned is
+// sent another checkpoint.
+const liveEndEvery = 50 * time.Millisecond
+
 // stopLive stops watching. A watch already sent is ended in the runtime
 // with a checkpoint for its list, as the iOS window does, and its reply
 // is ignored.
@@ -127,10 +160,31 @@ func (c *Controller) stopLive() {
 		c.livePause()
 		c.livePause = nil
 	}
-	if c.liveRunning && !s.closed {
-		c.send(s, "checkpoint", nil, func(nativeui.Reply, error) {})
+	w := c.live
+	c.live = nil
+	if w == nil || !w.cancel() || s.closed {
+		return // not sent, or stopped before it reached the runtime
 	}
-	c.liveRunning = false
+	c.send(s, "checkpoint", nil, func(nativeui.Reply, error) {})
+	// The watch may reach the runtime only after that checkpoint, since
+	// it does not wait its turn; checkpoint again until it returns.
+	command := nativeui.Command{Kind: "checkpoint", Version: nativeui.ProtocolVersion, Connection: c.connection,
+		Instance: s.instance, Revision: s.revision, Values: maps.Clone(s.values)}
+	c.run(func() func() {
+		for {
+			select {
+			case <-w.done:
+				return func() {}
+			case <-time.After(liveEndEvery):
+			}
+			select {
+			case <-w.done:
+				return func() {}
+			default:
+				_, _ = call(c.app, command)
+			}
+		}
+	})
 }
 
 // watchAfter sends the watch for c.watched after delay, if it is still
@@ -161,8 +215,13 @@ func (c *Controller) watch(s *session) {
 	generation := c.liveGen
 	command := nativeui.Command{Kind: "watch", Version: nativeui.ProtocolVersion, Connection: c.connection,
 		Instance: s.instance, Revision: s.revision, Values: liveQuery(s.screen), DataVersion: s.dataVersion}
-	c.liveRunning = true
+	w := &liveCall{done: make(chan struct{})}
+	c.live = w
 	c.run(func() func() {
+		defer close(w.done)
+		if !w.begin() {
+			return func() {}
+		}
 		reply, err := call(c.app, command)
 		return func() { c.watchReplied(s, generation, reply, err) }
 	})
@@ -173,7 +232,7 @@ func (c *Controller) watchReplied(s *session, generation uint64, reply nativeui.
 	if generation != c.liveGen || c.watched != s {
 		return // stopped meanwhile; a newer watch, if any, has its own reply
 	}
-	c.liveRunning = false
+	c.live = nil
 	if c.liveTarget() != s {
 		c.updateLive()
 		return
