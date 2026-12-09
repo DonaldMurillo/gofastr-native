@@ -16,9 +16,12 @@ func TestCaptureUIKitPrivacyAndLifecycle(t *testing.T) {
 		`func background(_ note: Notification) {
         if note.object as? UIWindowScene === surface.window?.windowScene { run?.stop(.interrupted) }`,
 		`if surface.window == nil { run.stop(.interrupted) }`,
+		`NotificationCenter.default.removeObserver(self)
+        run?.stop(.interrupted)`,
 		`let scene = surface.window?.windowScene, scene.activationState == .foregroundActive,
               bridge.pending(session.id) else { return }`,
 		`run.authorize()`,
+		`guard scene?.activationState == .foregroundActive, authorizing else { return }`,
 		`if self.request.config.audio == true && self.capabilities.audio {
                 self.permission(.audio)`,
 		`guard request.config.location == true && capabilities.location else { start(); return }`,
