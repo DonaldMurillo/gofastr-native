@@ -23,6 +23,8 @@ type RuntimeOptions struct {
 	Now         func() time.Time
 	MaxSessions int
 	IdleTimeout time.Duration
+	// Events is the optional app-owned native lifecycle and network event stream.
+	Events *AppEvents
 	// OnLock revokes application-owned foreground grants. OnClose releases an
 	// individual route's grant. Neither callback may reenter the runtime.
 	OnLock  func()
@@ -211,6 +213,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		negotiated := contract.clone()
 		reply.Connection, reply.Contract = runtimeID(), &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
+		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		return reply
 	}
 	runtime.mu.Lock()
@@ -223,6 +226,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	if !exists {
 		reply.Error = commandFailure("expired", "This renderer connection expired. Reopen the screen; actions were not retried.")
 		return reply
+	}
+	switch command.Kind {
+	case "lifecycle", "network-interest", "network-change", "events-close":
+		return runtime.options.Events.handle(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
 	scratch := traceFrom(runtime, ctx)
@@ -825,6 +832,7 @@ func (runtime *Runtime) expire() {
 	for identifier, connection := range runtime.connections {
 		if now.Sub(connection.used) > runtime.options.IdleTimeout {
 			delete(runtime.connections, identifier)
+			runtime.options.Events.detach(identifier)
 		}
 	}
 }

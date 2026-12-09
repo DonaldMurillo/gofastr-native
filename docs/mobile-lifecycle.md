@@ -1,4 +1,35 @@
-# Mobile application lifecycle: M3
+# Mobile application lifecycle
+
+## Foreground and background events
+
+Create a `nativeui.AppEvents` in the native Go binding's `Start`, pass it to
+`nativeui.NewRuntime` as `RuntimeOptions.Events`, and call `Close` from
+the binding's `Stop`. Each startup creates its own event owner.
+
+```go
+events := new(nativeui.AppEvents)
+runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Events: events})
+if err != nil {
+    return err
+}
+states, cancelLifecycle := events.SubscribeLifecycle()
+// Consume states from app code. Cancel an individual reader with
+// cancelLifecycle(), and call events.Close() when the app stops.
+```
+
+`SubscribeLifecycle` sends the current `Foreground` or `Background` state if
+known, followed by changes. A slow reader gets the newest pending state.
+Android reports visibility from Activity start and stop. UIKit reports
+application foreground and background notifications. With multiple connected
+renderers, the app is foregrounded while any of them reports foreground.
+The last foreground renderer closing also reports background. Capability
+discovery reports `lifecycle/v1` in the native Android and UIKit contracts.
+No state is inferred for desktop or WebView.
+
+Cancellation discards pending events and closes the subscription's channel.
+Closing `AppEvents` does the same for every subscription. A receive that
+already completed belongs to the caller. See [network status](network-status.md)
+for the Android network subscription and the device-features example.
 
 ## Gate A: UI-independent startup
 

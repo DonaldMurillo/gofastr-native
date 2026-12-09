@@ -1925,9 +1925,17 @@ iOS renderer. Android and WebView explicitly report the service as unsupported.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
-are available in UIKit and native Android. The device-features demo exercises
-one-shot reads. UIKit reports unknown internet validation on connected paths and
-unknown battery details when the OS cannot supply them. WebView is unsupported.
+are available in UIKit and native Android. UIKit reports unknown internet
+validation on connected paths and unknown battery details when the OS cannot
+supply them. WebView is unsupported.
+
+[App lifecycle subscriptions](../mobile-lifecycle.md#foreground-and-background-events)
+use UIKit and native Android foreground and background events. The Android
+`--network-status` opt-in also enables network change subscriptions. The
+device-features demo reads the latest event alongside its existing snapshot
+action. Go and mocked Android provider tests cover delivery and cancellation.
+Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
+accessibility acceptance for these subscriptions are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
