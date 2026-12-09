@@ -39,6 +39,10 @@ type Fixture struct {
 	// NoArchived leaves the disabled Archived row out of the notes list,
 	// so a list without notes has no rows.
 	NoArchived bool
+	// OldTag adds Old to a note's tags. RetiredOldTag disables it, so a
+	// draft kept with Old reopens on an option that can no longer be
+	// chosen.
+	OldTag, RetiredOldTag bool
 }
 
 var fixtureTabs = []nativeui.Tab{
@@ -96,13 +100,17 @@ func New(t testing.TB) *Fixture {
 			if !ok && id != "new" {
 				return nativeui.Screen{}, errors.New("no such note")
 			}
+			tags := []nativeui.Option{{Value: "", Label: "No tag"}, {Value: "work", Label: "Work"}}
+			if f.OldTag {
+				tags = append(tags, nativeui.Option{Value: "old", Label: "Old", Disabled: f.RetiredOldTag})
+			}
 			return tabbed("notes", nativeui.Screen{Title: "Note",
 				Actions: []nativeui.Action{{ID: "save", Label: "Done", Primary: true, Commit: true}, {ID: "copy", Label: "Copy"}, {ID: "top", Label: "Move to top"}},
 				Form: &nativeui.Form{Style: "document", DetailsTitle: "Note details", Status: "Saved on this device", Fields: []nativeui.Field{
 					{Key: "title", Label: "Title", Value: title, Kind: "text", Style: "title", Placeholder: "Title", Required: true},
 					{Key: "body", Label: "Note", Value: "first\nsecond", Kind: "multiline", Placeholder: "Start writing"},
 					{Key: "pinned", Label: "Pinned", Value: "false", Kind: "toggle", Style: "detail"},
-					{Key: "tag", Label: "Tag", Value: "work", Kind: "select", Style: "detail", Options: []nativeui.Option{{Value: "", Label: "No tag"}, {Value: "work", Label: "Work"}}},
+					{Key: "tag", Label: "Tag", Value: "work", Kind: "select", Style: "detail", Options: tags},
 					{Key: "day", Label: "Reminder date", Value: "", Kind: "date", Style: "detail"},
 					{Key: "hour", Label: "Reminder time", Value: "", Kind: "time", Style: "detail"},
 				}, Draft: &nativeui.Draft{Key: "Fixture.note." + id, Changed: "Unsaved changes, draft kept", Restored: "Draft restored",
