@@ -62,6 +62,35 @@ func TestIOSCaptureSettlesFinalSegmentAndReleasesSession(t *testing.T) {
 	}
 }
 
+func TestIOSCaptureDeviceEndedFinalSegmentClosesSidecar(t *testing.T) {
+	root := reset(t)
+	session, err := Start(Config{Record: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.finish(Stopped, "test", "") })
+	id := session.ID()
+	IOSEvent(id, "started", iosStarted)
+	if session.State() != Running {
+		t.Fatalf("state = %s, want running", session.State())
+	}
+	if err := os.WriteFile(IOSRecordingPath(id), []byte("finished writer fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	IOSEvent(id, "segment", `{"index":1,"start":5,"end":9,"final":true}`)
+	IOSEvent(id, "stopped", `{"reason":"limit"}`)
+	if status := session.Status(); status.State != Stopped || status.Reason != "limit" {
+		t.Fatalf("device stop did not settle: %+v", status)
+	}
+	if _, err := os.Stat(filepath.Join(root, id, "segment-00002.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("final segment opened another sidecar: %v", err)
+	}
+	recordings, err := Recordings()
+	if err != nil || len(recordings) != 1 || !recordings[0].Complete() || len(recordings[0].Segments) != 1 || recordings[0].Segments[0].Index != 1 {
+		t.Fatalf("recordings = %+v, error = %v", recordings, err)
+	}
+}
+
 func TestIOSCaptureDiscardsPartialAndIgnoresCancelledStart(t *testing.T) {
 	root := reset(t)
 	cancelled, err := Start(Config{Record: true})
