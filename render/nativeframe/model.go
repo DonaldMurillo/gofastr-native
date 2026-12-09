@@ -91,7 +91,11 @@ type PaneView struct {
 	Level int
 	// Key changes whenever a different screen instance is shown, so the
 	// window resets the list's scroll position.
-	Key        string
+	Key string
+	// Route is the screen's route. A list read again for a new query or
+	// after an action keeps its Route while its Key changes, so a window
+	// can keep its search box and filters in place.
+	Route      string
 	Heading    string
 	Prompt     string
 	LargeTitle bool
@@ -216,7 +220,7 @@ type OptionView struct {
 
 // MapScreen maps one screen to a pane.
 func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
-	pane := PaneView{Heading: screen.Title, Prompt: screen.Prompt, LargeTitle: screen.LargeTitle}
+	pane := PaneView{Route: screen.Route, Heading: screen.Title, Prompt: screen.Prompt, LargeTitle: screen.LargeTitle}
 	if reason := r.blocked(screen); reason != "" {
 		pane.Text = reason
 		return pane
