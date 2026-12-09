@@ -145,7 +145,7 @@ func param(r nativeui.Request, key string) string {
 
 func (s *screens) listDevices(ctx context.Context) ([]devicekit.Device, []error) {
 	s.mu.Lock()
-	if !s.devicesAt.IsZero() && s.now().Sub(s.devicesAt) < listTTL {
+	if (!s.devicesAt.IsZero() && s.now().Sub(s.devicesAt) < listTTL) || (isKeptOnly(ctx) && !s.devicesAt.IsZero()) {
 		defer s.mu.Unlock()
 		return s.devices, s.deviceErrs
 	}
@@ -173,7 +173,7 @@ func (s *screens) listApps(ctx context.Context, d devicekit.Device) ([]devicekit
 	s.mu.Lock()
 	cached, ok := s.apps[d.ID]
 	s.mu.Unlock()
-	if ok && cached.err == nil && s.now().Sub(cached.loaded) < listTTL {
+	if ok && cached.err == nil && !cached.loaded.IsZero() && (s.now().Sub(cached.loaded) < listTTL || isKeptOnly(ctx)) {
 		return cached.apps, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)

@@ -119,6 +119,26 @@ func TestFailedAppReadIsNoChange(t *testing.T) {
 	if calls := strings.Join(src.calls, ","); !strings.HasSuffix(calls, "apps SIM") {
 		t.Fatalf("the watch did not read the apps again: %s", calls)
 	}
+
+	// Past listTTL, a watch still compares the kept list and reads the
+	// apps only on its own schedule, not again to draw the screen.
+	clock.mu.Lock()
+	clock.at = clock.at.Add(listTTL)
+	clock.mu.Unlock()
+	src.mu.Lock()
+	src.calls = nil
+	src.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	if version, err := s.watch(s.deviceScreen, s.readApps)(ctx, request, screen.Live.Version); err == nil {
+		t.Fatalf("a failed read past listTTL changed the version to %q", version)
+	}
+	src.mu.Lock()
+	reads := strings.Count(strings.Join(src.calls, ","), "apps SIM")
+	src.mu.Unlock()
+	if reads != 1 {
+		t.Fatalf("the watch read the apps %d times in two ticks of one interval", reads)
+	}
 }
 
 func contextWithTimeout(t *testing.T, d time.Duration) (context.Context, context.CancelFunc) {
