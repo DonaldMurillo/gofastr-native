@@ -12,7 +12,6 @@ import (
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/emulation"
-	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
 	"github.com/DonaldMurillo/gofastr/framework/owner"
@@ -70,39 +69,43 @@ func TestCaptureWebViewRecords(t *testing.T) {
 		t.Logf("bridge notes: %q\nlast requests: %q\nstatus: %+v", traffic.errs, paths, captureStatus())
 	})
 	check := deviceBrowserCheck(t, ctx)
-	check(browser.SetPermission(&browser.PermissionDescriptor{Name: "geolocation"}, browser.PermissionSettingGranted).WithOrigin(origin),
-		emulation.SetGeolocationOverride().WithLatitude(48.8584).WithLongitude(2.2945).WithAccuracy(4),
+	check(chromedp.Func(func(ctx context.Context, _ *chromedp.Target) error {
+		_, err := chromedp.CallBrowser(ctx, browser.SetPermission, browser.SetPermissionParams{
+			Permission: &browser.PermissionDescriptor{Name: "geolocation"}, Setting: browser.PermissionSettingGranted, Origin: origin})
+		return err
+	}),
+		command(emulation.SetGeolocationOverride, emulation.SetGeolocationOverrideParams{Latitude: new(48.8584), Longitude: new(2.2945), Accuracy: new(4.0)}),
 		chromedp.Navigate(origin+"/capture"),
-		chromedp.WaitVisible(`[data-gfw-screen][data-gfw-instance]`, chromedp.ByQuery))
+		chromedp.WaitVisible(chromedp.CSS(`[data-gfw-screen][data-gfw-instance]`)))
 	var support string
-	check(chromedp.Poll(`JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwCapabilities || '{}')['gofastr.capture/v1'] || ''`, &support))
+	check(keep(chromedp.Poll[string](`JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwCapabilities || '{}')['gofastr.capture/v1'] || ''`), &support))
 	var encodes bool
-	check(chromedp.Evaluate(`typeof VideoEncoder === 'function' ? VideoEncoder.isConfigSupported({ codec: 'avc1.42e01f', width: 640, height: 480, avc: { format: 'annexb' } }).then(r => r.supported) : false`, &encodes,
-		func(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams { return p.WithAwaitPromise(true) }))
+	check(keep(chromedp.Evaluate[bool](`typeof VideoEncoder === 'function' ? VideoEncoder.isConfigSupported({ codec: 'avc1.42e01f', width: 640, height: 480, avc: { format: 'annexb' } }).then(r => r.supported) : false`, chromedp.EvalAwaitPromise), &encodes))
 	if support != "available" || !encodes {
 		t.Skipf("this Chromium cannot encode H.264 with WebCodecs (capability %q)", support)
 	}
 
-	check(chromedp.Poll(`!!document.querySelector('[data-gfw-capture] video')?.srcObject`, nil),
+	check(chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-capture] video')?.srcObject`),
 		clickMobileAction("Start"),
-		chromedp.Poll(`document.querySelector('[data-gfw-screen]').innerText.includes('Recording for')`, nil, chromedp.WithPollingTimeout(15*time.Second)),
-		chromedp.Evaluate(`window.__capture = { root: document.querySelector('[data-gfw-screen]'), video: document.querySelector('[data-gfw-capture] video'),
-			text: document.querySelector('[data-gfw-screen]').innerText }`, nil),
-		chromedp.Poll(`document.querySelector('[data-gfw-screen]').innerText !== window.__capture.text &&
-			document.querySelector('[data-gfw-screen]').innerText.includes('Location 48.858400, 2.294500')`, nil, chromedp.WithPollingTimeout(15*time.Second)))
-	var kept struct {
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').innerText.includes('Recording for')`, chromedp.WithPollingTimeout(15*time.Second)),
+		chromedp.Evaluate[chromedp.Void](`window.__capture = { root: document.querySelector('[data-gfw-screen]'), video: document.querySelector('[data-gfw-capture] video'),
+			text: document.querySelector('[data-gfw-screen]').innerText }`),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').innerText !== window.__capture.text &&
+			document.querySelector('[data-gfw-screen]').innerText.includes('Location 48.858400, 2.294500')`, chromedp.WithPollingTimeout(15*time.Second)))
+	type keptState struct {
 		Root, Video, Playing bool
 		Components           int
 	}
-	check(chromedp.Evaluate(`({ root: window.__capture.root === document.querySelector('[data-gfw-screen]'),
+	var kept keptState
+	check(keep(chromedp.Evaluate[keptState](`({ root: window.__capture.root === document.querySelector('[data-gfw-screen]'),
 		video: window.__capture.video === document.querySelector('[data-gfw-capture] video'),
-		playing: !window.__capture.video.paused, components: document.querySelectorAll('[data-gfw-component]').length })`, &kept))
+		playing: !window.__capture.video.paused, components: document.querySelectorAll('[data-gfw-component]').length })`), &kept))
 	if !kept.Root || !kept.Video || !kept.Playing || kept.Components != 1 {
 		t.Fatalf("live refresh replaced the screen or its preview: %+v", kept)
 	}
 
 	check(clickMobileAction("Stop"),
-		chromedp.Poll(`document.querySelector('[data-gfw-screen]').innerText.includes('Stopped.')`, nil, chromedp.WithPollingTimeout(15*time.Second)))
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').innerText.includes('Stopped.')`, chromedp.WithPollingTimeout(15*time.Second)))
 	assertDeviceTraffic(t, traffic)
 	recordings, err := capture.Recordings()
 	if err != nil || len(recordings) != 1 || !recordings[0].Complete() {

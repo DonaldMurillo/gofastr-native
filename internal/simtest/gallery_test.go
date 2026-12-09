@@ -55,18 +55,18 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	}
 	defer session.Close()
 	ctx := session.Context()
-	screen := func(path string) chromedp.Tasks {
-		return chromedp.Tasks{chromedp.Navigate(origin + path), waitForPath(strings.SplitN(path, "?", 2)[0], 10*time.Second), chromedp.WaitVisible(`[data-gfw-screen]`, chromedp.ByQuery)}
+	screen := func(path string) chromedp.Action[chromedp.Void] {
+		return chromedp.Steps(chromedp.Navigate(origin+path), waitForPath(strings.SplitN(path, "?", 2)[0], 10*time.Second), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-screen]`)))
 	}
-	bodyHas := func(text string) chromedp.Action {
-		return chromedp.Poll(`document.body.innerText.includes(`+string(mustJSON(text))+`)`, nil, chromedp.WithPollingTimeout(10*time.Second))
+	bodyHas := func(text string) chromedp.Action[chromedp.Void] {
+		return chromedp.Poll[chromedp.Void](`document.body.innerText.includes(`+string(mustJSON(text))+`)`, chromedp.WithPollingTimeout(10*time.Second))
 	}
-	run := func(name string, actions ...chromedp.Action) {
+	run := func(name string, actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
-		if err := chromedp.Run(ctx, actions...); err != nil {
+		if err := chromedp.Do(ctx, actions...); err != nil {
 			var body, location, status string
-			_ = chromedp.Run(ctx, chromedp.Text("body", &body, chromedp.ByQuery), chromedp.Location(&location),
-				chromedp.Evaluate(`Array.from(document.querySelectorAll('[data-gfw-status],[data-gfw-field-error]')).map(e => e.outerHTML).join('\n')`, &status))
+			_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body), keep(chromedp.Location(), &location),
+				keep(chromedp.Evaluate[string](`Array.from(document.querySelectorAll('[data-gfw-status],[data-gfw-field-error]')).map(e => e.outerHTML).join('\n')`), &status))
 			var trace []string
 			for _, event := range recorder.Events() {
 				trace = append(trace, devtrace.Format(event))
@@ -94,8 +94,8 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 		}
 	}
 
-	run("validation", screen("/gallery/fields"), setMobileField(`[name="name"]`, " "), chromedp.Click(`[data-gfw-header-menu] summary`, chromedp.ByQuery), clickMobileAction("Validate"),
-		chromedp.Poll(`document.querySelector('[data-gfw-field-error="name"]').innerText === "Required."`, nil, chromedp.WithPollingTimeout(10*time.Second)))
+	run("validation", screen("/gallery/fields"), setMobileField(`[name="name"]`, " "), chromedp.Click(chromedp.CSS(`[data-gfw-header-menu] summary`)), clickMobileAction("Validate"),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-field-error="name"]').innerText === "Required."`, chromedp.WithPollingTimeout(10*time.Second)))
 	run("save fields", setMobileField(`[name="name"]`, "Ada"), clickMobileAction("Save"), bodyHas("Saved in memory."))
 	run("unknown save", screen("/gallery/unknown"), clickMobileAction("Save"), bodyHas("The save outcome is unknown"))
 	run("protected refuses", chromedp.Navigate(origin+"/device/protected"), bodyHas("privacy/v1"))
@@ -115,10 +115,10 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 		case "sheet":
 			close = clickMobileAction("Close")
 		}
-		run("presentation "+kind, screen("/feedback/present/"+kind), clickMobileAction("Show"), chromedp.WaitVisible(`[data-gfw-presentation]`, chromedp.ByQuery), close, presentationClosed())
+		run("presentation "+kind, screen("/feedback/present/"+kind), clickMobileAction("Show"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-presentation]`)), close, presentationClosed())
 	}
-	run("menu choice", screen("/feedback/present/menu"), clickMobileAction("Show"), chromedp.WaitVisible(`[data-gfw-presentation]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfw-choice="unavailable"]').disabled`, nil), clickMobileAction("First option"), presentationClosed(), bodyHas("You chose first."))
+	run("menu choice", screen("/feedback/present/menu"), clickMobileAction("Show"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-presentation]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-choice="unavailable"]').disabled`), clickMobileAction("First option"), presentationClosed(), bodyHas("You chose first."))
 	run("announcement", screen("/feedback/effects/announcement"), clickMobileAction("Run"), bodyHas("This sentence came from Go."))
 	run("push and pop", screen("/feedback/navigation"), clickMobileAction("Push"), waitForPath("/feedback/navigation/pushed", 10*time.Second), clickMobileAction("Pop"), waitForPath("/feedback/navigation", 10*time.Second))
 
@@ -133,7 +133,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := chromedp.Run(dark.Context(), chromedp.Navigate(origin+"/gallery/fields"), chromedp.WaitVisible(`[data-gfw-screen]`, chromedp.ByQuery)); err != nil {
+	if err := chromedp.Do(dark.Context(), chromedp.Navigate(origin+"/gallery/fields"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-screen]`))); err != nil {
 		t.Fatal(err)
 	}
 	if err := dark.Screenshot(filepath.Join(directory, fmt.Sprintf("gallery-%s-fields-dark.png", platform))); err != nil {
