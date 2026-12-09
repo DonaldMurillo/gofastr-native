@@ -52,6 +52,36 @@ func TestIOSCaptureExtensionPackaging(t *testing.T) {
 	}
 }
 
+func TestIOSCaptureGomobileBindCommand(t *testing.T) {
+	a, err := newApp(captureApp, "capturenative", "dev.gofastr.capturenative", "Capture", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Renderer = "native"
+	var output bytes.Buffer
+	r := &runner{ctx: context.Background(), out: &output}
+	a.Extensions, err = discoverExtensions(r, a.PkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.dryRun = true
+	out := t.TempDir()
+	if _, err := assembleIOSBundle(r, a.forIOS(), out, simulatorTarget(a.MinOS), nil, false, nil); err != nil {
+		t.Fatalf("plan iOS build: %v\n%s", err, &output)
+	}
+	command := "    $ " + shellQuote(filepath.Join(out, "work", "bin", "gomobile")) + " bind "
+	packages := captureApp + " " + captureBinding
+	for line := range strings.SplitSeq(output.String(), "\n") {
+		if strings.HasPrefix(line, command) {
+			if !strings.HasSuffix(line, " "+packages) {
+				t.Fatalf("bind command = %q, want package arguments %q", line, packages)
+			}
+			return
+		}
+	}
+	t.Fatalf("gomobile bind command missing from build plan:\n%s", &output)
+}
+
 func TestIOSCaptureCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if testing.Short() || runtime.GOOS != "darwin" {
 		t.Skip("requires macOS with Xcode and the iOS device SDK")

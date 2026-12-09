@@ -58,8 +58,7 @@ func buildIOS(r *runner, a app, out string) (string, error) {
 	return buildIOSFor(r, a, out, simulatorTarget(a.MinOS), nil, false)
 }
 
-// buildIOSFor assembles and signs the .app for target. Extensions are
-// signed before the app (inside-out).
+// buildIOSFor resolves the bind packages and builds the .app for the target.
 func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, release bool) (string, error) {
 	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate, "ios"); err != nil {
 		return "", err
@@ -79,6 +78,12 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 	if a.IOSCaptureBinding() && a.CameraUsage == defaultCameraUsage {
 		a.CameraUsage = "Use the camera when you choose to take a photo or record video."
 	}
+	return assembleIOSBundle(r, a, out, t, signer, release, traceFlags)
+}
+
+// assembleIOSBundle builds and signs the app with the resolved bind packages.
+// Extensions are signed before the app.
+func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSigner, release bool, traceFlags []string) (string, error) {
 	work := filepath.Join(out, "work")
 	bin := filepath.Join(work, "bin")
 	if err := bootstrapGomobile(r, bin); err != nil {
