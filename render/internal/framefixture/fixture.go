@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -19,7 +20,8 @@ import (
 
 // Fixture is a small nativeui app: a tabbed list of notes, a note editor
 // with a draft and a details group, a settings screen with a form that has
-// no draft, and a screen needing a capability this renderer lacks. It runs
+// no draft, a screen needing a capability this renderer lacks, and a list
+// that declares Live, whose data and watches the test controls. It runs
 // on the real runtime, with drafts in the data directory Start receives.
 type Fixture struct {
 	app     *nativeui.App
@@ -43,6 +45,16 @@ type Fixture struct {
 	// draft kept with Old reopens on an option that can no longer be
 	// chosen.
 	OldTag, RetiredOldTag bool
+	// First, when set, is the route the app opens first instead of /.
+	First string
+
+	// live guards the /live list's rows, data version and watch, which
+	// the runtime reads on its own goroutines.
+	live        sync.Mutex
+	liveRows    []string
+	liveVersion string
+	liveWatch   func(ctx context.Context, version string) (string, error)
+	watches     []string
 }
 
 var fixtureTabs = []nativeui.Tab{
@@ -54,7 +66,8 @@ var fixtureTabs = []nativeui.Tab{
 // New returns the fixture app; t fails if it does not build.
 func New(t testing.TB) *Fixture {
 	t.Helper()
-	f := &Fixture{Notes: map[string]string{"1": "Groceries", "2": "Trip"}, Order: []string{"1", "2"}, Next: 10}
+	f := &Fixture{Notes: map[string]string{"1": "Groceries", "2": "Trip"}, Order: []string{"1", "2"}, Next: 10,
+		liveRows: []string{"Alpha", "Beta"}, liveVersion: "v1"}
 	tabbed := func(active string, screen nativeui.Screen) nativeui.Screen {
 		screen.Tabs, screen.ActiveTab = fixtureTabs, active
 		return screen
@@ -274,6 +287,41 @@ func New(t testing.TB) *Fixture {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"}}, nil
 			},
 		}},
+		// /live is a list that declares Live: a search, rows that open
+		// /row/{id}, an action that opens a sheet and one that pushes a
+		// form. SetLive changes its rows and data version; Watch decides
+		// what a watch answers.
+		nativeui.Route{Path: "/live", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+			f.live.Lock()
+			titles, version := slices.Clone(f.liveRows), f.liveVersion
+			f.live.Unlock()
+			query := request.Values["q"]
+			rows := []nativeui.Row{}
+			for _, title := range titles {
+				if strings.Contains(title, query) {
+					rows = append(rows, nativeui.Row{ID: title, Title: title, Destination: "/row/" + title})
+				}
+			}
+			return nativeui.Screen{Title: "Live", Values: map[string]string{"q": query}, Live: &nativeui.Live{Version: version},
+				Actions: []nativeui.Action{{ID: "sheet", Label: "Open sheet"}, {ID: "rename", Label: "Rename"}},
+				List:    &nativeui.List{SearchKey: "q", Rows: rows}}, nil
+		}, Watch: func(ctx context.Context, _ nativeui.Request, version string) (string, error) {
+			f.live.Lock()
+			f.watches = append(f.watches, version)
+			watch, current := f.liveWatch, f.liveVersion
+			f.live.Unlock()
+			if watch != nil {
+				return watch(ctx, version)
+			}
+			return current, nil
+		}, Actions: map[string]nativeui.Handle{
+			"sheet": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "sheet", Route: "/sheet"}}, nil
+			},
+			"rename": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/settings/name"}}, nil
+			},
+		}},
 		nativeui.Route{Path: "/needs", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Camera", Text: "Point at a code.", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityCamera}}}, nil
 		}},
@@ -300,8 +348,37 @@ func (f *Fixture) Start(dataDir string) error {
 // Stop records that the app was stopped.
 func (f *Fixture) Stop() error { f.Stopped = true; return nil }
 
-// Root is the app's first route.
-func (f *Fixture) Root() string { return f.app.Root() }
+// Root is the app's first route: First, or /.
+func (f *Fixture) Root() string {
+	if f.First != "" {
+		return f.First
+	}
+	return f.app.Root()
+}
+
+// SetLive gives the /live list new rows under a new data version. A
+// watch that has not answered yet sees it the next time it is asked.
+func (f *Fixture) SetLive(version string, rows ...string) {
+	f.live.Lock()
+	defer f.live.Unlock()
+	f.liveVersion, f.liveRows = version, rows
+}
+
+// Watch makes /live's watches call watch with the version the window
+// has; nil answers at once with the current version.
+func (f *Fixture) Watch(watch func(ctx context.Context, version string) (string, error)) {
+	f.live.Lock()
+	defer f.live.Unlock()
+	f.liveWatch = watch
+}
+
+// Watches are the data versions /live's watches were asked about, in
+// order.
+func (f *Fixture) Watches() []string {
+	f.live.Lock()
+	defer f.live.Unlock()
+	return slices.Clone(f.watches)
+}
 
 // Command runs one command of the runtime's protocol.
 func (f *Fixture) Command(payload string) (string, error) {

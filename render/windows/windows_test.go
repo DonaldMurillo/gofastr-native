@@ -20,7 +20,7 @@ func TestRendererAdvertises(t *testing.T) {
 		t.Errorf("name %q", renderer.Name)
 	}
 	for _, capability := range []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilityAnnouncement,
-		nativeui.CapabilityPresentation, nativeui.CapabilitySheets} {
+		nativeui.CapabilityPresentation, nativeui.CapabilitySheets, nativeui.CapabilityLive} {
 		if renderer.Capabilities[capability] != nativeui.SupportAvailable {
 			t.Errorf("%s is not advertised", capability)
 		}

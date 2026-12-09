@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"image"
 	"slices"
@@ -28,7 +30,15 @@ type screensHarness struct {
 
 func openScreens(t *testing.T) *screensHarness {
 	t.Helper()
+	return openScreensAt(t, "")
+}
+
+// openScreensAt opens the window on the fixture's route first, or on its
+// root when first is "".
+func openScreensAt(t *testing.T, first string) *screensHarness {
+	t.Helper()
 	h := &screensHarness{t: t, f: framefixture.New(t)}
+	h.f.First = first
 	app := nativeframe.App{Name: "Fixture", ID: "dev.example.fixture", Start: h.f.Start, Stop: h.f.Stop, Root: h.f.Root, Command: h.f.Command}
 	inline := func(work func() func()) { work()() }
 	after := func(_ time.Duration, run func()) func() bool {
@@ -111,6 +121,27 @@ func (h *screensHarness) shows(value string) bool {
 		}
 	}
 	return false
+}
+
+// status is the window's status line.
+func (h *screensHarness) status() string {
+	for _, item := range h.s.items {
+		if item.node.kind == statusNode {
+			return item.node.value.(string)
+		}
+	}
+	return ""
+}
+
+// rows are the titles of the rows in pane's table.
+func (h *screensHarness) rows(pane string) []string {
+	h.t.Helper()
+	table := h.node(pane + "-rows").value.(Table)
+	out := make([]string, table.Count)
+	for i := range out {
+		out[i] = table.Cell(i, 0)
+	}
+	return out
 }
 
 func (h *screensHarness) press(key string) {
@@ -718,5 +749,30 @@ func TestScreensShowActionIconsNamedByTheirLabels(t *testing.T) {
 	}
 	if e := accFind(t, h.s.accSnapshot(), "pane1-back", -1); e.Name != "Back" {
 		t.Errorf("Back is named %q", e.Name)
+	}
+}
+
+func TestScreensLiveListRefreshesItself(t *testing.T) {
+	h := openScreensAt(t, "/live")
+	if h.status() != "Live updates" || !slices.Equal(h.rows("pane0"), []string{"Alpha", "Beta"}) {
+		t.Fatalf("status %q, rows %v", h.status(), h.rows("pane0"))
+	}
+	// Pick a row: it opens beside the list, and stays open and selected
+	// when a new row arrives above it.
+	h.node("pane0-rows").value.(Table).Select(1)
+	h.refresh()
+	h.fire() // the list is read again, as a screen opened since
+	h.fire() // the first watch: nothing changed
+	h.f.SetLive("v2", "Zero", "Alpha", "Beta")
+	h.fire()
+	table := h.node("pane0-rows").value.(Table)
+	if got := h.rows("pane0"); !slices.Equal(got, []string{"Zero", "Alpha", "Beta"}) || table.Selected != 2 || !h.shows("Row Beta") {
+		t.Fatalf("rows %v, selected %d", got, table.Selected)
+	}
+	// A failed watch stops live updates and says so.
+	h.f.Watch(func(context.Context, string) (string, error) { return "", errors.New("offline") })
+	h.fire()
+	if !strings.HasPrefix(h.status(), "Live updates stopped.") || len(h.timers) != 0 {
+		t.Fatalf("status %q, %d timers", h.status(), len(h.timers))
 	}
 }

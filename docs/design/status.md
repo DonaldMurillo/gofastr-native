@@ -582,6 +582,21 @@ draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
 
+### Live updates
+
+The controller in `render/nativeframe` implements `live/v1`, and the
+window advertises it. While a list whose screen declares `Live` is on view
+and no form, sheet, presentation, question or request is open, the
+controller asks the runtime to watch the list's data. A new data version
+reads the list again with the same query; the selected rows stay, and the
+list keeps its widgets. The same version is watched again after 150 ms.
+Opening a screen, typing a search or running an action ends the watch,
+and closing the window ends one in flight. The status line says "Live
+updates", or "Live updates stopped." with the reason after a failed
+watch; they start again when the list is next opened or read for a new
+query. The controller tests and the GPU window's tests cover this on the
+fixture's live list. NOT RUN in this window on Linux.
+
 ## Windows native renderer
 
 `render/windows` draws `nativeui` screens with Win32 controls in the app's
@@ -835,6 +850,22 @@ fail without the fix:
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
+
+### Live updates
+
+The controller in `render/nativeframe` implements `live/v1`, and the
+window advertises it. While a list whose screen declares `Live` is on view
+(the list itself, or the list beside a screen opened from it) and no form,
+sheet, presentation, question or request is open, the controller asks the
+runtime to watch the list's data. A new data version reads the list again
+with the same query; the selected row and the screen open beside it stay,
+and the list keeps its scroll position. The same version is watched again
+after 150 ms. Opening a screen, typing a search or running an action ends
+the watch, and closing the window ends one in flight. The status line
+says "Live updates", or "Live updates stopped." with the reason after a
+failed watch; they start again when the list is next opened or read for a
+new query. The controller tests and the GPU window's tests cover this on
+the fixture's live list. NOT RUN in this window on Windows.
 
 ## macOS native renderer (AppKit)
 
@@ -1319,6 +1350,21 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
+- A list whose screen declares `Live` refreshes itself (`live/v1`)
+  while it is on view, alone or beside the screen opened from it, and no
+  form, sheet or dialog is open. The controller watches its data through
+  the runtime and reads the list again with the same query when the data
+  changes, keeping the selected row, the screen beside it and the scroll
+  position. The status line says "Live updates", or "Live updates
+  stopped." with the reason after a failed watch.
+  `TestScreensLiveListRefreshesItself` drives it without a GPU: a new row
+  arrives above the open one, which stays open and selected, and a failed
+  watch stops the updates and says so. On 9 Dec 2026, on one Mac, the
+  devices companion (with its live device list, from #135) ran from
+  source in the GPU window: booting the iOS 26.5 simulator turned its
+  row from "Shut down" to "Ready" within 8 seconds without Refresh, and
+  shutting it down turned it back, with "Live updates" in the status
+  line. The Win32 and GTK windows on a display: NOT RUN.
 - The Windows GPU host opens Windows Open and Save As dialogs for small
   `files/v1` documents up to 1 MiB. Export leaves the note draft open.
   Windows GPU and native Android also advertise `files/v1` operation
@@ -2124,9 +2170,11 @@ and recovers retired live reads without replaying writes or replacing inputs.
   count as a change. A read cut short when the watch ends is dropped.
   Tested through the runtime's command protocol against a fake source: a
   new emulator and a new app each answer a watch as changed. The desktop
-  windows do not watch live screens yet, so in them the lists still change
-  only on Refresh or after 30 seconds. A live run against real devices:
-  NOT RUN.
+  windows watch them (see [nativeui screens in the GPU
+  window](#nativeui-screens-in-the-gpu-window)). On 9 Dec 2026 the GPU
+  window followed the iOS 26.5 simulator booting and shutting down
+  without Refresh. A phone plugged in or unplugged, and an app installed
+  from elsewhere, while watched: NOT RUN.
 - `build --platform macos --icon` makes `AppIcon.icns` with `sips` and
   `iconutil` and names it in Info.plist, for the GPU window and the
   AppKit renderer alike. `cmd/gofastr-devices/icon/icon.png` is the
