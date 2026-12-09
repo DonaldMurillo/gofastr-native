@@ -171,8 +171,13 @@ type SearchView struct {
 
 // RowView is one list row: a title line and a secondary detail line.
 type RowView struct {
-	Title   string
-	Detail  string
+	Title string
+	// Detail is Subtitle and Metadata on one line, for a renderer that
+	// shows a row as one line of columns.
+	Detail   string
+	Subtitle string
+	// Metadata is a short trailing value, such as a state or a size.
+	Metadata string
 	Enabled bool
 	// Selectable rows can join a multiple selection.
 	Selectable bool
@@ -244,6 +249,7 @@ func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
 		}
 		for _, row := range list.Rows {
 			mapped.Rows = append(mapped.Rows, RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
+				Subtitle: row.Subtitle, Metadata: row.Metadata,
 				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled})
 		}
 		if list.SearchKey != "" {

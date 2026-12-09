@@ -251,21 +251,16 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 			rows, _ := item.tableBounds()
-			visible := rows.Dy() / rowHeight
+			height := t.rowHeight()
+			visible := rows.Dy() / height
 			for r := 0; r < visible && item.state.viewport.top+r < t.Count; r++ {
 				row := item.state.viewport.top + r
-				cells := make([]string, len(t.Columns))
-				if t.Cell != nil {
-					for c := range t.Columns {
-						cells[c] = t.Cell(row, c)
-					}
-				}
-				text := strings.Join(cells, " | ")
+				text := t.rowText(row)
 				add(accElement{
 					Key: item.node.key, Row: row, Role: accRowRole,
 					Name: text, Value: text,
 					Enabled: t.Select != nil, Selected: row == t.Selected,
-					Box:    image.Rect(rows.Min.X, rows.Min.Y+r*rowHeight, rows.Max.X, rows.Min.Y+(r+1)*rowHeight),
+					Box:    image.Rect(rows.Min.X, rows.Min.Y+r*height, rows.Max.X, rows.Min.Y+(r+1)*height),
 					Parent: table,
 				})
 			}
