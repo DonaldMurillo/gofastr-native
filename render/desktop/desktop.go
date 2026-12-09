@@ -41,8 +41,12 @@ type View struct {
 	resize func(width int, focus string) bool
 }
 
+// Button is a push button. With an Icon the GPU window knows, it shows
+// the icon in place of Label, which stays its accessible name and shows
+// as a tooltip.
 type Button struct {
 	Label    string
+	Icon     Icon
 	Disabled bool
 	Press    func()
 }

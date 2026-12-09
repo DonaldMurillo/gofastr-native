@@ -1288,8 +1288,9 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 [Linux GPU window](#linux-gpu-window)).
 
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
-  heading and its actions. Actions with an icon are buttons, the rest
-  are in a More menu, and the primary action comes last.
+  heading and its actions. Actions with an icon are icon buttons, the
+  rest are in a More menu, and the primary action comes last. Back and
+  More are icon buttons too.
 - A list beside the selected item is a split view. A list with
   multiple selection shows check boxes, since arrow keys in a table
   select rows. Search, select and toggle filters, and Load More work as
@@ -1540,10 +1541,83 @@ with the mouse (the check resized it with MoveWindow, not by dragging
 an edge), Narrator and other screen readers, and a second monitor at
 another scale.
 
+Toolbar icons and the UI font in fields:
+
+- Back, More and every `nativeui.Icon` draw as icons. `desktop.Button`
+  and `desktop.Menu` have an `Icon` field; a button or menu with an
+  icon the window knows shows only the icon, in the text colour, in a
+  40-pixel-wide button. Its label stays its accessible name and shows
+  as a tooltip after the pointer rests on it for 0.6 s; a press hides
+  the tooltip until the pointer leaves. The More menu's list is as wide
+  as its longest entry and ends at the button's right edge.
+- The icons are 13 Lucide icons (ISC; four of them from Feather, MIT), kept as
+  their SVG files with the licence in `render/desktop/icons`. The
+  window reads their paths, circles, rects and polylines into outlines
+  and strokes them with Ebitengine's `vector` package at the display's
+  scale, so they stay sharp at any DPI. They follow the symbols the
+  other renderers pick: compose is a pen on a square, info a circled i,
+  share a box with an up arrow, file a page, photo a picture, audio a
+  waveform, notes a notepad, settings a gear, refresh a clockwise
+  arrow, device a phone and build a package.
+- Text inputs and text areas draw in Go Regular, the face the rest of
+  the window uses, and every measurement follows it: the caret,
+  selection, clicks and drags, horizontal scrolling, the input
+  method's caret rectangle and the preedit. Up and Down in a text area
+  keep the caret's x position, and moving through a shorter line does
+  not lose it; they used to keep the character count, which only
+  matched in a monospaced font. Text areas do not wrap lines.
+  `Field.Mono` keeps Go Mono for code or logs. Tables still use it.
+
+Unit tests cover the icon mapping, the SVG reading (arcs, relative
+commands, compact numbers and flags), the icon buttons' width and
+accessible names in the Notes toolbar and Back, the More menu's
+placement, the tooltip's delay, press and placement at the window's
+edge, and, in Go Regular, the caret after each character,
+click-to-position on both halves of each character and between "li"
+and "ly", a drag selection, horizontal scrolling, the input method's
+caret rectangle at a scale of 2, and Up and Down through a short line.
+With the face switched back to Go Mono, 28 of those checks fail. The
+opt-in `GOFASTR_DESKTOP_GPU_TEST=1` window check now also reads back
+an icon button and finds the icon in the text colour; it passed with
+Metal at a scale of 2 and with Mesa's software OpenGL at a scale of 1,
+and failed on both when the icon was painted in the accent colour.
+
+Checked on an Apple silicon Mac (macOS 27) with the CLI-built Notes
+`.app`, driven by key events sent to its process and captured with
+`screencapture -l`:
+
+- The toolbar showed the compose and info icons and the More icon;
+  New note's screen showed the Back, Share and More icons, and Done as
+  text. The focus ring drew round an icon button. Space on More opened
+  its list ending at the button's right edge.
+- Typed "Wiiiiw lily MMMM" in the title: the caret sat at the end of
+  the text, five Lefts put it after "lily", and four Shift+Lefts
+  highlighted exactly "lily". In the note, Up from after "WWW mmm" put
+  the caret after "Milk and illic", above it, and Shift+Down selected
+  back to the same spot.
+- With the macOS appearance dark and, through
+  `-NSRequiresAquaSystemAppearance YES`, light, only the title bar
+  changed. The window has one dark palette, so the icons draw in its
+  light text colour either way.
+- Mouse events sent to the process did not reach the window, so the
+  tooltip and clicks were not checked on macOS.
+
+Checked under Xvfb with Mesa's software OpenGL, in the container
+described in the Linux section below, with xdotool: the toolbar icons
+drew at a scale of 1; resting the pointer on the compose and More
+buttons showed "New note" and "More" below them, inside the window; a
+click at 209 pixels in "Wiiiiw lily MMMM" (the text starts at 160 and
+"Wiiiiw li" is 48.2 pixels wide) and typing "X" gave "Wiiiiw liXly
+MMMM"; a drag from inside the "i"s to past the end highlighted from a
+character boundary to the end.
+
+NOT RUN for icons and the field font: Windows, a screen reader, a real
+input method, and a display scale other than 1 or 2.
+
 Known gaps: buttons are sized from their label's
-length, not measured. Icons are not drawn. A list with multiple
+length, not measured. A list with multiple
 selection draws its rows as check boxes, with no highlight beyond the
-check. Inputs use the toolkit's monospaced font.
+check. Tab icons are not drawn; tabs show their labels.
 
 ## Linux GPU window
 

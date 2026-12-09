@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
@@ -89,6 +90,7 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	if item, ok := w.scene.find(w.openMenu); ok {
 		w.drawMenuItems(p, item)
 	}
+	w.drawTooltip(p, time.Now())
 	w.drewFrame()
 }
 
@@ -118,7 +120,11 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		p.label(box, status, w.paintTheme.body, muted, 2)
 	case buttonNode:
 		button := node.value.(Button)
-		w.drawControl(p, item.controlBox(), button.Label, !item.focusable(), focus)
+		if shape, ok := iconShapeFor(button.Icon); ok {
+			w.drawIconControl(p, item.controlBox(), shape, !item.focusable(), focus)
+		} else {
+			w.drawControl(p, item.controlBox(), button.Label, !item.focusable(), focus)
+		}
 	case choiceNode:
 		w.drawChoice(p, item, focus)
 	case tableNode:
@@ -181,6 +187,10 @@ func (p gpuPainter) drawCaret(box image.Rectangle) {
 
 func (w *gpuWindow) drawMenuButton(p gpuPainter, item placedNode, focused bool) {
 	menu := item.node.value.(Menu)
+	if shape, ok := iconShapeFor(menu.Icon); ok {
+		w.drawIconControl(p, item.controlBox(), shape, !item.focusable(), focused)
+		return
+	}
 	w.drawControl(p, item.controlBox(), menu.Label, !item.focusable(), focused)
 	p.drawCaret(item.controlBox())
 }

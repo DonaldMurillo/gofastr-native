@@ -169,3 +169,6 @@ xerrors under a [BSD license](extension/barcode/LICENSE-xerrors).
 The desktop renderer uses Ebitengine under Apache-2.0 and embeds Go Regular,
 Go Bold, and Go Mono from `golang.org/x/image/font/gofont` under the
 [Go fonts BSD license](render/desktop/LICENSE-go-fonts).
+Its icons in `render/desktop/icons` are from Lucide under the
+[ISC license](render/desktop/icons/LICENSE); the Back, Info, Share and
+Device icons come from Feather, under the MIT license in the same file.

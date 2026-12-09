@@ -652,3 +652,49 @@ func TestScreensResizeWhileAFormIsDirty(t *testing.T) {
 		}
 	}
 }
+
+func TestScreensShowActionIconsNamedByTheirLabels(t *testing.T) {
+	h := openScreens(t)
+	for key, want := range map[string]struct {
+		label string
+		icon  Icon
+	}{
+		"pane0-do-new":   {"New note", IconCompose},
+		"pane0-do-about": {"About", IconInfo},
+	} {
+		node := h.node(key)
+		if b := node.value.(Button); b.Label != want.label || b.Icon != want.icon || node.width != iconButtonWidth {
+			t.Errorf("%s: label %q, icon %q, width %d", key, b.Label, b.Icon, node.width)
+		}
+	}
+	more := h.node("pane0-more")
+	if m := more.value.(Menu); m.Label != "More" || m.Icon != IconMore || more.width != iconButtonWidth {
+		t.Errorf("More: label %q, icon %q, width %d", m.Label, m.Icon, more.width)
+	}
+	snap := h.s.accSnapshot()
+	for key, name := range map[string]string{"pane0-do-new": "New note", "pane0-do-about": "About"} {
+		if e := accFind(t, snap, key, -1); e.Role != accButtonRole || e.Name != name {
+			t.Errorf("%s: role %v, name %q", key, e.Role, e.Name)
+		}
+	}
+	if e := accFind(t, snap, "pane0-more", -1); e.Role != accMenuButtonRole || e.Name != "More" {
+		t.Errorf("More: role %v, name %q", e.Role, e.Name)
+	}
+	// The icon buttons sit in the toolbar, each as wide as an icon button.
+	item, _ := h.s.find("pane0-do-new")
+	if box := item.controlBox(); box.Dx() != iconButtonWidth || box.Dy() != 34 {
+		t.Errorf("New note's button is %v", box)
+	}
+
+	// A note shown alone has Back as an icon, named Back.
+	h.resize(splitWidth - 1)
+	h.node("pane0-rows").value.(Table).Select(0)
+	h.refresh()
+	back := h.node("pane1-back")
+	if b := back.value.(Button); b.Label != "Back" || b.Icon != IconBack || back.width != iconButtonWidth {
+		t.Errorf("Back: label %q, icon %q, width %d", b.Label, b.Icon, back.width)
+	}
+	if e := accFind(t, h.s.accSnapshot(), "pane1-back", -1); e.Name != "Back" {
+		t.Errorf("Back is named %q", e.Name)
+	}
+}
