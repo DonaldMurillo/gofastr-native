@@ -22,11 +22,6 @@ func runNative(context.Context, func() View, <-chan struct{}) error {
 	return errors.New("desktop: native controls are available only on Windows")
 }
 
-// macOS has no accessibility bridge yet: VoiceOver does not see the
-// window's controls.
-func (w *gpuWindow) accessibilityUpdate() {}
-func (w *gpuWindow) accessibilityClose()  {}
-
 // The clipboard goes through pbcopy and pbpaste, which ship with macOS, so
 // the renderer needs no cgo. A short timeout keeps a stuck pasteboard from
 // freezing the window.
