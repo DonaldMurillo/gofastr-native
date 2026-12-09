@@ -225,6 +225,30 @@ func TestScreensSelectionAndDisabledChoices(t *testing.T) {
 	}
 }
 
+// A select lists a disabled option only while it is the value: a form
+// that opens on a retired choice shows it, and once another is picked the
+// retired one is no longer offered.
+func TestScreensSelectListsADisabledOptionOnlyAsItsValue(t *testing.T) {
+	h := openScreens(t)
+	options := []nativeframe.OptionView{{Value: "", Label: "No tag"}, {Value: "old", Label: "Old", Disabled: true}, {Value: "work", Label: "Work"}}
+	var picked []string
+	change := func(value string) { picked = append(picked, value) }
+	open := h.w.choiceNode("tag", nativeframe.FieldView{Key: "tag", Kind: "select", Value: "old", Options: options}, change).value.(Choice)
+	if !slices.Equal(open.Options, []string{"No tag", "Old", "Work"}) || open.Selected != 1 {
+		t.Fatalf("on Old: options %q, selected %d", open.Options, open.Selected)
+	}
+	open.Change(1) // Old again: refused
+	open.Change(2)
+	after := h.w.choiceNode("tag", nativeframe.FieldView{Key: "tag", Kind: "select", Value: "work", Options: options}, change).value.(Choice)
+	if !slices.Equal(after.Options, []string{"No tag", "Work"}) || after.Selected != 1 {
+		t.Fatalf("on Work: options %q, selected %d", after.Options, after.Selected)
+	}
+	after.Change(0)
+	if !slices.Equal(picked, []string{"work", ""}) {
+		t.Fatalf("picked %q", picked)
+	}
+}
+
 func TestScreensEditANoteAndAskBeforeLeaving(t *testing.T) {
 	h := openScreens(t)
 	h.node("pane0-rows").value.(Table).Select(0)

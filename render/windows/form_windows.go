@@ -3,6 +3,7 @@ package windows
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -220,15 +221,8 @@ func (w *window) fieldControl(c *fieldControl) uintptr {
 		return w.create("BUTTON", wsTabStop|bsAutoCheckBox, spec.Label)
 	case "select":
 		hwnd := w.create("COMBOBOX", wsTabStop|wsVScroll|cbsDropDownList|cbsHasStrings, "")
-		for _, option := range spec.Options {
-			if option.Disabled && option.Value != spec.Value {
-				continue
-			}
-			c.options = append(c.options, option)
-			label := wide(option.Label)
-			sendPtr(hwnd, cbAddString, 0, unsafe.Pointer(label))
-			runtime.KeepAlive(label)
-		}
+		c.control = hwnd
+		w.listOptions(c, spec.Value)
 		return hwnd
 	case "date", "time":
 		style := uintptr(wsTabStop)
@@ -307,6 +301,7 @@ func (w *window) setFieldValue(c *fieldControl, value string) {
 		}
 		send(c.control, bmSetCheck, check, 0)
 	case "select":
+		w.listOptions(c, value)
 		index := -1
 		for i, option := range c.options {
 			if option.Value == value {
@@ -328,6 +323,42 @@ func (w *window) setFieldValue(c *fieldControl, value string) {
 	default:
 		setIfChanged(c.control, value)
 	}
+}
+
+// listedOptions are the options a select lists for value: every enabled
+// option, and a disabled one only while it is the value, so a form that
+// opens on a retired choice shows it without offering it again.
+func listedOptions(options []nativeframe.OptionView, value string) []nativeframe.OptionView {
+	var listed []nativeframe.OptionView
+	for _, option := range options {
+		if option.Disabled && option.Value != value {
+			continue
+		}
+		listed = append(listed, option)
+	}
+	return listed
+}
+
+// listOptions fills c's combo box with the options listed for value,
+// keeping the selection on value, and leaves it alone when the list is
+// already right.
+func (w *window) listOptions(c *fieldControl, value string) {
+	listed := listedOptions(c.field.Options, value)
+	if slices.Equal(listed, c.options) {
+		return
+	}
+	c.options = listed
+	send(c.control, cbResetContent, 0, 0)
+	index := -1
+	for i, option := range listed {
+		label := wide(option.Label)
+		sendPtr(c.control, cbAddString, 0, unsafe.Pointer(label))
+		runtime.KeepAlive(label)
+		if option.Value == value {
+			index = i
+		}
+	}
+	send(c.control, cbSetCurSel, uintptr(index), 0)
 }
 
 // fieldValue reads c's control as a wire value.
@@ -506,7 +537,12 @@ func (w *window) edited(p *pane, c *fieldControl) {
 	if w.reconciling || w.controller == nil {
 		return
 	}
-	w.controller.Edit(p.view.Level, c.field.Key, w.fieldValue(c))
+	value := w.fieldValue(c)
+	w.controller.Edit(p.view.Level, c.field.Key, value)
+	if c.field.Kind == "select" {
+		// A disabled option leaves the list once another one is picked.
+		w.listOptions(c, value)
+	}
 }
 
 // act returns the controller after recording any text the fields hold

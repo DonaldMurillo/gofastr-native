@@ -226,8 +226,9 @@ Form fields are GTK widgets, following the GNOME HIG:
   option is listed only while it is the field's value; once the value
   moves to another option, the drop-down's list is rebuilt without it. The
   shared controller's `Edit` also refuses a select's disabled option, for
-  every renderer. The runtime opens such a value only on a disabled
-  field, so this guards a window that lists one by mistake.
+  every renderer. The runtime refuses a screen whose enabled select
+  opens on a disabled option, but a kept draft can restore one that has
+  been disabled since it was chosen.
 - `date` and `time` are a `GtkMenuButton` showing the value, or the
   placeholder ("No date", "No time") when there is none. Its popover holds
   a `GtkCalendar` for a date, or hour and minute `GtkSpinButton`s for a
@@ -364,10 +365,11 @@ Notes:
 - The first popover a run opened still drew as a black square under bare
   Xvfb, the drop-down's included; the next open drew it.
 
-A select whose value is a disabled option on an enabled field could not
-be checked in the window: the runtime refuses to open such a form
-("Choose an available option."). The unit tests cover the refusal and the
-list the drop-down shows.
+A select whose value is a disabled option on an enabled field was not
+checked in the GTK window: the runtime refuses a screen that opens that
+way ("Choose an available option."), and the run did not restore a draft
+that holds one. The unit tests cover the refusal and the list the
+drop-down shows.
 
 NOT RUN for step 2:
 
@@ -1168,6 +1170,18 @@ on macOS.
   it opens nothing. A disabled select field takes no input, and
   `nativeframe.Controller.Edit` ignores edits to a disabled field in
   either window.
+- A select lists a disabled option only while it is the field's value,
+  in both windows. A form can open on one when a draft kept an option
+  that has since been disabled; once the person picks another option,
+  the disabled one leaves the list. Before, the Win32 combo box kept
+  listing it, and picking it again showed it over the value
+  `Controller.Edit` kept; the GPU window listed every disabled option
+  and ignored picks on them. Go tests
+  cover both windows. Checked on Windows 10 with a one-screen test app
+  in both windows: a kept draft reopened on a retired option, the list
+  offered it, and after picking Work it offered only No tag and Work.
+  The same run on a build without the change let Down put the combo
+  box back on the retired option.
 - Text in inputs and text areas sits in the middle of each line, with
   the font's line box centered on it, and a single-line input centers
   its line in the box. A dialog's title is exposed to UI Automation
