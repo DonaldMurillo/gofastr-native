@@ -28,10 +28,12 @@ type streamMessage struct {
 	Stream string `json:"stream"` // open, close, data, end
 	SID    string `json:"sid"`
 	URL    string `json:"url,omitempty"`
-	Status int    `json:"status,omitempty"`
-	Type   string `json:"type,omitempty"`
-	Data   string `json:"data,omitempty"` // base64
-	Error  string `json:"error,omitempty"`
+	// LastEventID is the last event ID a reconnecting EventSource saw.
+	LastEventID string `json:"lastEventId,omitempty"`
+	Status      int    `json:"status,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Data        string `json:"data,omitempty"` // base64
+	Error       string `json:"error,omitempty"`
 }
 
 // parseStreamMessage reads a page message meant for the stream code: an
@@ -85,3 +87,14 @@ func headerValue(headerLines, name string) string {
 
 // streamChunk is the most a data message carries before base64.
 const streamChunk = 32 << 10
+
+// streamHeaders are the request headers for opening a stream: Accept, and
+// Last-Event-ID when the page reconnects after an event with an ID. An ID
+// with a line break or NUL is dropped, as it cannot be a header value.
+func streamHeaders(lastEventID string) string {
+	headers := "Accept: text/event-stream\n"
+	if lastEventID != "" && !strings.ContainsAny(lastEventID, "\r\n\x00") {
+		headers += "Last-Event-ID: " + lastEventID + "\n"
+	}
+	return headers
+}

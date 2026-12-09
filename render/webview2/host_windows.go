@@ -893,12 +893,12 @@ func (h *host) streamMessage(m streamMessage) {
 	}
 	s := &pageStream{closed: make(chan struct{})}
 	h.streams[m.SID] = s
-	go h.pump(m.SID, m.URL, s)
+	go h.pump(m.SID, m.URL, streamHeaders(m.LastEventID), s)
 }
 
 // pump opens the stream with the app's Open and posts its body to the
 // page until it ends or the page closes it.
-func (h *host) pump(sid, uri string, s *pageStream) {
+func (h *host) pump(sid, uri, headers string, s *pageStream) {
 	send := func(msg string) {
 		h.post(func() {
 			if h.streams[sid] == s {
@@ -906,7 +906,7 @@ func (h *host) pump(sid, uri string, s *pageStream) {
 			}
 		})
 	}
-	st, err := h.app.Open("GET", uri, "Accept: text/event-stream\n", nil)
+	st, err := h.app.Open("GET", uri, headers, nil)
 	if err != nil {
 		send(streamEnded(sid, err))
 		h.post(func() { h.forget(sid, s) })

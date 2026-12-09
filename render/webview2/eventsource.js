@@ -9,11 +9,17 @@
 // EventSource.
 //
 // Messages, as JSON strings:
-//   page -> host  {"stream":"open","sid":"<uuid>","url":"..."}
+//   page -> host  {"stream":"open","sid":"<uuid>","url":"...","lastEventId":"..."}
 //                 {"stream":"close","sid":"<uuid>"}
 //   host -> page  {"stream":"open","sid":"<uuid>","status":200,"type":"text/event-stream"}
 //                 {"stream":"data","sid":"<uuid>","data":"<base64>"}
 //                 {"stream":"end","sid":"<uuid>","error":"..."}
+//
+// As a browser's EventSource does, a source whose stream ends or cannot be
+// opened reconnects after the retry delay (3 seconds, or the stream's
+// retry field), sending the last event ID. A stream answered with another
+// status or Content-Type than 200 text/event-stream closes the source for
+// good, as does close().
 (() => {
   'use strict';
   const channel = window.chrome && window.chrome.webview;
@@ -32,23 +38,37 @@
       this.onopen = null;
       this.onmessage = null;
       this.onerror = null;
-      // Unique across documents: the host ends the old document's streams
-      // on navigation, and a late message for one must not reach a new one.
+      this._lastEventId = '';
+      this._retry = 3000;
+      this._timer = 0;
+      this._connect();
+    }
+
+    _connect() {
+      // Unique across documents and connections: the host ends the old
+      // document's streams on navigation, and a late message for an old
+      // stream must not reach a new one.
       this._sid = crypto.randomUUID();
       this._decoder = new TextDecoder();
       this._buffer = '';
+      this._cr = false;
       this._event = '';
       this._data = [];
-      this._lastEventId = '';
       sources.set(this._sid, this);
-      send({ stream: 'open', sid: this._sid, url: this.url });
+      const msg = { stream: 'open', sid: this._sid, url: this.url };
+      if (this._lastEventId) msg.lastEventId = this._lastEventId;
+      send(msg);
     }
 
     close() {
+      clearTimeout(this._timer);
+      this._timer = 0;
       if (this.readyState === HostEventSource.CLOSED) return;
       this.readyState = HostEventSource.CLOSED;
-      sources.delete(this._sid);
-      send({ stream: 'close', sid: this._sid });
+      if (sources.get(this._sid) === this) {
+        sources.delete(this._sid);
+        send({ stream: 'close', sid: this._sid });
+      }
     }
 
     _fire(type, event) {
@@ -66,19 +86,40 @@
       this._fire('open', new Event('open'));
     }
 
+    // _failed fails the connection: a bad answer, never retried.
     _failed() {
-      // As a browser does when the stream ends: report an error. The
-      // runtime closes the source and reconnects on its own schedule.
       this.readyState = HostEventSource.CLOSED;
-      sources.delete(this._sid);
+      if (sources.get(this._sid) === this) {
+        sources.delete(this._sid);
+        send({ stream: 'close', sid: this._sid });
+      }
       this._fire('error', new Event('error'));
+    }
+
+    // _ended reconnects after the stream ended or could not be opened,
+    // unless an error handler closes the source.
+    _ended() {
+      sources.delete(this._sid);
+      this.readyState = HostEventSource.CONNECTING;
+      this._fire('error', new Event('error'));
+      if (this.readyState !== HostEventSource.CONNECTING) return;
+      this._timer = setTimeout(() => {
+        this._timer = 0;
+        if (this.readyState === HostEventSource.CONNECTING) this._connect();
+      }, this._retry);
     }
 
     _chunk(base64) {
       const bin = atob(base64 || '');
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      this._buffer += this._decoder.decode(bytes, { stream: true });
+      let text = this._decoder.decode(bytes, { stream: true });
+      if (text) {
+        // A CRLF split between chunks is one line ending, not two.
+        if (this._cr && text[0] === '\n') text = text.slice(1);
+        this._cr = text.endsWith('\r');
+      }
+      this._buffer += text;
       // Lines end in CRLF, LF or CR (the SSE grammar).
       const lines = this._buffer.split(/\r\n|\n|\r/);
       this._buffer = lines.pop();
@@ -98,6 +139,7 @@
       if (field === 'event') this._event = value;
       else if (field === 'data') this._data.push(value);
       else if (field === 'id' && !value.includes('\0')) this._lastEventId = value;
+      else if (field === 'retry' && /^[0-9]+$/.test(value)) this._retry = Number(value);
     }
 
     _dispatch() {
@@ -126,7 +168,7 @@
     if (!source) return;
     if (msg.stream === 'open') source._opened(msg);
     else if (msg.stream === 'data') source._chunk(msg.data);
-    else if (msg.stream === 'end') source._failed();
+    else if (msg.stream === 'end') source._ended();
   });
 
   window.__gofastr_eventsource = true;

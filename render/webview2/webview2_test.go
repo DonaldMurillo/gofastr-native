@@ -202,3 +202,18 @@ func TestDocumentScript(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamReconnectHeaders(t *testing.T) {
+	m, ok := parseStreamMessage(`{"stream":"open","sid":"b","url":"` + Origin + `/events","lastEventId":"41"}`)
+	if !ok || m.LastEventID != "41" {
+		t.Fatalf("open = %+v, %v", m, ok)
+	}
+	if got := streamHeaders(m.LastEventID); got != "Accept: text/event-stream\nLast-Event-ID: 41\n" {
+		t.Errorf("streamHeaders(41) = %q", got)
+	}
+	for _, id := range []string{"", "a\nX-Evil: 1", "a\rb", "a\x00"} {
+		if got := streamHeaders(id); got != "Accept: text/event-stream\n" {
+			t.Errorf("streamHeaders(%q) = %q", id, got)
+		}
+	}
+}
