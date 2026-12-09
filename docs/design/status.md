@@ -2066,8 +2066,16 @@ and recovers retired live reads without replaying writes or replacing inputs.
   failed because the phone's Wi-Fi connection had dropped (devicectl's
   CoreDeviceError 4000); the same command run again a few seconds later
   worked, so iPhone actions now try once more on that error, which a unit
-  test covers. The retry was not seen working against the phone. Any
-  simulator or emulator from the Mac: NOT RUN. The
+  test covers. The retry was not seen working against the phone. The
+  same day, the same loop ran from the Mac against the iOS 26.5 simulator
+  and an Android 15 emulator (API 35): Launch started Chord Harp on each
+  (seen on their screens), Show Log read 393 lines on the simulator and
+  32 on the emulator, Uninstall… removed it (`simctl listapps` and
+  `adb shell pm list packages` no longer listed it) and showed
+  "Uninstalled Chord Harp from …" on the app list it returned to, the
+  install dialog for each build enabled only the device it fits and gave
+  the others' reasons, Install… put it back, and Launch started the new
+  copy. The
   Windows renderer drew it and installed and uninstalled a build on an
   Android emulator (see [Windows native renderer](#windows-native-renderer)).
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
