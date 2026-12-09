@@ -1301,7 +1301,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
   More are icon buttons too.
-- A list beside the selected item is a split view. A list with
+- A list beside the selected item is a split view. Its rows are two
+  lines, as on macOS: the title over the subtitle in a smaller, muted
+  face, with the metadata (a state or a size) at the right, read by a
+  screen reader as "title, subtitle, metadata". A list with
   multiple selection shows check boxes, since arrow keys in a table
   select rows. Search, select and toggle filters, and Load More work as
   on Windows. Typing in the search box is kept until the results for it
