@@ -132,6 +132,7 @@ struct MobileReply: Decodable {
     let serviceId: String?
     let dataVersion: String?
     let changed: Bool?
+    let appEvents: Bool?
 }
 extension MobileResponse {
     /// The failure reported when a versioned-only foreground task reaches a
@@ -166,6 +167,7 @@ final class MobileHost {
         return workers
     }()
     private var connection = ""
+    private var appEvents = false
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -250,14 +252,21 @@ final class MobileHost {
         let capabilities = [
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
-            "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available"
+            "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available",
+            "lifecycle/v1": "available"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
+        var legacyCapabilities = capabilities
+        legacyCapabilities.removeValue(forKey: "lifecycle/v1")
+        let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
         let accept: (Result<MobileReply, Error>) -> Void = { result in
-            if case .success(let reply) = result { self.connection = reply.connection ?? "" }
+            if case .success(let reply) = result {
+                self.connection = reply.connection ?? ""
+                self.appEvents = reply.appEvents == true
+            }
             completion(result)
         }
         var operations: [String: [String]] = [:]
@@ -267,18 +276,36 @@ final class MobileHost {
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
         if capabilities["scanner/v1"] == "available", MobileScannerController.available { operations["scanner/v1"] = ["live"] }
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = ["status", "add", "read"] }
-        guard !operations.isEmpty else {
-            command(["kind": "hello", "hello": hello], completion: accept)
-            return
-        }
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
             // Older Go runtimes reject the extra field before opening a connection.
             if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
-                self.command(["kind": "hello", "hello": hello], completion: accept)
+                self.command(["kind": "hello", "hello": legacyHello], completion: accept)
+            } else if case .success(let reply) = result, reply.error?.message == "nativeui: invalid capability \"lifecycle/v1\"" {
+                let legacy = legacyHello.merging(["operations": operations]) { _, details in details }
+                self.command(["kind": "hello", "hello": legacy], completion: accept)
             } else {
                 accept(result)
             }
+        }
+    }
+
+    // Enqueue in UIKit's notification order, independent of the screen workers.
+    func publishVisibility(_ visible: Bool) {
+        sendAppEvent(["kind": "lifecycle", "lifecycle": visible ? "foreground" : "background"])
+    }
+
+    func closeAppEvents() {
+        sendAppEvent(["kind": "events-close"])
+        appEvents = false
+    }
+
+    private func sendAppEvent(_ event: [String: Any]) {
+        guard appEvents, let command = backend.command else { return }
+        let outgoing = event.merging(["version": 1, "connection": connection]) { _, value in value }
+        queue.async {
+            guard let encoded = try? JSONSerialization.data(withJSONObject: outgoing) else { return }
+            _ = try? command(String(decoding: encoded, as: UTF8.self))
         }
     }
 
@@ -363,7 +390,9 @@ public final class GofastrNativeRenderer {
                     navigation.setViewControllers([NativeScreenController(screen, host: host)], animated: false)
                 } else {
                     host.connect { result in
+                        guard !self.stopped else { host.closeAppEvents(); return }
                         guard case .success(let hello) = result, hello.error == nil else { launch.showFailure(MobileHost.failure(nil)); return }
+                        host.publishVisibility(UIApplication.shared.applicationState != .background)
                         host.open(host.backend.root()) { result in
                             guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { launch.showFailure(MobileHost.failure(nil)); return }
                             if model.tabs?.isEmpty == false {
@@ -384,7 +413,13 @@ public final class GofastrNativeRenderer {
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
             lifecycleObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.suspend() })
         }
-        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in self?.lockProtectedScreens() })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.host.publishVisibility(false)
+            self?.lockProtectedScreens()
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.host.publishVisibility(true)
+        })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.resume() })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.checkpoint() })
         return window
@@ -597,6 +632,7 @@ public final class GofastrNativeRenderer {
         queuedRoutes.removeAll()
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         lifecycleObservers.removeAll()
+        host.closeAppEvents()
         host.queue.async {
             try? self.host.backend.stop()
         }
