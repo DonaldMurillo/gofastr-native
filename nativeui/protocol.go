@@ -3,6 +3,8 @@ package nativeui
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // ProtocolVersion identifies the compiled mobile command contract, not an app release.
@@ -75,6 +77,9 @@ type Hello struct {
 	Maximum      int                    `json:"maximum"`
 	Renderer     string                 `json:"renderer"`
 	Capabilities map[Capability]Support `json:"capabilities"`
+	// Operations lists the operations or modes implemented for each reported
+	// capability. A missing entry means the renderer gave no operation details.
+	Operations map[Capability][]string `json:"operations,omitempty"`
 }
 
 // Contract records the negotiated version and renderer services for one connection.
@@ -82,6 +87,8 @@ type Contract struct {
 	Version      int                    `json:"version"`
 	Renderer     string                 `json:"renderer"`
 	Capabilities map[Capability]Support `json:"capabilities"`
+	// Operations contains the renderer's optional operation and mode details.
+	Operations map[Capability][]string `json:"operations,omitempty"`
 }
 
 // maxHelloCapabilities bounds a renderer's hello. It leaves room for every
@@ -110,10 +117,63 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		}
 		contract.Capabilities[capability] = support
 	}
+	if len(hello.Operations) > len(contract.Capabilities) {
+		return Contract{}, errors.New("nativeui: too many operation groups")
+	}
+	if len(hello.Operations) > 0 {
+		contract.Operations = make(map[Capability][]string, len(hello.Operations))
+	}
+	for capability, operations := range hello.Operations {
+		support := contract.Capabilities[capability]
+		if (support != SupportAvailable && support != SupportFallback) || len(operations) == 0 || len(operations) > 32 {
+			return Contract{}, fmt.Errorf("nativeui: invalid operations for capability %q", capability)
+		}
+		seen := make(map[string]bool, len(operations))
+		for _, operation := range operations {
+			if !validOperationName(operation) || seen[operation] {
+				return Contract{}, fmt.Errorf("nativeui: invalid operation for capability %q", capability)
+			}
+			seen[operation] = true
+		}
+		contract.Operations[capability] = slices.Clone(operations)
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
 	return contract, nil
+}
+
+func validOperationName(name string) bool {
+	if len(name) == 0 || len(name) > 64 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for _, c := range name {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// OperationSupport reports support for an advertised operation or mode.
+// An unlisted operation returns SupportUnavailable, including with older
+// renderers that advertise the capability alone. Use Operations to tell if a
+// renderer supplied details. Permission and OS outcomes are reported by the
+// service when it runs.
+func (contract Contract) OperationSupport(capability Capability, operation string) Support {
+	if support := contract.Capabilities[capability]; (support == SupportAvailable || support == SupportFallback) && slices.Contains(contract.Operations[capability], operation) {
+		return support
+	}
+	return SupportUnavailable
+}
+
+func (contract Contract) clone() Contract {
+	contract.Capabilities = maps.Clone(contract.Capabilities)
+	contract.Operations = maps.Clone(contract.Operations)
+	for capability, operations := range contract.Operations {
+		contract.Operations[capability] = slices.Clone(operations)
+	}
+	return contract
 }
 
 // Check verifies required services before mounting a screen.
@@ -128,14 +188,25 @@ func (contract Contract) Check(requirements []Requirement) error {
 }
 
 func knownCapability(capability Capability) bool {
-	switch capability {
-	case CapabilityTextToSpeech, CapabilitySpeechRecognition:
-		return true
-	case CapabilityNetwork, CapabilityDeviceInfo, CapabilityBrowser, CapabilityPush, CapabilityCalendar, CapabilityNavigation, CapabilityEditor, CapabilityDrafts, CapabilityShare, CapabilityHaptics, CapabilitySheets, CapabilityAnnouncement, CapabilityPresentation, CapabilityFiles, CapabilityPhotos, CapabilityCamera, CapabilityNotifications, CapabilitySharing, CapabilityClipboard, CapabilityOpenURL, CapabilityAudio, CapabilityLive, CapabilityIncomingShares, CapabilitySecureStorage, CapabilityLocation, CapabilityWidgets, CapabilityIAP, CapabilityContacts, CapabilityScanner, CapabilityAR, CapabilityBackgroundRefresh, CapabilityPrivacy, CapabilitySignInWithApple, CapabilityOAuthWebLogin:
-		return true
-	default:
-		return false
-	}
+	return builtinCapabilities[capability]
+}
+
+// BuiltinCapabilities returns the protocol's built-in capability names in
+// alphabetical order. An app may also register names through extensions.
+func BuiltinCapabilities() []Capability {
+	return slices.Sorted(maps.Keys(builtinCapabilities))
+}
+
+var builtinCapabilities = map[Capability]bool{
+	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true,
+	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
+	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
+	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
+	CapabilityLive: true, CapabilityLocation: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityNotifications: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
+	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
+	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
 
 // EffectStatus describes an observed platform outcome, including user cancellation.

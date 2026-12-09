@@ -199,6 +199,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		}
 		if runtime.options.Drafts == nil {
 			contract.Capabilities[CapabilityDrafts] = SupportUnavailable
+			delete(contract.Operations, CapabilityDrafts)
 		}
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
@@ -207,7 +208,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("busy", "Too many active renderer connections. Close an unused app window.")
 			return reply
 		}
-		reply.Connection, reply.Contract = runtimeID(), &contract
+		negotiated := contract.clone()
+		reply.Connection, reply.Contract = runtimeID(), &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
 		return reply
 	}

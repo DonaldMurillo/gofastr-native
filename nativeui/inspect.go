@@ -2,7 +2,6 @@ package nativeui
 
 import (
 	"context"
-	"maps"
 	"sort"
 )
 
@@ -272,7 +271,7 @@ func RendererContract(ctx context.Context) (Contract, bool) {
 	if !ok || contract == nil {
 		return Contract{}, false
 	}
-	return Contract{Version: contract.Version, Renderer: contract.Renderer, Capabilities: maps.Clone(contract.Capabilities)}, true
+	return contract.clone(), true
 }
 
 func withRendererContract(ctx context.Context, contract *Contract) context.Context {

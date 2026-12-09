@@ -2,7 +2,9 @@ package dev.gofastr.nativeui;
 
 import android.view.View;
 import org.json.JSONObject;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -50,6 +52,8 @@ public final class Extensions {
      * request and answers in its core result shape instead.
      */
     public interface ServiceFactory extends Factory {
+        /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
+        default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
@@ -65,6 +69,16 @@ public final class Extensions {
     public static synchronized Map<String,String> capabilities(ExtensionHost host) {
         Map<String,String> result = new LinkedHashMap<>();
         for (Factory factory: factories.values()) result.putAll(factory.capabilities(host));
+        return result;
+    }
+    public static synchronized Map<String,List<String>> supportedOperations(ExtensionHost host) {
+        Map<String,List<String>> result = new LinkedHashMap<>();
+        for (Factory factory: factories.values()) {
+            if (!(factory instanceof ServiceFactory)) continue;
+            for (Map.Entry<String,List<String>> entry: ((ServiceFactory)factory).supportedOperations(host).entrySet()) {
+                if (service(host, entry.getKey()) == factory) result.put(entry.getKey(), entry.getValue());
+            }
+        }
         return result;
     }
 }
