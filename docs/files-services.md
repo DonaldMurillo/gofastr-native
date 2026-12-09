@@ -71,9 +71,12 @@ return nativeui.Result{Files: &nativeui.FileRequest{
 The successful continuation receives `FileResult.Handle`. Use `Info()` for
 the filename, media type and observed byte count. `Open()` starts a fresh
 reader each time. Close each reader after use. The continuation owns the
-handle when it returns success, and must call `Close()` when the app no longer
-needs the snapshot. `Close()` revokes open readers too. Closing a handle twice
-is safe. A failed continuation releases its snapshot.
+handle when the file result settles successfully, and must call `Close()` when
+the app no longer needs the snapshot. `Close()` revokes open readers too.
+Closing a handle twice is safe. The runtime closes the handle itself when the
+continuation fails, when the `Result` it returns is rejected, or when a
+protected screen locks before the result settles. Do not keep the handle for
+later use in those cases.
 
 Return a `StreamExport` with a filename, media type and a Go source factory.
 This example exports an imported handle which the app still owns.
@@ -103,6 +106,12 @@ new document for each export and asks the provider to delete it if the copy
 is interrupted. A provider can refuse deletion or defer its own writes after
 the stream closes. An imported handle owns a private copy for the current
 process. The adapter retains no permission grant for the original document.
+Android cancels a running import or export when the activity pauses, for
+example when the screen turns off or the person switches apps. The Android
+picker shows every file type. A file with an extension outside `Extensions`,
+a provider name longer than 200 bytes or an unparseable provider media type
+then fails the import instead of being filtered or renamed. Windows filters
+extensions in the dialog.
 
 Folder and multi-file selection, restart-persistent grants, outgoing shares,
 transfer progress reporting, and recovery of exports after process death remain in

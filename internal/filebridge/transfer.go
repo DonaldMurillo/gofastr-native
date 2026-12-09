@@ -228,7 +228,8 @@ func WriteImport(id string, data []byte) error {
 		return errTransfer
 	}
 	n, err := t.imported.blob.file.Write(data)
-	if err != nil || n != len(data) {
+	// os.File.Write reports an error whenever it writes fewer bytes.
+	if err != nil {
 		t.failed = true
 		return errTransfer
 	}
