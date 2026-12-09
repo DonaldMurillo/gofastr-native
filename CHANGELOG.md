@@ -234,6 +234,14 @@ This repository holds two Go modules, tagged separately:
   scrolls the focused control into view. The screens window puts forms,
   lists with multiple selection, sheets and presentation options in one,
   so a long form is no longer cut off at the bottom.
+- On macOS the GPU window (`render/desktop`) exposes its controls to
+  VoiceOver through NSAccessibility, as it already did to Windows UI
+  Automation: roles, names, values, screen frames, the focused element,
+  press, settable text (not on read-only fields), row and tab selection,
+  menus, and notifications when focus, values, selection or the layout
+  change. A status line change is announced. The bridge uses the
+  Objective-C runtime without cgo. See
+  [status](docs/design/status.md#macos-desktop-renderer).
 - The GPU screens window shows one screen at a time when it is narrower
   than 840 logical pixels, the Win32 window's list width plus its
   narrowest detail: the list, or the opened item alone with Back. It
@@ -293,6 +301,9 @@ This repository holds two Go modules, tagged separately:
 - The GPU toolkit centers a single-line input's text in its box, exposes
   a dialog's title to UI Automation once instead of twice, and asks
   Windows for a dark title bar to match its dark theme.
+- The GPU window reported a button's and a select's accessible bounds as
+  their whole layout cell, which can be much taller than the drawn
+  control. They now match the control.
 - On macOS, typing into a form while leaving it was on its way kept the
   older buffer's approval and could close the form; the form now stays
   open and says so. Typing after the leave was approved, while the next
