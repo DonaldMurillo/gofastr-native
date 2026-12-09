@@ -238,8 +238,8 @@ source on macOS, Windows and Linux.
   network), iOS simulators, and Android emulators and phones `adb` sees,
   with what stands between each one and an install: not paired, Developer
   Mode off, unreachable, USB debugging not allowed. **Refresh** reads the
-  devices again; the list is otherwise kept for 30 seconds. In a window
-  that supports live updates, the list follows the devices by itself:
+  devices again; the list is otherwise kept for 30 seconds. It also
+  follows the devices by itself, and the status line says "Live updates":
   while it shows, the companion reads the devices every 3 seconds and a
   device's apps every 10, and the window redraws when what it shows
   changed. An app read that fails keeps the last list.

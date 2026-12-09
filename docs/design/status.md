@@ -2170,9 +2170,11 @@ and recovers retired live reads without replaying writes or replacing inputs.
   count as a change. A read cut short when the watch ends is dropped.
   Tested through the runtime's command protocol against a fake source: a
   new emulator and a new app each answer a watch as changed. The desktop
-  windows do not watch live screens yet, so in them the lists still change
-  only on Refresh or after 30 seconds. A live run against real devices:
-  NOT RUN.
+  windows watch them (see [nativeui screens in the GPU
+  window](#nativeui-screens-in-the-gpu-window)). On 9 Dec 2026 the GPU
+  window followed the iOS 26.5 simulator booting and shutting down
+  without Refresh. A phone plugged in or unplugged, and an app installed
+  from elsewhere, while watched: NOT RUN.
 - `build --platform macos --icon` makes `AppIcon.icns` with `sips` and
   `iconutil` and names it in Info.plist, for the GPU window and the
   AppKit renderer alike. `cmd/gofastr-devices/icon/icon.png` is the
