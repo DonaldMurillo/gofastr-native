@@ -1092,6 +1092,137 @@ second monitor, ARM64 and 32-bit x86, Windows 11, a release build
 (desktop release builds are refused), file inputs and JavaScript
 dialogs.
 
+## Linux web host (WebKitGTK)
+
+`build --platform linux --renderer webview` compiles a WebView app
+package (`Start`, `Stop`, `Handle`, `Open`, `Bridge`, as on the phones)
+with a generated `main` package placed by `go build -overlay`, as
+`--renderer native` does for Linux: `GOOS=linux CGO_ENABLED=0`, so it
+builds on any operating system, and GOARCH comes from the environment.
+The output is `dist/desktop/linux/<Exe>`. `run` starts it on a Linux
+computer and refuses elsewhere.
+
+The host, `render/webkitgtk`, is written in Go over `purego` with no cgo.
+It opens `libgtk-4.so.1` (GTK 4.10 or later) and
+`libwebkitgtk-6.0.so.4` with `dlopen` when the app starts. WebKitGTK is
+not shipped. When it is missing, the app names the package to install on
+Debian and Ubuntu, Fedora and Arch, on stderr and in a dialog, and exits
+with status 1.
+
+The page loads at `gofastr://app`, the same origin as the iOS and macOS
+hosts. `gofastr` is a URI scheme registered with the web context and
+marked secure and CORS-enabled, so the page is a secure context and
+`fetch` works. WebKitGTK cannot intercept `http` or `https` requests the
+way WebView2 can, so a custom scheme is the only way to serve the app.
+Every request on it reaches `Handle` with its method, headers and body;
+a body over 64 MiB gets 413. A scheme request cannot answer with a
+redirect, because WebKitGTK ignores a 3xx status there. When the app
+answers a page load with a redirect, the host serves a small page that
+calls `location.replace` with the target, so the target takes the
+redirect's place in history.
+
+A request with `Accept: text/event-stream` goes to `Open`, and its body
+reaches the page as it arrives: the response's stream is a pipe the host
+writes to as the app's stream returns data. Server-Sent Events therefore
+need no replacement `EventSource`, unlike on Windows. The stream ends
+when the page closes it or navigates away, or the window closes.
+
+`bridge.js` posts to `window.webkit.messageHandlers.gofastr`, a script
+message handler with a reply, with the same `gofastr` message shape as
+iOS and macOS, and the host passes it to `Bridge`. A native form's
+answer is shown as the next document. The host refuses a message unless
+the window's page is on the app's origin. WebKitGTK does not tell the
+handler which frame sent a message, so a frame inside an app page can
+reach `Bridge`: a `data:` frame did, while the macOS and Windows hosts
+take only the main frame's messages. A frame from another origin does
+not load at all; an `https` frame stayed empty.
+
+The window is a `GtkApplicationWindow` with a header bar that shows the
+page's title and Back and Forward buttons, which follow the history.
+Ctrl+R and F5 reload, Alt+Left and Alt+Right and the Back and Forward
+keys go back and forward, F11 toggles full screen, and Ctrl+W and Ctrl+Q
+close the window. It reopens at its last size and maximized state; GTK 4
+cannot place a window, so the window manager picks the position. The
+header bar, the pages (through `prefers-color-scheme`) and the
+background behind the first page follow the desktop's dark style, read
+from the settings portal and updated while the app runs. `http`, `https`
+and `mailto` links the user follows open in the default app; other
+schemes, such as `file:`, are blocked. A link that asks for a new window
+opens in this one. A valid app ID makes the app single-instance: a
+second launch shows the running window. If the web process crashes, the
+page reloads. DevTools are on only in a development build, and desktop
+builds are always development builds today. The app's data lives in
+`$XDG_DATA_HOME/<ID>`, or `~/.local/share/<ID>`, and WebKit's data and
+cache under it in `WebKit`.
+
+The pages use `mobileui.IOS`: `mobileui.ForGOOS("linux")` has no Linux
+case and falls back to it. App text written for phones stays as written.
+
+Checked in a Docker container, not on a Linux desktop: Debian trixie
+(linux/arm64) with GTK 4.18.6 and WebKitGTK 2.54.3, under Xvfb at
+1280 × 800 with the openbox window manager, a D-Bus session bus, and
+`xdg-desktop-portal-gtk` with dconf for the dark style. The executables
+were built on an arm64 Mac with `GOARCH=arm64 go run ./cmd/gofastr-native
+build --platform linux --renderer webview`. WebKit's sandbox cannot
+start in an unprivileged container, so the runs set
+`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`; the app does not set it.
+The window was driven with `xdotool` and captured with
+`import -window root`; the screenshots were looked at and are not
+committed.
+
+- `examples/notes/notesmobile`: the notes list loaded with the page's
+  title in the header bar; New note opened the editor; typed text showed
+  the unsaved-draft line; Done saved the note and it appeared in the
+  list; the note opened; Alt+Left went back and Alt+Right forward, and
+  the Forward button turned off at the end of the history; Ctrl+R
+  reloaded; Ctrl+Q closed the app with status 0. After a relaunch the
+  note was still listed. The app's database, WebKit's data and the saved
+  window size were under the app's data directory. The app printed no
+  GTK warnings or criticals.
+- Dark style: the app opened dark with the desktop set to dark, and the
+  header bar and the page turned light and dark again when the setting
+  changed while it ran.
+- A throwaway test app outside the repository for what Notes does not
+  use: the page was a secure context at `gofastr://app`; Ctrl+R loaded
+  the page again; a `fetch` POST body and a plain HTML form's POST body
+  reached `Handle`; a 302 redirect landed on its target, and Back from
+  there returned to the page before it; a `target=_blank` link opened in
+  the same window; a `file:` link was blocked; `https` and `mailto` links
+  reached a stand-in default handler; a bridge form answer was shown as
+  the next page; an `EventSource` kept receiving events sent every half
+  second, and leaving the page closed the app's stream; F11 hid the
+  header bar and returned; the maximized state and a new size came back
+  after a relaunch; a second launch exited with status 0 and left one
+  window; Ctrl+W closed the window with status 0.
+- With `libwebkitgtk-6.0.so.4` moved away, the app printed the message,
+  showed it in a dialog and exited with status 1.
+
+Go tests check the build plan and the generated host (including that a
+build that is not debuggable has no DevTools), link classification,
+shortcuts, header handling, the redirect page, the saved placement,
+WebKit's directories, the dark style colors and the missing-WebKitGTK
+message; they run on every operating system. `go vet` for linux/amd64
+and linux/arm64 passed on macOS.
+
+NOT RUN:
+
+- A Linux desktop session (GNOME, KDE) and Wayland. Only X11 under Xvfb
+  was used.
+- amd64. The host ran only on linux/arm64.
+- Orca and the accessibility tree, HiDPI scaling and high contrast.
+- The refusal of a message from a page on another origin: WebKit itself
+  blocks a top-level `data:` page, so the host's check never ran.
+- File inputs and JavaScript dialogs.
+- An `EventSource` reconnect after the app ends its stream, and a
+  redirect answer to `fetch`.
+- Recovery from a web process crash.
+- A release build (desktop release builds are refused).
+- GTK and WebKitGTK versions other than 4.18.6 and 2.54.3.
+
+Known gaps: no app icon, `.desktop` file or packaging; the native
+services the iOS host adds (camera, share sheet, files and the rest) are
+not wired, so the pages fall back as they do in a browser.
+
 ## macOS desktop renderer
 
 The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
@@ -1739,7 +1870,12 @@ Windows builds and runs the same three steps (see
 [Windows native renderer](#windows-native-renderer)). Linux builds and
 runs the same three steps in GTK 4 (see
 [Linux GTK 4 renderer](#linux-gtk-4-renderer)); it has been checked under
-Xvfb in a container, not on a Linux desktop.
+Xvfb in a container, not on a Linux desktop. The web hosts show WebView
+app packages on all three (see
+[macOS web host](#macos-web-host-wkwebview),
+[Windows web host](#windows-web-host-webview2) and
+[Linux web host](#linux-web-host-webkitgtk)); the Linux one has also been
+checked only in a container.
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only

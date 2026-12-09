@@ -18,7 +18,9 @@
 // The channel is one of:
 //   iOS      window.webkit.messageHandlers.gofastr, a
 //            WKScriptMessageHandlerWithReply: postMessage returns a
-//            Promise of the reply string.
+//            Promise of the reply string. The macOS host and the Linux
+//            WebKitGTK host (a script message handler with reply)
+//            offer the same channel.
 //   Android  a MessagePort the shell posts to the main frame with
 //            WebView.postWebMessage(..., appOrigin) (frame- and
 //            origin-restricted, unlike addJavascriptInterface). The sim
