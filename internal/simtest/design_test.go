@@ -21,7 +21,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/handler"
 	"github.com/DonaldMurillo/gofastr/framework/localapp"
 	"github.com/chromedp/cdproto/emulation"
-	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -70,24 +69,23 @@ func TestNotesVisualHierarchyWebView(t *testing.T) {
 				t.Run(scheme, func(t *testing.T) {
 					ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android)
 					check := deviceBrowserCheck(t, ctx)
-					shot := func(name string) chromedp.Action {
-						return chromedp.ActionFunc(func(ctx context.Context) error {
+					shot := func(name string) chromedp.Action[chromedp.Void] {
+						return chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
 							var photoRect []float64
 							if strings.HasPrefix(name, "photo-detail-") {
-								if err := chromedp.Evaluate(`(async () => {
+								var err error
+								if photoRect, err = chromedp.Evaluate[[]float64](`(async () => {
 									const photo = document.querySelector('[data-gfw-file-preview] img');
 									await photo.decode();
 									await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 									const rect = photo.getBoundingClientRect();
 									return [rect.x, rect.y, rect.width, rect.height, innerWidth];
-								})()`, &photoRect, func(parameters *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
-									return parameters.WithAwaitPromise(true)
-								}).Do(ctx); err != nil {
+								})()`, chromedp.EvalAwaitPromise)(ctx, tab); err != nil {
 									return err
 								}
 							}
-							var pixels []byte
-							if err := chromedp.CaptureScreenshot(&pixels).Do(ctx); err != nil {
+							pixels, err := chromedp.CaptureScreenshot()(ctx, tab)
+							if err != nil {
 								return err
 							}
 							if len(photoRect) != 0 {
@@ -105,26 +103,26 @@ func TestNotesVisualHierarchyWebView(t *testing.T) {
 							return os.WriteFile(filepath.Join(shotsDir(t), string(platform)+"-design-"+name+".png"), pixels, 0600)
 						})
 					}
-					check(emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}),
+					check(command(emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}}),
 						chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
-						chromedp.Poll(`!document.querySelector('[data-gfw-filters]').open && document.body.innerText.includes('Pinned')`, nil), shot("list-"+scheme))
-					check(chromedp.Click(`a[href="/notes/`+note.ID+`"]`, chromedp.ByQuery), waitForFileScreen("/notes/"+note.ID),
-						chromedp.Poll(`document.querySelector('[data-gfw-form-style="document"]') && !document.querySelector('[data-gfw-details]').open && !document.body.innerText.includes('text/markdown') && document.body.innerText.includes('Markdown')`, nil),
-						chromedp.Poll(`document.querySelector('[data-gfw-image] img')?.naturalWidth === 512`, nil),
+						chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-filters]').open && document.body.innerText.includes('Pinned')`), shot("list-"+scheme))
+					check(chromedp.Click(chromedp.CSS(`a[href="/notes/`+note.ID+`"]`)), waitForFileScreen("/notes/"+note.ID),
+						chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-form-style="document"]') && !document.querySelector('[data-gfw-details]').open && !document.body.innerText.includes('text/markdown') && document.body.innerText.includes('Markdown')`),
+						chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-image] img')?.naturalWidth === 512`),
 						shot("editor-"+scheme),
-						chromedp.Click(`[data-gfw-details] > summary`, chromedp.ByQuery), chromedp.WaitVisible(`input[name="pinned"]`, chromedp.ByQuery),
-						emulation.SetDeviceMetricsOverride(320, 844, 3, true), chromedp.Evaluate(`document.documentElement.style.fontSize = '200%'`, nil),
-						chromedp.Poll(`document.documentElement.scrollWidth <= innerWidth + 1 && document.querySelector('.gfm-back').getBoundingClientRect().right + 4 <= document.querySelector('.gfm-nav > .gfm-nav-actions').getBoundingClientRect().left`, nil),
-						chromedp.Poll(`Array.from(document.querySelectorAll('.gfw-detail-fields .gfw-field')).every(field => { const label = field.querySelector('label').getBoundingClientRect(); const control = field.querySelector('.gfw-input').getBoundingClientRect(); return label.bottom <= control.top + 1 || label.right + 4 <= control.left; })`, nil),
-						chromedp.Evaluate(`document.querySelector('[data-gfw-details]').scrollIntoView({block: 'center'})`, nil), shot("large-text-"+scheme),
-						emulation.SetDeviceMetricsOverride(390, 844, 3, true), chromedp.Evaluate(`document.documentElement.style.fontSize = ''`, nil))
-					check(chromedp.Click(`[data-gfw-tab="files"]`, chromedp.ByQuery), waitForFileScreen("/files"),
-						chromedp.Poll(`!document.querySelector('a.gfm-back') && document.body.innerText.includes('Thoughts for later.md') && document.body.innerText.includes('A little space for good ideas')`, nil), shot("files-"+scheme),
-						chromedp.Click(`a[href="/notes/`+note.ID+`/files/`+file.Handle+`"]`, chromedp.ByQuery), waitForFileScreen("/notes/"+note.ID+"/files/"+file.Handle),
-						chromedp.Poll(`document.querySelector('[data-gfw-file-preview] h1')?.textContent === 'Thoughts for later.md' && document.querySelector('[data-gfw-file-preview] pre')?.textContent.includes('Good ideas need a little room to grow.')`, nil), shot("file-detail-"+scheme))
-					check(chromedp.Click(`[data-gfw-tab="files"]`, chromedp.ByQuery), waitForFileScreen("/files"),
-						chromedp.Click(`a[href="/notes/`+note.ID+`/files/`+photoFile.Handle+`"]`, chromedp.ByQuery), waitForFileScreen("/notes/"+note.ID+"/files/"+photoFile.Handle),
-						chromedp.Poll(`document.querySelector('[data-gfw-file-preview] img')?.naturalWidth === 800`, nil), shot("photo-detail-"+scheme))
+						chromedp.Click(chromedp.CSS(`[data-gfw-details] > summary`)), chromedp.WaitVisible(chromedp.CSS(`input[name="pinned"]`)),
+						command(emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 320, Height: 844, DeviceScaleFactor: 3, Mobile: true}), chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = '200%'`),
+						chromedp.Poll[chromedp.Void](`document.documentElement.scrollWidth <= innerWidth + 1 && document.querySelector('.gfm-back').getBoundingClientRect().right + 4 <= document.querySelector('.gfm-nav > .gfm-nav-actions').getBoundingClientRect().left`),
+						chromedp.Poll[chromedp.Void](`Array.from(document.querySelectorAll('.gfw-detail-fields .gfw-field')).every(field => { const label = field.querySelector('label').getBoundingClientRect(); const control = field.querySelector('.gfw-input').getBoundingClientRect(); return label.bottom <= control.top + 1 || label.right + 4 <= control.left; })`),
+						chromedp.Evaluate[chromedp.Void](`document.querySelector('[data-gfw-details]').scrollIntoView({block: 'center'})`), shot("large-text-"+scheme),
+						command(emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 390, Height: 844, DeviceScaleFactor: 3, Mobile: true}), chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = ''`))
+					check(chromedp.Click(chromedp.CSS(`[data-gfw-tab="files"]`)), waitForFileScreen("/files"),
+						chromedp.Poll[chromedp.Void](`!document.querySelector('a.gfm-back') && document.body.innerText.includes('Thoughts for later.md') && document.body.innerText.includes('A little space for good ideas')`), shot("files-"+scheme),
+						chromedp.Click(chromedp.CSS(`a[href="/notes/`+note.ID+`/files/`+file.Handle+`"]`)), waitForFileScreen("/notes/"+note.ID+"/files/"+file.Handle),
+						chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-file-preview] h1')?.textContent === 'Thoughts for later.md' && document.querySelector('[data-gfw-file-preview] pre')?.textContent.includes('Good ideas need a little room to grow.')`), shot("file-detail-"+scheme))
+					check(chromedp.Click(chromedp.CSS(`[data-gfw-tab="files"]`)), waitForFileScreen("/files"),
+						chromedp.Click(chromedp.CSS(`a[href="/notes/`+note.ID+`/files/`+photoFile.Handle+`"]`)), waitForFileScreen("/notes/"+note.ID+"/files/"+photoFile.Handle),
+						chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-file-preview] img')?.naturalWidth === 800`), shot("photo-detail-"+scheme))
 					assertDeviceTraffic(t, traffic)
 				})
 			}

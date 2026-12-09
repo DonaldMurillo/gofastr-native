@@ -320,6 +320,20 @@ This repository holds two Go modules, tagged separately:
 
 #### Changed
 
+- **BREAKING:** `go.mod` requires gofastr v0.100.0, which requires
+  chromedp v0.24.3 and cdproto v0.161.1. A module that imports
+  `browsersim` builds with those versions, so its own chromedp code must
+  move to the new API: `chromedp.Do` runs steps, `chromedp.Run` returns
+  one value, selectors are typed and protocol commands go through
+  `chromedp.Call` (see chromedp's `docs/MIGRATION.md`). `browsersim`
+  behaves as before. Chrome now starts over a pipe, so the 60-second
+  websocket start allowances are gone, and a visible window keeps its
+  phone size.
+- The Android SQLite overlay in `build --platform android` accepts
+  `modernc.org/libc` v1.80.1, which gofastr v0.100.0 requires. Its new
+  syscall entry point, the retry loop of the sleep syscalls, issues only
+  `nanosleep` and `clock_nanosleep`, which the overlay passes through
+  unchanged.
 - `go run ./cmd/gofastr-devices` opens the companion's `nativeui` screens
   (`devicesnative`) in the GPU window instead of a separate hand-built
   window, so there is one companion, and it runs from source on Windows

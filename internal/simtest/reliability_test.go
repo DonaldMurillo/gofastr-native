@@ -22,13 +22,13 @@ func TestMobileHistoryWaitsForDurableDraft(t *testing.T) {
 			t.Cleanup(func() {
 				if t.Failed() {
 					var diagnostic string
-					_ = chromedp.Run(ctx, chromedp.Evaluate(`JSON.stringify({commands: window.__historyCommands, leave: window.__historyLeave, state: history.state, editor: document.querySelector('[data-gfw-screen]')?.dataset.gfwEditor})`, &diagnostic))
+					_ = chromedp.Do(ctx, keep(chromedp.Evaluate[string](`JSON.stringify({commands: window.__historyCommands, leave: window.__historyLeave, state: history.state, editor: document.querySelector('[data-gfw-screen]')?.dataset.gfwEditor})`), &diagnostic))
 					t.Log(diagnostic)
 				}
 			})
 			check(chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
-				chromedp.Click(`a[href="/notes/`+note.ID+`"]`, chromedp.ByQuery), waitForFileScreen("/notes/"+note.ID),
-				chromedp.Evaluate(`(() => {
+				chromedp.Click(chromedp.CSS(`a[href="/notes/`+note.ID+`"]`)), waitForFileScreen("/notes/"+note.ID),
+				chromedp.Evaluate[chromedp.Void](`(() => {
 					window.__historyRoot = document.querySelector('[data-gfw-screen]');
 					window.__historyOriginal = window.__simPort.onmessage;
 					window.__historyCommands = [];
@@ -49,34 +49,34 @@ func TestMobileHistoryWaitsForDurableDraft(t *testing.T) {
 					body.value = 'Durable history draft';
 					body.dispatchEvent(new Event('input', { bubbles: true }));
 					history.back();
-				})()`, nil),
-				chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.Poll(`!!window.__heldHistoryCheckpoint && document.querySelector('[data-gfw-screen]') === window.__historyRoot`, nil, chromedp.WithPollingTimeout(2*time.Second)),
-				chromedp.Evaluate(`window.__releaseHistory = true; window.__historyOriginal(window.__heldHistoryCheckpoint)`, nil),
-				waitForFileScreen("/notes"), chromedp.Evaluate(`sessionStorage.clear(); history.forward()`, nil),
+				})()`),
+				chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.Poll[chromedp.Void](`!!window.__heldHistoryCheckpoint && document.querySelector('[data-gfw-screen]') === window.__historyRoot`, chromedp.WithPollingTimeout(2*time.Second)),
+				chromedp.Evaluate[chromedp.Void](`window.__releaseHistory = true; window.__historyOriginal(window.__heldHistoryCheckpoint)`),
+				waitForFileScreen("/notes"), chromedp.Evaluate[chromedp.Void](`sessionStorage.clear(); history.forward()`),
 				waitForFileScreen("/notes/"+note.ID),
-				chromedp.Poll(`document.querySelector('textarea[name="body"]').value === 'Durable history draft'`, nil))
+				chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value === 'Durable history draft'`))
 			check(
-				chromedp.Evaluate(`window.__historyRoot = document.querySelector('[data-gfw-screen]'); history.back()`, nil),
-				chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="cancel"]`, chromedp.ByQuery),
-				chromedp.Click(`dialog[open] [data-cui-confirm-part="cancel"]`, chromedp.ByQuery),
-				chromedp.Poll(`!document.querySelector('dialog') && document.querySelector('[data-gfw-screen]') === window.__historyRoot`, nil))
+				chromedp.Evaluate[chromedp.Void](`window.__historyRoot = document.querySelector('[data-gfw-screen]'); history.back()`),
+				chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="cancel"]`)),
+				chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="cancel"]`)),
+				chromedp.Poll[chromedp.Void](`!document.querySelector('dialog') && document.querySelector('[data-gfw-screen]') === window.__historyRoot`))
 			check(
-				chromedp.Evaluate(`window.__releaseHistory = false; window.__heldHistoryCheckpoint = null; history.back()`, nil),
-				chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.Poll(`!!window.__heldHistoryCheckpoint`, nil),
+				chromedp.Evaluate[chromedp.Void](`window.__releaseHistory = false; window.__heldHistoryCheckpoint = null; history.back()`),
+				chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.Poll[chromedp.Void](`!!window.__heldHistoryCheckpoint`),
 				setMobileField(`textarea[name="body"]`, "Newer history draft"),
-				chromedp.Evaluate(`window.__releaseHistory = true; window.__historyOriginal(window.__heldHistoryCheckpoint)`, nil),
-				chromedp.Poll(`document.querySelector('[data-gfw-form]').dataset.gfwError === 'true' && document.querySelector('[data-gfw-screen]') === window.__historyRoot && document.querySelector('textarea[name="body"]').value === 'Newer history draft'`, nil))
+				chromedp.Evaluate[chromedp.Void](`window.__releaseHistory = true; window.__historyOriginal(window.__heldHistoryCheckpoint)`),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-form]').dataset.gfwError === 'true' && document.querySelector('[data-gfw-screen]') === window.__historyRoot && document.querySelector('textarea[name="body"]').value === 'Newer history draft'`))
 			check(
-				chromedp.Evaluate(`history.back()`, nil),
-				chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
+				chromedp.Evaluate[chromedp.Void](`history.back()`),
+				chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
 				waitForFileScreen("/notes"))
 			var commands []string
-			check(chromedp.Evaluate(`window.__simPort.onmessage = window.__historyOriginal; window.__historyCommands`, &commands))
+			check(keep(chromedp.Evaluate[[]string](`window.__simPort.onmessage = window.__historyOriginal; window.__historyCommands`), &commands))
 			for _, command := range commands {
 				if command == "action" || command == "respond" || command == "service-result" || command == "file-result" {
 					t.Fatalf("history leave replayed a mutation: %v", commands)
@@ -101,17 +101,17 @@ func TestMobileBackgroundCheckpointSurvivesReload(t *testing.T) {
 			}
 			check := deviceBrowserCheck(t, ctx)
 			check(chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
-				chromedp.Evaluate(`(() => {
+				chromedp.Evaluate[chromedp.Void](`(() => {
 					const body = document.querySelector('textarea[name="body"]');
 					body.value = 'Background checkpoint before debounce';
 					body.dispatchEvent(new Event('input', { bubbles: true }));
 					Object.defineProperty(document, 'hidden', { configurable: true, value: true });
 					document.dispatchEvent(new Event('visibilitychange'));
-				})()`, nil),
-				chromedp.Poll(`(() => { const editor = JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwEditor || '{}'); return editor.revision === 1 && editor.dirty && editor.draftStored; })()`, nil),
-				chromedp.Evaluate(`sessionStorage.clear(); document.querySelector('[data-gfw-form]').dispatchEvent(new CustomEvent('gofastr:formresult', { bubbles: true, detail: { ok: true } }))`, nil),
+				})()`),
+				chromedp.Poll[chromedp.Void](`(() => { const editor = JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwEditor || '{}'); return editor.revision === 1 && editor.dirty && editor.draftStored; })()`),
+				chromedp.Evaluate[chromedp.Void](`sessionStorage.clear(); document.querySelector('[data-gfw-form]').dispatchEvent(new CustomEvent('gofastr:formresult', { bubbles: true, detail: { ok: true } }))`),
 				chromedp.Reload(), waitForFileScreen("/notes/"+note.ID),
-				chromedp.Poll(`document.querySelector('textarea[name="body"]').value === 'Background checkpoint before debounce'`, nil))
+				chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value === 'Background checkpoint before debounce'`))
 			persisted, err := service.Get(userContext, note.ID)
 			if err != nil || persisted.Body != "Saved body" {
 				t.Fatalf("backgrounding saved the note instead of its draft: %+v, %v", persisted, err)
@@ -131,7 +131,7 @@ func TestMobileBackgroundCheckpointWaitsForDiscard(t *testing.T) {
 			}
 			check := deviceBrowserCheck(t, ctx)
 			check(chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
-				chromedp.Evaluate(`(() => {
+				chromedp.Evaluate[chromedp.Void](`(() => {
 					window.confirm = () => true;
 					window.__discardOriginal = window.__simPort.onmessage;
 					window.__discardCommands = [];
@@ -151,21 +151,21 @@ func TestMobileBackgroundCheckpointWaitsForDiscard(t *testing.T) {
 					body.value = 'Do not resurrect this discarded buffer';
 					body.dispatchEvent(new Event('input', { bubbles: true }));
 					document.querySelector('[data-gfw-discard]').click();
-				})()`, nil),
-				chromedp.Poll(`!!window.__heldDiscard`, nil),
-				chromedp.Evaluate(`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'))`, nil),
-				chromedp.Poll(`document.querySelector('[data-gfw-form]').getAttribute('aria-busy') === 'true'`, nil))
+				})()`),
+				chromedp.Poll[chromedp.Void](`!!window.__heldDiscard`),
+				chromedp.Evaluate[chromedp.Void](`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'))`),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-form]').getAttribute('aria-busy') === 'true'`))
 			var earlyCheckpoints int
-			check(chromedp.Evaluate(`window.__discardCommands.filter(command => command.kind === 'checkpoint').length`, &earlyCheckpoints))
+			check(keep(chromedp.Evaluate[int](`window.__discardCommands.filter(command => command.kind === 'checkpoint').length`), &earlyCheckpoints))
 			if earlyCheckpoints != 0 {
 				t.Fatalf("background checkpoint overtook discard: %d", earlyCheckpoints)
 			}
-			check(chromedp.Evaluate(`window.__releaseDiscard = true; window.__discardOriginal(window.__heldDiscard)`, nil),
-				chromedp.Poll(`document.querySelector('textarea[name="body"]').value === 'Saved body' && !document.querySelector('[data-gfw-form]').hasAttribute('aria-busy')`, nil),
-				chromedp.Poll(`window.__discardCommands.some(command => command.kind === 'checkpoint' && command.values.body === 'Saved body')`, nil),
-				chromedp.Poll(`JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwEditor).dirty === false`, nil),
-				chromedp.Evaluate(`sessionStorage.clear()`, nil), chromedp.Reload(), waitForFileScreen("/notes/"+note.ID),
-				chromedp.Poll(`document.querySelector('textarea[name="body"]').value === 'Saved body'`, nil))
+			check(chromedp.Evaluate[chromedp.Void](`window.__releaseDiscard = true; window.__discardOriginal(window.__heldDiscard)`),
+				chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value === 'Saved body' && !document.querySelector('[data-gfw-form]').hasAttribute('aria-busy')`),
+				chromedp.Poll[chromedp.Void](`window.__discardCommands.some(command => command.kind === 'checkpoint' && command.values.body === 'Saved body')`),
+				chromedp.Poll[chromedp.Void](`JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwEditor).dirty === false`),
+				chromedp.Evaluate[chromedp.Void](`sessionStorage.clear()`), chromedp.Reload(), waitForFileScreen("/notes/"+note.ID),
+				chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value === 'Saved body'`))
 			persisted, err := service.Get(userContext, note.ID)
 			if err != nil || persisted.Body != "Saved body" {
 				t.Fatalf("discard/background changed saved data: %+v, %v", persisted, err)
@@ -185,9 +185,9 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 			}
 			check := deviceBrowserCheck(t, ctx)
 			check(chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
-				chromedp.Click(`[data-gfw-selection-toggle]`, chromedp.ByQuery),
-				chromedp.Click(`[data-gfw-select="`+note.ID+`"]`, chromedp.ByQuery),
-				chromedp.Evaluate(`(() => {
+				chromedp.Click(chromedp.CSS(`[data-gfw-selection-toggle]`)),
+				chromedp.Click(chromedp.CSS(`[data-gfw-select="`+note.ID+`"]`)),
+				chromedp.Evaluate[chromedp.Void](`(() => {
 					window.__recoveryCommands = [];
 					window.__retainedRoot = document.querySelector('[data-gfw-screen]');
 					window.__retainedInstance = window.__retainedRoot.dataset.gfwInstance;
@@ -215,12 +215,12 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 						window.__recoveryOriginal(event);
 					};
 					document.dispatchEvent(new Event('visibilitychange'));
-				})()`, nil),
-				chromedp.Poll(`window.__retiredReply?.instance && !window.__retiredReply.error`, nil),
-				chromedp.Poll(`document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__retainedInstance && ['idle', 'watching'].includes(window.__retainedRoot.dataset.gfwLiveState)`, nil),
-				chromedp.Poll(fmt.Sprintf(`document.querySelector('[data-gfw-screen]') === window.__retainedRoot && document.querySelector('[data-gfw-select="%s"]').checked`, note.ID), nil))
+				})()`),
+				chromedp.Poll[chromedp.Void](`window.__retiredReply?.instance && !window.__retiredReply.error`),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__retainedInstance && ['idle', 'watching'].includes(window.__retainedRoot.dataset.gfwLiveState)`),
+				chromedp.Poll[chromedp.Void](fmt.Sprintf(`document.querySelector('[data-gfw-screen]') === window.__retainedRoot && document.querySelector('[data-gfw-select="%s"]').checked`, note.ID)))
 			var commands []string
-			check(chromedp.Evaluate(`window.__simPort.onmessage = window.__recoveryOriginal; window.__recoveryCommands`, &commands))
+			check(keep(chromedp.Evaluate[[]string](`window.__simPort.onmessage = window.__recoveryOriginal; window.__recoveryCommands`), &commands))
 			for _, command := range commands {
 				switch command {
 				case "watch", "open", "close":
