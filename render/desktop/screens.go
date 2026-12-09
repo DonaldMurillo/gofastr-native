@@ -427,7 +427,7 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 	}
 	bar = append(bar, Heading(p.Heading))
 	rows := []Node{}
-	if actions := w.actionNodes(p); narrow && len(actions) > 0 {
+	if actions := w.actionNodes(p); narrow && len(actions) > 0 && !barFits(p.Heading, bar, actions) {
 		rows = append(rows, HStack(8, bar...).Height(44), HStack(8, append(actions, Node{})...).Height(34))
 	} else {
 		rows = append(rows, HStack(8, append(bar, actions...)...).Height(44))
@@ -439,6 +439,19 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 		body = []Node{Scroll(key+"-scroll:"+p.Key, VStack(8, body...))}
 	}
 	return VStack(8, append(rows, body...)...).Padding(12)
+}
+
+// barFits reports whether a narrow pane's toolbar holds its heading and
+// actions on one line: the list column is about 360 pixels wide, so one
+// or two icon buttons beside a short heading fit. The heading's width is
+// estimated at 9 pixels a character, which Go Bold at 14 points stays
+// under.
+func barFits(heading string, bar, actions []Node) bool {
+	width := 9 * len([]rune(heading))
+	for _, node := range append(slices.Clone(bar), actions...) {
+		width += node.width + 8
+	}
+	return width <= 330
 }
 
 // scrolls reports whether a screen's content goes in a scroll area: a

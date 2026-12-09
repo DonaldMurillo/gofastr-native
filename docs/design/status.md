@@ -1301,7 +1301,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
   More are icon buttons too.
-- A list beside the selected item is a split view. A list with
+- A list beside the selected item is a split view. Its rows are two
+  lines, as on macOS: the title over the subtitle in a smaller, muted
+  face, with the metadata (a state or a size) at the right, read by a
+  screen reader as "title, subtitle, metadata". A list with
   multiple selection shows check boxes, since arrow keys in a table
   select rows. Search, select and toggle filters, and Load More work as
   on Windows. Typing in the search box is kept until the results for it
@@ -1316,9 +1319,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   focuses when it opens: the keep-or-discard question opens on Keep
   Draft or Keep Editing, never Discard, and a presentation on its
   default choice.
-- In the list pane of a split, the actions go on a row under the
-  heading and the filters one a row, so the heading is not squeezed
-  out.
+- In the list pane of a split, the actions stay beside the heading
+  while they fit (about one or two icon buttons beside a short heading)
+  and otherwise go on a row under it, and the filters go one a row, so
+  the heading is not squeezed out.
 - New note focuses the empty Title, as the Win32 window does, through
   the new `View.Focus`. Opening a saved note leaves the focus on the
   list.

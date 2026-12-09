@@ -178,7 +178,7 @@ type RowView struct {
 	Subtitle string
 	// Metadata is a short trailing value, such as a state or a size.
 	Metadata string
-	Enabled bool
+	Enabled  bool
 	// Selectable rows can join a multiple selection.
 	Selectable bool
 }
