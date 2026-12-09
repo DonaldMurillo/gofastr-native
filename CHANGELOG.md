@@ -107,6 +107,12 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
+- `desktop.Scroll` is a vertical scroll area for the GPU window, with a
+  scroll bar while its content overflows. The wheel, the trackpad, the
+  bar, and Page Up and Page Down scroll it, and Tab or a focus request
+  scrolls the focused control into view. The screens window puts forms,
+  lists with multiple selection, sheets and presentation options in one,
+  so a long form is no longer cut off at the bottom.
 
 #### Fixed
 

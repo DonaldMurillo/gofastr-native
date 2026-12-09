@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"image"
 	"slices"
 	"strings"
@@ -21,6 +22,8 @@ type screensHarness struct {
 	s      scene
 	view   View
 	timers []func()
+	// size is the window's size; zero is 1100 by 760.
+	size image.Point
 }
 
 func openScreens(t *testing.T) *screensHarness {
@@ -48,7 +51,11 @@ func (h *screensHarness) refresh() {
 	if err := h.s.set(h.view.Content); err != nil {
 		h.t.Fatalf("the view was refused: %v", err)
 	}
-	h.s.layout(image.Pt(1100, 760))
+	size := h.size
+	if size == (image.Point{}) {
+		size = image.Pt(1100, 760)
+	}
+	h.s.layout(size)
 }
 
 func (h *screensHarness) node(key string) Node {
@@ -393,5 +400,102 @@ func TestScreensDataDir(t *testing.T) {
 		if _, err := ScreensDataDir(id); err == nil {
 			t.Errorf("%q accepted", id)
 		}
+	}
+}
+
+func TestScreensScrollALongFormToItsLastField(t *testing.T) {
+	h := openScreens(t)
+	h.size = image.Pt(1100, 420)
+	h.press("pane0-do-new")
+	// The note's form is taller than the window: title, note, the details
+	// heading, a switch, a select, two inputs and the status line.
+	last, ok := h.s.find("pane1-field-hour")
+	if !ok || last.scroll == "" {
+		t.Fatalf("the last field is not in a scroll area: %+v", last.scroll)
+	}
+	area, _ := h.s.find(last.scroll)
+	window := image.Rectangle{Max: h.size}
+	if area.state.extent <= area.state.page || !area.box.In(window) {
+		t.Fatalf("the form fits or its area leaves the window: extent %d, page %d, box %v", area.state.extent, area.state.page, area.box)
+	}
+	if last.box.Overlaps(last.clip) {
+		t.Fatalf("test setup: the last field starts in view at %v", last.box)
+	}
+	// The toolbar stays out of the scroll area.
+	if done, _ := h.s.find("pane1-do-save"); done.scroll != "" {
+		t.Fatal("the toolbar scrolls with the form")
+	}
+	// Tab from the title reaches the last field and brings it into view.
+	if !h.s.request(h.view.Focus) || h.s.focus != "pane1-field-title" {
+		t.Fatalf("the new note asked to focus %q", h.view.Focus)
+	}
+	for range 10 {
+		if h.s.focus == "pane1-field-hour" {
+			break
+		}
+		h.s.tab(false)
+	}
+	last, _ = h.s.find("pane1-field-hour")
+	if h.s.focus != "pane1-field-hour" || !last.box.In(last.clip) || !last.box.In(window) {
+		t.Fatalf("focus %q; the last field is at %v in %v", h.s.focus, last.box, last.clip)
+	}
+	// A new frame, such as one after typing, keeps the position.
+	h.typeInto("pane1-field-hour", "09:30")
+	again, _ := h.s.find("pane1-field-hour")
+	if again.box != last.box {
+		t.Fatalf("after typing the last field moved from %v to %v", last.box, again.box)
+	}
+	// The note's text area keeps a usable height.
+	if note, _ := h.s.find("pane1-field-body"); note.box.Dy() < scrollFlexMin {
+		t.Fatalf("the note field is %d high", note.box.Dy())
+	}
+}
+
+func TestScreensScrollChecklistsAndSheets(t *testing.T) {
+	h := openScreens(t)
+	rows := make([]nativeframe.RowView, 30)
+	for i := range rows {
+		rows[i] = nativeframe.RowView{Title: fmt.Sprintf("Row %d", i), Selectable: true}
+	}
+	pane := nativeframe.PaneView{Level: 0, Key: "/pick", Heading: "Pick", List: &nativeframe.ListView{Multiple: true, Rows: rows}}
+	var s scene
+	if err := s.set(h.w.paneNode(pane, false)); err != nil {
+		t.Fatal(err)
+	}
+	s.layout(image.Pt(800, 400))
+	last, _ := s.find("pane0-pick-29")
+	if last.scroll == "" || last.box.Overlaps(last.clip) {
+		t.Fatalf("the last check box: scroll %q, box %v", last.scroll, last.box)
+	}
+	if !s.request("pane0-pick-29") {
+		t.Fatal("the last check box could not take the focus")
+	}
+	last, _ = s.find("pane0-pick-29")
+	if !last.box.In(last.clip) {
+		t.Fatalf("the focused check box is at %v, outside %v", last.box, last.clip)
+	}
+
+	// A sheet's form scrolls above its buttons.
+	fields := make([]nativeframe.FieldView, 12)
+	for i := range fields {
+		fields[i] = nativeframe.FieldView{Key: fmt.Sprintf("f%d", i), Label: fmt.Sprintf("Field %d", i), Kind: "text"}
+	}
+	sheet := nativeframe.SheetView{Dismiss: "Cancel", Pane: nativeframe.PaneView{Level: 1, Key: "/sheet", Heading: "Sheet",
+		Primary: &nativeframe.ActionView{ID: "done", Label: "Done"}, Form: &nativeframe.FormView{Fields: fields}}}
+	if err := s.set(DialogLayer("sheet", h.w.sheetDialog(sheet), Text("base"))); err != nil {
+		t.Fatal(err)
+	}
+	s.layout(image.Pt(800, 400))
+	field, _ := s.find("pane1-field-f11")
+	confirm, _ := s.find("sheet-confirm")
+	if field.scroll == "" || confirm.scroll != "" || !confirm.box.In(image.Rect(0, 0, 800, 400)) {
+		t.Fatalf("sheet: field scroll %q, confirm button scroll %q at %v", field.scroll, confirm.scroll, confirm.box)
+	}
+	if !s.request("pane1-field-f11") {
+		t.Fatal("the sheet's last field could not take the focus")
+	}
+	field, _ = s.find("pane1-field-f11")
+	if !field.box.In(field.clip) || field.box.Overlaps(confirm.box) {
+		t.Fatalf("the sheet's last field is at %v, clip %v, buttons at %v", field.box, field.clip, confirm.box)
 	}
 }

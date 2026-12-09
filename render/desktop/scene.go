@@ -14,16 +14,25 @@ type controlState struct {
 	choice   int
 	menu     int
 	edit     *textBuffer
+	// A scroll area's position: offset is how far the content is scrolled,
+	// extent the content's height and page the area's, in logical pixels.
+	offset, extent, page int
 }
 
 type placedNode struct {
 	node  Node
 	box   image.Rectangle
-	split image.Rectangle // the full split area, or the dialog panel
+	split image.Rectangle // the full split area, the dialog panel, or a scroll area's bar
 	state *controlState
 	// dialog names the modal layer this node belongs to. It is empty for
 	// nodes outside any dialog.
 	dialog string
+	// scroll is the key of the scroll area the node is in, and clip that
+	// area's visible box. box is where the node is after scrolling, so it
+	// can lie partly or wholly outside clip. scroll is empty outside any
+	// scroll area.
+	scroll string
+	clip   image.Rectangle
 }
 
 type scene struct {
@@ -36,16 +45,25 @@ type scene struct {
 	focus    string
 	restore  map[string]string // dialog key to the focus to bring back on close
 	inDialog string
+	// inScroll and scrollClip describe the scroll area being placed.
+	inScroll   string
+	scrollClip image.Rectangle
 }
 
 // set reconciles control state by key. Reordering a node keeps its state.
 // Removing a node or changing its kind retires that state.
 func (s *scene) set(root Node) error {
 	next := make(map[string]*controlState, len(s.states))
-	var visit func(Node) error
-	visit = func(node Node) error {
+	var visit func(Node, bool) error
+	visit = func(node Node, scrolled bool) error {
+		if node.kind == scrollNode {
+			if scrolled {
+				return fmt.Errorf("desktop: scroll area %q is inside another scroll area", node.key)
+			}
+			scrolled = true
+		}
 		switch node.kind {
-		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode:
+		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode:
 			if node.key == "" {
 				return fmt.Errorf("desktop: interactive nodes require a key")
 			}
@@ -58,14 +76,15 @@ func (s *scene) set(root Node) error {
 			}
 			next[node.key] = state
 		}
-		for _, child := range node.children {
-			if err := visit(child); err != nil {
+		for i, child := range node.children {
+			// A dialog's panel is a layer of its own, outside any scroll area.
+			if err := visit(child, scrolled && !(node.kind == dialogNode && i == 1)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := visit(root); err != nil {
+	if err := visit(root, false); err != nil {
 		return err
 	}
 	// A dialog that left the tree gives the focus back it captured on open.
@@ -108,7 +127,66 @@ func (s *scene) request(key string) bool {
 		return false
 	}
 	s.focus = key
+	s.reveal(key)
 	return true
+}
+
+// scrollTo moves the scroll area with key so that offset pixels of its
+// content are above its top edge, within the content's bounds. The nodes
+// in the area move with it, so their boxes stay where they are drawn. It
+// reports whether the area moved.
+func (s *scene) scrollTo(key string, offset int) bool {
+	area, found := s.find(key)
+	if !found || area.node.kind != scrollNode {
+		return false
+	}
+	state := area.state
+	offset = max(0, min(offset, state.extent-state.page))
+	delta := image.Pt(0, offset-state.offset)
+	if delta.Y == 0 {
+		return false
+	}
+	state.offset = offset
+	for i := range s.items {
+		if item := &s.items[i]; item.scroll == key {
+			item.box = item.box.Sub(delta)
+			if !item.split.Empty() {
+				item.split = item.split.Sub(delta)
+			}
+		}
+	}
+	return true
+}
+
+// scrollBy scrolls the area with key by pixels, down when positive.
+func (s *scene) scrollBy(key string, pixels int) bool {
+	area, found := s.find(key)
+	if !found || area.node.kind != scrollNode {
+		return false
+	}
+	return s.scrollTo(key, area.state.offset+pixels)
+}
+
+// reveal scrolls the area holding the control with key, if any, so the
+// control is in view: its bottom edge, or its top when it is taller than
+// the area.
+func (s *scene) reveal(key string) {
+	item, found := s.find(key)
+	if !found || item.scroll == "" {
+		return
+	}
+	area, found := s.find(item.scroll)
+	if !found {
+		return
+	}
+	state := area.state
+	top := item.box.Min.Y - item.clip.Min.Y + state.offset
+	offset := state.offset
+	if bottom := top + item.box.Dy(); bottom > offset+state.page {
+		offset = bottom - state.page
+	}
+	offset = min(offset, top)
+	s.scrollTo(item.scroll, offset)
 }
 
 func (s *scene) layout(size image.Point) {
@@ -123,6 +201,8 @@ func (s *scene) layout(size image.Point) {
 	for i := 0; i < len(s.dialogs); i++ {
 		item := s.dialogs[i]
 		item.box, item.split = window, dialogPanelBox(window, item.node)
+		// A dialog in a scroll area still covers the whole window.
+		item.scroll, item.clip = "", image.Rectangle{}
 		s.items = append(s.items, item)
 		s.inDialog = item.node.key
 		s.place(item.node.children[1], item.split)
@@ -145,6 +225,7 @@ func (s *scene) layout(size image.Point) {
 			if key := dialog.node.value.(Dialog).Focus; key != "" {
 				if item, found := s.find(key); found && item.dialog == layer && item.focusable() {
 					s.focus = key
+					s.reveal(key)
 					return
 				}
 			}
@@ -152,6 +233,7 @@ func (s *scene) layout(size image.Point) {
 		for _, item := range s.items {
 			if item.node.kind == tableNode && item.focusable() && item.dialog == layer {
 				s.focus = item.node.key
+				s.reveal(s.focus)
 				return
 			}
 		}
@@ -189,10 +271,12 @@ func (s *scene) place(node Node, box image.Rectangle) {
 	if box.Empty() && node.kind != dialogNode {
 		return
 	}
-	item := placedNode{node: node, box: box, state: s.states[node.key], dialog: s.inDialog}
+	item := placedNode{node: node, box: box, state: s.states[node.key], dialog: s.inDialog, scroll: s.inScroll, clip: s.scrollClip}
 	switch node.kind {
 	case horizontalNode, verticalNode:
 		s.placeStack(node, box)
+	case scrollNode:
+		s.placeScroll(item)
 	case splitNode:
 		gap := min(dividerWidth, box.Dx())
 		x := box.Min.X + (box.Dx()-gap)*item.state.split/100
@@ -228,6 +312,61 @@ func (s *scene) place(node Node, box image.Rectangle) {
 	}
 }
 
+// scrollBarWidth is the width of the bar a scroll area keeps at its right
+// edge while its content overflows, the same as a table's.
+const scrollBarWidth = 12
+
+// scrollFlexMin is the least height a flexible node gets in a scroll area.
+const scrollFlexMin = 120
+
+// placeScroll lays a scroll area's child out at its full height, moved up
+// by the area's offset, and clips it to the area.
+func (s *scene) placeScroll(item placedNode) {
+	box, state := item.box, item.state
+	state.page = box.Dy()
+	state.extent = max(state.page, scrollHeight(item.node.children[0]))
+	state.offset = max(0, min(state.offset, state.extent-state.page))
+	view := box
+	if state.extent > state.page {
+		view.Max.X = max(view.Min.X, view.Max.X-scrollBarWidth)
+		item.split = image.Rect(view.Max.X, box.Min.Y, box.Max.X, box.Max.Y)
+	}
+	s.items = append(s.items, item)
+	content := image.Rect(view.Min.X, view.Min.Y-state.offset, view.Max.X, view.Min.Y-state.offset+state.extent)
+	s.inScroll, s.scrollClip = item.node.key, view
+	s.place(item.node.children[0], content)
+	s.inScroll, s.scrollClip = "", image.Rectangle{}
+}
+
+// scrollHeight is the height node takes in a scroll area: the height it
+// asks for, or for a stack its children's with their gaps. A flexible
+// node counts as scrollFlexMin and an empty node as zero.
+func scrollHeight(node Node) int {
+	if node.kind == emptyNode {
+		return 0
+	}
+	if size := node.request(false); size > 0 {
+		return size
+	}
+	total := 0
+	switch node.kind {
+	case verticalNode:
+		for _, child := range node.children {
+			total += scrollHeight(child)
+		}
+		total += node.gap * max(0, len(node.children)-1)
+	case horizontalNode:
+		for _, child := range node.children {
+			total = max(total, scrollHeight(child))
+		}
+	case panelNode:
+		total = scrollHeight(node.children[0])
+	default:
+		total = scrollFlexMin
+	}
+	return total + 2*node.padding
+}
+
 func (s *scene) placeStack(node Node, box image.Rectangle) {
 	horizontal := node.kind == horizontalNode
 	total := box.Dy()
@@ -236,11 +375,20 @@ func (s *scene) placeStack(node Node, box image.Rectangle) {
 	}
 	gap := min(node.gap, total/max(1, len(node.children)-1))
 	remaining := total - gap*max(0, len(node.children)-1)
+	// In a scroll area a flexible child keeps its least height first, and
+	// the flexible children share only what is left after those.
+	least := func(child Node) int {
+		if horizontal || s.inScroll == "" {
+			return 0
+		}
+		return scrollHeight(child)
+	}
 	fixed, flexible := 0, 0
 	for _, child := range node.children {
 		if size := child.request(horizontal); size > 0 {
 			fixed += size
 		} else {
+			fixed += least(child)
 			flexible++
 		}
 	}
@@ -248,9 +396,10 @@ func (s *scene) placeStack(node Node, box image.Rectangle) {
 	for _, child := range node.children {
 		size := child.request(horizontal)
 		if size == 0 {
-			size = flexSpace / flexible
-			flexSpace -= size
+			share := flexSpace / flexible
+			flexSpace -= share
 			flexible--
+			size = least(child) + share
 		}
 		size = min(size, remaining)
 		remaining -= size
@@ -374,7 +523,14 @@ func (s *scene) find(key string) (placedNode, bool) {
 	return placedNode{}, false
 }
 
+// tab moves the focus to the next control, or the previous one, and
+// scrolls it into view.
 func (s *scene) tab(reverse bool) {
+	s.moveFocus(reverse)
+	s.reveal(s.focus)
+}
+
+func (s *scene) moveFocus(reverse bool) {
 	// While a dialog is open, Tab cycles inside it only.
 	layer := ""
 	if dialog, ok := s.topDialog(); ok {

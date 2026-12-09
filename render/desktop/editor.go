@@ -115,6 +115,16 @@ func (w *gpuWindow) startInput(key string) {
 			start, end := b.selection()
 			caret := w.caret(item)
 			clip := item.textClip()
+			if item.scroll != "" {
+				// Keep the input method's window by the visible part of
+				// a field scrolled partly out of view, or at the edge of
+				// the area when it is scrolled wholly out of view.
+				if visible := clip.Intersect(item.clip); !visible.Empty() {
+					clip = visible
+				} else {
+					clip = item.clip
+				}
+			}
 			caret.X = max(clip.Min.X, min(caret.X, clip.Max.X))
 			caret.Y = max(clip.Min.Y, min(caret.Y, clip.Max.Y))
 			return &textinput.SessionOptions{

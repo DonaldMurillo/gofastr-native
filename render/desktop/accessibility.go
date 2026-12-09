@@ -63,9 +63,14 @@ type accElement struct {
 	Expanded  bool
 	Focusable bool
 	Focused   bool
-	Box       image.Rectangle
-	Parent    int // index into accSnapshot.Elements, -1 for window children
-	static    bool
+	// Offscreen marks an element scrolled out of its scroll area's view.
+	// Box is then where it would be, outside the area.
+	Offscreen bool
+	// Box is the part of the element in view, or where it would be when
+	// Offscreen.
+	Box    image.Rectangle
+	Parent int // index into accSnapshot.Elements, -1 for window children
+	static bool
 }
 
 // accSnapshot is the complete accessibility state of one window layout.
@@ -100,7 +105,18 @@ func (s *scene) accSnapshot() accSnapshot {
 func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 	snap := accSnapshot{Focus: -1, Size: s.size}
 	keyless := 0
+	// clip is the scroll area of the item being added, when scrolled. An
+	// open menu's list is drawn over everything, so it is not clipped.
+	var clip image.Rectangle
+	scrolled := false
 	add := func(e accElement) int {
+		if scrolled && e.Role != accMenuRole && e.Role != accMenuItemRole {
+			if e.Box.Overlaps(clip) {
+				e.Box = e.Box.Intersect(clip)
+			} else {
+				e.Offscreen = true
+			}
+		}
 		if e.Key == "" {
 			// Keyless static text still needs a distinct identity for the
 			// platform adapter. The ordinal is stable while the tree is
@@ -127,6 +143,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		if modal && item.dialog != dialog.node.key {
 			continue
 		}
+		clip, scrolled = item.clip, item.scroll != ""
 		switch item.node.kind {
 		case buttonNode:
 			b := item.node.value.(Button)
@@ -286,9 +303,9 @@ func (s *accSnapshot) hash() {
 	for i := range s.Elements {
 		e := &s.Elements[i]
 		fmt.Fprintf(structure, "%d|%s|%d|%d|%d;", i, e.Key, e.Row, e.Role, e.Parent)
-		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%d,%d,%d,%d;",
+		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%d,%d,%d,%d;",
 			i, e.Key, e.Role, e.Name, e.Value, e.Help,
-			e.Enabled, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused,
+			e.Enabled, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
 			e.Box.Min.X, e.Box.Min.Y, e.Box.Max.X, e.Box.Max.Y)
 	}
 	fmt.Fprintf(state, "focus=%d|size=%d,%d", s.Focus, s.Size.X, s.Size.Y)
