@@ -23,14 +23,15 @@
 package webkitgtk
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 )
 
 // Scheme is the URI scheme the app is served on, and Origin the
@@ -95,108 +96,12 @@ func (a App) Validate() error {
 }
 
 // ours reports whether uri is on the app's origin.
-func ours(uri string) bool {
-	return uri == Origin || strings.HasPrefix(uri, Origin+"/")
-}
+func ours(uri string) bool { return webhost.Ours(Origin, uri) }
 
-// navigation is what the window does with a navigation.
-type navigation int
-
-const (
-	// navAllow keeps the navigation in the window: the app's own pages
-	// and the browser's internal documents.
-	navAllow navigation = iota
-	// navExternal opens the address in the default browser or mail app.
-	navExternal
-	// navBlock refuses it.
-	navBlock
-)
-
-// classify decides where uri opens. Only http, https and mailto addresses
-// reach another app; a file, shell or custom-scheme address does not.
-func classify(uri string) navigation {
-	if ours(uri) {
-		return navAllow
-	}
-	u, err := url.Parse(uri)
-	if err != nil {
-		return navBlock
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "about", "data", "blob":
-		return navAllow
-	case "http", "https":
-		if u.Host == "" {
-			return navBlock
-		}
-		return navExternal
-	case "mailto":
-		return navExternal
-	}
-	return navBlock
-}
-
-// wantsStream reports whether a request asks for a streamed answer: the
-// iOS and macOS hosts route the same requests to Open.
-func wantsStream(headerLines string) bool {
-	for line := range strings.SplitSeq(headerLines, "\n") {
-		name, value, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(name), "Accept") && strings.Contains(value, "text/event-stream") {
-			return true
-		}
-	}
-	return false
-}
-
-// headerPairs turns "Name: value\n" lines into the name and value pairs
-// the host gives WebKit, dropping lines without a name, names that are
-// not HTTP tokens, and any carriage return, line feed or NUL inside a
-// value.
-func headerPairs(lines string) [][2]string {
-	var out [][2]string
-	for line := range strings.SplitSeq(lines, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		name, value, ok := strings.Cut(line, ":")
-		name = strings.TrimSpace(name)
-		if !ok || !token(name) {
-			continue
-		}
-		value = strings.Map(func(r rune) rune {
-			if r == '\r' || r == '\n' || r == 0 {
-				return -1
-			}
-			return r
-		}, strings.TrimSpace(value))
-		out = append(out, [2]string{name, value})
-	}
-	return out
-}
-
-// token reports whether s is an HTTP header name.
-func token(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c <= ' ' || c >= 0x7f || strings.IndexByte(`"(),/:;<=>?@[\]{}`, c) >= 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// headerValue returns the first value of the named header in "Name:
-// value\n" lines.
-func headerValue(headerLines, name string) string {
-	for line := range strings.SplitSeq(headerLines, "\n") {
-		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(k), name) {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
+// classify decides where uri opens: the app's pages and the browser's
+// internal documents stay in the window, http, https and mailto addresses
+// open in their default app, and the rest are blocked.
+func classify(uri string) webhost.Navigation { return webhost.Classify(Origin, uri) }
 
 // redirectTarget is where a redirect answer for uri sends the page: its
 // Location resolved against uri. ok is false when the answer is not a
@@ -208,7 +113,7 @@ func redirectTarget(uri string, status int, headerLines string) (target string, 
 	default:
 		return "", false
 	}
-	location := headerValue(headerLines, "Location")
+	location := webhost.HeaderValue(headerLines, "Location")
 	if location == "" {
 		return "", false
 	}
@@ -320,8 +225,10 @@ func webKitDirs(dataDir string) (data, cache string) {
 // rgba is a GdkRGBA: four floats.
 type rgba struct{ r, g, b, a float32 }
 
-// background is the web view's color before the page paints: the Adwaita
-// window background for the style, so no white flashes in dark mode.
+// background is the web view's color behind the page, in the style's
+// Adwaita window background, so the window does not flash white in dark
+// mode. WebKitGTK paints a page that sets no background of its own in
+// this color too.
 func background(dark bool) rgba {
 	if dark {
 		return rgba{0x24 / 255.0, 0x24 / 255.0, 0x24 / 255.0, 1}
@@ -333,38 +240,18 @@ func background(dark bool) rgba {
 // setting: 1 asks for dark, 2 for light, and 0 states no preference.
 func prefersDark(colorScheme uint32) bool { return colorScheme == 1 }
 
-// bridgeAnswer is the part of a Bridge reply the host reads: a native
-// form's answer is shown as the page's next document.
-type bridgeAnswer struct {
-	ID       string      `json:"id,omitempty"`
-	Status   int         `json:"status,omitempty"`
-	Headers  [][2]string `json:"headers,omitempty"`
-	Body     string      `json:"body,omitempty"`
-	URL      string      `json:"url,omitempty"`
-	Navigate bool        `json:"navigate,omitempty"`
-	Error    string      `json:"error,omitempty"`
-}
+// bridgeWorld is the isolated script world the host registers the
+// "gofastr" message handler in. Scripts in the page's own world, in any
+// frame, cannot see it; bridgePageJS and bridgeWorldJS relay the top
+// frame's messages to it (see bridge-page.js).
+const bridgeWorld = "gofastr-bridge"
 
-// shownReply is what the page hears after its form's answer is shown.
-func shownReply(err error) string {
-	if err != nil {
-		b, _ := json.Marshal(map[string]any{"error": fmt.Sprintf("could not show the answer: %v", err)})
-		return string(b)
-	}
-	return `{"navigate":true}`
-}
-
-// headerLines turns a reply's header pairs into "Name: value\n" lines.
-func headerLines(pairs [][2]string) string {
-	var b strings.Builder
-	for _, kv := range pairs {
-		b.WriteString(kv[0])
-		b.WriteString(": ")
-		b.WriteString(kv[1])
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
+var (
+	//go:embed bridge-page.js
+	bridgePageJS string
+	//go:embed bridge-world.js
+	bridgeWorldJS string
+)
 
 // maxRequestBody caps a request body the host reads for Handle.
 const maxRequestBody = 64 << 20

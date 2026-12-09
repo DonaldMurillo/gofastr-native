@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -159,7 +160,7 @@ func Run(app App) error {
 	if err != nil {
 		return err
 	}
-	h := &host{app: app, dir: dir, answers: map[string]bridgeAnswer{}, streams: map[string]*pageStream{}}
+	h := &host{app: app, dir: dir, answers: map[string]webhost.BridgeAnswer{}, streams: map[string]*pageStream{}}
 	if err := h.open(); err != nil {
 		return err
 	}
@@ -199,7 +200,7 @@ type host struct {
 	started    bool // app.Start returned nil
 	navigated  bool
 	// answers holds native form answers until the web view loads them.
-	answers map[string]bridgeAnswer
+	answers map[string]webhost.BridgeAnswer
 	// streams are the open EventSource streams, by eventsource.js ID.
 	streams map[string]*pageStream
 
@@ -673,11 +674,11 @@ func (h *host) acceleratorKey(args uintptr) {
 func (h *host) navigationStarting(args uintptr) {
 	uri := getString(args, 3)
 	switch classify(uri) {
-	case navAllow:
+	case webhost.Allow:
 		// The page that opened the streams is going away.
 		h.closeStreams()
 		return
-	case navExternal:
+	case webhost.External:
 		if getInt(args, 4) != 0 { // get_IsUserInitiated
 			openExternal(h.hwnd, uri)
 		}
@@ -693,7 +694,7 @@ func (h *host) newWindowRequested(args uintptr) {
 	switch {
 	case ours(uri):
 		h.navigate(uri)
-	case classify(uri) == navExternal:
+	case classify(uri) == webhost.External:
 		openExternal(h.hwnd, uri)
 	}
 }
@@ -721,14 +722,14 @@ func (h *host) resourceRequested(args uintptr) {
 		}
 		body = b
 	}
-	if answer, ok := h.answers[uri]; ok && method == "GET" {
+	if answer, ok := h.answers[webhost.DocumentKey(uri)]; ok && method == "GET" {
 		// A native form's answer, shown as the next document.
-		delete(h.answers, uri)
+		delete(h.answers, webhost.DocumentKey(uri))
 		b, _ := base64.StdEncoding.DecodeString(answer.Body)
-		h.respond(args, 0, Response{Status: answer.Status, Headers: headerLines(answer.Headers), Body: b}, nil)
+		h.respond(args, 0, Response{Status: answer.Status, Headers: webhost.HeaderLines(answer.Headers), Body: b}, nil)
 		return
 	}
-	if wantsStream(headers) {
+	if webhost.WantsStream(headers) {
 		// An event stream never ends, and WebView2 waits for the end of a
 		// body; eventsource.js carries the app's streams instead. 204
 		// tells a browser EventSource not to reconnect.
@@ -825,19 +826,19 @@ func (h *host) messageReceived(args uintptr) {
 	}
 	go func() {
 		raw := h.app.Bridge(message)
-		var answer bridgeAnswer
+		var answer webhost.BridgeAnswer
 		if json.Unmarshal([]byte(raw), &answer) != nil || !answer.Navigate || answer.Error != "" {
 			h.post(func() { h.postToPage(raw) })
 			return
 		}
 		h.post(func() {
 			if !ours(answer.URL) {
-				h.postToPage(shownReply(answer.ID, errors.New("the answer is not on the app's origin")))
+				h.postToPage(webhost.ShownReply(answer.ID, errors.New("the answer is not on the app's origin")))
 				return
 			}
-			h.answers[answer.URL] = answer
+			h.answers[webhost.DocumentKey(answer.URL)] = answer
 			h.navigate(answer.URL)
-			h.postToPage(shownReply(answer.ID, nil))
+			h.postToPage(webhost.ShownReply(answer.ID, nil))
 		})
 	}()
 }

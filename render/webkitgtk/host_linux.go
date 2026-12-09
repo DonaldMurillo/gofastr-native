@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/ebitengine/purego"
 	"golang.org/x/sys/unix"
@@ -43,11 +44,8 @@ type host struct {
 	navigated   bool
 	failed      bool
 	dark        bool
-	// committed is set once the first page commits; the window's color
-	// behind the page stops following the style then.
-	committed bool
 	// answers holds native form answers until the web view loads them.
-	answers map[string]bridgeAnswer
+	answers map[string]webhost.BridgeAnswer
 	// navigations counts the app's documents decidePolicy let through
 	// whose request has not arrived yet, by URI.
 	navigations map[string]int
@@ -94,7 +92,7 @@ func Run(app App) error {
 		return fmt.Errorf("webkitgtk: %w", err)
 	}
 	handlersOnce.Do(makeHandlers)
-	h := &host{app: app, dir: dir, answers: map[string]bridgeAnswer{}, navigations: map[string]int{}, streams: map[*pageStream]struct{}{}}
+	h := &host{app: app, dir: dir, answers: map[string]webhost.BridgeAnswer{}, navigations: map[string]int{}, streams: map[*pageStream]struct{}{}}
 	current = h
 	defer func() { current = nil }()
 	// An ID GApplication accepts makes the app single-instance: a second
@@ -216,8 +214,6 @@ func makeHandlers() {
 		h := current
 		switch {
 		case h == nil:
-		case int32(event) == loadCommitted:
-			h.firstCommit()
 		case int32(event) == loadFinished:
 			// Every frame's document has arrived; a count left over is a
 			// navigation within a page or one served from the page cache.
@@ -407,7 +403,17 @@ func (h *host) newWebView() uintptr {
 	}
 	session := webkitNetworkSessionNew(data, cache)
 	content := webkitUserContentManagerNew()
-	webkitUserContentManagerRegisterWithReply(content, "gofastr", nil)
+	// The handler lives in an isolated world, out of reach of every
+	// frame's own scripts; the top frame's page reaches it through the
+	// relay scripts, so only the main frame can use the bridge.
+	webkitUserContentManagerRegisterWithReply(content, "gofastr", bridgeWorld)
+	for _, script := range []uintptr{
+		webkitUserScriptNewForWorld(bridgeWorldJS, injectTopFrame, injectAtDocumentStart, bridgeWorld, 0, 0),
+		webkitUserScriptNew(bridgePageJS, injectTopFrame, injectAtDocumentStart, 0, 0),
+	} {
+		webkitUserContentManagerAddScript(content, script)
+		webkitUserScriptUnref(script)
+	}
 	connect(content, "script-message-with-reply-received::gofastr", onScriptMessage, 0)
 	view := newObject(webkitWebViewGetType(),
 		[]string{"network-session", "user-content-manager"},
@@ -547,12 +553,12 @@ func (h *host) decidePolicy(decision uintptr, kind int32) bool {
 		return true
 	}
 	switch where {
-	case navAllow:
+	case webhost.Allow:
 		if ours(uri) {
-			h.navigations[documentKey(uri)]++
+			h.navigations[webhost.DocumentKey(uri)]++
 		}
 		webkitPolicyDecisionUse(decision)
-	case navExternal:
+	case webhost.External:
 		webkitPolicyDecisionIgnore(decision)
 		if user {
 			h.openExternal(uri)
@@ -570,11 +576,11 @@ func (h *host) newWindow(navigation uintptr) {
 	h.openElsewhere(uri, classify(uri), webkitNavigationActionIsUserGesture(navigation))
 }
 
-func (h *host) openElsewhere(uri string, where navigation, user bool) {
+func (h *host) openElsewhere(uri string, where webhost.Navigation, user bool) {
 	switch {
 	case ours(uri):
 		webkitWebViewLoadURI(h.view, uri)
-	case where == navExternal && user:
+	case where == webhost.External && user:
 		h.openExternal(uri)
 	}
 }
@@ -603,16 +609,16 @@ func (h *host) schemeRequest(req uintptr) {
 		finishBuffered(req, Response{Status: 413, Headers: "Content-Type: text/plain; charset=utf-8\n", Body: []byte(err.Error())})
 		return
 	}
-	if answer, ok := h.answers[uri]; ok && method == "GET" {
+	if answer, ok := h.answers[webhost.DocumentKey(uri)]; ok && method == "GET" {
 		// A native form's answer, shown as the next document.
-		delete(h.answers, uri)
+		delete(h.answers, webhost.DocumentKey(uri))
 		b, _ := base64.StdEncoding.DecodeString(answer.Body)
-		finishBuffered(req, Response{Status: answer.Status, Headers: headerLines(answer.Headers), Body: b})
+		finishBuffered(req, Response{Status: answer.Status, Headers: webhost.HeaderLines(answer.Headers), Body: b})
 		return
 	}
 	// A request decidePolicy let through is a document: the window's page
 	// or a frame's.
-	key := documentKey(uri)
+	key := webhost.DocumentKey(uri)
 	document := h.navigations[key] > 0
 	if document {
 		h.navigations[key]--
@@ -621,7 +627,7 @@ func (h *host) schemeRequest(req uintptr) {
 		}
 	}
 	gObjectRef(req)
-	if wantsStream(headers) {
+	if webhost.WantsStream(headers) {
 		go h.openStream(req, method, uri, headers, body)
 		return
 	}
@@ -641,12 +647,6 @@ func (h *host) schemeRequest(req uintptr) {
 			finishBuffered(req, resp)
 		})
 	}()
-}
-
-// documentKey is uri without its fragment, which a request never has.
-func documentKey(uri string) string {
-	key, _, _ := strings.Cut(uri, "#")
-	return key
 }
 
 // requestHeaders reads a request's headers as "Name: value\n" lines.
@@ -712,11 +712,11 @@ func finishWith(req, stream uintptr, length int64, status int, headerLines strin
 	}
 	response := webkitURISchemeResponseNew(stream, length)
 	webkitURISchemeResponseSetStatus(response, uint32(status), nil)
-	if contentType := headerValue(headerLines, "Content-Type"); contentType != "" {
+	if contentType := webhost.HeaderValue(headerLines, "Content-Type"); contentType != "" {
 		webkitURISchemeResponseSetContentType(response, contentType)
 	}
 	headers := soupMessageHeadersNew(soupHeadersResponse)
-	for _, kv := range headerPairs(headerLines) {
+	for _, kv := range webhost.HeaderPairs(headerLines) {
 		soupMessageHeadersAppend(headers, kv[0], kv[1])
 	}
 	webkitURISchemeResponseSetHTTPHeaders(response, headers) // takes the headers
@@ -858,20 +858,20 @@ func (h *host) scriptMessage(value, reply uintptr) {
 func (h *host) answer(context, reply uintptr, raw string) {
 	defer gObjectUnref(context)
 	defer webkitScriptMessageReplyUnref(reply)
-	var a bridgeAnswer
+	var a webhost.BridgeAnswer
 	show := json.Unmarshal([]byte(raw), &a) == nil && a.Navigate && a.Error == ""
 	if show {
 		if ours(a.URL) {
-			raw = shownReply(nil)
+			raw = webhost.ShownReply("", nil)
 		} else {
-			raw, show = shownReply(errors.New("the answer is not on the app's origin")), false
+			raw, show = webhost.ShownReply("", errors.New("the answer is not on the app's origin")), false
 		}
 	}
 	value := jscValueNewString(context, raw)
 	webkitScriptMessageReplyReturnValue(reply, value)
 	gObjectUnref(value)
 	if show {
-		h.answers[a.URL] = a
+		h.answers[webhost.DocumentKey(a.URL)] = a
 		webkitWebViewLoadURI(h.view, a.URL)
 	}
 }
@@ -958,29 +958,14 @@ func (h *host) settingChanged(params uintptr) {
 	}
 }
 
-// setDark sets the style, and the color behind the page until the first
-// page commits.
+// setDark sets the style and the color behind the page.
 func (h *host) setDark(dark bool) {
 	h.dark = dark
 	if settings := gtkSettingsGetDefault(); settings != 0 {
 		setBool(settings, "gtk-application-prefer-dark-theme", dark)
 	}
-	if h.view != 0 && !h.committed {
+	if h.view != 0 {
 		color := background(dark)
 		webkitWebViewSetBackgroundColor(h.view, &color)
 	}
-}
-
-// firstCommit gives the web view WebKit's white base once the first page
-// is in: WebKitGTK paints a page that sets no background of its own in
-// the view's color, and a page that does not ask for a dark scheme
-// expects white under its dark text. Until then the style's color keeps
-// a dark window from flashing white.
-func (h *host) firstCommit() {
-	if h.committed {
-		return
-	}
-	h.committed = true
-	white := rgba{1, 1, 1, 1}
-	webkitWebViewSetBackgroundColor(h.view, &white)
 }

@@ -156,7 +156,7 @@ This repository holds two Go modules, tagged separately:
   `dlopen` in pure Go, with no cgo, and names the package to install when
   WebKitGTK is missing. Server-Sent Events stream to the page as the app
   sends them, `bridge.js` uses the same message handler as on iOS and
-  macOS, and a redirect answer to a page load lands on its target. The
+  macOS, reachable from the main frame only, and a redirect answer to a page load lands on its target. The
   header bar shows the page's title with Back and Forward buttons; Ctrl+R
   and F5 reload, Alt+Left and Alt+Right go back and forward, F11 toggles
   full screen, the window follows the desktop's dark style and reopens at

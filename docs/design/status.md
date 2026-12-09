@@ -1049,7 +1049,10 @@ a 204 closing the source. The reconnect on Windows is NOT RUN.
 
 `bridge.js` posts to `window.chrome.webview` with the same `gofastr`
 message shape as iOS and macOS, and the host passes it to `Bridge`. A
-native form's answer is shown as the next document. The window shows the
+native form's answer is shown as the next document. An answer for an
+address with a fragment is kept under the address without it, which is
+what the following request asks for; a unit test covers the key, and
+the Windows run is NOT RUN. The window shows the
 page's title, reopens at its last size, position and maximized state,
 and follows the Windows theme for the title bar and the background
 behind the page. Ctrl+R and F5 reload, Alt+Left and Alt+Right go back
@@ -1127,15 +1130,20 @@ writes to as the app's stream returns data. Server-Sent Events therefore
 need no replacement `EventSource`, unlike on Windows. The stream ends
 when the page closes it or navigates away, or the window closes.
 
-`bridge.js` posts to `window.webkit.messageHandlers.gofastr`, a script
-message handler with a reply, with the same `gofastr` message shape as
-iOS and macOS, and the host passes it to `Bridge`. A native form's
-answer is shown as the next document. The host refuses a message unless
-the window's page is on the app's origin. WebKitGTK does not tell the
-handler which frame sent a message, so a frame inside an app page can
-reach `Bridge`: a `data:` frame did, while the macOS and Windows hosts
-take only the main frame's messages. A frame from another origin does
-not load at all; an `https` frame stayed empty.
+`bridge.js` posts to `window.webkit.messageHandlers.gofastr` with the
+same `gofastr` message shape as iOS and macOS, and the host passes it to
+`Bridge`. A native form's answer is shown as the next document, also
+when its address has a fragment. Only the main frame reaches `Bridge`,
+as on macOS and Windows. WebKitGTK does not tell a message handler
+which frame sent a message, so the host registers its handler with a
+reply in an isolated script world that no page script can see. Two
+scripts injected into the top frame only relay between them: one in the
+page's world defines `window.webkit.messageHandlers.gofastr`, the other
+in the isolated world passes each message to the handler, over DOM
+events on the document. A frame from another origin cannot reach that
+document. The host also refuses a message unless the window's page is on
+the app's origin. Node tests run the two scripts against a shared
+document.
 
 The window is a `GtkApplicationWindow` with a header bar that shows the
 page's title and Back and Forward buttons, which follow the history.
@@ -1143,9 +1151,11 @@ Ctrl+R and F5 reload, Alt+Left and Alt+Right and the Back and Forward
 keys go back and forward, F11 toggles full screen, and Ctrl+W and Ctrl+Q
 close the window. It reopens at its last size and maximized state; GTK 4
 cannot place a window, so the window manager picks the position. The
-header bar, the pages (through `prefers-color-scheme`) and the
-background behind the first page follow the desktop's dark style, read
-from the settings portal and updated while the app runs. `http`, `https`
+header bar, the pages (through `prefers-color-scheme`) and the web
+view's background follow the desktop's dark style, read from the
+settings portal and updated while the app runs. WebKitGTK paints a page
+that sets no background in the web view's color, so in dark style such a
+page shows its default black text on dark gray. `http`, `https`
 and `mailto` links the user follows open in the default app; other
 schemes, such as `file:`, are blocked. A link that asks for a new window
 opens in this one. A valid app ID makes the app single-instance: a
@@ -1161,7 +1171,7 @@ case and falls back to it. App text written for phones stays as written.
 Checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6 and WebKitGTK 2.54.3, under Xvfb at
 1280 × 800 with the openbox window manager, a D-Bus session bus, and
-`xdg-desktop-portal-gtk` with dconf for the dark style. The executables
+a settings portal for the dark style. The executables
 were built on an arm64 Mac with `GOARCH=arm64 go run ./cmd/gofastr-native
 build --platform linux --renderer webview`. WebKit's sandbox cannot
 start in an unprivileged container, so the runs set
@@ -1180,8 +1190,13 @@ committed.
   window size were under the app's data directory. The app printed no
   GTK warnings or criticals.
 - Dark style: the app opened dark with the desktop set to dark, and the
-  header bar and the page turned light and dark again when the setting
-  changed while it ran.
+  header bar, the page and the background turned light and dark again
+  when the setting changed while it ran, also after pages had loaded.
+  `xdg-desktop-portal-gtk` with dconf supplied the setting in the first
+  runs; it later stopped passing changes on, and a stand-in portal
+  that answers `ReadOne` and sends `SettingChanged` drove the last runs.
+  A page with no colors of its own showed black text on the dark gray
+  background, hard to read.
 - A throwaway test app outside the repository for what Notes does not
   use: the page was a secure context at `gofastr://app`; Ctrl+R loaded
   the page again; a `fetch` POST body and a plain HTML form's POST body
@@ -1189,8 +1204,13 @@ committed.
   there returned to the page before it; a `target=_blank` link opened in
   the same window; a `file:` link was blocked; `https` and `mailto` links
   reached a stand-in default handler; a bridge form answer was shown as
-  the next page; an `EventSource` kept receiving events sent every half
-  second, and leaving the page closed the app's stream; F11 hid the
+  the next page, also for a form whose action ends in `#result`, at that
+  address and without a second request to `Handle`; the main frame
+  reached `Bridge`, while a `data:` frame, a sandboxed `srcdoc` frame, a
+  `srcdoc` frame, a `blob:` frame and a frame on the app's origin found
+  no `window.webkit` and sent nothing; an `EventSource` kept receiving
+  events sent every half second, and leaving the page closed the app's
+  stream; F11 hid the
   header bar and returned; the maximized state and a new size came back
   after a relaunch; a second launch exited with status 0 and left one
   window; Ctrl+W closed the window with status 0.
@@ -1210,8 +1230,9 @@ NOT RUN:
   was used.
 - amd64. The host ran only on linux/arm64.
 - Orca and the accessibility tree, HiDPI scaling and high contrast.
-- The refusal of a message from a page on another origin: WebKit itself
-  blocks a top-level `data:` page, so the host's check never ran.
+- The host's refusal of a main-frame message from a page on another
+  origin: WebKit itself blocks a top-level `data:` page, so the check
+  never ran.
 - File inputs and JavaScript dialogs.
 - An `EventSource` reconnect after the app ends its stream, and a
   redirect answer to `fetch`.
