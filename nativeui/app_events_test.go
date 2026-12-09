@@ -75,17 +75,23 @@ func closedEvents[T any](t *testing.T, ch <-chan T) {
 	}
 }
 
-func needExpiredInterest(t *testing.T, done <-chan Reply) {
+func needInterestReply(t *testing.T, done <-chan Reply, after string) Reply {
 	t.Helper()
 	synctest.Wait()
 	// Check before waiting on the reply, which can advance the fake clock to the timeout.
 	select {
 	case reply := <-done:
-		if reply.Error == nil || reply.Error.Code != "expired" {
-			t.Fatalf("closed event source returned %+v, want expired", reply)
-		}
+		return reply
 	default:
-		t.Fatal("network interest still waiting after close")
+		t.Fatalf("network interest still waiting after %s", after)
+		return Reply{}
+	}
+}
+
+func needExpiredInterest(t *testing.T, done <-chan Reply) {
+	t.Helper()
+	if reply := needInterestReply(t, done, "close"); reply.Error == nil || reply.Error.Code != "expired" {
+		t.Fatalf("closed event source returned %+v, want expired", reply)
 	}
 }
 
@@ -178,7 +184,7 @@ func TestAppEventsNetworkDemandAndOwnership(t *testing.T) {
 		}
 		results, cancel := events.SubscribeNetwork()
 		noEvent(t, results)
-		active := (<-waiting).NetworkWatch
+		active := needInterestReply(t, waiting, "subscribe").NetworkWatch
 		if active == nil || !active.Active || active.Generation == initial.Generation {
 			t.Fatalf("subscribe failed to wake renderer: %+v", active)
 		}
@@ -224,7 +230,7 @@ func TestAppEventsNetworkDemandAndOwnership(t *testing.T) {
 		send(Command{Kind: "network-change", EventGeneration: resumed.Generation, NetworkChange: &offline})
 		cancel()
 		closedEvents(t, results)
-		stopped := (<-waiting).NetworkWatch
+		stopped := needInterestReply(t, waiting, "last subscriber cancelled").NetworkWatch
 		if stopped == nil || stopped.Active || stopped.Generation == resumed.Generation {
 			t.Fatalf("last cancellation did not release provider demand: %+v", stopped)
 		}
