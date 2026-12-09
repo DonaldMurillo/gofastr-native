@@ -698,3 +698,16 @@ func TestScreensShowActionIconsNamedByTheirLabels(t *testing.T) {
 		t.Errorf("Back is named %q", e.Name)
 	}
 }
+
+// In the narrow list column a toolbar keeps a short heading and its icon
+// buttons on one line, and moves them under the heading when they do not
+// fit.
+func TestBarFitsANarrowPane(t *testing.T) {
+	icon := Node{width: iconButtonWidth}
+	if !barFits("Devices", []Node{Heading("Devices")}, []Node{icon}) {
+		t.Fatal("a short heading and one icon button moved to a second row")
+	}
+	if barFits("Notes from the meeting about the spring catalogue", []Node{Heading("x")}, []Node{icon, icon, Node{width: 120}}) {
+		t.Fatal("a long heading and three buttons stayed on one line")
+	}
+}

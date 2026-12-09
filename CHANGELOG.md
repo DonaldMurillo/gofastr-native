@@ -173,6 +173,13 @@ This repository holds two Go modules, tagged separately:
   its last size, web and mail links open in the default app, and
   development builds allow DevTools. Data lives in `$XDG_DATA_HOME/<ID>`.
   See [status](docs/design/status.md#linux-web-host-webkitgtk).
+- `desktop.Table` takes `Subtitle` and `Trailing`, which draw each row
+  as a two-line list row in the GPU window. The screens window uses them
+  for `nativeui` lists: the title over the subtitle, with the metadata at
+  the right, instead of a monospace table that cut the subtitle and
+  dropped the metadata. `nativeframe.RowView` carries `Subtitle` and
+  `Metadata` beside the joined `Detail`. In the list pane of a split,
+  actions that fit stay beside the heading.
 - `desktop.Scroll` is a vertical scroll area for the GPU window, with a
   scroll bar while its content overflows. The wheel, the trackpad, the
   bar, and Page Up and Page Down scroll it, and Tab or a focus request
