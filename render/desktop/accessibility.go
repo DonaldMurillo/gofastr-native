@@ -6,6 +6,7 @@ import (
 	"image"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Accessibility semantics for the GPU desktop renderer.
@@ -71,7 +72,12 @@ type accElement struct {
 	// Offscreen.
 	Box    image.Rectangle
 	Parent int // index into accSnapshot.Elements, -1 for window children
-	static bool
+	// Caret and Anchor are the focused field's caret and selection
+	// anchor, in runes into Value; -1 when no field is focused.
+	Caret, Anchor int
+	// Min, Max and Step are a slider's range.
+	Min, Max, Step float64
+	static         bool
 }
 
 // accSnapshot is the complete accessibility state of one window layout.
@@ -157,6 +163,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			r := item.node.value.(Range)
 			add(accElement{
 				Key: item.node.key, Role: accSliderRole, Name: r.Label,
+				Min: r.Min, Max: r.Max, Step: r.Step,
 				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', 6, 64),
 				Enabled: item.focusable(), Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
@@ -234,10 +241,16 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			if item.node.kind == areaNode {
 				role = accAreaRole
 			}
+			caret, anchor := -1, -1
+			if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
+				b := item.state.edit
+				caret = utf8.RuneCountInString(f.Value[:b.cursor])
+				anchor = utf8.RuneCountInString(f.Value[:b.anchor])
+			}
 			add(accElement{
 				Key: item.node.key, Role: role, Name: name, Value: f.Value,
 				Help: f.Error, Enabled: (f.Change != nil || f.ReadOnly) && !f.Disabled,
-				ReadOnly:  f.ReadOnly,
+				ReadOnly: f.ReadOnly, Caret: caret, Anchor: anchor,
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 		case tableNode:
@@ -300,10 +313,10 @@ func (s *accSnapshot) hash() {
 	for i := range s.Elements {
 		e := &s.Elements[i]
 		fmt.Fprintf(structure, "%d|%s|%d|%d|%d;", i, e.Key, e.Row, e.Role, e.Parent)
-		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d,%d,%d;",
+		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d|%g,%g,%g|%d,%d,%d,%d;",
 			i, e.Key, e.Role, e.Name, e.Value, e.Help,
 			e.Enabled, e.ReadOnly, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
-			e.Box.Min.X, e.Box.Min.Y, e.Box.Max.X, e.Box.Max.Y)
+			e.Caret, e.Anchor, e.Min, e.Max, e.Step, e.Box.Min.X, e.Box.Min.Y, e.Box.Max.X, e.Box.Max.Y)
 	}
 	fmt.Fprintf(state, "focus=%d|size=%d,%d", s.Focus, s.Size.X, s.Size.Y)
 	s.Structure, s.State = structure.Sum64(), state.Sum64()
