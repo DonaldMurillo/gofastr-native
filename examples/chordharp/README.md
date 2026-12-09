@@ -186,7 +186,7 @@ in portrait and landscape: latch, chord holding, strum glow, the rhythm and
 its beat lights, and sound carrying on across a pause and resume. Emulator
 audio is not a fair test of the sound itself: on a loaded Mac the
 emulator's virtual sound card crackles and then fails with I/O errors while
-the app's track keeps running. It has not been played on a physical phone,
+the app's track keeps running. It has not been played on a physical Android phone,
 where latency and multi-touch matter most.
 
 The Swift view was checked on the iOS 26.5 simulator (iPhone 17 Pro) in
@@ -197,11 +197,19 @@ repeats, the pattern arrows step through the rhythms, the VoiceOver
 elements cover the controls they name, and activating the Latch element
 turns Latch on. A temporary counter in the queue callback showed it
 pulling 48,000 frames a second, stopping in the background and pulling
-again within about 2 s of returning. Landscape, multi-touch, VoiceOver
-itself and listening to the output were NOT RUN on iOS: the simulator
-automation has no rotation or multi-finger drag, the elements were read
+again within about 2 s of returning. Landscape, multi-touch and VoiceOver
+listening were NOT RUN on the iOS simulator. The elements were read
 through the accessibility tree with VoiceOver off, and the checks were
-made without listening. It has not run on a physical iPhone.
+made without listening to the output.
+
+On December 9, 2026, a development-signed build made with Xcode 27.2 was
+installed and launched on a physical iPhone running iOS 27.2.1 over the
+local network after USB pairing. Its owner saw the instrument run and
+heard it play sound. The device companion later uninstalled, reinstalled
+and launched it on the same phone. This establishes hardware startup and
+audible output; measured latency, multi-touch, landscape, interruption
+recovery and VoiceOver listening on the phone are NOT RUN. See
+[device verification](../../docs/design/status.md#not-verified-yet).
 
 Windows has been compiled and vetted, not run. On Windows,
 `CHORDHARP_AUDIO_TEST=1 go test ./cmd/chordharp` opens the WinMM output,
