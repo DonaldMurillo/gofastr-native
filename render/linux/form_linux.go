@@ -56,7 +56,7 @@ type fieldWidget struct {
 const (
 	fieldChanged = iota
 	fieldCleared
-	fieldOpened
+	fieldSet
 	fieldEventBits = 2
 )
 
@@ -76,15 +76,14 @@ func (w *window) fieldEvent(data uintptr) {
 	switch event {
 	case fieldCleared:
 		w.setChoice(f, "")
-		if f.control != 0 {
-			gtkMenuButtonPopdown(f.control)
-		}
-	case fieldOpened:
-		// Opening an empty date or time picks what the picker shows, so
-		// the field holds what the person sees.
-		if f.current == "" {
-			w.setChoice(f, w.pickerValue(f))
-		}
+		gtkMenuButtonPopdown(f.control)
+		return
+	case fieldSet:
+		// Set commits the date or time the popover shows, which may be
+		// the one it showed when it opened: clicking the day already
+		// selected emits no day-selected.
+		w.setChoice(f, w.pickerValue(f))
+		gtkMenuButtonPopdown(f.control)
 		return
 	case fieldChanged:
 		switch f.spec.Kind {
@@ -93,9 +92,40 @@ func (w *window) fieldEvent(data uintptr) {
 			return
 		case "multiline":
 			gtkWidgetSetVisible(f.hint, w.read(f) == "")
+		case "select":
+			// A disabled option left behind is no longer listed.
+			value := w.read(f)
+			w.report(f)
+			w.setOptions(f, value)
+			return
 		}
 	}
 	w.report(f)
+}
+
+// setOptions lists the options a select offers while its value is value,
+// replacing the drop-down's model when they change.
+func (w *window) setOptions(f *fieldWidget, value string) {
+	next := f.spec.choices(value)
+	if slices.Equal(next, f.options) {
+		return
+	}
+	labels := make([]string, len(next))
+	for i, o := range next {
+		labels[i] = o.Label
+	}
+	array, first := cStrings(labels)
+	model := gtkStringListNew(first)
+	runtime.KeepAlive(array)
+	was := w.reconciling
+	w.reconciling = true
+	gtkDropDownSetModel(f.control, model)
+	gObjectUnref(model)
+	f.options = next
+	if index := slices.IndexFunc(next, func(o option) bool { return o.Value == value }); index >= 0 {
+		gtkDropDownSetSelected(f.control, uint32(index))
+	}
+	w.reconciling = was
 }
 
 // report sends f's value to the controller.
@@ -157,6 +187,7 @@ func (w *window) write(f *fieldWidget, value string) {
 	case "toggle":
 		gtkSwitchSetActive(f.control, value == "true")
 	case "select":
+		w.setOptions(f, value)
 		index := slices.IndexFunc(f.options, func(o option) bool { return o.Value == value })
 		position := uint32(invalidListPosition)
 		if index >= 0 {
@@ -333,9 +364,13 @@ func (w *window) newField(spec field) *fieldWidget {
 		gtkLabelSetXalign(f.value, 0)
 		gtkMenuButtonSetChild(f.control, f.value)
 		gtkWidgetSetHalign(f.control, alignStart)
+		// Opening the popover sets nothing. A date is picked by clicking
+		// a day other than the selected one, or with Set; a time by
+		// changing a spin button, or with Set.
 		popover := gtkPopoverNew()
-		connect(popover, "show", onField, data(fieldOpened))
 		inside := gtkBoxNew(orientationVertical, 6)
+		buttons := gtkBoxNew(orientationHorizontal, 6)
+		gtkWidgetSetHalign(buttons, alignEnd)
 		if spec.Kind == "time" {
 			spins := gtkBoxNew(orientationHorizontal, 6)
 			f.hour = gtkSpinButtonNewWithRange(0, 23, 1)
@@ -357,11 +392,16 @@ func (w *window) newField(spec field) *fieldWidget {
 			connect(f.calendar, "day-selected", onField, data(fieldChanged))
 			gtkBoxAppend(inside, f.calendar)
 		}
+		set := gtkButtonNewWithLabel("Set")
+		gtkWidgetAddCSSClass(set, "suggested-action")
+		connect(set, "clicked", onField, data(fieldSet))
+		gtkBoxAppend(buttons, set)
 		if !spec.Required {
 			clear := gtkButtonNewWithLabel("Clear")
 			connect(clear, "clicked", onField, data(fieldCleared))
-			gtkBoxAppend(inside, clear)
+			gtkBoxPrepend(buttons, clear)
 		}
+		gtkBoxAppend(inside, buttons)
 		gtkPopoverSetChild(popover, inside)
 		gtkMenuButtonSetPopover(f.control, popover)
 	default:

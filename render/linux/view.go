@@ -241,11 +241,13 @@ func sameShape(a, b content) bool {
 	return reflect.DeepEqual(a.shape(), b.shape())
 }
 
-// focusField is the field a newly shown form focuses: the first enabled
-// empty text field, as in the other desktop windows, otherwise the first
-// enabled field. It returns "" when every field is disabled.
+// focusField is the field a newly shown form focuses, as in the Win32
+// window: the first enabled empty text field (a new note's title),
+// otherwise the first enabled multiline field (a saved note's body),
+// otherwise the first enabled field. It returns "" when every field is
+// disabled.
 func (f *form) focusField() string {
-	first := ""
+	var body, first string
 	for _, fl := range f.Fields {
 		if fl.Disabled {
 			continue
@@ -253,9 +255,15 @@ func (f *form) focusField() string {
 		if (fl.Kind == "text" || fl.Kind == "multiline") && fl.Value == "" {
 			return fl.Key
 		}
+		if fl.Kind == "multiline" && body == "" {
+			body = fl.Key
+		}
 		if first == "" {
 			first = fl.Key
 		}
+	}
+	if body != "" {
+		return body
 	}
 	return first
 }

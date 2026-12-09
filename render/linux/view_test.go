@@ -91,8 +91,8 @@ func TestMapFrameListTabsAndActions(t *testing.T) {
 		t.Errorf("fields:\n got %+v\nwant %+v", f.Fields, want)
 	}
 	// A saved note has no empty text field, so the focus goes to its
-	// first field.
-	if key := f.focusField(); key != "title" {
+	// body, as in the Win32 window.
+	if key := f.focusField(); key != "body" {
 		t.Errorf("focus %q", key)
 	}
 
@@ -260,6 +260,17 @@ func TestMapFormPlainDisabledAndErrors(t *testing.T) {
 	}
 	if got := size.choices("s"); len(got) != 1 {
 		t.Errorf("choices for s: %+v", got)
+	}
+	// With every text field filled, the first enabled multiline field
+	// takes the focus; without one, the first enabled field does.
+	filled := &form{Fields: []field{{Key: "on", Kind: "toggle"}, {Key: "name", Kind: "text", Value: "x"},
+		{Key: "off", Kind: "multiline", Value: "y", Disabled: true}, {Key: "notes", Kind: "multiline", Value: "z"}}}
+	if key := filled.focusField(); key != "notes" {
+		t.Errorf("filled form: focus %q, want the body", key)
+	}
+	filled.Fields = filled.Fields[:2]
+	if key := filled.focusField(); key != "on" {
+		t.Errorf("no multiline field: focus %q, want the first field", key)
 	}
 	// Only disabled fields: nothing to focus.
 	if key := (&form{Fields: []field{{Key: "a", Kind: "text", Disabled: true}}}).focusField(); key != "" {

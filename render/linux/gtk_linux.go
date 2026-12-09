@@ -26,6 +26,7 @@ const (
 	orientationHorizontal = 0
 	orientationVertical   = 1
 	alignStart            = 1
+	alignEnd              = 2
 	alignCenter           = 3
 	policyNever           = 2
 	policyAutomatic       = 1
@@ -95,6 +96,7 @@ var (
 	gtkBoxNew                  func(orientation int32, spacing int32) uintptr
 	gtkBoxAppend               func(box, child uintptr)
 	gtkBoxRemove               func(box, child uintptr)
+	gtkBoxPrepend              func(box, child uintptr)
 	gtkSeparatorNew            func(orientation int32) uintptr
 	gtkLabelNew                func(text string) uintptr
 	gtkLabelSetText            func(label uintptr, text string)
@@ -155,6 +157,7 @@ var (
 	gtkSwitchGetActive                func(widget uintptr) bool
 	gtkDropDownNewFromStrings         func(strings uintptr) uintptr
 	gtkDropDownSetSelected            func(dropDown uintptr, position uint32)
+	gtkDropDownSetModel               func(dropDown, model uintptr)
 	gtkDropDownGetSelected            func(dropDown uintptr) uint32
 	gtkMenuButtonSetPopover           func(button, popover uintptr)
 	gtkMenuButtonSetChild             func(button, child uintptr)
@@ -280,6 +283,7 @@ func loadGTK() error {
 		{&gtkBoxNew, "gtk_box_new"},
 		{&gtkBoxAppend, "gtk_box_append"},
 		{&gtkBoxRemove, "gtk_box_remove"},
+		{&gtkBoxPrepend, "gtk_box_prepend"},
 		{&gtkSeparatorNew, "gtk_separator_new"},
 		{&gtkLabelNew, "gtk_label_new"},
 		{&gtkLabelSetText, "gtk_label_set_text"},
@@ -338,6 +342,7 @@ func loadGTK() error {
 		{&gtkSwitchGetActive, "gtk_switch_get_active"},
 		{&gtkDropDownNewFromStrings, "gtk_drop_down_new_from_strings"},
 		{&gtkDropDownSetSelected, "gtk_drop_down_set_selected"},
+		{&gtkDropDownSetModel, "gtk_drop_down_set_model"},
 		{&gtkDropDownGetSelected, "gtk_drop_down_get_selected"},
 		{&gtkMenuButtonSetPopover, "gtk_menu_button_set_popover"},
 		{&gtkMenuButtonSetChild, "gtk_menu_button_set_child"},
