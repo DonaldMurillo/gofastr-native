@@ -18,6 +18,10 @@ final class MobileForegroundCoordinator {
         finish(active.identifier, restoreFocus: false) {}
     }
 
+    func suspendAR(preservePermissionPrompt: Bool) {
+        (active as? MobileServiceTask)?.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
+    }
+
     /// Prepares presentation of a foreground task: refuses while another task
     /// is active, for an empty identifier, or over a presented controller, and
     /// returns the retained focus to build the task with.
@@ -86,6 +90,7 @@ final class MobileServiceTask: MobileForegroundTask {
     private let focus: MobileForegroundFocus
     private let runner: GofastrServiceRunner
     private let respond: (MobileServiceResult) -> Void
+    private var started = false
     private var reported = false
 
     init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
@@ -108,6 +113,7 @@ final class MobileServiceTask: MobileForegroundTask {
                     self.reported = true
                     self.respond(MobileServiceResult(status: "failed", message: error.localizedDescription))
                 case .success(let json):
+                    self.started = true
                     self.runner.perform(requestJSON: json) { [weak self] json in
                         Self.queue.async {
                             let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8))) ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")
@@ -120,6 +126,16 @@ final class MobileServiceTask: MobileForegroundTask {
                     }
                 }
             }
+        }
+    }
+
+    func suspendAR(preservePermissionPrompt: Bool) {
+        guard model.ar?.operation == .place, !reported else { return }
+        if started {
+            runner.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
+        } else {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled"))
         }
     }
 

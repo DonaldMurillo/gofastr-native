@@ -47,7 +47,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     static func nativeCapabilities() -> [String: String] {
-        capabilities().merging(["network/v1": "available", "deviceinfo/v1": "available", "open-url/v1": "available"]) { _, native in native }
+        capabilities().merging(["network/v1": "available", "deviceinfo/v1": "available", "open-url/v1": "available", "ar/v1": "available"]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
 
@@ -111,6 +111,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     public func cancel() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.cancel() }; return }
         guard let token = settlement.active else { return }
+        if let ar = controller as? MobileARPlacementController { ar.cancel(); return }
         if let imageScanner { imageScanner.cancel(); return }
         if let scanner = (controller as? UINavigationController)?.viewControllers.first as? MobileScannerController { scanner.cancel(); return }
         if let speech = (controller as? UINavigationController)?.viewControllers.first as? MobileSpeechController { speech.cancel(); return }
@@ -124,11 +125,20 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         finish(token, MobileServiceResult(status: "cancelled", message: "Device service cancelled."))
     }
 
+    func suspendAR(preservePermissionPrompt: Bool) {
+        if let ar = controller as? MobileARPlacementController {
+            ar.suspend(preservePermissionPrompt: preservePermissionPrompt)
+        } else {
+            cancel()
+        }
+    }
+
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil || request.openURL != nil {
+        if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil || request.openURL != nil || request.ar != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
+        if let ar = request.ar { performAR(ar, token: token); return }
         if request.network != nil {
             let snapshot = GofastrNetworkSnapshot()
             networkSnapshot = snapshot
@@ -452,6 +462,28 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         navigation.presentationController?.delegate = dismissalDelegate
     }
 
+    private func performAR(_ request: MobileARRequest, token: UUID) {
+        let capabilities = MobileARWorld.capabilities
+        if request.operation == .check {
+            finish(token, MobileServiceResult(status: "completed", ar: MobileARResult(availability: capabilities.availability)))
+            return
+        }
+        if let unavailable = capabilities.placementUnavailable {
+            finish(token, MobileServiceResult(status: "unsupported", message: unavailable))
+            return
+        }
+        guard let presenter, let window = presenter.viewIfLoaded?.window,
+              presenter.presentedViewController == nil else {
+            finish(token, MobileServiceResult(status: "cancelled", message: "The AR screen is no longer visible."))
+            return
+        }
+        let placement = MobileARPlacementController(window: window) { [weak self] result in
+            self?.finish(token, result)
+        }
+        controller = placement
+        presenter.present(placement, animated: true)
+    }
+
     private func finish(_ token: UUID, _ result: MobileServiceResult) {
         precondition(Thread.isMainThread)
         guard settlement.finish(token) else { return }
@@ -565,12 +597,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         let authentication = authentication
         let recording = (presented as? UINavigationController)?.viewControllers.first as? MobileAudioRecorderController
         if Thread.isMainThread {
+            (presented as? MobileARPlacementController)?.cancel()
             ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
             authentication?.cancel()
             recording?.shutdown()
             MobileForegroundDismissal.dismiss(presented) {}
         } else {
             DispatchQueue.main.async {
+                (presented as? MobileARPlacementController)?.cancel()
                 ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
                 authentication?.cancel()
                 recording?.shutdown()

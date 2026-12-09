@@ -11,24 +11,20 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
-func TestARServiceIsNotAdmittedOutsideAndroid(t *testing.T) {
-	for _, renderer := range []string{"uikit", "webview"} {
-		t.Run(renderer, func(t *testing.T) {
-			definition := &ServiceRequest{ID: "device", AR: &ar.Request{Operation: ar.Check}}
-			runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
-				t.Error("unsupported renderer invoked AR continuation")
-				return Result{}, nil
-			}, nil, renderer)
-			command.Kind, command.RequestID, command.Action = "action", "start", "start"
-			if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			command.Kind = "complete"
-			reply := serviceCommand(t, context.Background(), runtime, command)
-			if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
-				t.Fatalf("AR task was not refused: %+v", reply)
-			}
-		})
+func TestARServiceIsNotAdmittedOnWebView(t *testing.T) {
+	definition := &ServiceRequest{ID: "device", AR: &ar.Request{Operation: ar.Check}}
+	runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+		t.Error("unsupported renderer invoked AR continuation")
+		return Result{}, nil
+	}, nil, "webview")
+	command.Kind, command.RequestID, command.Action = "action", "start", "start"
+	if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	command.Kind = "complete"
+	reply := serviceCommand(t, context.Background(), runtime, command)
+	if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+		t.Fatalf("AR task was not refused: %+v", reply)
 	}
 }
 
@@ -77,37 +73,47 @@ func TestARService(t *testing.T) {
 	}
 }
 
-func TestARServiceOnAndroid(t *testing.T) {
-	for _, tc := range []struct {
-		operation ar.Operation
-		result    ar.Result
-	}{
-		{ar.Check, ar.Result{Availability: ar.Ready}},
-		{ar.Place, ar.Result{Position: []float64{1, 2, 3}}},
-	} {
-		t.Run(string(tc.operation), func(t *testing.T) {
-			definition := &ServiceRequest{ID: "device", AR: &ar.Request{Operation: tc.operation}}
-			want := ServiceResult{Status: EffectCompleted, AR: &tc.result}
-			var calls atomic.Int32
-			runtime, command := serviceFixtureForRenderer(t, definition, func(_ context.Context, _ Request, got ServiceResult) (Result, error) {
-				calls.Add(1)
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("AR continuation got %+v (AR: %+v), want %+v (AR: %+v)", got, got.AR, want, want.AR)
+func TestARServiceOnNativeRenderers(t *testing.T) {
+	for _, renderer := range []string{"android", "uikit"} {
+		for _, tc := range []struct {
+			name      string
+			operation ar.Operation
+			result    ServiceResult
+		}{
+			{"ready", ar.Check, ServiceResult{Status: EffectCompleted, AR: &ar.Result{Availability: ar.Ready}}},
+			{"unsupported-device", ar.Check, ServiceResult{Status: EffectCompleted, AR: &ar.Result{Availability: ar.Unsupported}}},
+			{"placed", ar.Place, ServiceResult{Status: EffectCompleted, AR: &ar.Result{Position: []float64{1, 2, 3}}}},
+			{"cancelled", ar.Place, ServiceResult{Status: EffectCancelled}},
+			{"denied", ar.Place, ServiceResult{Status: EffectDenied}},
+			{"unsupported-placement", ar.Place, ServiceResult{Status: EffectUnsupported}},
+			{"session-failed", ar.Place, ServiceResult{Status: EffectFailed}},
+		} {
+			t.Run(renderer+"/"+tc.name, func(t *testing.T) {
+				definition := &ServiceRequest{ID: "device", AR: &ar.Request{Operation: tc.operation}}
+				var calls atomic.Int32
+				runtime, command := serviceFixtureForRenderer(t, definition, func(_ context.Context, _ Request, got ServiceResult) (Result, error) {
+					calls.Add(1)
+					if !reflect.DeepEqual(got, tc.result) {
+						t.Errorf("AR continuation got %+v (AR: %+v), want %+v (AR: %+v)", got, got.AR, tc.result, tc.result.AR)
+					}
+					return Result{}, nil
+				}, nil, renderer)
+				shown := admitService(t, runtime, command)
+				if got := shown.Response.Service.AR; got == nil || got.Operation != tc.operation {
+					t.Fatalf("admitted AR request %+v, want %s", got, tc.operation)
 				}
-				return Result{}, nil
-			}, nil, "android")
-			shown := admitService(t, runtime, command)
-			if got := shown.Response.Service.AR; got == nil || got.Operation != tc.operation {
-				t.Fatalf("admitted AR request %+v, want %s", got, tc.operation)
-			}
-			command.Kind, command.RequestID, command.ServiceID, command.ServiceResult = "service-result", "observed", shown.ServiceID, &want
-			if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			if calls.Load() != 1 {
-				t.Fatalf("AR continuation ran %d times, want 1", calls.Load())
-			}
-		})
+				command.Kind, command.RequestID, command.ServiceID, command.ServiceResult = "service-result", "observed", shown.ServiceID, &tc.result
+				if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				if calls.Load() != 1 {
+					t.Fatalf("AR continuation ran %d times, want 1", calls.Load())
+				}
+			})
+		}
 	}
 }
 

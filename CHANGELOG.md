@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- UIKit implements `ar/v1` with a camera-free ARKit availability check and
+  explicit local placement of one anchor on a detected surface. See
+  [local augmented reality on iOS](docs/ios-ar.md).
 - UIKit builds can record bounded foreground video through
   `extension/capture`, with optional AAC audio and Core Location sidecars
   in the shared Go recording catalog. See [video capture](docs/capture.md#the-uikit-adapter).
