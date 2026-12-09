@@ -290,8 +290,10 @@ func patchAndroidLibc(content []byte) ([]byte, error) {
 		count++
 		return true
 	})
-	if count != 8 {
-		return nil, fmt.Errorf("SQLite libc syscall source changed: got %d entry points, expected 8; review the Android compatibility overlay", count)
+	// libc v1.80.1 has nine: ___syscall_cp, the restart loop of the sleep
+	// syscalls, X__syscall0 and X__syscall1 to X__syscall6.
+	if count != 9 {
+		return nil, fmt.Errorf("SQLite libc syscall source changed: got %d entry points, expected 9; review the Android compatibility overlay", count)
 	}
 	var output bytes.Buffer
 	if err := format.Node(&output, fset, file); err != nil {

@@ -395,8 +395,8 @@ func TestServiceOnlyStopWaitsForTeardown(t *testing.T) {
 	requireNoServiceTransport(t, host)
 }
 
-// A query the app does not join (GoFastr's erasure-retention sweep runs on
-// such a goroutine) can hold a connection across App.Shutdown. Closing the
+// A query the app does not join can hold a connection across
+// App.Shutdown. Closing the
 // database does not close it, so Stop must wait: SQLite files written or
 // created after Stop returns break a caller that deletes the directory.
 func TestStopWaitsForDatabaseConnectionsTheAppDoesNotJoin(t *testing.T) {
@@ -417,8 +417,14 @@ func TestStopWaitsForDatabaseConnectionsTheAppDoesNotJoin(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("app run did not return")
 	}
-	if err := data.DB.Ping(); err == nil {
-		t.Fatal("stop hooks did not close the database")
+	// Run returns once the host stops; App.Shutdown then waits for the
+	// erasure-retention sweep before it runs the stop hooks.
+	for data.DB.Ping() == nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("stop hooks did not close the database")
+		case <-time.After(time.Millisecond):
+		}
 	}
 	select {
 	case err := <-stopDone:

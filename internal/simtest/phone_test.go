@@ -77,7 +77,6 @@ func (s *stats) note(format string, a ...any) {
 
 // serve answers one paused request from the in-process host.
 func serve(ctx context.Context, h *mobilehost.Host, st *stats, android bool, ev *fetch.EventRequestPaused) {
-	exec := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target)
 	if ev.Request.Method == http.MethodGet {
 		st.mu.Lock()
 		r, ok := st.shown[ev.Request.URL]
@@ -92,8 +91,8 @@ func serve(ctx context.Context, h *mobilehost.Host, st *stats, android bool, ev 
 			st.mu.Lock()
 			st.paths = append(st.paths, fmt.Sprintf("SHOW %s -> %d", ev.Request.URL, r.Status))
 			st.mu.Unlock()
-			_ = fetch.FulfillRequest(ev.RequestID, int64(r.Status)).WithResponseHeaders(entries).
-				WithBody(base64.StdEncoding.EncodeToString(body)).Do(exec)
+			_, _ = chromedp.Call(ctx, fetch.FulfillRequest, fetch.FulfillRequestParams{
+				RequestID: ev.RequestID, ResponseCode: int64(r.Status), ResponseHeaders: entries, Body: body})
 			return
 		}
 	}
@@ -102,14 +101,14 @@ func serve(ctx context.Context, h *mobilehost.Host, st *stats, android bool, ev 
 		// Anything off-origin is what an offline shell would refuse.
 		st.blocked.Add(1)
 		st.note("blocked off-origin request %s", ev.Request.URL)
-		_ = fetch.FailRequest(ev.RequestID, network.ErrorReasonBlockedByClient).Do(exec)
+		failRequest(ctx, ev.RequestID, network.ErrorReasonBlockedByClient)
 		return
 	}
 	if u.Path == "/__gofastr/sse" {
 		// CDP fulfills with a complete body; a held stream cannot be
 		// simulated here (mobilehost.Open covers it in Go tests).
 		st.sse.Add(1)
-		_ = fetch.FailRequest(ev.RequestID, network.ErrorReasonAborted).Do(exec)
+		failRequest(ctx, ev.RequestID, network.ErrorReasonAborted)
 		return
 	}
 	hdr := http.Header{}
@@ -118,11 +117,7 @@ func serve(ctx context.Context, h *mobilehost.Host, st *stats, android bool, ev 
 	}
 	var body []byte
 	for _, e := range ev.Request.PostDataEntries {
-		b, err := base64.StdEncoding.DecodeString(e.Bytes)
-		if err != nil {
-			st.note("bad post data on %s: %v", u.Path, err)
-		}
-		body = append(body, b...)
+		body = append(body, e.Bytes...)
 	}
 	if android {
 		// Android's WebResourceRequest carries no body. Every body the
@@ -137,7 +132,7 @@ func serve(ctx context.Context, h *mobilehost.Host, st *stats, android bool, ev 
 	resp, err := h.Do(rctx, &mobilehost.Request{Method: ev.Request.Method, URL: ev.Request.URL, Header: hdr, Body: body})
 	if err != nil {
 		st.note("host error on %s %s: %v", ev.Request.Method, u.Path, err)
-		_ = fetch.FailRequest(ev.RequestID, network.ErrorReasonFailed).Do(exec)
+		failRequest(ctx, ev.RequestID, network.ErrorReasonFailed)
 		return
 	}
 	st.served.Add(1)
@@ -150,11 +145,15 @@ func serve(ctx context.Context, h *mobilehost.Host, st *stats, android bool, ev 
 			entries = append(entries, &fetch.HeaderEntry{Name: k, Value: v})
 		}
 	}
-	if err := fetch.FulfillRequest(ev.RequestID, int64(resp.Status)).
-		WithResponseHeaders(entries).
-		WithBody(base64.StdEncoding.EncodeToString(resp.Body)).Do(exec); err != nil && !retiredInterception(err) {
+	if _, err := chromedp.Call(ctx, fetch.FulfillRequest, fetch.FulfillRequestParams{
+		RequestID: ev.RequestID, ResponseCode: int64(resp.Status), ResponseHeaders: entries, Body: resp.Body}); err != nil && !retiredInterception(err) {
 		st.note("fulfill %s: %v", u.Path, err)
 	}
+}
+
+// failRequest answers one paused request with a network error.
+func failRequest(ctx context.Context, id fetch.RequestID, reason network.ErrorReason) {
+	_, _ = chromedp.Call(ctx, fetch.FailRequest, fetch.FailRequestParams{RequestID: id, ErrorReason: reason})
 }
 
 // Navigation can abort a paused stylesheet before its response reaches CDP.
@@ -200,7 +199,6 @@ const deliverPortJS = `(() => {
 // does: Bridge, then the reply back through the port, or for a native
 // form submission, the answer shown as the next document.
 func relay(ctx context.Context, h *mobilehost.Host, st *stats, payload string, contextID cdpruntime.ExecutionContextID) {
-	exec := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target)
 	st.bridged.Add(1)
 	out := h.Bridge(payload)
 	var r mobilehost.BridgeReply
@@ -215,24 +213,25 @@ func relay(ctx context.Context, h *mobilehost.Host, st *stats, payload string, c
 		st.mu.Lock()
 		st.shown[r.URL] = r
 		st.mu.Unlock()
-		if _, _, _, _, err := page.Navigate(r.URL).Do(exec); err != nil {
+		if _, err := chromedp.Call(ctx, page.Navigate, page.NavigateParams{URL: r.URL}); err != nil {
 			st.note("show %s: %v", r.URL, err)
 		}
 		out = string(mustJSON(mobilehost.BridgeReply{ID: r.ID, Navigate: true}))
 	}
-	if err := replyToBridge(exec, contextID, out); err != nil {
+	if err := replyToBridge(ctx, chromedp.FromContext(ctx).Target, contextID, out); err != nil {
 		st.note("reply %s: %v", r.ID, err)
 	}
 }
 
-func replyToBridge(ctx context.Context, contextID cdpruntime.ExecutionContextID, out string) error {
+func replyToBridge(ctx context.Context, tab *chromedp.Target, contextID cdpruntime.ExecutionContextID, out string) error {
 	q, _ := json.Marshal(out)
-	_, exception, err := cdpruntime.Evaluate("window.__simPort && window.__simPort.postMessage(" + string(q) + ")").WithContextID(contextID).Do(ctx)
+	result, err := cdp.Call(ctx, tab, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
+		Expression: "window.__simPort && window.__simPort.postMessage(" + string(q) + ")", ContextID: contextID})
 	if retiredBridgeContext(err) {
 		return nil
 	}
-	if err == nil && exception != nil {
-		return exception
+	if err == nil && result.ExceptionDetails != nil {
+		return &chromedp.ExceptionError{ExceptionDetails: result.ExceptionDetails}
 	}
 	return err
 }
@@ -249,30 +248,32 @@ func TestBridgeReplyStaysInSendingDocument(t *testing.T) {
 	_, _, host := screensHost(t, mobileui.IOS)
 	ctx, _ := mobileScreensBrowser(t, host, false)
 	contexts := make(chan cdpruntime.ExecutionContextID, 1)
-	chromedp.ListenTarget(ctx, func(event any) {
+	if err := chromedp.Listen(ctx, func(event any) {
 		if event, ok := event.(*cdpruntime.EventBindingCalled); ok && event.Name == "__simReplyContext" {
 			contexts <- event.ExecutionContextID
 		}
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	check := deviceBrowserCheck(t, ctx)
-	check(cdpruntime.AddBinding("__simReplyContext"), chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
-		chromedp.Evaluate(`window.__simReplyContext('ready'); window.__simPort = { postMessage(value) { window.__reply = value; } }`, nil))
+	check(command(cdpruntime.AddBinding, cdpruntime.AddBindingParams{Name: "__simReplyContext"}), chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
+		chromedp.Evaluate[chromedp.Void](`window.__simReplyContext('ready'); window.__simPort = { postMessage(value) { window.__reply = value; } }`))
 	var sender cdpruntime.ExecutionContextID
 	select {
 	case sender = <-contexts:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	check(chromedp.ActionFunc(func(ctx context.Context) error {
-		return replyToBridge(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target), sender, "current")
-	}), chromedp.Poll(`window.__reply === 'current'`, nil),
+	check(chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+		return replyToBridge(ctx, tab, sender, "current")
+	}), chromedp.Poll[chromedp.Void](`window.__reply === 'current'`),
 		chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
-		chromedp.Evaluate(`window.__simPort = { postMessage(value) { window.__reply = value; } }`, nil),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			return replyToBridge(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target), sender, "obsolete")
+		chromedp.Evaluate[chromedp.Void](`window.__simPort = { postMessage(value) { window.__reply = value; } }`),
+		chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+			return replyToBridge(ctx, tab, sender, "obsolete")
 		}))
 	var leaked bool
-	check(chromedp.Evaluate(`window.__reply !== undefined`, &leaked))
+	check(keep(chromedp.Evaluate[bool](`window.__reply !== undefined`), &leaked))
 	if leaked {
 		t.Fatal("reply for a destroyed document reached its successor")
 	}
@@ -295,13 +296,12 @@ func TestRetiredBridgeContextDoesNotHideOtherFailures(t *testing.T) {
 
 // waitForPath polls the page URL until its path is want, riding over
 // the errors a navigation in progress returns.
-func waitForPath(want string, timeout time.Duration) chromedp.ActionFunc {
-	return func(ctx context.Context) error {
+func waitForPath(want string, timeout time.Duration) chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
 		deadline := time.Now().Add(timeout)
 		var last string
 		for time.Now().Before(deadline) {
-			var loc string
-			if err := chromedp.Location(&loc).Do(ctx); err == nil {
+			if loc, err := chromedp.Location()(ctx, tab); err == nil {
 				last = loc
 				if u, perr := url.Parse(loc); perr == nil && u.Path == want {
 					return nil
@@ -310,7 +310,7 @@ func waitForPath(want string, timeout time.Duration) chromedp.ActionFunc {
 			time.Sleep(100 * time.Millisecond)
 		}
 		return fmt.Errorf("page never reached %s (last %s)", want, last)
-	}
+	})
 }
 
 func mustJSON(v any) []byte {
@@ -376,20 +376,14 @@ func runPhone(t *testing.T, android bool) {
 			// Belt and braces: even a request the interceptor missed has
 			// nowhere to go.
 			chromedp.ProxyServer("http://127.0.0.1:9"),
-			// A loaded CI box can take longer than chromedp's default
-			// start waits to bring Chrome up (internal/chromedptest's
-			// launch-allowance gate; that helper is internal, so this
-			// module spells the two allowances itself).
-			chromedp.WSURLReadTimeout(60*time.Second),
 		)...)
 	defer cancelAlloc()
-	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithBrowserOption(chromedp.WithDialTimeout(60*time.Second)))
-	defer cancel()
-	ctx, cancelT := context.WithTimeout(ctx, 90*time.Second)
-	defer cancelT()
-
 	st := &stats{shown: map[string]mobilehost.BridgeReply{}}
-	chromedp.ListenTarget(ctx, func(ev any) {
+	// The listener runs in the tab's message loop, so anything that sends
+	// a command moves to its own goroutine. It is added before the first
+	// command so it sees the first paused request.
+	var ctx context.Context
+	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithListener(func(ev any) {
 		switch e := ev.(type) {
 		case *fetch.EventRequestPaused:
 			go serve(ctx, h, st, android, e)
@@ -399,15 +393,14 @@ func runPhone(t *testing.T, android bool) {
 			}
 		case *page.EventLoadEventFired:
 			go func() {
-				exec := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target)
-				if _, _, err := cdpruntime.Evaluate(deliverPortJS).Do(exec); err != nil {
+				if _, err := chromedp.Call(ctx, cdpruntime.Evaluate, cdpruntime.EvaluateParams{Expression: deliverPortJS}); err != nil {
 					st.note("deliver port: %v", err)
 				}
 			}()
 		case *cdpruntime.EventExceptionThrown:
-			st.note("page exception: %s", e.ExceptionDetails.Error())
+			st.note("page exception: %s", (&chromedp.ExceptionError{ExceptionDetails: e.ExceptionDetails}).Error())
 		case *cdpruntime.EventConsoleAPICalled:
-			if e.Type == cdpruntime.APITypeError {
+			if e.Type == cdpruntime.ConsoleAPICalledTypeError {
 				var parts []string
 				for _, a := range e.Args {
 					parts = append(parts, string(a.Value)+a.Description)
@@ -415,25 +408,28 @@ func runPhone(t *testing.T, android bool) {
 				st.note("console.error: %s", strings.Join(parts, " "))
 			}
 		}
-	})
+	}))
+	defer cancel()
+	ctx, cancelT := context.WithTimeout(ctx, 90*time.Second)
+	defer cancelT()
 
 	dir := shotsDir(t)
 	mode := map[bool]string{false: "ios", true: "android"}[android]
-	shot := func(name string) chromedp.Action {
-		return chromedp.ActionFunc(func(ctx context.Context) error {
-			var buf []byte
-			if err := chromedp.CaptureScreenshot(&buf).Do(ctx); err != nil {
+	shot := func(name string) chromedp.Action[chromedp.Void] {
+		return chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+			buf, err := chromedp.CaptureScreenshot()(ctx, tab)
+			if err != nil {
 				return err
 			}
 			return os.WriteFile(filepath.Join(dir, mode+"-"+name+".png"), buf, 0o600)
 		})
 	}
-	fill := func(selector, value string) chromedp.Action {
-		return chromedp.Evaluate(fmt.Sprintf(`(() => {
+	fill := func(selector, value string) chromedp.Action[chromedp.Void] {
+		return chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`(() => {
 		  const field = document.querySelector(%s);
 		  field.value = %s;
 		  field.dispatchEvent(new Event('input', { bubbles: true }));
-		})()`, mustJSON(selector), mustJSON(value)), nil)
+		})()`, mustJSON(selector), mustJSON(value)))
 	}
 	// A native POST form with a file: the shape WebKit drops the body of
 	// and Android drops every body of. Built with DOM methods: the page's
@@ -452,100 +448,99 @@ func runPhone(t *testing.T, android bool) {
 	  document.body.appendChild(f);
 	  f.requestSubmit();
 	})()`
-	var marker, saveMarker, bodyText, path, echoed, offOrigin, renderedPlatform string
+	var marker, saveMarker, bodyText, path, echoed, offOrigin string
+	var renderedPlatform chromedp.AttributeResult
 	var transport bool
 	var lightBG, darkBG string
 	var editorError, draftRestored, searchWorked, layoutFits, targetsFit bool
-	err = chromedp.Run(ctx,
-		cdpruntime.AddBinding("__simNativePost"),
-		page.Enable(),
-		fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}),
-		emulation.SetDeviceMetricsOverride(390, 844, 3, true),
-		emulation.SetTouchEmulationEnabled(true),
-		emulation.SetUserAgentOverride(iPhoneUA),
+	err = chromedp.Do(ctx,
+		command(cdpruntime.AddBinding, cdpruntime.AddBindingParams{Name: "__simNativePost"}),
+		command(page.Enable, page.EnableParams{}),
+		command(fetch.Enable, fetch.EnableParams{Patterns: []*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}}),
+		command(emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 390, Height: 844, DeviceScaleFactor: 3, Mobile: true}),
+		command(emulation.SetTouchEmulationEnabled, emulation.SetTouchEmulationEnabledParams{Enabled: true}),
+		command(emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: iPhoneUA}),
 		// Pin the light scheme: unset, headless Chrome follows the host's
 		// appearance, and the "-light" shots came out dark on a dark Mac.
-		emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "light"}}),
+		command(emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "light"}}}),
 		chromedp.Navigate(origin+"/"),
-		chromedp.WaitVisible(`a[href="/notes/create"]`, chromedp.ByQuery),
-		chromedp.AttributeValue(`[data-gfm-platform]`, "data-gfm-platform", &renderedPlatform, nil, chromedp.ByQuery),
-		chromedp.Poll(`typeof window.__gofastr_transport === "function" && !!window.__simPort`, nil, chromedp.WithPollingTimeout(10*time.Second)),
-		chromedp.Evaluate(`typeof window.__gofastr_transport === "function"`, &transport),
+		chromedp.WaitVisible(chromedp.CSS(`a[href="/notes/create"]`)),
+		keep(chromedp.AttributeValue(chromedp.CSS(`[data-gfm-platform]`), "data-gfm-platform"), &renderedPlatform),
+		chromedp.Poll[chromedp.Void](`typeof window.__gofastr_transport === "function" && !!window.__simPort`, chromedp.WithPollingTimeout(10*time.Second)),
+		keep(chromedp.Evaluate[bool](`typeof window.__gofastr_transport === "function"`), &transport),
 		// A request for another origin falls through to the page's own
 		// fetch. Built from a Request with a body, it must still go out:
 		// new Request(input) moves input's body, so a fallback that
 		// re-sends input throws before any request is made.
-		chromedp.Evaluate(offOriginProbeJS, &offOrigin, func(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
-			return p.WithAwaitPromise(true)
-		}),
+		keep(chromedp.Evaluate[string](offOriginProbeJS, chromedp.EvalAwaitPromise), &offOrigin),
 		shot("01-list-empty-light"),
 		// Client-side navigation: a window marker set now must survive
 		// the click, or the router fell back to a full load.
-		chromedp.Evaluate(`window.__simMarker = "kept"`, nil),
-		chromedp.Click(`a[href="/notes/create"]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`input[name="title"]`, chromedp.ByQuery),
-		chromedp.Evaluate(`window.__simMarker || "lost"`, &marker),
+		chromedp.Evaluate[chromedp.Void](`window.__simMarker = "kept"`),
+		chromedp.Click(chromedp.CSS(`a[href="/notes/create"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`input[name="title"]`)),
+		keep(chromedp.Evaluate[string](`window.__simMarker || "lost"`), &marker),
 		shot("02-create-light"),
-		chromedp.SendKeys(`input[name="title"]`, "Groceries", chromedp.ByQuery),
-		chromedp.SendKeys(`textarea[name="body"]`, "Milk, eggs, coffee", chromedp.ByQuery),
-		chromedp.Click(`button[form="note-editor"]`, chromedp.ByQuery),
-		chromedp.Poll(`!location.pathname.endsWith("/create") && document.body.innerText.includes("Groceries")`, nil, chromedp.WithPollingTimeout(15*time.Second)),
-		chromedp.Location(&path),
-		chromedp.Evaluate(`window.__simMarker || "lost"`, &saveMarker),
+		chromedp.SendKeys(chromedp.CSS(`input[name="title"]`), "Groceries"),
+		chromedp.SendKeys(chromedp.CSS(`textarea[name="body"]`), "Milk, eggs, coffee"),
+		chromedp.Click(chromedp.CSS(`button[form="note-editor"]`)),
+		chromedp.Poll[chromedp.Void](`!location.pathname.endsWith("/create") && document.body.innerText.includes("Groceries")`, chromedp.WithPollingTimeout(15*time.Second)),
+		keep(chromedp.Location(), &path),
+		keep(chromedp.Evaluate[string](`window.__simMarker || "lost"`), &saveMarker),
 		shot("03-after-save-light"),
 		fill(`input[name="title"]`, "Groceries draft"),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery),
-		chromedp.WaitVisible(`a.gfm-row`, chromedp.ByQuery),
-		chromedp.Click(`a.gfm-row`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('input[name="title"]')?.value === 'Groceries draft'`, nil),
-		chromedp.Evaluate(`document.querySelector('[data-gfm-status]').textContent.includes('draft restored')`, &draftRestored),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)),
+		chromedp.WaitVisible(chromedp.CSS(`a.gfm-row`)),
+		chromedp.Click(chromedp.CSS(`a.gfm-row`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('input[name="title"]')?.value === 'Groceries draft'`),
+		keep(chromedp.Evaluate[bool](`document.querySelector('[data-gfm-status]').textContent.includes('draft restored')`), &draftRestored),
 		fill(`input[name="title"]`, "   "),
-		chromedp.Click(`button[form="note-editor"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfm-editor]')?.dataset.gfmError === 'true'`, nil),
-		chromedp.Evaluate(`document.querySelector('[data-gfm-status]').textContent === 'Give your note a title.' && document.querySelector('textarea').value === 'Milk, eggs, coffee'`, &editorError),
+		chromedp.Click(chromedp.CSS(`button[form="note-editor"]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfm-editor]')?.dataset.gfmError === 'true'`),
+		keep(chromedp.Evaluate[bool](`document.querySelector('[data-gfm-status]').textContent === 'Give your note a title.' && document.querySelector('textarea').value === 'Milk, eggs, coffee'`), &editorError),
 		fill(`input[name="title"]`, "Groceries"),
 		fill(`textarea[name="body"]`, "Milk, eggs, coffee\n\nPick up something fresh for the weekend."),
-		chromedp.Click(`button[form="note-editor"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfm-editor]')?.dataset.gfmSaving !== 'true' && document.querySelector('[data-gfm-status]')?.textContent.startsWith('Saved on this device')`, nil),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery),
+		chromedp.Click(chromedp.CSS(`button[form="note-editor"]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfm-editor]')?.dataset.gfmSaving !== 'true' && document.querySelector('[data-gfm-status]')?.textContent.startsWith('Saved on this device')`),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)),
 		waitForPath("/notes", 10*time.Second),
-		chromedp.WaitVisible(`a.gfm-row`, chromedp.ByQuery),
-		chromedp.Text(`body`, &bodyText, chromedp.ByQuery),
+		chromedp.WaitVisible(chromedp.CSS(`a.gfm-row`)),
+		keep(chromedp.Text(chromedp.CSS(`body`)), &bodyText),
 		fill(`input[name="q"]`, "zz-no-match"),
-		chromedp.Click(`.gfm-search button`, chromedp.ByQuery),
-		chromedp.Poll(`document.body.innerText.includes('No matching notes')`, nil),
-		chromedp.Evaluate(`location.search.includes('zz-no-match') && !document.querySelector('.gfm-row')`, &searchWorked),
-		chromedp.Click(`.gfm-empty a`, chromedp.ByQuery),
-		chromedp.WaitVisible(`a.gfm-row`, chromedp.ByQuery),
+		chromedp.Click(chromedp.CSS(`.gfm-search button`)),
+		chromedp.Poll[chromedp.Void](`document.body.innerText.includes('No matching notes')`),
+		keep(chromedp.Evaluate[bool](`location.search.includes('zz-no-match') && !document.querySelector('.gfm-row')`), &searchWorked),
+		chromedp.Click(chromedp.CSS(`.gfm-empty a`)),
+		chromedp.WaitVisible(chromedp.CSS(`a.gfm-row`)),
 		shot("04-list-light"),
-		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &lightBG),
-		emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "dark"}}),
+		keep(chromedp.Evaluate[string](`getComputedStyle(document.body).backgroundColor`), &lightBG),
+		command(emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "dark"}}}),
 		chromedp.Sleep(300*time.Millisecond),
-		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &darkBG),
+		keep(chromedp.Evaluate[string](`getComputedStyle(document.body).backgroundColor`), &darkBG),
 		shot("05-list-dark"),
-		chromedp.Click(`a.gfm-row`, chromedp.ByQuery),
-		chromedp.WaitVisible(`input[name="title"]`, chromedp.ByQuery),
+		chromedp.Click(chromedp.CSS(`a.gfm-row`)),
+		chromedp.WaitVisible(chromedp.CSS(`input[name="title"]`)),
 		shot("07-editor-dark"),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery),
-		chromedp.WaitVisible(`a.gfm-row`, chromedp.ByQuery),
-		emulation.SetDeviceMetricsOverride(320, 844, 3, true),
-		chromedp.Evaluate(`document.documentElement.style.fontSize = '200%'`, nil),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)),
+		chromedp.WaitVisible(chromedp.CSS(`a.gfm-row`)),
+		command(emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 320, Height: 844, DeviceScaleFactor: 3, Mobile: true}),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = '200%'`),
 		chromedp.Sleep(100*time.Millisecond),
-		chromedp.Evaluate(`document.documentElement.scrollWidth <= innerWidth + 1`, &layoutFits),
-		chromedp.Evaluate(fmt.Sprintf(`Array.from(document.querySelectorAll('.gfm-nav-action, .gfm-search button, .gfm-fab, .gfm-row')).every(element => { const rect = element.getBoundingClientRect(); return rect.height >= %d && rect.width >= %d; })`, map[bool]int{false: 44, true: 48}[android], map[bool]int{false: 44, true: 48}[android]), &targetsFit),
+		keep(chromedp.Evaluate[bool](`document.documentElement.scrollWidth <= innerWidth + 1`), &layoutFits),
+		keep(chromedp.Evaluate[bool](fmt.Sprintf(`Array.from(document.querySelectorAll('.gfm-nav-action, .gfm-search button, .gfm-fab, .gfm-row')).every(element => { const rect = element.getBoundingClientRect(); return rect.height >= %d && rect.width >= %d; })`, map[bool]int{false: 44, true: 48}[android], map[bool]int{false: 44, true: 48}[android])), &targetsFit),
 		shot("08-list-large-text"),
-		chromedp.Evaluate(`document.documentElement.style.fontSize = ''`, nil),
-		emulation.SetDeviceMetricsOverride(390, 844, 3, true),
-		chromedp.Click(`a[href="/notes/create"]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`input[name="title"]`, chromedp.ByQuery),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = ''`),
+		command(emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 390, Height: 844, DeviceScaleFactor: 3, Mobile: true}),
+		chromedp.Click(chromedp.CSS(`a[href="/notes/create"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`input[name="title"]`)),
 		shot("06-create-dark"),
-		chromedp.Poll(`!!window.__simPort`, nil, chromedp.WithPollingTimeout(10*time.Second)),
-		chromedp.Evaluate(nativeFormJS, nil),
+		chromedp.Poll[chromedp.Void](`!!window.__simPort`, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Evaluate[chromedp.Void](nativeFormJS),
 		// The form's answer replaces the document, so an Evaluate issued
 		// mid-navigation fails with "target navigated"; poll the location
 		// across that instead of through chromedp.Poll.
 		waitForPath("/sim/echoed", 15*time.Second),
-		chromedp.Text(`body`, &echoed, chromedp.ByQuery),
+		keep(chromedp.Text(chromedp.CSS(`body`)), &echoed),
 	)
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -572,8 +567,8 @@ func runPhone(t *testing.T, android bool) {
 	if saveMarker != "kept" {
 		t.Error("saving replaced the document instead of using the existing router")
 	}
-	if renderedPlatform != string(platform) {
-		t.Errorf("platform = %q, want %q regardless of the iPhone user agent", renderedPlatform, platform)
+	if renderedPlatform.Value != string(platform) {
+		t.Errorf("platform = %q, want %q regardless of the iPhone user agent", renderedPlatform.Value, platform)
 	}
 	if !draftRestored || !editorError || !searchWorked || !layoutFits || !targetsFit {
 		t.Errorf("mobile behavior: draft=%v validation=%v search=%v large-text-fit=%v touch-targets=%v", draftRestored, editorError, searchWorked, layoutFits, targetsFit)
