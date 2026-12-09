@@ -61,6 +61,10 @@ let replaced = try response(#"{"version":1,"screen":{"route":"/notes","title":"N
 expect(macStep(for: replaced, from: .content) == .replace(.content), "a screen without navigation replaces its column")
 let quiet = try response(#"{"version":1,"announcement":"Done"}"#)
 expect(macStep(for: quiet, from: .detail) == .reload, "a result without a screen reloads")
+// An action's note stays only on the screens the action led to.
+expect(macNoteRoutes(.reload, current: "/apps/1") == ["/apps/1"], "a note stays on the screen that reloads")
+expect(macNoteRoutes(.push("/apps/1/log"), current: "/apps/1") == ["/apps/1", "/apps/1/log"], "and on the one it pushes")
+expect(macNoteRoutes(.pop(.detail), current: "/apps/1").isEmpty, "a pop leaves it to the pane it returns to")
 
 // A list's search, filters, paging and selection.
 let queried = try decodeReply(#"{"version":1,"instance":"q1","screen":{"route":"/","title":"Notes","values":{"search":"milk","view":"archived","tag":"","page":"2","page_scope":"x","selected":"[]"},"list":{"searchKey":"search","searchPlaceholder":"Search your notes","selection":{"key":"selected","selected":["b"],"maximum":2},"paging":{"key":"page","next":"3","label":"Load more"},"filters":[{"key":"view","label":"View","kind":"select","value":"archived","required":true,"options":[{"value":"active","label":"Active"},{"value":"archived","label":"Archived"}]},{"key":"tag","label":"Tag","kind":"select","value":"","options":[{"value":"","label":"All tags"},{"value":"shared","label":"Shared","disabled":true}]},{"key":"done","label":"Done only","kind":"toggle","value":"false"},{"key":"since","label":"Since","kind":"date","value":""}],"rows":[{"id":"a","title":"A","destination":"/notes/a"},{"id":"b","title":"B","destination":"/notes/b"},{"id":"c","title":"C","destination":"/notes/c"}]}}}"#).screen!

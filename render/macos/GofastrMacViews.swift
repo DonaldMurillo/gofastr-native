@@ -95,8 +95,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     private let note = NSTextField(wrappingLabelWithString: "")
     /// The routes the note belongs to; showing any other clears it.
     private var noteRoutes: Set<String> = []
-    /// The action's own navigation, if any, has yet to show its screen.
-    private var noteAdopts = false
     private let loadMore = NSButton(title: "Load More", target: nil, action: nil)
     private let scroll = NSScrollView()
     private let table = MacTableView()
@@ -210,6 +208,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadViewIfNeeded()
         screen = nil
         instance = nil
+        clearNote()
         rows = []
         table.reloadData()
         removeForm()
@@ -226,14 +225,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         self.screen = screen
         instance = session.instance
         stack.isHidden = false
-        if noteAdopts {
-            noteRoutes.insert(screen.route)
-            noteAdopts = false
-        } else if !noteRoutes.contains(screen.route) {
-            note.stringValue = ""
-            note.isHidden = true
-            noteRoutes = []
-        }
+        if !noteRoutes.contains(screen.route) { clearNote() }
         // In the content column the window title already names the screen,
         // and a document's title field is its heading.
         let titled = column != .content && screen.form?.isDocument != true
@@ -347,15 +339,21 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     /// Shows what an action said under the screen that ran it. It stays
-    /// through the screen the action itself opens or reads again, and
-    /// clears when another screen shows.
-    func showNote(_ text: String) {
+    /// while the pane shows one of routes, the screens the action itself
+    /// opens or reads again, and clears when any other screen shows.
+    func showNote(_ text: String, routes: Set<String>) {
         loadViewIfNeeded()
+        guard !routes.isEmpty else { return clearNote() }
         note.stringValue = text
         note.isHidden = false
         footer.superview?.isHidden = false
-        noteRoutes = screen.map { [$0.route] } ?? []
-        noteAdopts = true
+        noteRoutes = routes
+    }
+
+    private func clearNote() {
+        note.stringValue = ""
+        note.isHidden = true
+        noteRoutes = []
     }
 
     func showMessage(_ text: String) { form?.setStatus(text, note: nil, emphasized: true) }
