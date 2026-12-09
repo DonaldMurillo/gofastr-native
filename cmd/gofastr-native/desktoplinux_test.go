@@ -61,6 +61,32 @@ func TestLinuxRunRefuses(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "run needs a Linux computer") {
 		t.Fatalf("a non-Linux host was not refused: %v", err)
 	}
+	err = runLinux(r, app{Exe: "Notes", Renderer: "gpu"}, "/out/Notes", runOpts{})
+	if err == nil || !strings.Contains(err.Error(), "X11 display (or XWayland) and OpenGL") {
+		t.Fatalf("a non-Linux host was not refused for the GPU window: %v", err)
+	}
+}
+
+func TestLinuxGPURunDryRun(t *testing.T) {
+	saved := linuxHostOS
+	linuxHostOS = "darwin"
+	defer func() { linuxHostOS = saved }()
+	var stdout, stderr bytes.Buffer
+	out := t.TempDir()
+	code := run(context.Background(), []string{"run", "--pkg", "../../examples/notes/notesnative", "--out", out, "--dry-run",
+		"--platform", "linux", "--renderer", "gpu"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	plan := stdout.String()
+	for _, want := range []string{"generate the GPU host", "GOOS=linux CGO_ENABLED=0", "start Notesnative"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("plan lacks %q:\n%s", want, plan)
+		}
+	}
+	if strings.Contains(plan, "Linux host") || strings.Contains(plan, linuxMainDir) {
+		t.Errorf("--renderer gpu used the GTK host:\n%s", plan)
+	}
 }
 
 func TestLinuxHostSource(t *testing.T) {
