@@ -17,13 +17,13 @@ import (
 // icon, and a More menu for the actions without icons. Under it a
 // GtkStackSidebar lists the tabs beside a GtkStack, one page a tab. The
 // screen's content box sits in the visible page and moves when the tab
-// changes. A list is a GtkListView whose rows open on a single click or
-// Enter.
+// changes. A sheet is a modal window over it (sheet_linux.go), and a
+// presentation a modal dialog (present_linux.go).
 //
 // Every GTK call runs on the thread that called Run. Signal handlers are
 // purego callbacks; purego can make only a fixed number of them, so each
 // kind of handler is made once and finds the window through the package's
-// one current window.
+// one current window, and the pane it acts on through its user data.
 
 // current is the window the signal handlers act on. A process has one.
 var current *window
@@ -38,36 +38,92 @@ type window struct {
 	actions       uintptr // box at the end of the header bar
 	sidebar, rule uintptr
 	stack         uintptr
-	content       uintptr // box moved between the stack's pages
 	status        uintptr
 	backAction    uintptr
-	list          uintptr
 	pages         map[string]uintptr
 	shownTabs     []tab
 	switching     bool
 	// wantTab is the tab picked in the sidebar while its route opens, or
 	// -1. The sidebar keeps showing it until the request ends.
-	wantTab    int
-	shown      view
-	drawn      bool
-	closing    bool
-	timers     map[uintptr]uint32
-	nextTimer  uintptr
-	afterRuns  map[uintptr]func()
-	dialogs    map[uintptr]func(int)
-	nextDialog uintptr
-	// form is the form on screen, or nil. reconciling is set while the
-	// window writes values into it, so its signals report no edits.
-	form        *formWidgets
+	wantTab int
+	// main is the window's screen; its box moves between the stack's
+	// pages. sheet is the sheet window, or nil; present is the
+	// presentation dialog, or nil.
+	main    *pane
+	sheet   *sheetWindow
+	present *presentDialog
+	shown   view
+	drawn   bool
+	closing bool
+	timers  map[uintptr]uint32
+	// nextTimer numbers After's timers; afterRuns are their functions.
+	nextTimer uintptr
+	afterRuns map[uintptr]func()
+	// painted runs once the next frame is painted; paintClock and
+	// paintHandler are the frame clock and the after-paint handler then.
+	painted      []func()
+	paintClock   uintptr
+	paintHandler uint64
+	dialogs      map[uintptr]func(int)
+	nextDialog   uintptr
+	// reconciling is set while the window writes values into widgets,
+	// so their signals report no edits.
 	reconciling bool
 	nextField   uintptr
+}
+
+// pane is one screen's widgets: the window's, or the sheet's.
+type pane struct {
+	index int // paneMain or paneSheet, the handlers' user data
+	box   uintptr
+	shown content
+	drawn bool
+	// form and list are the screen's form and list widgets, or nil.
+	form *formWidgets
+	list *listWidgets
+}
+
+const (
+	paneMain  = 0
+	paneSheet = 1
+)
+
+// panes are the panes on screen.
+func (w *window) panes() []*pane {
+	if w.sheet != nil {
+		return []*pane{w.main, w.sheet.pane}
+	}
+	return []*pane{w.main}
+}
+
+// pane returns the pane a handler's user data names, or nil.
+func (w *window) pane(index uintptr) *pane {
+	switch {
+	case index == paneMain:
+		return w.main
+	case index == paneSheet && w.sheet != nil:
+		return w.sheet.pane
+	}
+	return nil
+}
+
+// top is the window a new dialog goes over: the presentation, the sheet
+// or the main window.
+func (w *window) top() uintptr {
+	switch {
+	case w.present != nil:
+		return w.present.win
+	case w.sheet != nil:
+		return w.sheet.win
+	}
+	return w.win
 }
 
 // Signal and source handlers, made once.
 var (
 	handlersOnce sync.Once
 	onActivate   uintptr // GApplication::activate
-	onCloseAsked uintptr // GtkWindow::close-request
+	onCloseAsked uintptr // GtkWindow::close-request of the main window
 	onAction     uintptr // GSimpleAction::activate
 	onTabChanged uintptr // notify::visible-child-name
 	onRowOpened  uintptr // GtkListView::activate
@@ -81,14 +137,54 @@ var (
 	onField uintptr
 	// onFieldNotify handles notify::active and notify::selected.
 	onFieldNotify uintptr
+	// onQuery handles a list's query widgets: GtkEditable::changed and
+	// GtkSearchEntry::stop-search of the search entry,
+	// GtkToggleButton::toggled of a toggle filter and GtkButton::clicked
+	// of Load More. onQueryNotify handles a select filter's
+	// notify::selected.
+	onQuery       uintptr
+	onQueryNotify uintptr
+	// onSelection handles GtkSelectionModel::selection-changed,
+	// onItemSelected a list item's notify::selected, and onRowCheck a
+	// row's check button's GtkCheckButton::toggled.
+	onSelection    uintptr
+	onItemSelected uintptr
+	onRowCheck     uintptr
+	// onShortcut is the GtkShortcutFunc of the window's shortcuts that
+	// are not actions.
+	onShortcut uintptr
+	// onClicked handles the sheet's Dismiss button and the presentation
+	// dialog's buttons.
+	onClicked uintptr
+	// onDialogClose handles close-request of the sheet and of the
+	// presentation dialog.
+	onDialogClose uintptr
+	// onPainted handles GdkFrameClock::after-paint for afterPaint.
+	onPainted uintptr
 )
 
-// Action handler data and list factory handler data.
+// Handler user data.
 const (
-	actionBack = 1
-	actionRun  = 2
-	itemSetup  = 0
-	itemBind   = 1
+	actionBack      = 1
+	actionRun       = 2
+	actionSheetBack = 3
+	actionSheetRun  = 4
+
+	// A list factory's data is the pane, then itemBind, then itemChecks.
+	itemBind   = 2
+	itemChecks = 4
+
+	shortcutFind          = 1
+	shortcutSheetFind     = 2
+	shortcutSheetBack     = 3
+	shortcutSheetEscape   = 4
+	shortcutPresentEscape = 5
+
+	clickDismiss = 1
+	clickPresent = 16 // + the button's index
+
+	closeSheet   = 1
+	closePresent = 2
 )
 
 func makeHandlers() {
@@ -117,7 +213,13 @@ func makeHandlers() {
 			w.goBack()
 		case actionRun:
 			if parameter != 0 {
-				w.controller.Action(w.shown.Content.Level, gVariantGetString(parameter, 0))
+				w.controller.Action(w.main.shown.Level, gVariantGetString(parameter, 0))
+			}
+		case actionSheetBack:
+			w.sheetBack()
+		case actionSheetRun:
+			if parameter != 0 && w.sheet != nil {
+				w.controller.Action(w.sheet.pane.shown.Level, gVariantGetString(parameter, 0))
 			}
 		}
 	})
@@ -127,16 +229,20 @@ func makeHandlers() {
 		}
 	})
 	onRowOpened = purego.NewCallback(func(list, position, data uintptr) {
-		if w := current; w != nil {
+		w := current
+		if w == nil {
+			return
+		}
+		if p := w.pane(data); p != nil && p.list != nil {
 			index := int(uint32(position))
-			if index < len(w.shown.Content.Rows) && w.shown.Content.Rows[index].Enabled {
-				w.controller.OpenRow(w.shown.Content.Level, index)
+			if index < len(p.list.rows) && p.list.rows[index].Enabled {
+				w.controller.OpenRow(p.shown.Level, index)
 			}
 		}
 	})
 	onItem = purego.NewCallback(func(factory, item, data uintptr) {
 		if w := current; w != nil {
-			w.item(item, data == itemBind)
+			w.item(item, data)
 		}
 	})
 	onField = purego.NewCallback(func(instance, data uintptr) {
@@ -147,6 +253,67 @@ func makeHandlers() {
 	onFieldNotify = purego.NewCallback(func(instance, spec, data uintptr) {
 		if w := current; w != nil {
 			w.fieldEvent(data)
+		}
+	})
+	onQuery = purego.NewCallback(func(instance, data uintptr) {
+		if w := current; w != nil {
+			w.queryEvent(data)
+		}
+	})
+	onQueryNotify = purego.NewCallback(func(instance, spec, data uintptr) {
+		if w := current; w != nil {
+			w.queryEvent(data)
+		}
+	})
+	onSelection = purego.NewCallback(func(model, position, count, data uintptr) {
+		if w := current; w != nil {
+			w.selectionChanged(data)
+		}
+	})
+	onItemSelected = purego.NewCallback(func(item, spec, data uintptr) {
+		if w := current; w != nil {
+			w.itemSelected(item, data)
+		}
+	})
+	onRowCheck = purego.NewCallback(func(check, data uintptr) {
+		if w := current; w != nil {
+			w.rowChecked(check, data)
+		}
+	})
+	onShortcut = purego.NewCallback(func(widget, args, data uintptr) uintptr {
+		if w := current; w != nil && w.shortcut(data) {
+			return 1
+		}
+		return 0
+	})
+	onClicked = purego.NewCallback(func(button, data uintptr) {
+		w := current
+		switch {
+		case w == nil:
+		case data == clickDismiss:
+			w.controller.CloseSheet()
+		case data >= clickPresent:
+			w.answerPresent(int(data - clickPresent))
+		}
+	})
+	onDialogClose = purego.NewCallback(func(win, data uintptr) uintptr {
+		w := current
+		switch {
+		case w == nil:
+			return 0
+		case data == closeSheet && w.sheet != nil && w.sheet.win == win:
+			w.controller.CloseSheet()
+		case data == closePresent && w.present != nil && w.present.win == win:
+			w.answerPresent(-1)
+		default:
+			return 0
+		}
+		// The window closes when the frame or the answer says so.
+		return 1
+	})
+	onPainted = purego.NewCallback(func(clock, data uintptr) {
+		if w := current; w != nil {
+			w.runPainted()
 		}
 	})
 	onIdle = purego.NewCallback(func(data uintptr) uintptr {
@@ -250,11 +417,12 @@ func (w *window) activate() {
 	connect(run, "activate", onAction, actionRun)
 	gActionMapAddAction(w.win, run)
 
-	// Alt+Left goes back, as in other GNOME apps. The capture phase sees
-	// it before a focused list or entry.
+	// Alt+Left goes back and Ctrl+F finds, as in other GNOME apps. The
+	// capture phase sees them before a focused list or entry.
 	shortcuts := gtkShortcutControllerNew()
 	gtkEventControllerSetPropagationPhase(shortcuts, phaseCapture)
 	gtkShortcutControllerAddShortcut(shortcuts, gtkShortcutNew(gtkShortcutTriggerParseString("<Alt>Left"), gtkNamedActionNew("win.back")))
+	addShortcut(shortcuts, "<Control>f", shortcutFind)
 	gtkWidgetAddController(w.win, shortcuts)
 
 	body := gtkBoxNew(orientationHorizontal, 0)
@@ -272,22 +440,34 @@ func (w *window) activate() {
 	outer := gtkBoxNew(orientationVertical, 0)
 	gtkWidgetSetVexpand(body, true)
 	gtkBoxAppend(outer, body)
-	w.status = gtkLabelNew("")
-	gtkLabelSetXalign(w.status, 0)
-	gtkLabelSetWrap(w.status, true)
-	gtkWidgetAddCSSClass(w.status, "dim-label")
-	gtkWidgetAddCSSClass(w.status, "caption")
-	margins(w.status, 6, 12)
+	w.status = statusLine()
 	gtkBoxAppend(outer, w.status)
 	gtkWindowSetChild(w.win, outer)
 
-	w.content = gObjectRefSink(gtkBoxNew(orientationVertical, 12))
+	w.main = &pane{index: paneMain, box: gObjectRefSink(gtkBoxNew(orientationVertical, 12))}
 	w.pages = map[string]uintptr{}
 	w.setTabs(nil, -1)
 
 	w.Changed()
 	gtkWindowPresent(w.win)
 	w.controller.Start(w.dir)
+}
+
+// addShortcut adds a shortcut that calls onShortcut with kind.
+func addShortcut(controller uintptr, trigger string, kind uintptr) {
+	gtkShortcutControllerAddShortcut(controller, gtkShortcutNew(gtkShortcutTriggerParseString(trigger), gtkCallbackActionNew(onShortcut, kind, 0)))
+}
+
+// statusLine is the dimmed line under a window's content.
+func statusLine() uintptr {
+	status := gtkLabelNew("")
+	gtkLabelSetXalign(status, 0)
+	gtkLabelSetWrap(status, true)
+	gtkWidgetAddCSSClass(status, "dim-label")
+	gtkWidgetAddCSSClass(status, "caption")
+	margins(status, 6, 12)
+	gtkWidgetSetVisible(status, false)
+	return status
 }
 
 // Changed draws the controller's current frame. It is the Surface method
@@ -304,7 +484,7 @@ func (w *window) Changed() {
 	gtkWidgetSetVisible(w.spinner, v.Busy)
 	gtkWidgetSetSensitive(w.sidebar, !v.TabsLocked)
 	if !w.drawn || !reflect.DeepEqual(v.Buttons, w.shown.Buttons) || !reflect.DeepEqual(v.Menu, w.shown.Menu) {
-		w.setActions(v.Buttons, v.Menu)
+		setActions(w.actions, "win.run", v.Buttons, v.Menu)
 	}
 	active := v.ActiveTab
 	if w.wantTab >= 0 && v.Busy {
@@ -317,48 +497,80 @@ func (w *window) Changed() {
 	} else {
 		w.showTab(active)
 	}
-	newScreen := !w.drawn || v.Content.Key != w.shown.Content.Key
-	switch {
-	case newScreen || !sameShape(v.Content, w.shown.Content):
-		// Clear the focus first if it is in the old content, so GTK does
-		// not pass it to the next focusable widget, such as a selectable
-		// label, which would select all its text.
-		focus := gtkWindowGetFocus(w.win)
-		focusInside := focus != 0 && gtkWidgetIsAncestor(focus, w.content)
-		field := w.focusedField()
-		if focusInside {
-			gtkWindowSetFocus(w.win, 0)
-		}
-		w.shown.Content = v.Content
-		w.setContent(v.Content)
-		// A new screen's list takes the focus on its first row, so the
-		// arrow keys and Enter work at once. A new form focuses its first
-		// empty text field; a form drawn again keeps the focused field. A
-		// screen without either gives the focus to Back, when there is
-		// one.
-		switch {
-		case w.form != nil && newScreen && w.focusForm(v.Content.Form.focusField()):
-		case w.form != nil && focusInside && w.focusForm(field):
-		case w.list != 0 && (newScreen || focusInside):
-			gtkListViewScrollTo(w.list, 0, listScrollFocus, 0)
-			gtkWidgetGrabFocus(w.list)
-		case w.list == 0 && focusInside && v.Back:
-			gtkWidgetGrabFocus(w.back)
-		}
-	case v.Content.Form != nil:
-		// Only values, errors or the status changed: typing, a checkpoint
-		// or a failed save. The widgets stay.
-		w.updateForm(v.Content.Form)
+	back := uintptr(0)
+	if v.Back {
+		back = w.back
 	}
+	w.drawPane(w.main, v.Content, w.win, back)
 	gtkLabelSetText(w.status, v.Status)
 	gtkWidgetSetVisible(w.status, v.Status != "")
 	w.shown, w.drawn = v, true
+	w.updateSheet(v.Sheet, v.Status)
 }
 
-// setActions fills the end of the header bar: buttons in screen order,
-// then the More menu.
-func (w *window) setActions(buttons, menu []button) {
-	removeChildren(w.actions)
+// drawPane shows c in p, whose widgets are in the window owner. A new
+// screen, or a change of shape, builds the widgets again; otherwise they
+// are updated in place, so typing, the caret and the focus stay. back is
+// the button that takes the focus when the content had it and has
+// nothing else to give it to, or 0.
+func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
+	newScreen := !p.drawn || c.Key != p.shown.Key
+	requery := newScreen && p.drawn && c.requeries(p.shown)
+	if (newScreen && !requery) || !sameShape(c, p.shown) {
+		w.rebuild(p, c, owner, back, newScreen && !requery)
+		return
+	}
+	// Only values changed: typing, a checkpoint, a failed save, a
+	// selection, or the list read again. The widgets stay.
+	p.shown = c
+	if c.Form != nil {
+		w.updateForm(p, c.Form)
+	}
+	if c.List && p.list != nil {
+		w.updateList(p, c, owner)
+	}
+}
+
+// rebuild builds p's widgets for c and places the focus. fresh is set
+// for a new screen.
+func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
+	// Clear the focus first if it is in the old content, so GTK does not
+	// pass it to the next focusable widget, such as a selectable label,
+	// which would select all its text.
+	focus := gtkWindowGetFocus(owner)
+	focusInside := focus != 0 && gtkWidgetIsAncestor(focus, p.box)
+	field := w.focusedField(p, focus)
+	query := focusedQuery(p, focus)
+	if focusInside {
+		gtkWindowSetFocus(owner, 0)
+	}
+	p.shown, p.drawn = c, true
+	w.setContent(p, c)
+	// A new screen's list takes the focus on its first row, so the arrow
+	// keys and Enter work at once. A new form focuses its first empty
+	// text field; a form drawn again keeps the focused field, and a list
+	// drawn again its focused search entry or filter. A screen without
+	// any of these gives the focus to back, when there is one; a new
+	// sheet does too, since nothing in its window has the focus yet.
+	switch {
+	case !fresh && query >= 0 && focusQuery(p, query):
+	case p.form != nil && fresh && w.focusForm(p, c.Form.focusField()):
+	case p.form != nil && focusInside && w.focusForm(p, field):
+	case p.list != nil && len(c.Rows) > 0 && (fresh || focusInside):
+		gtkListViewScrollTo(p.list.view, 0, listScrollFocus, 0)
+		gtkWidgetGrabFocus(p.list.view)
+	case (focusInside || fresh && p.index == paneSheet) && back != 0:
+		gtkWidgetGrabFocus(back)
+	}
+}
+
+// setActions fills box, at the end of a header bar, with buttons in
+// screen order, then the More menu. Buttons and menu items activate
+// action with the action's ID.
+//
+// It returns the suggested action's button, or 0.
+func setActions(box uintptr, action string, buttons, menu []button) (suggested uintptr) {
+	removeChildren(box)
 	for _, b := range buttons {
 		var widget uintptr
 		if b.Icon != "" {
@@ -369,18 +581,19 @@ func (w *window) setActions(buttons, menu []button) {
 		}
 		if b.Suggested {
 			gtkWidgetAddCSSClass(widget, "suggested-action")
+			suggested = widget
 		}
-		gtkActionableSetActionName(widget, "win.run")
+		gtkActionableSetActionName(widget, action)
 		gtkActionableSetActionTargetValue(widget, gVariantNewString(b.ID))
-		gtkBoxAppend(w.actions, widget)
+		gtkBoxAppend(box, widget)
 	}
 	if len(menu) == 0 {
-		return
+		return suggested
 	}
 	model := gMenuNew()
 	for _, item := range menu {
 		entry := gMenuItemNew(item.Label, nil)
-		gMenuItemSetActionValue(entry, "win.run", gVariantNewString(item.ID))
+		gMenuItemSetActionValue(entry, action, gVariantNewString(item.ID))
 		gMenuAppendItem(model, entry)
 		gObjectUnref(entry)
 	}
@@ -389,7 +602,8 @@ func (w *window) setActions(buttons, menu []button) {
 	gtkMenuButtonSetMenuModel(more, model)
 	gObjectUnref(model)
 	label(more, "More")
-	gtkBoxAppend(w.actions, more)
+	gtkBoxAppend(box, more)
+	return suggested
 }
 
 // noTab names the stack's one page when the screen has no tabs.
@@ -440,19 +654,19 @@ func (w *window) showTab(index int) {
 // placeContent moves the content box into page name.
 func (w *window) placeContent(name string) {
 	page := w.pages[name]
-	if page == 0 || gtkWidgetGetFirstChild(page) == w.content {
+	if page == 0 || gtkWidgetGetFirstChild(page) == w.main.box {
 		return
 	}
 	w.detachContent()
-	gtkBoxAppend(page, w.content)
+	gtkBoxAppend(page, w.main.box)
 }
 
 // detachContent takes the content box out of its page. The window holds
 // its own reference to the box, so it lives on between pages.
 func (w *window) detachContent() {
 	for _, page := range w.pages {
-		if gtkWidgetGetFirstChild(page) == w.content {
-			gtkBoxRemove(page, w.content)
+		if gtkWidgetGetFirstChild(page) == w.main.box {
+			gtkBoxRemove(page, w.main.box)
 		}
 	}
 }
@@ -482,48 +696,16 @@ func (w *window) tabChanged() {
 	}
 }
 
-// setContent rebuilds the content box for c.
-func (w *window) setContent(c content) {
-	removeChildren(w.content)
-	w.list, w.form = 0, nil
-	margins(w.content, 12, 12)
-	if c.Notice != "" {
-		notice := gtkLabelNew(c.Notice)
-		gtkLabelSetWrap(notice, true)
-		gtkLabelSetXalign(notice, 0)
-		gtkWidgetAddCSSClass(notice, "dim-label")
-		gtkBoxAppend(w.content, notice)
-	}
+// setContent rebuilds p's content box for c.
+func (w *window) setContent(p *pane, c content) {
+	removeChildren(p.box)
+	p.list, p.form = nil, nil
+	margins(p.box, 12, 12)
 	if c.Prompt != "" {
-		gtkBoxAppend(w.content, wrapped(c.Prompt))
+		gtkBoxAppend(p.box, wrapped(c.Prompt))
 	}
 	if c.List {
-		if c.Header != "" {
-			header := wrapped(c.Header)
-			gtkWidgetAddCSSClass(header, "heading")
-			gtkBoxAppend(w.content, header)
-		}
-		if len(c.Rows) == 0 {
-			empty := gtkLabelNew(c.Empty)
-			gtkLabelSetWrap(empty, true)
-			gtkWidgetAddCSSClass(empty, "dim-label")
-			gtkWidgetSetVexpand(empty, true)
-			gtkWidgetSetValign(empty, alignCenter)
-			gtkBoxAppend(w.content, empty)
-		} else {
-			w.list = w.newList(c.Rows)
-			scroller := gtkScrolledWindowNew()
-			gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
-			gtkScrolledWindowSetChild(scroller, w.list)
-			gtkWidgetSetVexpand(scroller, true)
-			gtkWidgetAddCSSClass(scroller, "frame")
-			gtkBoxAppend(w.content, scroller)
-		}
-		if c.Footer != "" {
-			footer := wrapped(c.Footer)
-			gtkWidgetAddCSSClass(footer, "dim-label")
-			gtkBoxAppend(w.content, footer)
-		}
+		w.buildList(p, c)
 	}
 	if c.Text != "" {
 		text := wrapped(c.Text)
@@ -534,83 +716,53 @@ func (w *window) setContent(c content) {
 			gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
 			gtkScrolledWindowSetChild(scroller, text)
 			gtkWidgetSetVexpand(scroller, true)
-			gtkBoxAppend(w.content, scroller)
+			gtkBoxAppend(p.box, scroller)
 		} else {
-			gtkBoxAppend(w.content, text)
+			gtkBoxAppend(p.box, text)
 		}
 	}
 	if c.Form != nil {
 		box := gtkBoxNew(orientationVertical, 12)
-		w.buildForm(box, c.Form)
+		w.buildForm(p, box, c.Form)
 		scroller := gtkScrolledWindowNew()
 		gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
 		gtkScrolledWindowSetChild(scroller, box)
 		gtkWidgetSetVexpand(scroller, true)
-		gtkBoxAppend(w.content, scroller)
+		gtkBoxAppend(p.box, scroller)
 	}
 }
 
-// newList makes a GtkListView of rows: a title line and a dimmed detail
-// line each.
-func (w *window) newList(rows []row) uintptr {
-	titles := gtkStringListNew(0)
-	for _, r := range rows {
-		gtkStringListAppend(titles, r.Title)
-	}
-	factory := gtkSignalListItemFactoryNew()
-	connect(factory, "setup", onItem, itemSetup)
-	connect(factory, "bind", onItem, itemBind)
-	list := gtkListViewNew(gtkNoSelectionNew(titles), factory)
-	gtkListViewSetSingleClickActivate(list, true)
-	connect(list, "activate", onRowOpened, 0)
-	return list
-}
-
-// item makes a row's widgets (setup) or fills them from the shown rows
-// (bind).
-func (w *window) item(item uintptr, bind bool) {
-	if !bind {
-		box := gtkBoxNew(orientationVertical, 2)
-		margins(box, 6, 6)
-		title := gtkLabelNew("")
-		gtkLabelSetXalign(title, 0)
-		gtkLabelSetEllipsize(title, ellipsizeEnd)
-		detail := gtkLabelNew("")
-		gtkLabelSetXalign(detail, 0)
-		gtkLabelSetEllipsize(detail, ellipsizeEnd)
-		gtkWidgetAddCSSClass(detail, "dim-label")
-		gtkWidgetAddCSSClass(detail, "caption")
-		gtkBoxAppend(box, title)
-		gtkBoxAppend(box, detail)
-		gtkListItemSetChild(item, box)
-		return
-	}
-	index := int(gtkListItemGetPosition(item))
-	rows := w.shown.Content.Rows
-	if index >= len(rows) {
-		return
-	}
-	r := rows[index]
-	box := gtkListItemGetChild(item)
-	title := gtkWidgetGetFirstChild(box)
-	detail := gtkWidgetGetNextSibling(title)
-	gtkLabelSetText(title, r.Title)
-	gtkLabelSetText(detail, r.Detail)
-	gtkWidgetSetVisible(detail, r.Detail != "")
-	gtkWidgetSetSensitive(box, r.Enabled)
-	gtkListItemSetActivatable(item, r.Enabled)
-}
-
-// goBack is the Back button and Alt+Left.
+// goBack is the Back button and Alt+Left. The sheet has its own.
 func (w *window) goBack() {
-	if !w.shown.Back {
-		return
-	}
-	if w.shown.BackCloses {
-		w.controller.CloseSheet()
+	if !w.shown.Back || w.sheet != nil {
 		return
 	}
 	w.controller.Back()
+}
+
+// shortcut runs a shortcut that is not an action and reports whether it
+// did anything; a shortcut that does nothing lets the key go on to the
+// focused widget.
+func (w *window) shortcut(kind uintptr) bool {
+	switch kind {
+	case shortcutFind:
+		return findIn(w.main)
+	case shortcutSheetFind:
+		return w.sheet != nil && findIn(w.sheet.pane)
+	case shortcutSheetBack:
+		return w.sheetBack()
+	case shortcutSheetEscape:
+		if w.sheet != nil {
+			w.controller.CloseSheet()
+			return true
+		}
+	case shortcutPresentEscape:
+		if w.present != nil {
+			w.answerPresent(-1)
+			return true
+		}
+	}
+	return false
 }
 
 // Alert shows message in a dialog over the window.
@@ -633,29 +785,8 @@ func (w *window) Ask(prompt nativeframe.LeavePrompt, answer func(choice string))
 	})
 }
 
-// Present shows a presentation's buttons in a dialog. The renderer does
-// not offer presentations to the runtime yet, so a selection's options
-// are not drawn.
-func (w *window) Present(v nativeframe.PresentView, answer func(choice string, selected []string)) {
-	var labels []string
-	cancel := -1
-	for i, b := range v.Buttons {
-		labels = append(labels, b.Label)
-		if b.ID == v.Cancel && v.Cancellable {
-			cancel = i
-		}
-	}
-	w.choose(v.Title, joinBlocks(v.Message, v.Warning), labels, cancel, v.Default, func(index int) {
-		if index < 0 || index >= len(v.Buttons) {
-			answer(v.Cancel, v.Picked)
-			return
-		}
-		answer(v.Buttons[index].ID, v.Picked)
-	})
-}
-
-// choose shows a modal GtkAlertDialog and calls answer with the chosen
-// button's index, or -1 when it is dismissed.
+// choose shows a modal GtkAlertDialog over the top window and calls
+// answer with the chosen button's index, or -1 when it is dismissed.
 func (w *window) choose(message, detail string, labels []string, cancel, preferred int, answer func(int)) {
 	dialog := gtkAlertDialogNew(alertText(message))
 	if detail != "" {
@@ -667,11 +798,46 @@ func (w *window) choose(message, detail string, labels []string, cancel, preferr
 	gtkAlertDialogSetCancelButton(dialog, int32(cancel))
 	gtkAlertDialogSetDefaultButton(dialog, int32(preferred))
 	w.nextDialog++
-	if answer == nil {
-		answer = func(int) {}
+	parent := w.top()
+	w.dialogs[w.nextDialog] = func(index int) {
+		// Without a window manager nothing gives the keyboard back to the
+		// window that asked, so present it again while it is still the top
+		// window.
+		if w.top() == parent {
+			gtkWindowPresent(parent)
+		}
+		if answer != nil {
+			answer(index)
+		}
 	}
-	w.dialogs[w.nextDialog] = answer
-	gtkAlertDialogChoose(dialog, w.win, 0, onAnswered, w.nextDialog)
+	gtkAlertDialogChoose(dialog, parent, 0, onAnswered, w.nextDialog)
+}
+
+// afterPaint runs run once widget's next frame has been laid out and
+// painted, so it sees the sizes of widgets changed just now. An idle
+// callback can run before that frame.
+func (w *window) afterPaint(widget uintptr, run func()) {
+	w.painted = append(w.painted, run)
+	if w.paintHandler != 0 {
+		return
+	}
+	if w.paintClock = gtkWidgetGetFrameClock(widget); w.paintClock == 0 {
+		w.runPainted()
+		return
+	}
+	w.paintHandler = gSignalConnectData(w.paintClock, "after-paint", onPainted, 0, 0, 0)
+}
+
+func (w *window) runPainted() {
+	if w.paintHandler != 0 {
+		gSignalHandlerDisconnect(w.paintClock, w.paintHandler)
+		w.paintHandler, w.paintClock = 0, 0
+	}
+	runs := w.painted
+	w.painted = nil
+	for _, run := range runs {
+		run()
+	}
 }
 
 // After runs run on the GTK thread after delay.
@@ -714,4 +880,9 @@ func removeChildren(box uintptr) {
 	for child := gtkWidgetGetFirstChild(box); child != 0; child = gtkWidgetGetFirstChild(box) {
 		gtkBoxRemove(box, child)
 	}
+}
+
+// inside reports whether widget is focus or holds it.
+func inside(focus, widget uintptr) bool {
+	return focus != 0 && widget != 0 && (focus == widget || gtkWidgetIsAncestor(focus, widget))
 }
