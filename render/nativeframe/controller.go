@@ -39,6 +39,12 @@ type Surface interface {
 	Present(view PresentView, answer func(choice string, selected []string))
 }
 
+// FileSurface is an optional window adapter for single-document requests.
+// File calls answer on the window's thread after the operation ends.
+type FileSurface interface {
+	File(request nativeui.FileRequest, answer func(nativeui.FileResult))
+}
+
 // Runner moves backend work off the window's thread. work runs elsewhere;
 // the function it returns runs back on the window's thread.
 type Runner func(work func() func())
@@ -124,18 +130,19 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 // Controller keeps the navigation stack, talks to the runtime and turns
 // screens into frames. Call its methods only on the window's thread.
 type Controller struct {
-	renderer   Renderer
-	app        App
-	surface    Surface
-	run        Runner
-	connection string
-	stack      []*session
-	serial     int
-	busy       bool
-	status     string
-	started    bool
-	failed     string
-	wide       bool
+	renderer    Renderer
+	app         App
+	surface     Surface
+	run         Runner
+	connection  string
+	stack       []*session
+	serial      int
+	busy        bool
+	filePending bool
+	status      string
+	started     bool
+	failed      string
+	wide        bool
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
@@ -509,6 +516,9 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
+	if c.filePending {
+		return
+	}
 	if !c.started {
 		proceed()
 		return
@@ -590,7 +600,7 @@ func (c *Controller) Action(level int, id string) {
 			}
 			c.report(s, reply.Error)
 		default:
-			c.complete(request, s, 1, values)
+			c.complete(request, s, 1, values, "")
 		}
 	})
 }
@@ -611,22 +621,24 @@ func encodeSelection(ids []string) string {
 // complete asks again once against the newest one, and otherwise reports
 // that the result could not be confirmed instead of replacing newer typing.
 //
-// values are what the action sent; a presentation's answer goes with
-// them. complete itself sends the live buffer, so the runtime sees newer
-// typing.
-func (c *Controller) complete(request string, s *session, retries int, values map[string]string) {
+// values are what the action sent, including the list selection for any
+// foreground effect it opens. complete itself sends the live buffer.
+// announcement is a host outcome to show once the runtime settles it.
+func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string) {
 	sent := s.revision
 	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
 		if err != nil {
+			c.filePending = false
 			c.busy, c.status = false, ""
 			c.report(s, &nativeui.ActionError{Code: "unknown", Message: "The outcome is unconfirmed. It was not retried; check what was saved."})
 			return
 		}
 		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
 		if outdated && retries > 0 {
-			c.complete(request, s, retries-1, values)
+			c.complete(request, s, retries-1, values, announcement)
 			return
 		}
+		c.filePending = false
 		c.busy, c.status = false, ""
 		if outdated {
 			c.report(s, &nativeui.ActionError{Code: "unknown", Message: "The result could not be confirmed for your newest edits. They are kept; check what was saved."})
@@ -661,7 +673,14 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			}
 			s.errors, s.message = nil, ""
 		}
-		c.status = joinStatus(response.Announcement, unsupportedEffect(response.Result))
+		if surface, ok := c.surface.(FileSurface); ok && reply.FileID != "" && response.Files != nil &&
+			(response.Files.Pick != nil || response.Files.Export != nil) {
+			c.filePending = true
+			c.begin(c.status)
+			c.file(s, values, surface, *response.Files, reply.FileID)
+			return
+		}
+		c.status = joinStatus(response.Announcement, announcement, unsupportedEffect(response.Result))
 		if response.Presentation != nil {
 			if reply.PresentationID == "" {
 				c.report(s, &nativeui.ActionError{Code: "internal", Message: "The app asked a question this window could not show."})
@@ -672,6 +691,51 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			return
 		}
 		c.apply(*response, s)
+	})
+}
+
+func (c *Controller) file(s *session, values map[string]string, surface FileSurface, file nativeui.FileRequest, id string) {
+	answered := false
+	surface.File(file, func(outcome nativeui.FileResult) {
+		if answered {
+			return
+		}
+		answered = true
+		s.stopCheckpoint()
+		submitted := maps.Clone(values)
+		if s.isForm() {
+			maps.Copy(submitted, s.values)
+		}
+		c.fileResult(s, submitted, id, outcome, file.Export != nil)
+	})
+}
+
+func (c *Controller) fileResult(s *session, values map[string]string, id string, outcome nativeui.FileResult, exporting bool) {
+	request := requestID()
+	c.send(s, "file-result", func(command *nativeui.Command) {
+		command.RequestID, command.FileID, command.FileResult, command.Values = request, id, &outcome, values
+	}, func(reply nativeui.Reply, err error) {
+		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
+			if reply.Error.Code == "validation" && outcome.File != nil {
+				// The runtime rejected the input before it ran the continuation.
+				// Settle the open task as failed so the editor can be used again.
+				c.fileResult(s, values, id, nativeui.FileResult{Status: nativeui.EffectFailed}, false)
+				return
+			}
+			c.filePending = false
+			if reply.Editor != nil {
+				s.editor = reply.Editor
+			}
+			c.report(s, reply.Error)
+			return
+		}
+		announcement := ""
+		if exporting && outcome.Status == nativeui.EffectCompleted {
+			announcement = "File saved"
+		}
+		// Read completion even if the acknowledgement was lost. Never resubmit
+		// an outcome that might already have run the continuation.
+		c.complete(request, s, 1, values, announcement)
 	})
 }
 
@@ -705,7 +769,7 @@ func (c *Controller) present(s *session, values map[string]string, presentation 
 				c.busy, c.status = false, ""
 				c.report(s, reply.Error)
 			default:
-				c.complete(request, s, 1, values)
+				c.complete(request, s, 1, values, "")
 			}
 		})
 	})

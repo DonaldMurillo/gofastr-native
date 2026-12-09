@@ -89,7 +89,7 @@ func testDirectXWorkspace() error {
 			var client rect
 			var dpi uintptr
 			ebiten.RunOnMainThread(func() {
-				if hwnd := accFindAppWindow(); hwnd != 0 {
+				if hwnd := findGPUWindow(); hwnd != 0 {
 					getClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
 					dpi, _, _ = getDPI.Call(hwnd)
 				}

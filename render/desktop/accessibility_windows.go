@@ -34,7 +34,6 @@ package desktop
 import (
 	"fmt"
 	"image"
-	"os"
 	"runtime"
 	"sync"
 	"syscall"
@@ -164,12 +163,9 @@ var (
 	accSafeArrayUnaccess = accOleaut.NewProc("SafeArrayUnaccessData")
 	accSafeArrayDestroy  = accOleaut.NewProc("SafeArrayDestroy")
 
-	accCallWindowProc  = user32.NewProc("CallWindowProcW")
-	accSetWindowLong   = user32.NewProc("SetWindowLongPtrW")
-	accGetClassName    = user32.NewProc("GetClassNameW")
-	accIsWindowVisible = user32.NewProc("IsWindowVisible")
-	accEnumWindows     = user32.NewProc("EnumWindows")
-	accClientToScreen  = user32.NewProc("ClientToScreen")
+	accCallWindowProc = user32.NewProc("CallWindowProcW")
+	accSetWindowLong  = user32.NewProc("SetWindowLongPtrW")
+	accClientToScreen = user32.NewProc("ClientToScreen")
 )
 
 // ---- VARIANT and BSTR helpers ----
@@ -1676,35 +1672,6 @@ func accStoreI32(p unsafe.Pointer, v int32) {
 	*(*int32)(p) = v
 }
 
-// ---- ebiten window discovery ----
-
-// accFindAppWindow locates the GPU renderer's window: a visible window of
-// this process with the engine's window class.
-func accFindAppWindow() uintptr {
-	found := uintptr(0)
-	accEnumWindows.Call(uintptr(accEnumCallback), uintptr(unsafe.Pointer(&found)))
-	return found
-}
-
-var accEnumCallback = syscall.NewCallback(func(hwnd uintptr, lparam unsafe.Pointer) uintptr {
-	target := (*uintptr)(lparam)
-	var buf [16]uint16
-	n, _, _ := accGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if windows.UTF16ToString(buf[:n]) != "GLFW30" {
-		return 1
-	}
-	var pid uint32
-	getWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	if int(pid) != os.Getpid() {
-		return 1
-	}
-	if v, _, _ := accIsWindowVisible.Call(hwnd); v == 0 {
-		return 1
-	}
-	*target = hwnd
-	return 0
-})
-
 // ---- gpuWindow integration ----
 
 // windowAccessibility is the per-window state for accessibilityUpdate.
@@ -1726,7 +1693,7 @@ func (w *gpuWindow) accessibilityUpdate() {
 	if acc.provider == nil && acc.attempts < 600 {
 		acc.attempts++
 		ebiten.RunOnMainThread(func() {
-			if hwnd := accFindAppWindow(); hwnd != 0 {
+			if hwnd := findGPUWindow(); hwnd != 0 {
 				darkTitleBar(hwnd)
 				acc.provider, _ = accAttachProvider(hwnd, w.accDefaultActions())
 			}

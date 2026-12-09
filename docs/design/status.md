@@ -1311,6 +1311,11 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
+- The Windows GPU host advertises `files/v1` for one document up to
+  1 MiB. It opens Windows Open and Save As dialogs for `FileRequest.Pick`
+  and `FileRequest.Export`. The host sends the runtime a file result
+  and keeps the selected path private. Export leaves the note draft open.
+  The macOS and Linux GPU hosts still report file requests as unavailable.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
   used for a screen's text. `Dialog.Focus` names the control a dialog
   focuses when it opens: the keep-or-discard question opens on Keep
@@ -1368,6 +1373,18 @@ app the Win32 tests use: tabs, rows and actions, editing a note and the
 leave question, saving, search with filters and Load More, multiple
 selection, a sheet's Cancel and Create, presentations and alerts.
 Breaking the kept search typing fails a test.
+
+Windows 10 build 19045, CLI-built Notes with `--renderer gpu`. Files >
+Import note showed the native Open dialog with a `.txt` and `.md` filter.
+Escape returned to Files with "File task cancelled". Selecting a
+1,048,577-byte text file showed "File access failed". Reopening the
+picker and selecting a Markdown file opened the note with its imported
+title and body. More > Export opened Save As with the suggested
+Markdown filename. Both cancelling and completing export kept the
+unsaved edit in the editor. The saved file matched all 58 expected
+UTF-8 bytes, including the edit. The desktop regression also checks
+that a lost acknowledgement after import causes a completion read
+without re-running the continuation.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:
