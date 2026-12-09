@@ -23,6 +23,20 @@ This repository holds two Go modules, tagged separately:
   `NSSpeechRecognitionUsageDescription` together with
   `--microphone-usage`; without both, UIKit advertises only `speak`. See
   [speech](docs/speech.md). iOS simulator and device runs: NOT RUN.
+- `build --platform macos` takes `--icon`, a square PNG at least 512
+  pixels wide. The app bundle gets an `AppIcon.icns` made from it at each
+  size macOS draws.
+- The devices companion has an app icon,
+  `cmd/gofastr-devices/icon/icon.png`. [Running on devices](docs/running-on-devices.md#keep-it-in-the-dock)
+  shows how to build it as `Devices.app` and keep it in the Dock.
+- The devices companion's device list and a device's app list are live:
+  a window that supports `live/v1` redraws them when a device appears,
+  goes away or changes state, or an app is installed or removed. The
+  companion reads the devices every 3 seconds and the apps every 10
+  while such a screen shows.
+- On macOS, `adb` is also found in Homebrew's `/opt/homebrew/bin` and
+  `/usr/local/bin`, for an app opened from the Dock without the shell's
+  `PATH`.
 - `build` and `run` record each finished build in a local history
   (`builds.jsonl` in the user configuration directory; set
   `GOFASTR_NATIVE_HISTORY` to another path or `off`): app, version,
@@ -196,6 +210,10 @@ This repository holds two Go modules, tagged separately:
   screens window draws a screen's text alone in a pane as a read-only
   area, so a text longer than the window, such as an app's log in the
   devices companion, scrolls instead of being cut off.
+- Text areas in the GPU window wrap long lines to their width, at the
+  last space that fits, and keep the same text at the top when the
+  window is resized. Page Up and Page Down move the caret a page in a
+  text area; they did nothing there before.
 - `desktop.Scroll` is a vertical scroll area for the GPU window, with a
   scroll bar while its content overflows. The wheel, the trackpad, the
   bar, and Page Up and Page Down scroll it, and Tab or a focus request
@@ -292,6 +310,13 @@ This repository holds two Go modules, tagged separately:
 - `examples/chordharp` lists the CLI as a module `tool`, so its README
   commands (now `go tool gofastr-native`) build again; `go run` of the CLI
   from that module failed on a missing `go.sum` entry.
+- `mobilehost.Host.Stop` waits until no connection to `Config.Data`'s
+  database is in use or still opening, and returns an error naming them
+  if its context ends first. `sql.DB.Close` does not wait for those
+  connections, and GoFastr's erasure-retention sweep runs a query on a
+  goroutine the app's shutdown does not join. A sweep that opened its
+  connection after Stop could create `app.db` again in a data directory
+  the caller was deleting.
 
 #### Changed
 

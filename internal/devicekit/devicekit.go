@@ -237,7 +237,8 @@ func SortDevices(devices []Device) {
 }
 
 // FindADB returns adb from $ANDROID_HOME or $ANDROID_SDK_ROOT, the default
-// Android Studio SDK location, or PATH, in that order; empty if none.
+// Android Studio SDK location, PATH, or on macOS Homebrew's folders, in
+// that order; empty if none.
 func FindADB() string {
 	name := "adb"
 	if runtime.GOOS == "windows" {
@@ -263,6 +264,16 @@ func FindADB() string {
 	}
 	if path, err := exec.LookPath(name); err == nil {
 		return path
+	}
+	// An app opened from the Dock or Finder does not get the shell's PATH,
+	// so look where Homebrew puts adb too.
+	if runtime.GOOS == "darwin" {
+		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+			path := filepath.Join(dir, name)
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				return path
+			}
+		}
 	}
 	return ""
 }
