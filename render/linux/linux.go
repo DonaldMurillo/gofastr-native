@@ -14,7 +14,7 @@ package linux
 import (
 	"fmt"
 	"os"
-	"path/filepath"
+	"path"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -79,16 +79,17 @@ func DataDir(id string) (string, error) {
 
 // dataDir picks the data directory for id from XDG_DATA_HOME and the home
 // directory, following the XDG Base Directory specification: a relative
-// XDG_DATA_HOME is ignored.
+// XDG_DATA_HOME is ignored. Paths are slash-separated Linux paths, so it
+// gives the same answer when its tests run on another system.
 func dataDir(id, xdgDataHome, home string) (string, error) {
-	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
+	if id == "" || id != path.Base(id) || id == "." || id == ".." {
 		return "", fmt.Errorf("linux: app ID %q is not a directory name", id)
 	}
-	if filepath.IsAbs(xdgDataHome) {
-		return filepath.Join(xdgDataHome, id), nil
+	if path.IsAbs(xdgDataHome) {
+		return path.Join(xdgDataHome, id), nil
 	}
 	if home == "" {
 		return "", fmt.Errorf("linux: no home directory for the app's data")
 	}
-	return filepath.Join(home, ".local", "share", id), nil
+	return path.Join(home, ".local", "share", id), nil
 }
