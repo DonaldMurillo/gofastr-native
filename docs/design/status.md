@@ -582,6 +582,21 @@ draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
 
+### Live updates
+
+The controller in `render/nativeframe` implements `live/v1`, and the
+window advertises it. While a list whose screen declares `Live` is on view
+and no form, sheet, presentation, question or request is open, the
+controller asks the runtime to watch the list's data. A new data version
+reads the list again with the same query; the selected rows stay, and the
+list keeps its widgets. The same version is watched again after 150 ms.
+Opening a screen, typing a search or running an action ends the watch,
+and closing the window ends one in flight. The status line says "Live
+updates", or "Live updates stopped." with the reason after a failed
+watch; they start again when the list is next opened or read for a new
+query. The controller tests and the GPU window's tests cover this on the
+fixture's live list. NOT RUN in this window on Linux.
+
 ## Windows native renderer
 
 `render/windows` draws `nativeui` screens with Win32 controls in the app's
@@ -835,6 +850,22 @@ fail without the fix:
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
+
+### Live updates
+
+The controller in `render/nativeframe` implements `live/v1`, and the
+window advertises it. While a list whose screen declares `Live` is on view
+(the list itself, or the list beside a screen opened from it) and no form,
+sheet, presentation, question or request is open, the controller asks the
+runtime to watch the list's data. A new data version reads the list again
+with the same query; the selected row and the screen open beside it stay,
+and the list keeps its scroll position. The same version is watched again
+after 150 ms. Opening a screen, typing a search or running an action ends
+the watch, and closing the window ends one in flight. The status line
+says "Live updates", or "Live updates stopped." with the reason after a
+failed watch; they start again when the list is next opened or read for a
+new query. The controller tests and the GPU window's tests cover this on
+the fixture's live list. NOT RUN in this window on Windows.
 
 ## macOS native renderer (AppKit)
 
@@ -1320,6 +1351,17 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
+- A list whose screen declares `Live` refreshes itself (`live/v1`)
+  while it is on view, alone or beside the screen opened from it, and no
+  form, sheet or dialog is open. The controller watches its data through
+  the runtime and reads the list again with the same query when the data
+  changes, keeping the selected row, the screen beside it and the scroll
+  position. The status line says "Live updates", or "Live updates
+  stopped." with the reason after a failed watch.
+  `TestScreensLiveListRefreshesItself` drives it without a GPU: a new row
+  arrives above the open one, which stays open and selected, and a failed
+  watch stops the updates and says so. The window drawn on a display is
+  NOT RUN.
 - The Windows GPU host advertises `files/v1` for one document up to
   1 MiB. It opens Windows Open and Save As dialogs for `FileRequest.Pick`
   and `FileRequest.Export`. The host sends the runtime a file result
