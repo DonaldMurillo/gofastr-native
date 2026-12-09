@@ -17,6 +17,12 @@ This repository holds two Go modules, tagged separately:
   locale, app version and battery) with no permission or build flag. See
   [network status](docs/network-status.md) and
   [device info](docs/deviceinfo.md).
+- `nativeui.AppEvents.SubscribeLifecycle` delivers foreground and background
+  transitions from native Android and UIKit through `lifecycle/v1`.
+  `SubscribeNetwork` delivers changes from Android builds that enable
+  `--network-status` and advertise `network.Observe`. The Android observer runs
+  while the renderer is visible and Go has a subscriber. See
+  [app lifecycle](docs/mobile-lifecycle.md) and [network status](docs/network-status.md).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for
@@ -174,10 +180,18 @@ This repository holds two Go modules, tagged separately:
   X11 and OpenGL with `dlopen`, so the build needs no cgo and
   cross-compiles from macOS and Windows. Data goes to
   `$XDG_DATA_HOME/<ID>`; copy and paste use `wl-clipboard`, `xclip` or
-  `xsel`. Checked under Xvfb with software OpenGL only. There is no
-  screen reader access on Linux yet: the accessibility tree is not
-  published over AT-SPI. See
+  `xsel`. Checked under Xvfb with software OpenGL only. See
   [status](docs/design/status.md#linux-gpu-window).
+- On Linux the GPU window publishes its controls over AT-SPI2, so Orca
+  and other assistive tools can read and drive them: names, roles,
+  states and screen extents, actions on buttons, toggles, menus, tabs
+  and rows, text and editable text (refused for read-only fields),
+  list and tab selection, slider values, and focus, text, state and
+  children-changed events. It is pure Go over
+  `github.com/godbus/dbus/v5` (BSD-2-Clause), with no cgo;
+  `NO_AT_BRIDGE=1` turns it off. Read and driven through AT-SPI under
+  Xvfb; Orca listening: NOT RUN. See
+  [status](docs/design/status.md#screen-reader-access-over-at-spi).
 - `build` and `run --platform windows --renderer webview` build a WebView
   app package into `<Exe>.exe`, which shows its pages in a Microsoft Edge
   WebView2 window at `https://app.gofastr.invalid`, served by the Go app

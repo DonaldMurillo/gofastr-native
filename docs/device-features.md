@@ -1,7 +1,9 @@
 # Shared native device features
 
-[Network status](network-status.md) is an Android-only, opt-in one-shot service.
-The device-features demo includes a network query; enable it with `--network-status`.
+[Network status](network-status.md) provides snapshots on native Android and
+UIKit. On Android, enable `--network-status` for snapshots and foreground
+change subscriptions. The device-features demo shows the latest observed status
+when you open the Network status screen.
 
 Share-in, secure storage with biometric authentication, and home-screen widgets
 use the same Go contracts on Android and iOS. The app authors requests and
@@ -18,7 +20,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Home-screen summary | `ServiceRequest.Widget` | AppWidgetProvider and RemoteViews | WidgetKit extension and App Group snapshot |
 | Foreground location | `ServiceRequest.Location` | LocationManager, coarse/fine runtime permission, bounded updates | CoreLocation, when-in-use authorization, bounded updates |
 | Barcode scanner | `ServiceRequest.Scan` | Camera photo or selected image, decoded offline; opt-in `extension/barcode` | One-shot AVFoundation sheet; see [scanner](scanner.md) |
-| Network status | `ServiceRequest.Network` | One-shot ConnectivityManager snapshot (`network/v1`); see [network status](network-status.md) | Not implemented |
+| Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | `edit`: system editor intent, save not confirmed | `status`/`add`/`read`: EventKit (`--calendar`); see [calendar events](calendar-events.md) |
 | Remote push | `ServiceRequest.Push` | Firebase Cloud Messaging and a private inbox (`--push-config`, `--push-libraries`) | APNs registration and tap routing (`--push`); no inbox |
 | Speech | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer (`text-to-speech/v1`, `speech-recognition/v1`); see [speech](android.md#speech) | Not implemented; the runtime refuses the request |

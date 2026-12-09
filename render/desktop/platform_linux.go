@@ -26,11 +26,6 @@ func runNative(context.Context, func() View, <-chan struct{}) error {
 	return errors.New("desktop: native controls are available only on Windows")
 }
 
-// Linux has no accessibility bridge yet: the window does not publish its
-// accessibility tree over AT-SPI, so Orca does not see its controls.
-func (w *gpuWindow) accessibilityUpdate() {}
-func (w *gpuWindow) accessibilityClose()  {}
-
 // The clipboard goes through the first command-line clipboard tool found:
 // wl-copy and wl-paste in a Wayland session, else xclip or xsel. Ebitengine
 // has no clipboard API, and reaching the X selection directly would need

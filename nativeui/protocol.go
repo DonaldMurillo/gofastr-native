@@ -15,6 +15,7 @@ type Capability string
 
 const (
 	CapabilityNetwork         Capability = "network/v1"
+	CapabilityLifecycle       Capability = "lifecycle/v1"
 	CapabilityNavigation      Capability = "navigation/v1"
 	CapabilityEditor          Capability = "editor/v1"
 	CapabilityDrafts          Capability = "drafts/v1"
@@ -202,7 +203,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
-	CapabilityLive: true, CapabilityLocation: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityNotifications: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,

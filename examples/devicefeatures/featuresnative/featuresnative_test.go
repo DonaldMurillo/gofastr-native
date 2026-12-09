@@ -2,17 +2,19 @@ package featuresnative
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 func TestEveryDemoActionUsesValidSharedServiceContracts(t *testing.T) {
-	app, err := newApp()
+	app, err := newApp(new(deviceObservations))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +34,65 @@ func TestEveryDemoActionUsesValidSharedServiceContracts(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestDemoAppEventsThroughBinding(t *testing.T) {
+	if err := Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	owner := appEvents
+	owned, _ := owner.SubscribeLifecycle()
+	send := func(command nativeui.Command) nativeui.Reply {
+		t.Helper()
+		command.Version = nativeui.ProtocolVersion
+		data, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := Command(string(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply nativeui.Reply
+		if err := json.Unmarshal([]byte(encoded), &reply); err != nil || reply.Error != nil {
+			t.Fatalf("%s: %+v (%v)", command.Kind, reply, err)
+		}
+		return reply
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+			nativeui.CapabilityLifecycle: nativeui.SupportAvailable, nativeui.CapabilityNetwork: nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{nativeui.CapabilityNetwork: {network.Status, network.Observe}},
+	}})
+	if !hello.AppEvents {
+		t.Fatal("Start did not attach the event owner")
+	}
+	send(nativeui.Command{Kind: "lifecycle", Connection: hello.Connection, Lifecycle: nativeui.Foreground})
+	watch := send(nativeui.Command{Kind: "network-interest", Connection: hello.Connection}).NetworkWatch
+	if watch == nil || !watch.Active {
+		t.Fatal("Start did not subscribe to network status")
+	}
+	send(nativeui.Command{Kind: "network-change", Connection: hello.Connection, EventGeneration: watch.Generation,
+		NetworkChange: &network.Result{Connected: true, Transport: "wifi", Validated: true}})
+	reply := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/network"})
+	if reply.Screen == nil || !strings.Contains(reply.Screen.Text, "foreground") || !strings.Contains(reply.Screen.Text, "transport: wifi") {
+		t.Fatalf("network screen missed lifecycle or provider status: %+v", reply.Screen)
+	}
+	if err := Stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-owned:
+		if ok {
+			t.Fatal("Stop left a pending lifecycle event")
+		}
+	default:
+		t.Fatal("Stop left its event stream open")
 	}
 }
 
@@ -89,7 +150,7 @@ func TestBackgroundRefreshRecordsTheLastRun(t *testing.T) {
 // Android serves the root screen's Scan code action through the compiled
 // barcode adapter; iOS serves the same scanner/v1 request natively.
 func TestScannerAdapterIsRegisteredForAndroid(t *testing.T) {
-	app, err := newApp()
+	app, err := newApp(new(deviceObservations))
 	if err != nil {
 		t.Fatal(err)
 	}
