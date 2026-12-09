@@ -15,12 +15,14 @@ renderer. These interfaces are intentionally internal, like the file factory sea
 protocol MobileComponentExtensionFactory {
     static var name: String { get }
     static func capabilities() -> [String: String]
+    static func operations() -> [String]
     static func make(payload: String, compact: Bool,
                      emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView
 }
 
 protocol MobileComponentExtensionView: AnyObject {
     var view: UIView { get }
+    var awaitingSystemPermission: Bool { get }
     func update(payload: String, emit: @escaping (String) -> Void) throws
     func dispose()
 }
@@ -35,6 +37,9 @@ factory's capability dictionary has exactly one key equal to its name. The media
 factory name/capability is `gofastr.media/v1`, returns `available`, and comes from
 `extension/media/GofastrMedia.swift`. Do not put it in `MobileFileExtensions`.
 An empty catalog is valid. No application imports or Go bindings belong in source.
+Factories can advertise optional operation names with `operations()`. The
+default returns an empty list. The renderer reports modes for available
+components in `nativeui.RendererContract`.
 
 `make` and `update` run on the main thread. A same-ID/same-name component is updated
 in place, not recreated when its payload changes. `update` receives a fresh emitter;
@@ -75,6 +80,10 @@ screens. Refresh does not reconstruct editor controls or sessions. Disappearance
 session retirement and background suspension dispose resources; late refresh
 replies cannot recreate a suspended stack. Reappearance/resume reactivates from
 the latest retained DTO. Legacy images, attachments and file previews remain.
+The system can temporarily deactivate the app during a permission prompt.
+Components with an explicit prompt in progress can report
+`awaitingSystemPermission` to survive that transition. Background,
+navigation and host shutdown still dispose them.
 
 ## Media ownership and accessibility
 

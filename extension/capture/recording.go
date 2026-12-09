@@ -62,8 +62,8 @@ func (s Segment) Locked() bool { return s.Lock != "" }
 // Duration is the time from the first to the last video frame.
 func (s Segment) Duration() time.Duration { return time.Duration(s.End - s.Start) }
 
-// OpenVideo opens the MP4: H.264 video, with AAC audio from the Android
-// adapter or Opus audio from the WebView adapter when audio was recorded.
+// OpenVideo opens the MP4: H.264 video, with AAC audio from native adapters
+// or Opus audio from the WebView adapter when audio was recorded.
 func (s Segment) OpenVideo() (*os.File, error) {
 	return os.Open(filepath.Join(s.dir, segmentFile(s.Index, ".mp4")))
 }

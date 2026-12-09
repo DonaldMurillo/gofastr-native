@@ -100,6 +100,9 @@ type Manifest struct {
 type IOS struct {
 	Factory string   `json:"factory"`
 	Sources []string `json:"sources"`
+	// Bind lists package-relative Go packages included in the native host's
+	// gomobile framework. The host supplies binding closures to Swift adapters.
+	Bind []string `json:"bind,omitempty"`
 }
 
 // Android names ordinary Java sources compiled with the host, without Gradle.
@@ -248,6 +251,9 @@ func (manifest Manifest) Validate() error {
 			return errors.New("extension: iOS assets must be Swift sources")
 		}
 	}
+	if err := validateBind("iOS", manifest.IOS.Bind); err != nil {
+		return err
+	}
 	if hasWebView && !strings.HasSuffix(manifest.WebView.Script, ".js") {
 		return errors.New("extension: WebView asset must be JavaScript")
 	}
@@ -304,7 +310,7 @@ func (manifest Manifest) OffersService() bool {
 
 // HasIOS reports whether the library ships a UIKit adapter.
 func (manifest Manifest) HasIOS() bool {
-	return manifest.IOS.Factory != "" || len(manifest.IOS.Sources) > 0
+	return manifest.IOS.Factory != "" || len(manifest.IOS.Sources) > 0 || len(manifest.IOS.Bind) > 0
 }
 
 // HasWebView reports whether the library ships a WebView adapter.
@@ -349,7 +355,7 @@ func JavaClass(name string) string {
 
 func (adapter *Android) validate() error {
 	if !ValidJavaClass(adapter.Factory) || len(adapter.Sources) == 0 || len(adapter.Sources) > 16 ||
-		len(adapter.Bind) > 4 || len(adapter.Permissions) > 16 || len(adapter.Services) > 4 {
+		len(adapter.Permissions) > 16 || len(adapter.Services) > 4 {
 		return errors.New("extension: invalid Android adapter")
 	}
 	seen := map[string]bool{}
@@ -359,11 +365,8 @@ func (adapter *Android) validate() error {
 		}
 		seen[source] = true
 	}
-	for _, bind := range adapter.Bind {
-		if !bindPattern.MatchString(bind) || seen["bind:"+bind] {
-			return errors.New("extension: invalid Android bind package")
-		}
-		seen["bind:"+bind] = true
+	if err := validateBind("Android", adapter.Bind); err != nil {
+		return err
 	}
 	for _, permission := range adapter.Permissions {
 		if !permissionPattern.MatchString(permission) || seen[permission] {
@@ -384,6 +387,20 @@ func (adapter *Android) validate() error {
 				return fmt.Errorf("extension: unsupported foreground service type %q", kind)
 			}
 		}
+	}
+	return nil
+}
+
+func validateBind(platform string, packages []string) error {
+	if len(packages) > 4 {
+		return fmt.Errorf("extension: too many %s bind packages", platform)
+	}
+	seen := map[string]bool{}
+	for _, path := range packages {
+		if !bindPattern.MatchString(path) || seen[path] {
+			return fmt.Errorf("extension: invalid %s bind package", platform)
+		}
+		seen[path] = true
 	}
 	return nil
 }
@@ -462,6 +479,7 @@ func New(definitions ...Definition) (*Registry, error) {
 		definition.Manifest.Capabilities = append([]string(nil), manifest.Capabilities...)
 		definition.Manifest.Replaces = append([]string(nil), manifest.Replaces...)
 		definition.Manifest.IOS.Sources = append([]string(nil), manifest.IOS.Sources...)
+		definition.Manifest.IOS.Bind = slices.Clone(manifest.IOS.Bind)
 		definition.Manifest.WebView.Permissions = append([]string(nil), manifest.WebView.Permissions...)
 		if manifest.Android != nil {
 			adapter := *manifest.Android
@@ -533,6 +551,7 @@ func (registry *Registry) Definitions() []Definition {
 			result[index].Manifest.Android = &copied
 		}
 		result[index].Manifest.IOS.Sources = append([]string(nil), result[index].Manifest.IOS.Sources...)
+		result[index].Manifest.IOS.Bind = slices.Clone(result[index].Manifest.IOS.Bind)
 	}
 	return result
 }

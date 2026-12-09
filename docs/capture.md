@@ -1,8 +1,8 @@
 # Video capture with location and camera direction
 
-`extension/capture` records camera video, streams it live, or both. While it
-runs it also reports GPS fixes and where the camera points. It has two
-adapters, and both hand Go the same session events and encoded samples:
+`extension/capture` records camera video and can also stream it live on
+Android and WebView. All adapters use the same Go capture sessions, lifecycle
+events and recording catalog:
 
 - The Android adapter, for the native renderer. A foreground service owns the
   camera, so capture keeps running with the screen off or another app in
@@ -10,9 +10,8 @@ adapters, and both hand Go the same session events and encoded samples:
 - The WebView adapter, for the WebView renderer on Android. The page reads
   the camera with `getUserMedia` and WebCodecs. Capture pauses while the app
   is in the background. See [the WebView adapter](#the-webview-adapter).
-
-There is no UIKit adapter, so under the iOS native renderer the capability is
-reported as missing and screens should say so.
+- The [UIKit adapter](#the-uikit-adapter) for foreground local recording on
+  iOS. It writes H.264 MP4 with optional AAC audio and location fixes.
 
 `examples/capture/capturenative` is a working app on the native renderer:
 
@@ -79,15 +78,15 @@ request; `Status().Info` reports what it chose. One session runs per process.
 the device already began the replaced session, it starts the new one as soon
 as the old one finishes.
 
-The first Start asks for camera, location, microphone and notification
+On Android, the first Start asks for camera, location, microphone and notification
 permission, as the config needs. A denied camera fails the session. A denied
 location or microphone runs without it, and `Info.Location` or `Info.Audio` is
 false. The answer still reaches the session when Android recreates the activity
 while the dialog is open, for example after a font size or language change.
 
-`Session.Stop` ends capture. The notification's Stop button does the same.
+`Session.Stop` ends capture. The Android notification's Stop button does the same.
 
-Showing or hiding the preview during a recording rebuilds the camera session,
+On native Android, showing or hiding the preview during a recording rebuilds the camera session,
 and the recording gets no frames while that happens. On the emulator each
 change cost 170 to 250 ms. Leaving the app and coming back hides and then shows
 the preview, so it costs two of those pauses. Playback holds the last frame
@@ -110,7 +109,8 @@ low-pass estimate of gravity on phones without one. The WebView adapter reads
 
 Every sample carries `Clock`, the device clock in nanoseconds: Android's
 `elapsedRealtimeNanos` from the native adapter, and the page's
-`performance.now()` from the WebView adapter. Video and audio presentation
+`performance.now()` from the WebView adapter. On UIKit the clock is Core
+Media host time. Video and audio presentation
 times use the same clock as telemetry, so `Info.WallTime(clock)` places them
 on one timeline. Clock values from different sessions do not compare.
 
@@ -121,11 +121,11 @@ root:
 
 | File | Contents |
 | --- | --- |
-| `segment-00001.mp4`, ... | H.264 with AAC (Android adapter) or Opus (WebView adapter), with a rotation matrix for upright playback |
+| `segment-00001.mp4`, ... | H.264 with optional AAC (Android and UIKit) or Opus (WebView), playable upright |
 | `segment-00001.jsonl`, ... | one `Telemetry` object per line, as Go received them while that segment was written |
 | `session.json` | config, start report, start and end times, final state, and the finished segments with their locks |
 
-`Config.Segment` splits the recording into files of that length, from 5
+`Config.Segment` splits Android and WebView recordings into files of that length, from 5
 seconds to an hour. Zero keeps one segment for the whole session. Go asks for
 each cut. The Android adapter closes its muxer at the next keyframe and opens
 the next file with the same tracks. The WebView adapter's MP4 writer in Go
@@ -210,6 +210,63 @@ are not affected.
 
 `Session.AddSink` takes any other `capture.Sink`, such as an upload of
 segments to your own server.
+
+## The UIKit adapter
+
+Build the native example with the ordinary CLI. This simulator SDK build
+checks packaging. Use an `ios-device` build with your signing setup to
+record on an iPhone.
+
+```sh
+GOWORK=off go run ./cmd/gofastr-native build --platform ios-sim --renderer native \
+  --pkg ./examples/capture/capturenative --name Capture \
+  --camera-usage "Record video when you tap Start." \
+  --microphone-usage "Record sound with your video." \
+  --location --location-usage "Add location to your recordings." --out dist/capture-ios
+```
+
+The native display opens the camera when it sees a pending session from
+an explicit Start action on a visible screen. `View.Preview` shows the camera
+during that run. App launch, capability discovery and an idle preview never
+prompt. A camera denial ends the attempt. Missing purpose text, a missing
+microphone, or denied microphone or location access leaves that optional
+input off. The camera must have purpose text and physical hardware. The
+simulator reports capture unavailable.
+
+Use `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.Capability(capture.Name), mode)` to
+decide which controls to show on UIKit. The adapter reports `record` and
+the available `front-camera` and `back-camera` modes. It reports `audio`
+when the app has a microphone purpose and the device has a microphone, and
+`location` when the app has a when-in-use purpose. These modes describe
+device and build support before authorization. `Status().Info.Audio` and
+`Status().Info.Location` describe which inputs the session enabled. A
+location fix still depends on Core Location providing a fresh reading.
+Android and WebView keep their existing capability advertisements.
+
+Use `Config{Record: true}` with `Segment`, `Stream` and `Impact` disabled.
+UIKit rejects requests for streaming, segment rotation or impact locking.
+It reports no motion, gyroscope or acceleration telemetry. With
+`Location`, it samples fresh Core Location fixes at most once per second
+and writes them to the usual JSONL sidecar. The video writer uses at most
+1080p, 30 fps and an 8 Mbit/s target bitrate, within the requested camera
+format. `Info.Width` and `Info.Height` report the encoded dimensions
+after applying the interface orientation present at Start. Each recording
+ends within about 10 minutes and has a 256 MiB maximum finalized MP4 size.
+`Config.Budget` still manages finished, unlocked recordings as described
+above.
+
+Leaving the screen, entering the background or an OS capture interruption
+ends the run. UIKit keeps a recording when the writer can finish a playable
+file within the finalization window. Cancellation before media, a failed
+writer, or expired finalization discards the incomplete output. A new run
+requires a new Start.
+
+The CLI discovers the extension, binds `capturebind` into the app framework
+and supplies the Swift bridge in the generated native host. The host
+attaches the Go recording catalog to its private application support
+directory during startup. Apps using the generated host can read
+`capture.Recordings()` with the same API as Android.
 
 ## The WebView adapter
 
@@ -303,6 +360,18 @@ Go on Android runs in UTC, because apps get no `TZ` variable. Show the zone
 when formatting times, as the example does.
 
 ## Verification
+
+On macOS, `GOWORK=off go test ./extension/capture ./cmd/gofastr-native`
+exercises UIKit's capability guards, cancellation and repeated settlement,
+the private recording and telemetry catalog, and the generated Swift host
+linked to Go against the iOS device SDK. The regular `ios-sim` build also
+compiled and linked the example.
+
+Interactive iOS simulator acceptance: **NOT RUN**. Physical iPhone
+acceptance: **NOT RUN**. On hardware, verify camera and optional input
+prompts only after Start, denial and cancellation, interruption on
+backgrounding and navigation, a second recording after cleanup, and MP4
+playback and location sidecars for kept files.
 
 Checked on an Android 14 x86-64 emulator with its virtual camera scene:
 

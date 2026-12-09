@@ -10,10 +10,9 @@ import (
 )
 
 // The functions in this file are the device side's entry points. Package
-// capturebind exports them to Java; apps do not call them.
+// capturebind exports them to the compiled native adapters; apps do not call them.
 
-// Attach sets the directory the device writes recordings under. The Android
-// adapter calls it at startup with a private directory of the app.
+// Attach sets the private directory the device writes recordings under.
 func Attach(root string) error {
 	if root == "" || !filepath.IsAbs(root) {
 		return errors.New("capture: root must be an absolute directory")
@@ -33,13 +32,17 @@ func Attach(root string) error {
 // the session's directives ("stop", "keyframe", "bitrate:N", comma-separated).
 // An unknown session gets "stop".
 func Event(sessionID, kind, payload string) string {
+	return handleEvent(sessionID, kind, payload, false)
+}
+
+func handleEvent(sessionID, kind, payload string, ios bool) string {
 	session := lookup(sessionID)
 	if session == nil {
 		return "stop"
 	}
 	switch kind {
 	case "started":
-		session.markStarted(payload)
+		session.markStarted(payload, ios)
 	case "heartbeat":
 		var progress struct{ Frames, Bytes int64 }
 		_ = json.Unmarshal([]byte(payload), &progress)
@@ -86,15 +89,15 @@ func Event(sessionID, kind, payload string) string {
 			}
 		}
 	case "segment":
-		// A device muxer finished a segment file, or failed to: either way
-		// the next one has begun.
+		// A device muxer settled a segment file. A final report also closes
+		// the sidecar without opening another one while the device stops.
 		var report struct {
-			Index      int
-			Start, End int64
-			Failed     bool
+			Index         int
+			Start, End    int64
+			Failed, Final bool
 		}
 		if json.Unmarshal([]byte(payload), &report) == nil {
-			session.segmentDone(report.Index, report.Start, report.End, !report.Failed)
+			session.segmentDone(report.Index, report.Start, report.End, !report.Failed, ios && report.Final)
 		}
 	case "lock":
 		// The notification's Lock action.
@@ -168,7 +171,7 @@ type startReport struct {
 	Recorder string `json:"recorder"`
 }
 
-func (s *Session) markStarted(payload string) {
+func (s *Session) markStarted(payload string, ios bool) {
 	var report startReport
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		s.finish(Failed, "protocol", "The device sent an unreadable start report.")
@@ -176,8 +179,10 @@ func (s *Session) markStarted(payload string) {
 	}
 	s.mu.Lock()
 	state := s.state
+	started := !s.started.IsZero()
 	if state == Pending {
 		s.state, s.started, s.info = Running, time.Now(), report.Info
+		s.iosRecording = ios
 	}
 	s.mu.Unlock()
 	switch state {
@@ -185,7 +190,9 @@ func (s *Session) markStarted(payload string) {
 	case Running, Stopping:
 		// A second start report comes from a device that lost the session,
 		// such as a reloaded WebView page.
-		s.finish(Stopped, "interrupted", "Capture restarted on the device.")
+		if started {
+			s.finish(Stopped, "interrupted", "Capture restarted on the device.")
+		}
 		return
 	default:
 		return
@@ -261,13 +268,13 @@ func (s *Session) closeSegment(recorder *mp4Writer, index int) {
 	if err := recorder.close(); err != nil {
 		ok = false
 	}
-	s.segmentDone(index, start, end, ok)
+	s.segmentDone(index, start, end, ok, false)
 }
 
 // segmentDone records a segment file, moves telemetry to the next segment's
 // sidecar and applies the loop recording budget. A segment that did not
 // finish is deleted, and recording still moves on to the next.
-func (s *Session) segmentDone(index int, start, end int64, finished bool) {
+func (s *Session) segmentDone(index int, start, end int64, finished, final bool) {
 	directory := s.directory()
 	if directory == "" || index < 1 {
 		return
@@ -287,7 +294,9 @@ func (s *Session) segmentDone(index int, start, end int64, finished bool) {
 		s.segments = append(s.segments, Segment{Index: index, Start: start, End: end, Bytes: size, Lock: s.locks[index], dir: directory})
 	}
 	var previous *os.File
-	if index >= s.segment {
+	if final {
+		previous, s.sidecar = s.sidecar, nil
+	} else if index >= s.segment {
 		s.segment, s.segmentStarted, s.cutting = index+1, time.Now(), false
 		if s.state == Running {
 			previous = s.sidecar

@@ -2,6 +2,7 @@ package extension_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -122,6 +123,29 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 	}
 	if _, err := extension.ParseManifest([]byte(`{"name":"example.none/v1","capabilities":["example.none/v1"]}`)); err == nil {
 		t.Error("a manifest without any adapter was accepted")
+	}
+}
+
+func TestIOSManifestBindPackages(t *testing.T) {
+	const manifest = `{"name":"example.camera/v1","api":2,"kind":"component","capabilities":["example.camera/v1"],"ios":{"factory":"Camera","sources":["Camera.swift"],"bind":%s}}`
+	for _, test := range []struct {
+		name, bind, wantError string
+	}{
+		{"valid", `["camerabind","b","c","d"]`, ""},
+		{"package traversal", `["../other"]`, "extension: invalid iOS bind package"},
+		{"duplicate package", `["b","b"]`, "extension: invalid iOS bind package"},
+		{"too many packages", `["a","b","c","d","e"]`, "extension: too many iOS bind packages"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := extension.ParseManifest([]byte(fmt.Sprintf(manifest, test.bind)))
+			if test.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != test.wantError {
+				t.Fatalf("parse error = %v, want %q", err, test.wantError)
+			}
+		})
 	}
 }
 
