@@ -66,7 +66,19 @@ func (w *gpuWindow) fieldPaintFace(item placedNode) *text.GoTextFace {
 
 func visibleTextLines(item placedNode) int { return max(1, item.textClip().Dy()/textLineHeight) }
 
+// wrapText wraps a text area's lines to its width, so a long line reads on
+// the lines below rather than running out of view. Callers wrap before they
+// count or place lines.
+func (w *gpuWindow) wrapText(item placedNode) {
+	if item.node.kind != areaNode || item.state == nil || item.state.edit == nil {
+		return
+	}
+	face := w.fieldFace(item)
+	item.state.edit.wrap(item.textClip().Dx()-2, face, func(s string) float64 { return text.Advance(s, face) })
+}
+
 func (w *gpuWindow) caret(item placedNode) image.Point {
+	w.wrapText(item)
 	b := item.state.edit
 	clip := item.textClip()
 	line := b.line(b.cursor)
@@ -83,6 +95,7 @@ func (w *gpuWindow) revealCaret(item placedNode) {
 // keepCaret scrolls a field's text so its caret is inside the field. It
 // leaves any scroll area holding the field where it is.
 func (w *gpuWindow) keepCaret(item placedNode) {
+	w.wrapText(item)
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
@@ -94,6 +107,7 @@ func (w *gpuWindow) keepCaret(item placedNode) {
 // revealPreedit keeps the composition visible: the caret an IME user sees sits
 // at the end of the preedit, which grows past the committed text's caret.
 func (w *gpuWindow) revealPreedit(item placedNode) {
+	w.wrapText(item)
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
@@ -107,6 +121,7 @@ func (w *gpuWindow) revealPreedit(item placedNode) {
 }
 
 func (w *gpuWindow) textPosition(item placedNode, point image.Point) int {
+	w.wrapText(item)
 	b := item.state.edit
 	clip := item.textClip()
 	line := max(0, min(len(b.lines)-1, b.scrollLine+(point.Y-clip.Min.Y)/textLineHeight))
@@ -118,7 +133,7 @@ func (w *gpuWindow) textPosition(item placedNode, point image.Point) int {
 // character's middle lies past x.
 func (w *gpuWindow) stopNear(item placedNode, line int, x float64) int {
 	b := item.state.edit
-	start, end := b.lineBounds(line)
+	start, end := b.lines[line], b.lineEnd(line)
 	left, _ := slices.BinarySearch(b.stops, start)
 	right, _ := slices.BinarySearch(b.stops, end)
 	face := w.fieldFace(item)
@@ -134,6 +149,7 @@ func (w *gpuWindow) stopNear(item placedNode, line int, x float64) int {
 // text area: the stop on the next line nearest the caret's x, or the x the
 // last Up or Down aimed for.
 func (w *gpuWindow) verticalPosition(item placedNode, delta int) int {
+	w.wrapText(item)
 	b := item.state.edit
 	line := b.line(b.cursor)
 	if !b.keepGoal {
@@ -284,6 +300,7 @@ func (w *gpuWindow) inputKeys() bool {
 	}
 	just := inpututil.IsKeyJustPressed
 	ctrl, shift := ebiten.IsKeyPressed(shortcutKey), ebiten.IsKeyPressed(ebiten.KeyShift)
+	w.wrapText(item)
 	b := item.state.edit
 	start, end := b.selection()
 	restart := func() { w.confirmInput() }
@@ -333,8 +350,17 @@ func (w *gpuWindow) inputKeys() bool {
 	case just(ebiten.KeyHome):
 		move(b.lines[b.line(b.cursor)])
 	case just(ebiten.KeyEnd):
-		_, pos := b.lineBounds(b.line(b.cursor))
+		move(b.lineEnd(b.line(b.cursor)))
+	case (just(ebiten.KeyPageUp) || just(ebiten.KeyPageDown)) && item.node.kind == areaNode:
+		// A page is the lines in view less one, so a line stays in view.
+		delta := max(1, visibleTextLines(item)-1)
+		if just(ebiten.KeyPageUp) {
+			delta = -delta
+		}
+		pos := w.verticalPosition(item, delta)
+		goal := b.goalX
 		move(pos)
+		b.goalX, b.keepGoal = goal, true
 	case just(ebiten.KeyBackspace):
 		restart()
 		if start == end {
@@ -365,4 +391,10 @@ func (w *gpuWindow) inputKeys() bool {
 		_, w.err = w.text.composer.Update()
 	}
 	return true
+}
+
+// wrappedLines is how many lines a text area draws.
+func (w *gpuWindow) wrappedLines(item placedNode) int {
+	w.wrapText(item)
+	return len(item.state.edit.lines)
 }
