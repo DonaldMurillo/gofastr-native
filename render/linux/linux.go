@@ -32,12 +32,15 @@ const RendererName = "gtk"
 // renderer lists the capabilities this renderer provides. The runtime
 // refuses to open a screen that requires anything else. Forms are
 // editable, and the controller keeps their drafts and asks before leaving
-// unsaved changes, so the window offers the editor and drafts.
+// unsaved changes, so the window offers the editor and drafts. Sheets
+// are modal windows and presentations modal dialogs.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
 }}
 
 // Icons map nativeui icons to symbolic icon names from the freedesktop

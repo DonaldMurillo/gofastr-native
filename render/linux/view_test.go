@@ -56,7 +56,7 @@ func TestMapFrameListTabsAndActions(t *testing.T) {
 		t.Errorf("More menu: %+v", v.Menu)
 	}
 	content := v.Content
-	if !content.List || content.Header != "All notes" || content.Prompt != "On this device" || !strings.Contains(content.Footer, "notes") || content.Notice != "" {
+	if !content.List || content.Header != "All notes" || content.Prompt != "On this device" || !strings.Contains(content.Footer, "notes") || content.Route != "/" {
 		t.Errorf("content: %+v", content)
 	}
 	if len(content.Rows) != 3 || content.Rows[0] != (row{Title: "Groceries", Detail: "Body · Pinned", Enabled: true}) || content.Rows[2].Enabled {
@@ -66,14 +66,14 @@ func TestMapFrameListTabsAndActions(t *testing.T) {
 	// A row opens its screen and its form.
 	c.OpenRow(content.Level, 1)
 	v = mapFrame(c.Frame(false))
-	if !v.Back || v.BackCloses || v.Content.Key == content.Key || v.Content.Level != 1 {
+	if !v.Back || v.Content.Key == content.Key || v.Content.Level != 1 {
 		t.Fatalf("opened row: %+v", v)
 	}
 	if len(v.Buttons) != 1 || v.Buttons[0] != (button{ID: "save", Label: "Done", Suggested: true}) || !slices.Equal(ids(v.Menu), []string{"copy", "top"}) {
 		t.Errorf("form actions: %+v %+v", v.Buttons, v.Menu)
 	}
 	f := v.Content.Form
-	if f == nil || v.Content.Notice != "" || v.Content.List || v.Content.Text != "" {
+	if f == nil || v.Content.List || v.Content.Text != "" {
 		t.Fatalf("form content: %+v", v.Content)
 	}
 	if !f.Document || f.DetailsTitle != "Note details" || f.Status != "Saved on this device" || f.Key != v.Content.Key {
@@ -107,41 +107,80 @@ func TestMapFrameListTabsAndActions(t *testing.T) {
 	}
 }
 
-func TestMapFrameSheetShowsInPlace(t *testing.T) {
-	under := nativeframe.PaneView{Key: "1", Heading: "Notes", List: &nativeframe.ListView{}}
-	sheet := nativeframe.PaneView{Key: "2", Level: 1, Heading: "About", Text: "Version 1",
-		Commands: []nativeframe.ActionView{{ID: "share", Label: "Share", Icon: nativeui.IconShare}}}
-	v := mapFrame(nativeframe.Frame{Title: "Notes", ActiveTab: -1, Panes: []nativeframe.PaneView{under}, Sheet: &nativeframe.SheetView{Pane: sheet, Dismiss: "Close"}})
-	if v.Title != "About" || !v.Back || !v.BackCloses || !v.TabsLocked || v.Content.Key != "2" || v.Content.Level != 1 || v.Content.Notice != noticeSheet {
-		t.Fatalf("sheet: %+v", v)
+func TestMapFrameSheetOverWindow(t *testing.T) {
+	under := nativeframe.PaneView{Key: "1", Heading: "Notes", Route: "/", List: &nativeframe.ListView{}}
+	sheetPane := nativeframe.PaneView{Key: "2", Level: 1, Heading: "About", Text: "Version 1",
+		Commands: []nativeframe.ActionView{{ID: "share", Label: "Share", Icon: nativeui.IconShare}},
+		Primary:  &nativeframe.ActionView{ID: "done", Label: "Done", Primary: true},
+		More:     []nativeframe.ActionView{{ID: "copy", Label: "Copy"}}}
+	v := mapFrame(nativeframe.Frame{Title: "Notes", ActiveTab: -1, Panes: []nativeframe.PaneView{under}, Sheet: &nativeframe.SheetView{Pane: sheetPane, Dismiss: "Close"}})
+	// The window keeps drawing the screen under the sheet, with its
+	// sidebar locked.
+	if v.Title != "Notes" || v.Back || !v.TabsLocked || v.Content.Key != "1" || !v.Content.List || len(v.Buttons) != 0 {
+		t.Fatalf("window under the sheet: %+v", v)
 	}
-	if len(v.Buttons) != 1 || v.Buttons[0].Icon != "send-to-symbolic" {
-		t.Errorf("sheet actions: %+v", v.Buttons)
+	s := v.Sheet
+	if s == nil || s.Title != "About" || s.Back || s.Dismiss != "Close" || s.Content.Key != "2" || s.Content.Level != 1 || s.Content.Text != "Version 1" {
+		t.Fatalf("sheet: %+v", s)
 	}
-	// A second screen in the sheet goes back within it.
-	sheet.CanGoBack = true
-	if v = mapFrame(nativeframe.Frame{Title: "Notes", Panes: []nativeframe.PaneView{under}, Sheet: &nativeframe.SheetView{Pane: sheet}}); !v.Back || v.BackCloses {
-		t.Fatalf("second sheet screen: %+v", v)
+	if got := ids(s.Buttons); !slices.Equal(got, []string{"share", "done"}) || s.Buttons[0].Icon != "send-to-symbolic" || !s.Buttons[1].Suggested || !slices.Equal(ids(s.Menu), []string{"copy"}) {
+		t.Errorf("sheet actions: %+v %+v", s.Buttons, s.Menu)
+	}
+	// A second screen in the sheet goes back within it; a sheet without
+	// a dismiss label gets Close.
+	sheetPane.CanGoBack = true
+	if v = mapFrame(nativeframe.Frame{Title: "Notes", Panes: []nativeframe.PaneView{under}, Sheet: &nativeframe.SheetView{Pane: sheetPane}}); !v.Sheet.Back || v.Sheet.Dismiss != "Close" || v.Back {
+		t.Fatalf("second sheet screen: %+v", v.Sheet)
+	}
+	if v = mapFrame(nativeframe.Frame{Title: "Notes", Panes: []nativeframe.PaneView{under}}); v.Sheet != nil || v.TabsLocked {
+		t.Fatalf("no sheet: %+v", v)
 	}
 }
 
-func TestMapFrameNoticesForListParts(t *testing.T) {
+func TestMapFrameListParts(t *testing.T) {
 	frame := nativeframe.Frame{Title: "Rows", ActiveTab: 2, Status: "Opening…", Busy: true, Panes: []nativeframe.PaneView{{
-		Key: "3", Level: 0,
-		List: &nativeframe.ListView{Empty: "Nothing here yet.", Search: &nativeframe.SearchView{Key: "q"}, Filters: []nativeframe.FieldView{{Key: "tag"}},
-			More: "Load More", Multiple: true},
+		Key: "3", Level: 0, Route: "/rows",
+		List: &nativeframe.ListView{Empty: "Nothing here yet.", Search: &nativeframe.SearchView{Route: "/rows", Key: "q", Placeholder: "Search rows", Value: "ro"},
+			Filters: []nativeframe.FieldView{
+				{Key: "tag", Label: "Tag", Kind: "select", Value: "b", Options: []nativeframe.OptionView{{Value: "", Label: "All"}, {Value: "b", Label: "Blue", Disabled: true}}},
+				{Key: "mine", Kind: "toggle", Value: "true"},
+			},
+			More: "Load More", Loading: true, Multiple: true, Chosen: []int{1},
+			Rows: []nativeframe.RowView{{Title: "One", Enabled: true, Selectable: true}, {Title: "Two", Detail: "2", Selectable: true}, {Title: "Off"}}},
 	}}}
 	v := mapFrame(frame)
 	if v.ActiveTab != -1 || len(v.Tabs) != 0 {
 		t.Errorf("a frame without tabs has no active tab: %+v", v)
 	}
-	if !v.Busy || v.Status != "Opening…" || !v.Content.List || v.Content.Empty != "Nothing here yet." {
+	c := v.Content
+	if !v.Busy || v.Status != "Opening…" || !c.List || c.Empty != "Nothing here yet." || c.Route != "/rows" {
 		t.Errorf("view: %+v", v)
 	}
-	for _, want := range []string{noticeSearch, noticeFilters, noticePaging, noticeMultiple} {
-		if !strings.Contains(v.Content.Notice, want) {
-			t.Errorf("notice lacks %q: %q", want, v.Content.Notice)
-		}
+	if c.Search == nil || *c.Search != (search{Placeholder: "Search rows", Value: "ro"}) {
+		t.Errorf("search: %+v", c.Search)
+	}
+	want := []field{
+		{Key: "tag", Label: "Tag", Kind: "select", Value: "b", Options: []option{{Value: "", Label: "All"}, {Value: "b", Label: "Blue", Disabled: true}}},
+		{Key: "mine", Label: "mine", Kind: "toggle", Value: "true"},
+	}
+	if !reflect.DeepEqual(c.Filters, want) {
+		t.Errorf("filters:\n got %+v\nwant %+v", c.Filters, want)
+	}
+	// The drop-down lists the disabled option only while it is chosen.
+	if got := c.Filters[0].choices(""); len(got) != 1 {
+		t.Errorf("filter choices: %+v", got)
+	}
+	if c.More != "Load More" || !c.Loading || !c.Multiple || !slices.Equal(c.Chosen, []int{1}) {
+		t.Errorf("paging and selection: %+v", c)
+	}
+	if !c.Rows[0].Selectable || !c.Rows[1].Selectable || c.Rows[1].Enabled || c.Rows[2].Selectable {
+		t.Errorf("rows: %+v", c.Rows)
+	}
+	// Without multiple selection no row is selectable and nothing is
+	// chosen.
+	frame.Panes[0].List.Multiple = false
+	if c = mapFrame(frame).Content; c.Multiple || c.Chosen != nil || c.Rows[0].Selectable {
+		t.Errorf("single selection: %+v", c)
 	}
 	if empty := mapFrame(nativeframe.Frame{Title: "Fixture", ActiveTab: -1}); empty.Title != "Fixture" || empty.Back || empty.Content.List {
 		t.Errorf("empty frame: %+v", empty)
@@ -233,7 +272,7 @@ func TestMapFormPlainDisabledAndErrors(t *testing.T) {
 		}}}}}
 	v := mapFrame(frame)
 	f := v.Content.Form
-	if f == nil || f.Document || f.Version != 2 || f.Status != "Saved" || v.Content.Notice != "" {
+	if f == nil || f.Document || f.Version != 2 || f.Status != "Saved" {
 		t.Fatalf("form: %+v", v.Content)
 	}
 	// A plain form shows every field with a label, none full width.
@@ -323,14 +362,11 @@ func TestRendererAdvertises(t *testing.T) {
 	if _, err := nativeui.Negotiate(nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: renderer.Name, Capabilities: renderer.Capabilities}); err != nil {
 		t.Errorf("the runtime refuses the hello: %v", err)
 	}
-	// Forms are editable and their drafts kept, so the window offers
-	// drafts. It draws no sheets or presentations yet.
-	if renderer.Capabilities[nativeui.CapabilityDrafts] != nativeui.SupportAvailable || renderer.Capabilities[nativeui.CapabilityEditor] != nativeui.SupportAvailable {
-		t.Error("the editor and drafts are not advertised")
-	}
-	for _, capability := range []nativeui.Capability{nativeui.CapabilitySheets, nativeui.CapabilityPresentation} {
-		if _, ok := renderer.Capabilities[capability]; ok {
-			t.Errorf("%s is advertised", capability)
+	// Forms are editable and their drafts kept, and the window draws
+	// sheets and presentations, so it offers all four.
+	for _, capability := range []nativeui.Capability{nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilitySheets, nativeui.CapabilityPresentation} {
+		if renderer.Capabilities[capability] != nativeui.SupportAvailable {
+			t.Errorf("%s is not advertised", capability)
 		}
 	}
 }

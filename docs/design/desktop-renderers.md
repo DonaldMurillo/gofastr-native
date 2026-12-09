@@ -1,7 +1,7 @@
 # Desktop renderers
 
-Status: macOS and Windows steps 1 to 3, Linux steps 1 and 2 and the macOS and
-Windows web hosts are built; see
+Status: the macOS, Windows and Linux native renderers (steps 1 to 3) and
+the macOS and Windows web hosts are built; see
 [status](status.md#macos-native-renderer-appkit),
 [status](status.md#windows-native-renderer),
 [status](status.md#linux-gtk-4-renderer),
@@ -151,7 +151,8 @@ dynamically and is not redistributed.
 | Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
 | Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
 | `Tabs` | `GtkStackSidebar` |
-| `List` | `GtkListView` with a model, `GtkSearchEntry` |
+| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
+| Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
 
 The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
@@ -208,7 +209,7 @@ entry says which; a container run leaves the desktop run NOT RUN.
    - Windows: the same three steps (built).
    - Linux: the same, after Windows. Build pipeline and a GTK 4 window
      drawing the list, navigation, title, actions and tabs (built); then
-     forms and drafts (built); then sheets and search.
+     forms and drafts (built); then sheets and search (built).
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked

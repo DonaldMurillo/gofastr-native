@@ -33,6 +33,7 @@ type formWidgets struct {
 // the focus and carries the accessible label.
 type fieldWidget struct {
 	id      uintptr
+	pane    *pane
 	spec    field
 	label   uintptr // visible label, or 0 for a full-width field
 	control uintptr
@@ -61,16 +62,20 @@ const (
 )
 
 func (w *window) fieldEvent(data uintptr) {
-	if w.reconciling || w.form == nil {
+	if w.reconciling {
 		return
 	}
 	id, event := data>>fieldEventBits, data&(1<<fieldEventBits-1)
-	i := slices.IndexFunc(w.form.fields, func(f *fieldWidget) bool { return f.id == id })
-	if i < 0 {
-		return
+	var f *fieldWidget
+	for _, p := range w.panes() {
+		if p.form == nil {
+			continue
+		}
+		if i := slices.IndexFunc(p.form.fields, func(f *fieldWidget) bool { return f.id == id }); i >= 0 {
+			f = p.form.fields[i]
+		}
 	}
-	f := w.form.fields[i]
-	if f.spec.Disabled {
+	if f == nil || f.spec.Disabled {
 		return
 	}
 	switch event {
@@ -130,7 +135,7 @@ func (w *window) setOptions(f *fieldWidget, value string) {
 
 // report sends f's value to the controller.
 func (w *window) report(f *fieldWidget) {
-	w.controller.Edit(w.shown.Content.Level, f.spec.Key, w.read(f))
+	w.controller.Edit(f.pane.shown.Level, f.spec.Key, w.read(f))
 }
 
 // setChoice shows value in a date or time field and reports it.
@@ -245,9 +250,9 @@ func (w *window) showChoice(f *fieldWidget, value string) {
 
 // buildForm adds v's widgets to box, in field order, so the Tab order
 // follows the fields.
-func (w *window) buildForm(box uintptr, v *form) {
+func (w *window) buildForm(p *pane, box uintptr, v *form) {
 	fw := &formWidgets{key: v.Key, version: -1}
-	w.form = fw
+	p.form = fw
 	var main, details uintptr
 	rows := map[uintptr]int32{}
 	newGrid := func() uintptr {
@@ -288,24 +293,24 @@ func (w *window) buildForm(box uintptr, v *form) {
 	}
 	for _, spec := range v.Fields {
 		if !spec.Detail {
-			place(w.newField(spec))
+			place(w.newField(p, spec))
 		}
 	}
 	for _, spec := range v.Fields {
 		if spec.Detail {
-			place(w.newField(spec))
+			place(w.newField(p, spec))
 		}
 	}
 	fw.status = wrapped("")
 	gtkWidgetAddCSSClass(fw.status, "dim-label")
 	gtkBoxAppend(box, fw.status)
-	w.updateForm(v)
+	w.updateForm(p, v)
 }
 
 // newField makes spec's widgets.
-func (w *window) newField(spec field) *fieldWidget {
+func (w *window) newField(p *pane, spec field) *fieldWidget {
 	w.nextField++
-	f := &fieldWidget{id: w.nextField, spec: spec}
+	f := &fieldWidget{id: w.nextField, pane: p, spec: spec}
 	data := func(event uintptr) uintptr { return f.id<<fieldEventBits | event }
 	switch spec.Kind {
 	case "multiline":
@@ -407,6 +412,8 @@ func (w *window) newField(spec field) *fieldWidget {
 	default:
 		f.control = gtkEntryNew()
 		gtkWidgetSetHexpand(f.control, true)
+		// In a sheet, Enter runs the sheet's suggested action.
+		gtkEntrySetActivatesDefault(f.control, p.index == paneSheet)
 		if spec.Placeholder != "" {
 			gtkEntrySetPlaceholderText(f.control, spec.Placeholder)
 		}
@@ -457,8 +464,8 @@ func (w *window) newField(spec field) *fieldWidget {
 
 // updateForm shows v in the form's widgets: values when the version
 // changed, and every field's error and the status line.
-func (w *window) updateForm(v *form) {
-	fw := w.form
+func (w *window) updateForm(p *pane, v *form) {
+	fw := p.form
 	if fw == nil {
 		return
 	}
@@ -506,16 +513,16 @@ func (w *window) updateForm(v *form) {
 
 // focusForm gives the keyboard focus to field key, or reports false when
 // the form has no such enabled field.
-func (w *window) focusForm(key string) bool {
-	if w.form == nil || key == "" {
+func (w *window) focusForm(p *pane, key string) bool {
+	if p.form == nil || key == "" {
 		return false
 	}
-	for _, f := range w.form.fields {
+	for _, f := range p.form.fields {
 		if f.spec.Key != key || f.spec.Disabled {
 			continue
 		}
-		if f.spec.Detail && w.form.details != 0 {
-			gtkExpanderSetExpanded(w.form.details, true)
+		if f.spec.Detail && p.form.details != 0 {
+			gtkExpanderSetExpanded(p.form.details, true)
 		}
 		if f.spec.Kind == "text" {
 			// Focusing an entry would select its text, and the next key
@@ -527,13 +534,12 @@ func (w *window) focusForm(key string) bool {
 	return false
 }
 
-// focusedField is the key of the field holding the focus, or "".
-func (w *window) focusedField() string {
-	focus := gtkWindowGetFocus(w.win)
-	if w.form == nil || focus == 0 {
+// focusedField is the key of p's field holding focus, or "".
+func (w *window) focusedField(p *pane, focus uintptr) string {
+	if p.form == nil || focus == 0 {
 		return ""
 	}
-	for _, f := range w.form.fields {
+	for _, f := range p.form.fields {
 		if focus == f.outer || gtkWidgetIsAncestor(focus, f.outer) {
 			return f.spec.Key
 		}

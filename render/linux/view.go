@@ -17,10 +17,8 @@ type view struct {
 	// Title is the window title, which the header bar shows.
 	Title string
 	// Back shows the header bar's Back button; Alt+Left does the same.
-	// BackCloses makes it close the sheet instead of going back.
-	Back       bool
-	BackCloses bool
-	Busy       bool
+	Back bool
+	Busy bool
 	// Buttons go at the end of the header bar, in screen order.
 	Buttons []button
 	// Menu holds the actions without an icon, in the header bar's More
@@ -33,10 +31,26 @@ type view struct {
 	// TabsLocked disables the sidebar while a sheet is open: the sheet
 	// is modal.
 	TabsLocked bool
-	Content    content
+	// Content is the window's screen. It stays drawn under a sheet.
+	Content content
+	// Sheet is the screen in a modal dialog over the window, or nil.
+	Sheet *sheet
 	// Status is the line under the content: progress, errors and the
 	// controller's notices.
 	Status string
+}
+
+// sheet is a screen shown in a modal dialog with its own header bar:
+// Back while the sheet has a screen of its own to go back to, the
+// Dismiss button (Cancel for a form, Close otherwise), and the screen's
+// actions with the primary one last.
+type sheet struct {
+	Title   string
+	Back    bool
+	Dismiss string
+	Buttons []button
+	Menu    []button
+	Content content
 }
 
 // button is one header bar button or menu item. A button with an Icon
@@ -55,14 +69,15 @@ type tab struct {
 	Label string
 }
 
-// content is the screen under the header bar.
+// content is one screen: the window's, or the sheet's.
 type content struct {
 	// Key changes when a different screen instance is shown; the window
-	// then moves the keyboard focus to it.
-	Key   string
-	Level int
-	// Notice says what this window does not draw yet.
-	Notice string
+	// then moves the keyboard focus to it. A list read again for a new
+	// query or after an action has a new Key with the same Level and
+	// Route, and the window updates it in place (see requeries).
+	Key    string
+	Level  int
+	Route  string
 	Prompt string
 	// List is set when the screen has a list; Rows may still be empty,
 	// and then Empty is shown in its place.
@@ -71,9 +86,29 @@ type content struct {
 	Rows   []row
 	Empty  string
 	Footer string
-	Text   string
+	// Search is the search entry above the list, or nil.
+	Search *search
+	// Filters are the list's filters, in a bar under the search entry.
+	// Their Kind is select or toggle.
+	Filters []field
+	// More labels the Load More button under the list; "" hides it.
+	// Loading makes it insensitive while the next page is read.
+	More    string
+	Loading bool
+	// Multiple lets the person select several rows; Chosen are the
+	// selected rows' indexes.
+	Multiple bool
+	Chosen   []int
+	Text     string
 	// Form is the screen's form, drawn as editable widgets, or nil.
 	Form *form
+}
+
+// search is a list's search entry. Placeholder is also its accessible
+// name.
+type search struct {
+	Placeholder string
+	Value       string
 }
 
 // form is a form as the window draws it. The window builds its widgets
@@ -93,7 +128,7 @@ type form struct {
 	Status string
 }
 
-// field is one form field.
+// field is one form field, or one list filter.
 type field struct {
 	Key   string
 	Label string
@@ -122,24 +157,17 @@ type option struct {
 	Disabled bool
 }
 
-// row is one list row. Only an Enabled row opens a screen.
+// row is one list row. Only an Enabled row opens a screen, and only a
+// Selectable row joins a multiple selection.
 type row struct {
-	Title   string
-	Detail  string
-	Enabled bool
+	Title      string
+	Detail     string
+	Enabled    bool
+	Selectable bool
 }
 
-// Notices for the parts of a screen this step does not draw.
-const (
-	noticeSearch   = "Search is not available in this window yet."
-	noticeFilters  = "Filters are not available in this window yet."
-	noticePaging   = "Only the first page of this list is shown in this window yet."
-	noticeMultiple = "Selecting several rows is not available in this window yet."
-	noticeSheet    = "This screen opens as a sheet, which this window shows in place for now."
-)
-
-// mapFrame maps a frame to what the window shows. The window draws one
-// pane: the top screen, or the sheet's screen when a sheet is open.
+// mapFrame maps a frame to what the window shows: the top screen in the
+// window, and the sheet's screen in a dialog over it.
 func mapFrame(frame nativeframe.Frame) view {
 	v := view{Title: frame.Title, Busy: frame.Busy, Status: frame.Status, ActiveTab: frame.ActiveTab}
 	for _, t := range frame.Tabs {
@@ -152,52 +180,67 @@ func mapFrame(frame nativeframe.Frame) view {
 		return v
 	}
 	pane := frame.Panes[len(frame.Panes)-1]
-	var notices []string
-	if frame.Sheet != nil {
-		pane = frame.Sheet.Pane
-		if pane.Heading != "" {
-			v.Title = pane.Heading
+	v.Back = pane.CanGoBack
+	v.Buttons, v.Menu = mapActions(pane)
+	v.Content = mapContent(pane)
+	if s := frame.Sheet; s != nil {
+		v.TabsLocked = true
+		mapped := &sheet{Title: s.Pane.Heading, Back: s.Pane.CanGoBack, Dismiss: s.Dismiss, Content: mapContent(s.Pane)}
+		if mapped.Dismiss == "" {
+			mapped.Dismiss = "Close"
 		}
-		v.Back, v.TabsLocked = true, true
-		v.BackCloses = !pane.CanGoBack
-		notices = append(notices, noticeSheet)
-	} else {
-		v.Back = pane.CanGoBack
+		mapped.Buttons, mapped.Menu = mapActions(s.Pane)
+		v.Sheet = mapped
 	}
+	return v
+}
+
+// mapActions maps a screen's actions to header bar buttons, the primary
+// action without an icon last, and the More menu.
+func mapActions(pane nativeframe.PaneView) (buttons, menu []button) {
 	for _, command := range pane.Commands {
-		v.Buttons = append(v.Buttons, button{ID: command.ID, Label: command.Label, Icon: Icons[command.Icon], Suggested: command.Primary})
+		buttons = append(buttons, button{ID: command.ID, Label: command.Label, Icon: Icons[command.Icon], Suggested: command.Primary})
 	}
 	if pane.Primary != nil {
-		v.Buttons = append(v.Buttons, button{ID: pane.Primary.ID, Label: pane.Primary.Label, Suggested: true})
+		buttons = append(buttons, button{ID: pane.Primary.ID, Label: pane.Primary.Label, Suggested: true})
 	}
 	for _, more := range pane.More {
-		v.Menu = append(v.Menu, button{ID: more.ID, Label: more.Label})
+		menu = append(menu, button{ID: more.ID, Label: more.Label})
 	}
-	c := content{Key: pane.Key, Level: pane.Level, Prompt: pane.Prompt, Text: pane.Text}
+	return buttons, menu
+}
+
+// mapContent maps one screen's content.
+func mapContent(pane nativeframe.PaneView) content {
+	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Text: pane.Text}
 	if list := pane.List; list != nil {
 		c.List, c.Header, c.Footer, c.Empty = true, list.Header, list.Footer, list.Empty
 		for _, r := range list.Rows {
-			c.Rows = append(c.Rows, row{Title: r.Title, Detail: r.Detail, Enabled: r.Enabled})
+			c.Rows = append(c.Rows, row{Title: r.Title, Detail: r.Detail, Enabled: r.Enabled, Selectable: list.Multiple && r.Selectable})
 		}
-		if list.Search != nil {
-			notices = append(notices, noticeSearch)
+		if s := list.Search; s != nil {
+			c.Search = &search{Placeholder: s.Placeholder, Value: s.Value}
 		}
-		if len(list.Filters) > 0 {
-			notices = append(notices, noticeFilters)
+		for _, filter := range list.Filters {
+			label := filter.Label
+			if label == "" {
+				label = filter.Key
+			}
+			mapped := field{Key: filter.Key, Label: label, Kind: filter.Kind, Value: filter.Value}
+			for _, o := range filter.Options {
+				mapped.Options = append(mapped.Options, option{Value: o.Value, Label: o.Label, Disabled: o.Disabled})
+			}
+			c.Filters = append(c.Filters, mapped)
 		}
-		if list.More != "" {
-			notices = append(notices, noticePaging)
-		}
-		if list.Multiple {
-			notices = append(notices, noticeMultiple)
+		c.More, c.Loading, c.Multiple = list.More, list.Loading, list.Multiple
+		if c.Multiple {
+			c.Chosen = slices.Clone(list.Chosen)
 		}
 	}
 	if pane.Form != nil {
 		c.Form = mapForm(*pane.Form)
 	}
-	c.Notice = strings.Join(notices, " ")
-	v.Content = c
-	return v
+	return c
 }
 
 // mapForm maps a form's fields to what the window draws.
@@ -219,15 +262,29 @@ func mapForm(f nativeframe.FormView) *form {
 	return out
 }
 
-// shape is c without what changes while the person types: form values,
-// errors, status and version. The window rebuilds the content only when
-// the shape changes, and updates a form in place otherwise.
+// shape is c without what changes while the person types or while a
+// list is read again: the key; form values, errors, status and version;
+// and a list's rows, texts, selection, query values and Load More state.
+// The window rebuilds the content only when the shape changes, and
+// updates it in place otherwise.
 func (c content) shape() content {
+	c.Key = ""
+	c.Header, c.Footer, c.Empty, c.Rows, c.Chosen = "", "", "", nil, nil
+	c.More, c.Loading = "", false
+	if c.Search != nil {
+		s := *c.Search
+		s.Value = ""
+		c.Search = &s
+	}
+	c.Filters = slices.Clone(c.Filters)
+	for i := range c.Filters {
+		c.Filters[i].Value = ""
+	}
 	if c.Form == nil {
 		return c
 	}
 	f := *c.Form
-	f.Version, f.Status = 0, ""
+	f.Key, f.Version, f.Status = "", 0, ""
 	f.Fields = slices.Clone(f.Fields)
 	for i := range f.Fields {
 		f.Fields[i].Value, f.Fields[i].Error = "", ""
@@ -239,6 +296,113 @@ func (c content) shape() content {
 // sameShape reports whether a and b differ only in what shape leaves out.
 func sameShape(a, b content) bool {
 	return reflect.DeepEqual(a.shape(), b.shape())
+}
+
+// requeries reports whether c is the list shown in was, read again for
+// a search, a filter or the next page, or after an action. The window
+// then keeps the search entry, the filters and the list widget, so the
+// focus and the caret stay where they are.
+func (c content) requeries(was content) bool {
+	return c.List && was.List && c.Form == nil && was.Form == nil && c.Level == was.Level && c.Route != "" && c.Route == was.Route
+}
+
+// spliceRange is the change from the rows old to the rows next as one
+// splice: remove removed rows at at, and insert added there. The rows
+// before and after the change stay, so the list keeps their widgets, and
+// a next page only adds rows at the end.
+func spliceRange(old, next []row) (at, removed int, added []row) {
+	for at < len(old) && at < len(next) && old[at] == next[at] {
+		at++
+	}
+	tail := 0
+	for tail < len(old)-at && tail < len(next)-at && old[len(old)-1-tail] == next[len(next)-1-tail] {
+		tail++
+	}
+	return at, len(old) - at - tail, next[at : len(next)-tail]
+}
+
+// presentation is a presentation as the window's dialog shows it,
+// following the GNOME HIG: the choices as buttons along the bottom with
+// the cancel choice first and the others after it in the app's order,
+// and a selection's options as check buttons for a multiple choice or
+// radio buttons for a single one.
+type presentation struct {
+	Title   string
+	Message string
+	// Warning is the runtime's reason an earlier answer was refused.
+	Warning string
+	Buttons []choice
+	// Default is the index of the button Enter presses, styled as the
+	// suggested action, or -1. A presentation with no safe choice has no
+	// default: the controller never makes a destructive or disabled
+	// choice the default.
+	Default int
+	// Cancel is the answer Escape and the close button give. They do
+	// nothing unless Cancellable.
+	Cancel      string
+	Cancellable bool
+	Options     []choiceOption
+	Multiple    bool
+}
+
+// choice is one presentation button.
+type choice struct {
+	ID          string
+	Label       string
+	Destructive bool
+	Disabled    bool
+}
+
+// choiceOption is one option of a presentation's selection.
+type choiceOption struct {
+	ID       string
+	Label    string
+	Disabled bool
+	Picked   bool
+}
+
+// mapPresent maps a presentation to the dialog.
+func mapPresent(v nativeframe.PresentView) presentation {
+	p := presentation{Title: v.Title, Message: v.Message, Warning: v.Warning, Default: -1, Cancel: v.Cancel, Cancellable: v.Cancellable, Multiple: v.Multiple}
+	cancel := -1
+	if v.Cancellable {
+		cancel = slices.IndexFunc(v.Buttons, func(b nativeframe.ChoiceView) bool { return b.ID == v.Cancel })
+	}
+	order := make([]int, 0, len(v.Buttons))
+	if cancel >= 0 {
+		order = append(order, cancel)
+	}
+	for i := range v.Buttons {
+		if i != cancel {
+			order = append(order, i)
+		}
+	}
+	for _, i := range order {
+		b := v.Buttons[i]
+		if i == v.Default {
+			p.Default = len(p.Buttons)
+		}
+		p.Buttons = append(p.Buttons, choice{ID: b.ID, Label: b.Label, Destructive: b.Destructive, Disabled: b.Disabled})
+	}
+	picked := false
+	for _, o := range v.Options {
+		// A single choice shows at most one radio button on.
+		on := slices.Contains(v.Picked, o.ID) && (v.Multiple || !picked)
+		picked = picked || on
+		p.Options = append(p.Options, choiceOption{ID: o.ID, Label: o.Label, Disabled: o.Disabled, Picked: on})
+	}
+	return p
+}
+
+// focus is what the dialog focuses when it opens: the default button,
+// or with none the first enabled option, so Enter answers nothing until
+// the person picks a button. It returns -1 for what it does not focus;
+// with both -1 nothing has the focus.
+func (p presentation) focus() (button, option int) {
+	if p.Default >= 0 {
+		return p.Default, -1
+	}
+	return -1, slices.IndexFunc(p.Options, func(o choiceOption) bool { return !o.Disabled })
 }
 
 // focusField is the field a newly shown form focuses, as in the Win32

@@ -60,9 +60,8 @@ This repository holds two Go modules, tagged separately:
   `GtkListView` whose rows open the next screen. Back and Alt+Left
   return. `build --platform linux --renderer native` writes the
   executable from any operating system with `CGO_ENABLED=0`, and `run`
-  starts it on Linux. It needs GTK 4.12 or newer at run time. Search,
-  filters, paging and sheets are not drawn yet. `nativeui` accepts `gtk`
-  as a renderer name in `hello`. See
+  starts it on Linux. It needs GTK 4.12 or newer at run time. `nativeui`
+  accepts `gtk` as a renderer name in `hello`. See
   [status](docs/design/status.md#linux-gtk-4-renderer).
 - The Linux renderer draws forms with GTK widgets: an entry for text, a
   text view for multiline text, a switch, a drop-down, and a menu button
@@ -74,6 +73,18 @@ This repository holds two Go modules, tagged separately:
   first empty text field, or a saved note's body. The renderer now offers
   drafts in `hello`. The shared controller refuses a select's disabled
   option in `Edit`, for every renderer.
+- The Linux renderer draws list search (a `GtkSearchEntry`; Ctrl+F
+  focuses it and Escape clears it), select and toggle filters in a bar
+  above the list, a Load More button, and multiple selection with a check
+  button in each row, whose row IDs go to the list's actions. A list read
+  again for a search, filter or action keeps its widgets, focus and picks.
+  `sheet` navigation opens a modal window with the dialog role and its own
+  header bar; Escape closes it, asking first when the form has unsaved
+  changes, and Enter in a field runs its primary action. Presentations
+  open as a modal alert window with check or radio buttons; one with no
+  safe default has no default button. The renderer now offers sheets and
+  presentations in `hello`, and the notices for what it did not draw are
+  gone. `nativeframe.PaneView` has a new `Route` field.
 - The Windows renderer draws list search (a search box), select and
   toggle filters (a Filter menu), Load More paging and multiple selection,
   whose row IDs go to the list's actions. `sheet` navigation opens an
