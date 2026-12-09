@@ -163,9 +163,10 @@ describes how versions are tagged and the checks that run first.
 MIT; see [LICENSE](LICENSE). The tables and test data in `tui/uni` come from
 the Unicode Character Database and are used under the
 [Unicode License v3](https://www.unicode.org/license.txt).
-The Android barcode scanner adapter uses gozxing and its original ZXing implementation
-under [MIT and Apache-2.0 terms](extension/barcode/LICENSE-gozxing), and
-xerrors under a [BSD license](extension/barcode/LICENSE-xerrors).
+The Android barcode scanner adapter uses gozxing and its original ZXing
+implementation under [MIT and Apache-2.0 terms](extension/barcode/LICENSE-gozxing),
+zxinggo under [Apache-2.0](extension/barcode/LICENSE-zxinggo), and xerrors under
+a [BSD license](extension/barcode/LICENSE-xerrors).
 The desktop renderer uses Ebitengine under Apache-2.0 and embeds Go Regular,
 Go Bold, and Go Mono from `golang.org/x/image/font/gofont` under the
 [Go fonts BSD license](render/desktop/LICENSE-go-fonts).

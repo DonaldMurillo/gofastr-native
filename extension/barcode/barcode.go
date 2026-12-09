@@ -12,7 +12,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
-//go:embed gofastr-native.extension.json GofastrBarcode.java
+//go:embed gofastr-native.extension.json GofastrBarcode.java GofastrLiveBarcode.java
 var assets embed.FS
 
 // Definition registers the Android scanner/v1 adapter. It is a service
