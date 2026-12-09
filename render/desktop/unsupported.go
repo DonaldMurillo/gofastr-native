@@ -1,4 +1,4 @@
-//go:build !windows && !darwin
+//go:build !windows && !darwin && !linux
 
 package desktop
 
@@ -8,7 +8,7 @@ import (
 )
 
 func run(context.Context, func() View, <-chan struct{}) error {
-	return errors.New("the desktop renderer currently requires Windows or macOS")
+	return errors.New("the desktop renderer currently requires Windows, macOS or Linux")
 }
 
 func runNative(ctx context.Context, view func() View, updates <-chan struct{}) error {

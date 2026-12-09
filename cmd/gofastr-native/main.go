@@ -57,8 +57,8 @@ Flags (build, run):
                 signing identity and provisioning profiles)
                 macos, windows, linux (desktop apps with --renderer native
                 or --renderer webview, in WKWebView, WebView2 or
-                WebKitGTK; on macOS and Windows also --renderer gpu, the
-                GPU window; in progress, see docs/design/desktop-renderers.md)
+                WebKitGTK, or --renderer gpu, the GPU window; in progress,
+                see docs/design/desktop-renderers.md)
   --pkg         the bind package: webview uses Start, Stop, Handle, Open,
                 Bridge; native uses Start, Stop, Root, Render, Dispatch
                 (see examples/notes/notesnative)

@@ -137,6 +137,16 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
+- The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
+  an X11 or XWayland window, and `build` and `run --platform linux
+  --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
+  X11 and OpenGL with `dlopen`, so the build needs no cgo and
+  cross-compiles from macOS and Windows. Data goes to
+  `$XDG_DATA_HOME/<ID>`; copy and paste use `wl-clipboard`, `xclip` or
+  `xsel`. Checked under Xvfb with software OpenGL only. There is no
+  screen reader access on Linux yet: the accessibility tree is not
+  published over AT-SPI. See
+  [status](docs/design/status.md#linux-gpu-window).
 - `build` and `run --platform windows --renderer webview` build a WebView
   app package into `<Exe>.exe`, which shows its pages in a Microsoft Edge
   WebView2 window at `https://app.gofastr.invalid`, served by the Go app

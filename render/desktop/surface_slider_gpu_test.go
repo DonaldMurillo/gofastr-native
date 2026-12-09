@@ -1,10 +1,11 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package desktop
 
 import (
 	"image"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -154,7 +155,19 @@ func TestSliderDisabledWhileFocusedIgnoresKeys(t *testing.T) {
 	}
 }
 
+// skipAfterWindowCheck skips a test that needs Ebitengine before its game
+// has run. With GOFASTR_DESKTOP_GPU_TEST=1, TestMain's window check runs
+// RunGame to the end first; after that Ebitengine refuses NewImage and
+// no longer reports the frame mode it is given.
+func skipAfterWindowCheck(t *testing.T) {
+	t.Helper()
+	if os.Getenv("GOFASTR_DESKTOP_GPU_TEST") == "1" {
+		t.Skip("Ebitengine's game has already ended in this process")
+	}
+}
+
 func TestFirstFrameTakesTheViewsFrameMode(t *testing.T) {
+	skipAfterWindowCheck(t)
 	window, err := newGPUWindow(t.Context(), func() View { return View{Animate: true, Content: Text("x")} })
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +186,7 @@ func TestFirstFrameTakesTheViewsFrameMode(t *testing.T) {
 }
 
 func TestAnimateSwitchesFrameMode(t *testing.T) {
+	skipAfterWindowCheck(t)
 	animate := false
 	window, err := newGPUWindow(t.Context(), func() View { return View{Animate: animate, Content: Text("x")} })
 	if err != nil {
