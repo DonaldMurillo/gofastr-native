@@ -1054,7 +1054,8 @@ message shape as iOS and macOS, and the host passes it to `Bridge`. A
 native form's answer is shown as the next document. An answer for an
 address with a fragment is kept under the address without it, which is
 what the following request asks for; a unit test covers the key, and
-the Windows run is NOT RUN. The window shows the
+the Windows re-check below showed an answer for `/native#result`. The
+window shows the
 page's title, reopens at its last size, position and maximized state,
 and follows the Windows theme for the title bar and the background
 behind the page. Ctrl+R and F5 reload, Alt+Left and Alt+Right go back
@@ -1085,6 +1086,15 @@ mode), driven through UI Automation and keystrokes sent to the window:
   `target=_blank` link opened in the same window; a `file:` link was
   blocked; a bridge form answer was shown as the next page; an
   `EventSource` on the app's origin kept receiving events.
+
+After link classification, header handling, form answers and the
+`EventSource` script moved to `render/internal/webhost`, the Notes flow
+above (list, New note, Done, open, Alt+Left, Alt+Right, Ctrl+R,
+relaunch) passed again on the same PC, as did a new throwaway app: a
+`POST` body reached `Handle`, an `EventSource` received three events, a
+302 landed on its target, and a bridge form answer for `/native#result`
+was shown, found by its URL without the fragment. A response with an
+invalid header name and a NUL in a value still loaded.
 
 Go tests check the build plan, the generated host (including that a
 build that is not debuggable has no DevTools), link classification,
