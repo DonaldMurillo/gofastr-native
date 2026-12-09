@@ -1,4 +1,4 @@
-// Package decode reads one scanner/v1 symbology from a bounded still image.
+// Package decode reads one scanner/v1 symbology from a bounded image.
 package decode
 
 import (
@@ -7,7 +7,11 @@ import (
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
+	"github.com/fabiomarini/zxinggo"
+	"github.com/fabiomarini/zxinggo/binarizer"
+	"github.com/fabiomarini/zxinggo/pdf417"
 	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/aztec"
 	"github.com/makiuchi-d/gozxing/datamatrix"
 	"github.com/makiuchi-d/gozxing/oned"
 	"github.com/makiuchi-d/gozxing/qrcode"
@@ -20,13 +24,14 @@ const MaxDimension = 2048
 var ErrNotFound = errors.New("barcode: no supported code found")
 
 // readers lists the symbologies gozxing can decode, two-dimensional codes
-// first. PDF417 and Aztec are absent: Android reports them unsupported.
+// first. The PDF417 reader runs separately.
 var readers = []struct {
 	symbologies []scanner.Symbology
 	reader      func(hints map[gozxing.DecodeHintType]interface{}) gozxing.Reader
 }{
 	{[]scanner.Symbology{scanner.QR}, func(map[gozxing.DecodeHintType]interface{}) gozxing.Reader { return qrcode.NewQRCodeReader() }},
 	{[]scanner.Symbology{scanner.DataMatrix}, func(map[gozxing.DecodeHintType]interface{}) gozxing.Reader { return datamatrix.NewDataMatrixReader() }},
+	{[]scanner.Symbology{scanner.Aztec}, func(map[gozxing.DecodeHintType]interface{}) gozxing.Reader { return aztec.NewAztecReader() }},
 	// UPC-A is left out of the possible formats, so it reads as EAN-13 with a
 	// leading zero, the value iOS reports for the same code.
 	{[]scanner.Symbology{scanner.EAN13, scanner.EAN8, scanner.UPCE}, oned.NewMultiFormatUPCEANReader},
@@ -38,6 +43,7 @@ var readers = []struct {
 
 var formats = map[gozxing.BarcodeFormat]scanner.Symbology{
 	gozxing.BarcodeFormat_QR_CODE: scanner.QR, gozxing.BarcodeFormat_DATA_MATRIX: scanner.DataMatrix,
+	gozxing.BarcodeFormat_AZTEC:  scanner.Aztec,
 	gozxing.BarcodeFormat_EAN_13: scanner.EAN13, gozxing.BarcodeFormat_EAN_8: scanner.EAN8, gozxing.BarcodeFormat_UPC_E: scanner.UPCE,
 	gozxing.BarcodeFormat_CODE_128: scanner.Code128, gozxing.BarcodeFormat_CODE_93: scanner.Code93,
 	gozxing.BarcodeFormat_CODE_39: scanner.Code39, gozxing.BarcodeFormat_ITF: scanner.ITF14,
@@ -57,6 +63,9 @@ func Supported(request scanner.Request) []scanner.Symbology {
 				result = append(result, symbology)
 			}
 		}
+	}
+	if len(request.Symbologies) == 0 || contains(request.Symbologies, scanner.PDF417) {
+		result = append(result, scanner.PDF417)
 	}
 	return result
 }
@@ -82,7 +91,8 @@ func Image(request scanner.Request, img image.Image) (scanner.Result, error) {
 	if len(wanted) == 0 {
 		return scanner.Result{}, ErrNotFound
 	}
-	bitmap, err := gozxing.NewBinaryBitmapFromImage(img)
+	source := gozxing.NewLuminanceSourceFromImage(img)
+	bitmap, err := gozxing.NewBinaryBitmap(gozxing.NewHybridBinarizer(source))
 	if err != nil {
 		return scanner.Result{}, err
 	}
@@ -122,7 +132,21 @@ func Image(request scanner.Request, img image.Image) (scanner.Result, error) {
 			}
 		}
 		result := scanner.Result{Value: text, Symbology: symbology}
-		return result, request.Accept(result)
+		if request.Accept(result) == nil {
+			return result, nil
+		}
+	}
+	if contains(wanted, scanner.PDF417) {
+		width, height := source.GetWidth(), source.GetHeight()
+		gray := &image.Gray{Pix: source.GetMatrix(), Stride: width, Rect: image.Rect(0, 0, width, height)}
+		pdfBitmap := zxinggo.NewBinaryBitmap(binarizer.NewHybrid(zxinggo.NewGrayImageLuminanceSource(gray)))
+		decoded, err := pdf417.NewPDF417Reader().Decode(pdfBitmap, &zxinggo.DecodeOptions{TryHarder: true})
+		if err == nil {
+			result := scanner.Result{Value: decoded.Text, Symbology: scanner.PDF417}
+			if request.Accept(result) == nil {
+				return result, nil
+			}
+		}
 	}
 	return scanner.Result{}, ErrNotFound
 }
