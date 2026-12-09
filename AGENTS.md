@@ -43,8 +43,16 @@ when you made the change.
 
 ## Pull requests
 
-- After you open a pull request, watch it without asking first: act on
-  failing CI checks and review comments until it is merged or closed.
+- When starting work on a GitHub issue, apply the `codex-managed` label to
+  enroll its discussion in follow-up.
+- Open pull requests for that work from a `codex/` branch, apply the same
+  label, and link the issue in the PR body. Use `Fixes #number` for a complete
+  fix and a regular issue link for partial work.
+- Follow linked issue comments, PR comments and reviews, and checks on the
+  current head. Act on relevant feedback and failing CI without waiting for
+  another request. Resume using GitHub's current state after an interruption.
+  The scheduled monitor follows each enrolled PR through merge. Report a
+  PR closed before merge and resume if it reopens or has a linked replacement.
 
 ## Releases
 
