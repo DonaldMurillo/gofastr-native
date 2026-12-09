@@ -93,3 +93,81 @@ func TestWindowsHostSource(t *testing.T) {
 		t.Errorf("overlay %v", overlay.Replace)
 	}
 }
+
+func TestWindowsWebViewBuildDryRun(t *testing.T) {
+	out := t.TempDir()
+	for _, sub := range []string{"build", "run"} {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{sub, "--pkg", "../../examples/notes/notesmobile", "--out", out, "--dry-run",
+			"--platform", "windows", "--renderer", "webview"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("%s: exit %d: %s", sub, code, stderr.String())
+		}
+		plan := stdout.String()
+		for _, want := range []string{
+			"generate the WebView2 host",
+			"GOOS=windows",
+			"CGO_ENABLED=0",
+			"go build -overlay",
+			"-ldflags=-H=windowsgui",
+			"Notesmobile.exe",
+			"examples/notes/notesmobile/" + windowsMainDir,
+			"(dry run: nothing was executed)",
+		} {
+			if !strings.Contains(plan, want) {
+				t.Errorf("%s plan lacks %q:\n%s", sub, want, plan)
+			}
+		}
+		if strings.Contains(plan, "gomobile") {
+			t.Errorf("%s: the Windows web build binds with gomobile:\n%s", sub, plan)
+		}
+		if started := strings.Contains(plan, "start Notesmobile.exe"); started != (sub == "run") {
+			t.Errorf("%s: start step present %v", sub, started)
+		}
+		if entries, _ := os.ReadDir(out); len(entries) != 0 {
+			t.Errorf("%s --dry-run wrote %d entries", sub, len(entries))
+		}
+	}
+}
+
+func TestWindowsWebViewHostSource(t *testing.T) {
+	a := app{PkgPath: "example.com/notes/notesmobile", Name: `Notes "Desk"`, ID: "com.example.notes", Exe: "Notesmobile", Renderer: "webview", Debuggable: true}
+	work := t.TempDir()
+	pkgDir := filepath.Join(t.TempDir(), "notesmobile")
+	if err := writeWindowsHost(a, pkgDir, work); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(filepath.Join(work, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", source, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("generated main does not parse: %v\n%s", err, source)
+	}
+	imports := map[string]bool{}
+	for _, spec := range file.Imports {
+		imports[strings.Trim(spec.Path.Value, `"`)] = true
+	}
+	for _, want := range []string{a.PkgPath, "github.com/DonaldMurillo/gofastr-native/render/webview2", "github.com/DonaldMurillo/gofastr-native/render/windows/manifest"} {
+		if !imports[want] {
+			t.Errorf("generated main does not import %s", want)
+		}
+	}
+	text := string(source)
+	for _, want := range []string{"webview2.Main(", `"Notes \"Desk\""`, `"com.example.notes"`, "DevTools: true", "app.Handle(", "app.Open(", "Bridge: app.Bridge"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("generated main lacks %q:\n%s", want, text)
+		}
+	}
+
+	// A build that is not for development has no developer tools.
+	a.Debuggable = false
+	release, err := windowsWebMainSource(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(release, []byte("DevTools: false")) || bytes.Contains(release, []byte("DevTools: true")) {
+		t.Errorf("a non-development build turns DevTools on:\n%s", release)
+	}
+}

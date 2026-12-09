@@ -23,7 +23,12 @@
 //            WebView.postWebMessage(..., appOrigin) (frame- and
 //            origin-restricted, unlike addJavascriptInterface). The sim
 //            delivers the same shape.
-// Both carry JSON strings; mobilehost.Host.Bridge is the other end.
+//   Windows  window.chrome.webview, WebView2's channel to the host
+//            window: postMessage sends a string, and the host answers
+//            with a "message" event. WebView2 delivers only the
+//            top-level document's messages, and the host checks their
+//            origin.
+// All carry JSON strings; mobilehost.Host.Bridge is the other end.
 (() => {
   'use strict';
   if (window.__gofastr_transport) return;
@@ -33,21 +38,28 @@
 
   // ---- channel -----------------------------------------------------------
   const ios = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gofastr;
+  const webview2 = !ios && window.chrome && window.chrome.webview;
   let port = null;
   let seq = 0;
   const pending = new Map();
   const waiters = [];
-  if (!ios) {
+  const settle = (data) => {
+    let reply;
+    try { reply = JSON.parse(data); } catch (_) { return; }
+    const done = pending.get(reply.id);
+    if (done) { pending.delete(reply.id); done(reply); }
+  };
+  if (webview2) {
+    // WebView2 has no MessagePort for the host: the window itself is the
+    // channel, ready as soon as the page runs.
+    port = webview2;
+    webview2.addEventListener('message', (e) => settle(e.data));
+  } else if (!ios) {
     window.addEventListener('message', (e) => {
       // The shell's hello carries the port; take the first one only.
       if (port || e.data !== HELLO || !e.ports || !e.ports[0]) return;
       port = e.ports[0];
-      port.onmessage = (m) => {
-        let reply;
-        try { reply = JSON.parse(m.data); } catch (_) { return; }
-        const settle = pending.get(reply.id);
-        if (settle) { pending.delete(reply.id); settle(reply); }
-      };
+      port.onmessage = (m) => settle(m.data);
       while (waiters.length) waiters.shift()();
     });
   }
