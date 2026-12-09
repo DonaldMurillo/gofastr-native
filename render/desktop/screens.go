@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -60,6 +61,8 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	}
 	w := newScreens(app, dir, nil, nil, platformFileDialog())
 	err = Run(ctx, w.view, w.updates)
+	filebridge.Release(w.fileTransfer)
+	w.fileWorkers.Wait()
 	return errors.Join(err, w.controller.Shutdown())
 }
 
@@ -94,14 +97,16 @@ func ScreensDataDir(id string) (string, error) {
 // methods run on the window thread; work finished elsewhere is posted and
 // runs at the start of the next view.
 type screens struct {
-	app        nativeframe.App
-	dir        string
-	controller *nativeframe.Controller
-	started    bool
-	updates    chan struct{}
-	after      func(time.Duration, func()) func() bool
-	run        nativeframe.Runner
-	fileDialog fileDialog
+	app          nativeframe.App
+	dir          string
+	controller   *nativeframe.Controller
+	started      bool
+	updates      chan struct{}
+	after        func(time.Duration, func()) func() bool
+	run          nativeframe.Runner
+	fileDialog   fileDialog
+	fileTransfer string
+	fileWorkers  sync.WaitGroup
 
 	mu     sync.Mutex
 	posted []func()

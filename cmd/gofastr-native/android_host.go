@@ -139,6 +139,14 @@ func (a app) androidBindPackages() []string {
 	return packages
 }
 
+func (a app) androidRuntimeBindPackages() []string {
+	packages := a.androidBindPackages()
+	if a.Renderer == "native" {
+		packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/android/streambind")
+	}
+	return packages
+}
+
 // AndroidExtensionPermissions lists extension permissions the manifest
 // template does not already declare, in a stable order.
 func (a app) AndroidExtensionPermissions() []string {

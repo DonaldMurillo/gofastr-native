@@ -69,7 +69,7 @@ func showFileDialog(owner uintptr, request nativeui.FileRequest) (string, native
 	defer windows.CoUninitialize()
 
 	class := &classFileOpen
-	if request.Export != nil {
+	if request.Export != nil || request.StreamExport != nil {
 		class = &classFileSave
 	}
 	var dialog **fileDialogVTable
@@ -115,24 +115,35 @@ func showFileDialog(owner uintptr, request nativeui.FileRequest) (string, native
 }
 
 func configureFileDialog(dialog **fileDialogVTable, request nativeui.FileRequest) bool {
+	var name string
 	if document := request.Export; document != nil {
-		name := wide(document.Name)
-		hr, _, _ := syscall.SyscallN((*dialog).setFileName, uintptr(unsafe.Pointer(dialog)), uintptr(unsafe.Pointer(name)))
+		name = document.Name
+	} else if export := request.StreamExport; export != nil {
+		name = export.Name
+	}
+	if name != "" {
+		value := wide(name)
+		hr, _, _ := syscall.SyscallN((*dialog).setFileName, uintptr(unsafe.Pointer(dialog)), uintptr(unsafe.Pointer(value)))
 		return int32(hr) >= 0
 	}
-	pick := request.Pick
-	if pick == nil {
+	var caption string
+	var extensions []string
+	if pick := request.Pick; pick != nil {
+		caption, extensions = pick.Title, pick.Extensions
+	} else if pick := request.StreamPick; pick != nil {
+		caption, extensions = pick.Title, pick.Extensions
+	} else {
 		return false
 	}
-	title, err := windows.UTF16PtrFromString(pick.Title)
+	title, err := windows.UTF16PtrFromString(caption)
 	if err != nil {
 		return false
 	}
 	hr, _, _ := syscall.SyscallN((*dialog).setTitle, uintptr(unsafe.Pointer(dialog)), uintptr(unsafe.Pointer(title)))
-	if int32(hr) < 0 || len(pick.Extensions) == 0 {
+	if int32(hr) < 0 || len(extensions) == 0 {
 		return int32(hr) >= 0
 	}
-	pattern := "*" + strings.Join(pick.Extensions, ";*")
+	pattern := "*" + strings.Join(extensions, ";*")
 	filter := fileTypeFilter{label: wide(pattern), pattern: wide(pattern)}
 	hr, _, _ = syscall.SyscallN((*dialog).setFileTypes, uintptr(unsafe.Pointer(dialog)), 1, uintptr(unsafe.Pointer(&filter)))
 	return int32(hr) >= 0
