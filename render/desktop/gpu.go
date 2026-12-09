@@ -323,18 +323,83 @@ func (w *gpuWindow) pointer(point image.Point) {
 		ebiten.SetCursorShape(cursor)
 	}
 	w.button(point, ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft), inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft))
-	if hit.node.kind == tableNode && w.openChoice == "" && w.openMenu == "" {
+	if w.openChoice == "" && w.openMenu == "" {
 		_, delta := ebiten.Wheel()
+		w.wheel(hit, delta)
+	}
+}
+
+// wheelPixels is how far a scroll area moves for one step of the wheel.
+const wheelPixels = 48
+
+// wheel routes a vertical wheel or trackpad movement, positive upward, to
+// the table or text area under the pointer when it has rows to scroll,
+// and otherwise to the scroll area the pointer is over.
+func (w *gpuWindow) wheel(hit placedNode, delta float64) {
+	if delta == 0 || hit.state == nil {
+		return
+	}
+	switch {
+	case hit.node.kind == tableNode && hit.state.viewport.count > hit.state.viewport.page:
 		hit.state.wheel -= delta * 3
 		steps := int(hit.state.wheel)
 		hit.state.wheel -= float64(steps)
 		hit.state.viewport.scroll(steps)
-	}
-	if hit.isText() && w.openChoice == "" && w.openMenu == "" {
-		_, delta := ebiten.Wheel()
+		return
+	case hit.node.kind == areaNode && len(hit.state.edit.lines) > visibleTextLines(hit):
 		b := hit.state.edit
 		b.scrollLine = max(0, min(len(b.lines)-visibleTextLines(hit), b.scrollLine-int(delta*3)))
+		return
 	}
+	key := hit.scroll
+	if hit.node.kind == scrollNode {
+		key = hit.node.key
+	}
+	area, found := w.scene.find(key)
+	if !found || area.node.kind != scrollNode {
+		return
+	}
+	area.state.wheel -= delta * wheelPixels
+	pixels := int(area.state.wheel)
+	area.state.wheel -= float64(pixels)
+	w.scrollArea(key, area.state.offset+pixels)
+}
+
+// scrollArea scrolls an area to offset. A text field in it that is taking
+// input starts a new input session, so the input method's window follows
+// the caret.
+func (w *gpuWindow) scrollArea(key string, offset int) {
+	if !w.scene.scrollTo(key, offset) {
+		return
+	}
+	if item, found := w.scene.find(w.text.key); found && item.scroll == key {
+		w.confirmInput()
+	}
+}
+
+// dragScrollBar moves a scroll area so its thumb is centered on y.
+func (w *gpuWindow) dragScrollBar(area placedNode, y int) {
+	state := area.state
+	track := area.split.Inset(2)
+	thumb := scrollAreaThumb(area)
+	room := track.Dy() - thumb.Dy()
+	if room > 0 && state.extent > state.page {
+		at := max(0, min(room, y-track.Min.Y-thumb.Dy()/2))
+		w.scrollArea(area.node.key, int(int64(at)*int64(state.extent-state.page)/int64(room)))
+	}
+}
+
+// scrollAreaThumb is the thumb of a scroll area's bar, or an empty box
+// when its content fits.
+func scrollAreaThumb(area placedNode) image.Rectangle {
+	state := area.state
+	track := area.split.Inset(2)
+	if state.extent <= state.page || track.Empty() {
+		return image.Rectangle{}
+	}
+	height := min(track.Dy(), max(30, track.Dy()*state.page/state.extent))
+	y := track.Min.Y + int(int64(track.Dy()-height)*int64(state.offset)/int64(state.extent-state.page))
+	return image.Rect(track.Min.X, y, track.Max.X, y+height)
 }
 
 // button routes the left mouse button: drags of the control that took the
@@ -368,6 +433,8 @@ func (w *gpuWindow) button(point image.Point, pressed, justPressed bool) {
 		}
 	case dragging && drag.node.kind == tableNode:
 		w.scrollTo(drag, point.Y)
+	case dragging && drag.node.kind == scrollNode:
+		w.dragScrollBar(drag, point.Y)
 	case dragging && drag.isText():
 		drag.state.edit.move(w.textPosition(drag, point), true)
 		w.revealCaret(drag)
@@ -379,7 +446,7 @@ func (w *gpuWindow) button(point image.Point, pressed, justPressed bool) {
 func (w *gpuWindow) hit(point image.Point) (placedNode, bool) {
 	for i := len(w.scene.items) - 1; i >= 0; i-- {
 		item := w.scene.items[i]
-		if point.In(item.box) && item.state != nil {
+		if point.In(item.box) && item.state != nil && (item.scroll == "" || point.In(item.clip)) {
 			return item, true
 		}
 	}
@@ -440,6 +507,11 @@ func (w *gpuWindow) click(point image.Point) {
 	case splitNode:
 		w.drag = item.node.key
 		w.dragOffset = point.X - item.box.Min.X
+	case scrollNode:
+		if point.In(item.split) {
+			w.drag = item.node.key
+			w.dragScrollBar(item, point.Y)
+		}
 	case detailNode:
 		if point.In(item.copyBox()) && item.focusable() {
 			w.scene.focus = item.node.key
@@ -598,6 +670,18 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	}
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok {
+		return
+	}
+	// Page Up and Page Down scroll the area holding the focus, unless the
+	// focused control pages through rows of its own.
+	if (ev.pageUp || ev.pageDown) && item.scroll != "" && item.node.kind != tableNode && item.node.kind != areaNode {
+		if area, found := w.scene.find(item.scroll); found {
+			page := max(1, area.state.page-2*textLineHeight)
+			if ev.pageUp {
+				page = -page
+			}
+			w.scrollArea(item.scroll, area.state.offset+page)
+		}
 		return
 	}
 	switch item.node.kind {

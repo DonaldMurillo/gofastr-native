@@ -70,7 +70,16 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	p := gpuPainter{screen: screen, dpiScale: w.deviceScale}
 	screen.Fill(background)
 	for _, item := range w.scene.items {
-		w.paintNode(p, item)
+		if item.scroll == "" {
+			w.paintNode(p, item)
+			continue
+		}
+		// A node in a scroll area paints only inside the area's box.
+		if item.box.Overlaps(item.clip) {
+			clipped := p
+			clipped.screen = screen.SubImage(p.rect(item.clip)).(*ebiten.Image)
+			w.paintNode(clipped, item)
+		}
 	}
 	if item, ok := w.scene.find(w.openChoice); ok {
 		for i, option := range item.node.value.(Choice).Options {
@@ -143,6 +152,8 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		}
 	case sliderNode:
 		w.drawSlider(p, item, focus)
+	case scrollNode:
+		p.fill(scrollAreaThumb(item), border)
 	}
 }
 

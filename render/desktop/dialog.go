@@ -65,7 +65,7 @@ func dialogPanelBox(box image.Rectangle, node Node) image.Rectangle {
 
 // naturalHeight reports the height a stack subtree asks for. Children that
 // ask for flexible height count as zero, so content with flexible parts
-// should set an explicit Height.
+// should set an explicit Height. A scroll area asks for its content's.
 func naturalHeight(node Node) int {
 	total := 0
 	switch node.kind {
@@ -77,6 +77,13 @@ func naturalHeight(node Node) int {
 	case horizontalNode:
 		for _, child := range node.children {
 			total = max(total, naturalHeight(child))
+		}
+	case scrollNode:
+		// The panel grows to show the whole content, up to the window's
+		// height, and the area scrolls the rest.
+		total = node.request(false)
+		if total == 0 {
+			total = naturalHeight(node.children[0])
 		}
 	default:
 		total = node.request(false)

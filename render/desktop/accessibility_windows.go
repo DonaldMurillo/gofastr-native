@@ -75,6 +75,7 @@ const (
 	accPropEnabled            = 30010
 	accPropHelp               = 30013
 	accPropIsControl          = 30016
+	accPropIsOffscreen        = 30022
 	accPropIsContent          = 30017
 	accPropIsPassword         = 30019
 	accPropValue              = 30045
@@ -884,6 +885,8 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 		*out = accVarBool(el.Role != accSplitterRole)
 	case accPropIsPassword:
 		*out = accVarBool(false)
+	case accPropIsOffscreen:
+		*out = accVarBool(el.Offscreen)
 	case accPropValue:
 		switch el.Role {
 		case accInputRole, accAreaRole, accComboRole:
@@ -1870,6 +1873,7 @@ func (w *gpuWindow) accDefaultActions() accActions {
 					w.openChoice = ""
 				}
 				w.scene.focus = key
+				w.scene.reveal(key)
 			}
 		},
 	}
