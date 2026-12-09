@@ -1343,11 +1343,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Form fields are text inputs, text areas, switches and select boxes.
   Date and time fields are text inputs showing `YYYY-MM-DD` and `HH:MM`.
 - A screen's text alone in a pane, such as the devices companion's app
-  log, is a read-only text area: the wheel and the arrow keys scroll it,
-  and its text can be selected and copied. Page Up and Page Down do not
-  move it yet. Lines do not wrap; a line wider than the pane scrolls
-  sideways with the caret. Beside a list or a form, and in a sheet, the text is a
-  paragraph as before.
+  log, is a read-only text area: the wheel, the arrow keys and Page Up
+  and Page Down scroll it, and its text can be selected and copied.
+  Beside a list or a form, and in a sheet, the text is a paragraph as
+  before.
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
@@ -1649,7 +1648,12 @@ Toolbar icons and the UI font in fields:
   method's caret rectangle and the preedit. Up and Down in a text area
   keep the caret's x position, and moving through a shorter line does
   not lose it; they used to keep the character count, which only
-  matched in a monospaced font. Text areas do not wrap lines.
+  matched in a monospaced font. Text areas wrap a line wider than
+  themselves after its last space that fits, or between characters in
+  a longer word, and wrap again when their width changes, keeping the
+  text at the top in view. Up, Down, Home and End move along the
+  wrapped lines, and Page Up and Page Down move the caret a page less
+  one line. Text inputs stay on one line and scroll sideways.
   `Field.Mono` keeps Go Mono for code or logs. Tables still use it.
 
 Unit tests cover the icon mapping, the SVG reading (arcs, relative
@@ -2158,6 +2162,25 @@ and recovers retired live reads without replaying writes or replacing inputs.
   copy. The
   Windows renderer drew it and installed and uninstalled a build on an
   Android emulator (see [Windows native renderer](#windows-native-renderer)).
+- The companion's device list and a device's app list are `live/v1`
+  screens. Their version is a hash of the screen as drawn, so a change the
+  screen does not show, such as a developer disk image mounting, does not
+  redraw it. Their watch reads the devices every 3 seconds and a device's
+  apps every 10. An app read that fails keeps the last list and does not
+  count as a change. A read cut short when the watch ends is dropped.
+  Tested through the runtime's command protocol against a fake source: a
+  new emulator and a new app each answer a watch as changed. The desktop
+  windows do not watch live screens yet, so in them the lists still change
+  only on Refresh or after 30 seconds. A live run against real devices:
+  NOT RUN.
+- `build --platform macos --icon` makes `AppIcon.icns` with `sips` and
+  `iconutil` and names it in Info.plist, for the GPU window and the
+  AppKit renderer alike. `cmd/gofastr-devices/icon/icon.png` is the
+  companion's icon, drawn by `gen.go` beside it. On 9 Dec 2026 the
+  companion built with it on one Mac, as `Devices.app`, and opened through
+  Launch Services (`open`, as the Dock does, without the shell's `PATH`).
+  It listed an iPhone over Wi-Fi and a shut-down simulator. The icon in
+  the Dock was not looked at: NOT RUN.
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
   crashed at launch on the iOS 27.2.1 iPhone (`EXC_BREAKPOINT` in
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the

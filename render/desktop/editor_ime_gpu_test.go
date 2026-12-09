@@ -6,6 +6,8 @@ import (
 	"image"
 	"strings"
 	"testing"
+
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
 )
 
 // newIMETestWindow builds a window whose view is rebuilt from state so
@@ -257,5 +259,37 @@ func TestReadOnlyAreaRefusesEdits(t *testing.T) {
 	}
 	if start, end := b.selection(); start != 0 || end != 5 {
 		t.Fatalf("selection = [%d,%d), want [0,5)", start, end)
+	}
+}
+
+// A text area wraps a line wider than itself, and Down from a wrapped line
+// lands on the line below it in view.
+func TestTextAreaWrapsToItsWidth(t *testing.T) {
+	long := strings.Repeat("word ", 60)
+	w, focus := newIMETestWindow(t, func() Node {
+		return TextArea("log", Field{Value: long + "\nlast", ReadOnly: true}).Height(200)
+	})
+	focus("log")
+	item, _ := w.scene.find("log")
+	lines := w.wrappedLines(item)
+	if lines < 4 {
+		t.Fatalf("%d lines for a 300-character line in a 640-pixel area", lines)
+	}
+	b := focusedBuffer(t, w, "log")
+	for line := 0; line+1 < lines; line++ {
+		lo, hi := b.lineBounds(line)
+		if width := text.Advance(b.value[lo:hi], w.fieldFace(item)); width > float64(item.textClip().Dx()) {
+			t.Fatalf("line %d is %.0f pixels wide", line, width)
+		}
+	}
+	b.move(0, false)
+	down := w.verticalPosition(item, 1)
+	if b.line(down) != 1 {
+		t.Fatalf("Down went to line %d", b.line(down))
+	}
+	// A page down from the top moves by the lines in view less one.
+	page := max(1, visibleTextLines(item)-1)
+	if got := b.line(w.verticalPosition(item, page)); got != min(lines-1, page) {
+		t.Fatalf("a page went to line %d, want %d", got, min(lines-1, page))
 	}
 }
