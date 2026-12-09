@@ -339,8 +339,10 @@ func (s *scene) placeScroll(item placedNode) {
 }
 
 // scrollHeight is the height node takes in a scroll area: the height it
-// asks for, or for a stack its children's with their gaps. A flexible
-// node counts as scrollFlexMin and an empty node as zero.
+// asks for, or for a container what its children take: a stack's
+// children with their gaps, the taller side of a row or split, a tab
+// strip's header and page. A flexible node counts as scrollFlexMin and an
+// empty node as zero.
 func scrollHeight(node Node) int {
 	if node.kind == emptyNode {
 		return 0
@@ -355,12 +357,16 @@ func scrollHeight(node Node) int {
 			total += scrollHeight(child)
 		}
 		total += node.gap * max(0, len(node.children)-1)
-	case horizontalNode:
+	case horizontalNode, splitNode:
+		// Side by side: the taller side.
 		for _, child := range node.children {
 			total = max(total, scrollHeight(child))
 		}
-	case panelNode:
+	case panelNode, dialogNode:
+		// A dialog's base is what lies in the area; its panel is a layer.
 		total = scrollHeight(node.children[0])
+	case tabsNode:
+		total = tabsHeaderHeight + scrollHeight(node.children[0])
 	default:
 		total = scrollFlexMin
 	}

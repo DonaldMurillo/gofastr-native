@@ -241,3 +241,45 @@ func TestScrollAccessibilityReportsScrolledBoxes(t *testing.T) {
 		t.Fatal("scrolling did not change the accessibility state")
 	}
 }
+
+// TestScrollMeasuresContainers checks that a form inside a tab strip or a
+// split still sets the scroll area's extent, so its last field can be
+// reached.
+func TestScrollMeasuresContainers(t *testing.T) {
+	fields := func(prefix string) Node {
+		nodes := make([]Node, 10)
+		for i := range nodes {
+			nodes[i] = TextInput(fmt.Sprintf("%s-%d", prefix, i), Field{Label: "Field", Change: func(string) {}})
+		}
+		return VStack(8, nodes...)
+	}
+	form := 10*58 + 9*8
+	for _, c := range []struct {
+		name  string
+		child Node
+		last  string
+		want  int
+	}{
+		{"tabs", TabStrip("tabs", Tabs{Labels: []string{"One", "Two"}, Change: func(int) {}}, fields("tab")), "tab-9", tabsHeaderHeight + form},
+		{"split", Split("split", 50, fields("left"), Text("short")), "left-9", form},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var s scene
+			if err := s.set(Scroll("area", c.child)); err != nil {
+				t.Fatal(err)
+			}
+			s.layout(image.Pt(400, 300))
+			area, _ := s.find("area")
+			if area.state.extent != c.want {
+				t.Fatalf("extent %d, want %d", area.state.extent, c.want)
+			}
+			if !s.request(c.last) {
+				t.Fatalf("%s could not take the focus", c.last)
+			}
+			last, _ := s.find(c.last)
+			if !last.box.In(last.clip) {
+				t.Fatalf("%s at %v is outside the area %v", c.last, last.box, last.clip)
+			}
+		})
+	}
+}

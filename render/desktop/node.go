@@ -75,7 +75,8 @@ func Split(key string, percent int, first, second Node) Node {
 // changes when it shows other content, such as another record.
 //
 // The child is laid out at its full height: the heights its nodes ask
-// for, plus gaps and padding. Inside a scroll area a child with a
+// for, plus gaps and padding. Stacks, rows, splits, panels and tab strips
+// are measured through to their children. Inside a scroll area a child with a
 // flexible height gets at least 120 logical pixels (an empty node, used
 // as a spacer, gets none), and when the content is shorter than the area
 // the flexible children share the room left over, as they do in a stack.
