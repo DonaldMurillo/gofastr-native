@@ -75,12 +75,6 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 		}
 		a.Extensions = definitions
 	}
-	if a.Renderer == "native" && a.HostTemplate == "" && a.CameraUsage == defaultCameraUsage {
-		a.CameraUsage = "Use the camera when you choose to take a photo, scan a code, or place an AR anchor."
-		if a.IOSCaptureBinding() {
-			a.CameraUsage = "Use the camera when you choose to take a photo, record video, scan a code, or place an AR anchor."
-		}
-	}
 	return assembleIOSBundle(r, a, out, t, signer, release, traceFlags)
 }
 
@@ -213,12 +207,23 @@ func (a app) IOSCaptureBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/capture/capturebind")
 }
 
+func (a app) iosCameraUsage() string {
+	if a.Renderer != "native" || a.HostTemplate != "" || a.CameraUsage != defaultCameraUsage {
+		return a.CameraUsage
+	}
+	if a.IOSCaptureBinding() {
+		return "Use the camera when you choose to take a photo, record video, scan a code, or place an AR anchor."
+	}
+	return "Use the camera when you choose to take a photo, scan a code, or place an AR anchor."
+}
+
 func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 	src := filepath.Join(directory, "App.swift")
 	if err := r.do("generate the Swift host and Info.plist", func() error {
 		if err := writeRendered("templates/ios/App.swift.tmpl", src, a); err != nil {
 			return err
 		}
+		a.CameraUsage = a.iosCameraUsage()
 		return writeRendered("templates/ios/Info.plist.tmpl", filepath.Join(directory, "Info.plist"), a)
 	}); err != nil {
 		return nil, err
