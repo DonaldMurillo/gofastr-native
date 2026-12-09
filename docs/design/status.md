@@ -2143,6 +2143,10 @@ the example app still authors only Go screen definitions.
 Reminder fields are metadata; scheduling is an explicit device-service action.
 Notes paging is repository-backed; the Files library currently covers the 200
 most recent active notes. Optional native iOS custom links use `--url-scheme notes-demo`.
+UIKit also implements `open-url/v1` and packages Associated Domains with
+`--app-link-hosts`. SDK compilation and executable handoff and route admission
+contracts cover this path. Provisioned signing, site association, and actual
+UIKit handoff and scene delivery are **NOT RUN**. See [iOS web links](../ios-web-links.md).
 
 Existing whole-GoFastr-web-app hosting remains independent and supported.
 `notesweb` preserves that handwritten web presentation; the terminal adapter

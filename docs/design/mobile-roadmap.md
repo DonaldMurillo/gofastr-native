@@ -333,8 +333,9 @@ hosted-WebView provider acceptance, and M6 extensions remain separate gates.
   task-shaped screens within the one Notes application to
   expose accidental coupling; do not create another example app.
 - Expand sharing/files, media and permission workflows through typed capabilities.
-  Complete device acceptance for custom-scheme entry and route restoration;
-  verified Universal Links and full scene restoration are separate work.
+  Complete device acceptance for custom-scheme entry, UIKit
+  [Universal Links](../ios-web-links.md) and route restoration. Full scene
+  restoration remains separate work.
 - Paging gate: a dataset exceeding the original 200-note cap actually pages through the
   repository; query changes reject old pages, selection follows stable IDs,
   tabs preserve the declared context, and required/optional capabilities behave

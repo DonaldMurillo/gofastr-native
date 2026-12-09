@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ type fakeProfile struct {
 	getTaskAllow      bool
 	keychain, groups  []string
 	appleSignIn       []string
+	associatedDomains []string
 	expiry            time.Time
 	cert              []byte
 }
@@ -84,6 +86,9 @@ func (f fakeProfile) xml() []byte {
 	}
 	if f.appleSignIn != nil {
 		fmt.Fprintf(&b, "<key>com.apple.developer.applesignin</key>%s", arr(f.appleSignIn))
+	}
+	if f.associatedDomains != nil {
+		fmt.Fprintf(&b, "<key>%s</key>%s", entAssociatedDomains, arr(f.associatedDomains))
 	}
 	b.WriteString("</dict></dict></plist>")
 	return []byte(b.String())
@@ -290,6 +295,7 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	profiles := map[string]fakeProfile{}
 	app := newFakeProfile(id)
 	app.groups = []string{group}
+	app.associatedDomains = []string{"*"}
 	paths := map[string]string{}
 	for label, f := range map[string]fakeProfile{"app": app, "share": newFakeProfile(id + ".Share"), "widget": newFakeProfile(id + ".Widget")} {
 		f.cert = app.cert
@@ -322,7 +328,8 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 		"--id", id, "--out", out, "--team-id", testTeam, "--sign-identity", app.sha1(),
 		"--provisioning-profile", paths["app"], "--receive-shares", "--share-provisioning-profile", paths["share"],
 		"--widgets", "--url-scheme", "notes-release", "--widget-provisioning-profile", paths["widget"],
-		"--app-group", group, "--secure-storage", "--biometric-usage", "Unlock your notes")
+		"--app-group", group, "--secure-storage", "--biometric-usage", "Unlock your notes",
+		"--app-link-hosts", "links.example.org,links.example.net")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
 	}
@@ -355,5 +362,34 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 		"--provisioning-profile", paths["app"], "--profile", "release", "--build-number", "4")
 	if code == 0 || !strings.Contains(stderr, "needs an ad hoc distribution profile") {
 		t.Fatalf("release with a development profile: exit %d\n%s", code, stderr)
+	}
+}
+
+func TestIOSUniversalLinkProfileGrants(t *testing.T) {
+	const id = "dev.gofastr.notes.links"
+	profile := newFakeProfile(id)
+	path := filepath.Join(t.TempDir(), "test.mobileprovision")
+	if err := os.WriteFile(path, []byte("cms-wrapped stand-in"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore, injected := decodeProvisioningProfile, profileDecoderInjected
+	t.Cleanup(func() { decodeProvisioningProfile, profileDecoderInjected = restore, injected })
+	profileDecoderInjected = true
+	decodeProvisioningProfile = func(_ *runner, _ string) ([]byte, error) { return profile.xml(), nil }
+	args := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run",
+		"--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", profile.sha1(),
+		"--provisioning-profile", path, "--app-link-hosts", "links.example.org,links.example.net"}
+	for _, grants := range [][]string{nil, {"applinks:links.example.org"}, {"applinks:links.example.org", "applinks:links.example.net"}, {"*"}} {
+		profile.associatedDomains = grants
+		code, _, stderr := runCLI(t, args...)
+		if accepted := len(grants) == 2 || slices.Contains(grants, "*"); accepted != (code == 0) ||
+			(!accepted && !strings.Contains(stderr, entAssociatedDomains+" applinks:links.example.net not granted")) {
+			t.Fatalf("associated domains profile grants %v: exit %d, %s", grants, code, stderr)
+		}
+	}
+	profile.appID = testTeam + ".*"
+	code, _, stderr := runCLI(t, args...)
+	if code == 0 || !strings.Contains(stderr, "use an explicit App ID") {
+		t.Fatalf("wildcard App ID with Associated Domains: exit %d, %s", code, stderr)
 	}
 }

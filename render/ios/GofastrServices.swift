@@ -69,6 +69,7 @@ struct MobileServiceRequest: Codable {
     let notification: MobileNotificationRequest?
     let share: MobileShareRequest?
     var browser: MobileBrowserRequest? = nil
+    var openURL: MobileOpenURLRequest? = nil
     let clipboard: MobileClipboardRequest?
     let audio: MobileAudioRequest?
     let incomingShare: MobileIncomingShareRequest?
@@ -91,13 +92,14 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
         try notification?.validate()
         try share?.validate()
         try browser?.validate()
+        try openURL?.validate()
         if let clipboard, clipboard.text.utf8.count > MobileServiceBounds.maximumText || clipboard.text.contains("\0") { throw MobileServiceFailure.tooLarge }
         try audio?.validate()
         try incomingShare?.validate()

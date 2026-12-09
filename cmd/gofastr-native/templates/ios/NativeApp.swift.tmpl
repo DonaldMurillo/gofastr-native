@@ -66,13 +66,21 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var renderer: GofastrNativeRenderer { (UIApplication.shared.delegate as! AppDelegate).renderer }
+{{if .AppLinkHosts}}    private let appLinkHosts = [{{range $i, $host := .AppLinkHosts}}{{if $i}}, {{end}}"{{$host}}"{{end}}]
+{{end}}
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         window = renderer.makeWindow(scene: scene)
 {{if .URLScheme}}        options.urlContexts.forEach { _ = open($0.url) }
+{{end}}{{if .AppLinkHosts}}        options.userActivities.forEach { renderer.openUniversalLink($0, allowedHosts: appLinkHosts) }
 {{end}}    }
 
+{{if .AppLinkHosts}}    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        renderer.openUniversalLink(userActivity, allowedHosts: appLinkHosts)
+    }
+
+{{end}}
 {{if .URLScheme}}    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         contexts.forEach { _ = open($0.url) }
     }

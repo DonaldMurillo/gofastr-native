@@ -29,6 +29,12 @@ This repository holds two Go modules, tagged separately:
   `NSSpeechRecognitionUsageDescription` together with
   `--microphone-usage`; without both, UIKit advertises only `speak`. See
   [speech](docs/speech.md). iOS simulator and device runs: NOT RUN.
+- UIKit implements `open-url/v1`, handing web URLs to the system through
+  `UIApplication.open` and returning the outcome to Go. Native `ios-sim`
+  and `ios-device` builds accept `--app-link-hosts` and claim `applinks:<host>`
+  entries in the app's Associated Domains entitlement. Warm and cold Universal
+  Link routing on a provisioned device is **NOT RUN**. See
+  [iOS web links](docs/ios-web-links.md).
 - `build --platform macos` takes `--icon`, a square PNG at least 512
   pixels wide. The app bundle gets an `AppIcon.icns` made from it at each
   size macOS draws.

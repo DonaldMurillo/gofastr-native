@@ -167,9 +167,9 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 		return appDir, signer.sign(r, "app", a.ID, appDir)
 	}
 	signArgs := []string{"--force", "--sign", "-", "--timestamp=none"}
-	if a.AppGroup != "" || a.SecureStorage {
+	if a.AppGroup != "" || a.SecureStorage || len(a.AppLinkHosts) != 0 {
 		entitlements := filepath.Join(work, "ios", "Host.entitlements")
-		if err := r.do("generate simulator app-group and private Keychain entitlements", func() error {
+		if err := r.do("generate simulator host entitlements", func() error {
 			signing := a
 			signing.Push = false
 			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, signing)

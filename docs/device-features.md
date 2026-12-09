@@ -14,7 +14,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | --- | --- | --- | --- |
 | Device and battery snapshots | `ServiceRequest.DeviceInfo` | Build metadata, sticky battery intent, PowerManager | Unsupported |
 | In-app browser | `ServiceRequest.Browser` | Unavailable | SFSafariViewController (`browser/v1`) |
-| Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`); see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | Not implemented |
+| Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
 | Receive shares | `ServiceRequest.IncomingShare` | SEND intents and a private inbox | Share extension and App Group inbox |
 | Secrets and authentication | `ServiceRequest.SecureStorage` | Keystore AES-GCM and BiometricPrompt | Keychain and LocalAuthentication |
 | Home-screen summary | `ServiceRequest.Widget` | AppWidgetProvider and RemoteViews | WidgetKit extension and App Group snapshot |
@@ -43,7 +43,7 @@ Done/Close/Cancel labels are optional; dismissal reports completed, not page-loa
 success. Android and WebView do not fall back to opening an external browser.
 `ServiceRequest.OpenURL` (`device/links`) is the separate external handoff:
 it accepts only URLs the browser service would accept, plus stricter host and
-port checks, and is implemented on native Android only.
+port checks, and is implemented on native Android and iOS.
 Try **About → Open docs** in the native Starter example. See the
 [UIKit service notes](../render/ios/docs/services.md#in-app-browser).
 
