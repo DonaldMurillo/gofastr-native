@@ -1976,11 +1976,12 @@ the Go completed continuation screen. The test waits for hittable Safari chrome
 and taps the Done control's center coordinate. Physical-device and VoiceOver
 acceptance: NOT RUN.
 
-The [typed barcode scanner](../scanner.md) adds `scanner/v1` to native iOS and a
-**Scan code** action to the device-features example. Simulator XCUITests cover
-the QR image/Vision fixture and cancellation through the real service wire.
-Hardware camera acceptance: **NOT RUN**; simulator checks do not establish
-physical barcode, permission, interruption or accessibility acceptance.
+The [typed barcode scanner](../scanner.md) offers live camera scanning and
+image selection from Photos on native iOS. The device-features example shows
+the modes negotiated by Go. Earlier simulator XCUITests covered the QR
+fixture and cancellation. Executable Swift checks now cover the bounded
+Vision decoder and picker cancellation state. Runtime acceptance for the
+new picker flow, camera and accessibility is **NOT RUN**.
 Native Android serves the same `scanner/v1` request through the opt-in
 `extension/barcode` adapter. It decodes live camera frames, a still photo or a
 selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
@@ -2014,9 +2015,9 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
-On Android, Notes also opens a user-controlled calendar event editor through
-the calendar/v1 `edit` operation; closing it does not confirm saving. iOS and
-WebView return unsupported for `edit`. Etar 1.0.57 on an Android API 34 emulator
+Notes opens the system calendar event editor on Android and in iOS builds
+with `--calendar`. EventKitUI can confirm a save. Android reports editor
+closure with the save outcome unknown. WebView reports unsupported. Etar 1.0.57 on an Android API 34 emulator
 accepted an earlier epoch-millisecond revision of this request (expected title
 and next-hour slot, offline-calendar save with matching provider values,
 completed outcome); the current RFC 3339 wire has NOT RUN on an emulator.
@@ -2389,20 +2390,19 @@ checked only in a container. The GPU window runs on all three; on Linux
 it has been checked under Xvfb with software OpenGL (see
 [Linux GPU window](#linux-gpu-window)).
 
-Calendar events: bounded `device/calendar` add/read/status/edit contract. The
-opt-in iOS EventKit adapter implements status/add/read; Android implements only
-`edit`, which opens the system calendar editor without confirming a save (see
-[calendar events](../calendar-events.md)). The device-features example passed
-an iPhone 17 / iOS 26.5 simulator UI test with pregranted calendar access:
-add a sample event, report full authorization, and show its title/start after
-reading the next seven days. Permission prompts/hardware acceptance: NOT RUN.
+The opt-in [iOS calendar adapter](../calendar-events.md) supports prefilled
+system editing, status, add/read, writable destination listing and
+update/delete for modifiable nonrecurring events. Android advertises
+`edit`. Go and Swift contract checks cover operation discovery and editor
+outcomes. An earlier iPhone 17 simulator run on iOS 26.5 covered direct add,
+status and read with pregranted access. Runtime acceptance for the new
+calendar operations, permission prompts and hardware is **NOT RUN**.
 
-The negotiated renderer contract reports those calendar operations and
-[scanner modes](../scanner.md). UIKit reports live scanning when available.
-The compiled Android barcode adapter reports image selection and adds live
-preview when the build enables the camera and the device has one. Still photo
-capture also needs a system camera app. Go and Java tests cover operation
-discovery. On-device operation discovery and scanner acceptance: **NOT RUN**.
+UIKit advertises [selected-image scanning](../scanner.md) and adds live
+scanning when a camera and purpose text are configured. The compiled Android
+barcode adapter also advertises a still-photo mode when a system camera app
+is available. Go, Java and Swift tests cover operation discovery. Runtime
+acceptance for the new iOS image mode is **NOT RUN**.
 `inspect` also covers AppKit, Win32, GTK and GPU using
 [synthetic profiles](../debugging.md#profiles).
 

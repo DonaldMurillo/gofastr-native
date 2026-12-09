@@ -6,12 +6,12 @@ import (
 )
 
 func TestRequest(t *testing.T) {
-	for _, request := range []Request{{Title: "Scan"}, {Title: strings.Repeat("é", 100), Symbologies: []Symbology{QR, EAN13, EAN8, UPCE, Code39, Code93, Code128, ITF14, PDF417, Aztec, DataMatrix}}} {
+	for _, request := range []Request{{Title: "Scan"}, {Title: "Scan", Mode: ModeLive}, {Title: "Scan", Mode: ModeImage}, {Title: "Scan", Mode: ModePhoto}, {Title: strings.Repeat("é", 100), Symbologies: []Symbology{QR, EAN13, EAN8, UPCE, Code39, Code93, Code128, ITF14, PDF417, Aztec, DataMatrix}}} {
 		if err := request.Validate(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, request := range []Request{{}, {Title: " "}, {Title: "bad\n"}, {Title: "\xff"}, {Title: strings.Repeat("é", 101)}, {Title: "Scan", Symbologies: []Symbology{"unknown"}}, {Title: "Scan", Symbologies: []Symbology{QR, QR}}} {
+	for _, request := range []Request{{}, {Title: "Scan", Mode: "other"}, {Title: " "}, {Title: "bad\n"}, {Title: "\xff"}, {Title: strings.Repeat("é", 101)}, {Title: "Scan", Symbologies: []Symbology{"unknown"}}, {Title: "Scan", Symbologies: []Symbology{QR, QR}}} {
 		if request.Validate() == nil {
 			t.Errorf("accepted %#v", request)
 		}

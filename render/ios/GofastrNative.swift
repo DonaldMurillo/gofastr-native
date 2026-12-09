@@ -282,8 +282,8 @@ final class MobileHost {
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
-        if capabilities["scanner/v1"] == "available", MobileScannerController.available { operations["scanner/v1"] = ["live"] }
-        if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = ["status", "add", "read"] }
+        if capabilities["scanner/v1"] == "available" { operations["scanner/v1"] = MobileScannerController.operations.map(\.rawValue) }
+        if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
             // Older Go runtimes reject the extra field before opening a connection.

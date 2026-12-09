@@ -15,7 +15,18 @@ func TestCalendarSwiftContract(t *testing.T) {
 	directory := t.TempDir()
 	source := swiftSources(t, directory, Sources, "GofastrCalendar.swift")
 	now := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
-	requests := []calendar.Request{{Operation: calendar.Status}, {Operation: calendar.Add, Event: &calendar.Event{Title: "Lunch", Start: now, End: now.Add(time.Hour)}}, {Operation: calendar.Read, From: now, To: now.Add(time.Hour)}, {Operation: calendar.Edit, Event: &calendar.Event{Title: "Lunch", Start: now, End: now.Add(time.Hour)}}}
+	lunch := &calendar.Event{Title: "Lunch", Start: now, End: now.Add(time.Hour), Location: "Office", Notes: "Bring lunch"}
+	day := time.Date(2026, 3, 8, 0, 0, 0, 0, time.FixedZone("UTC+14", 14*3600))
+	requests := []calendar.Request{
+		{Operation: calendar.Status},
+		{Operation: calendar.Add, Event: lunch},
+		{Operation: calendar.Read, From: now, To: now.Add(time.Hour)},
+		{Operation: calendar.Edit, Event: lunch},
+		{Operation: calendar.Calendars},
+		{Operation: calendar.Update, Identifier: "event-1", CalendarIdentifier: "work", Event: lunch},
+		{Operation: calendar.Delete, Identifier: "event-1"},
+		{Operation: calendar.Edit, CalendarIdentifier: "work", Event: &calendar.Event{Title: "Away", AllDay: true, Start: day, End: day.AddDate(0, 0, 1)}},
+	}
 	data, err := json.Marshal(requests)
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +51,40 @@ import Foundation
   try requests[1].accept(MobileCalendarResult(identifier: "event-1"))
   try requests[2].accept(MobileCalendarResult(events: []))
   try requests[3].accept(MobileCalendarResult())
+  precondition(requests[3].event?.title == "Lunch" && requests[3].event?.location == "Office" && requests[3].event?.notes == "Bring lunch")
+  precondition(requests[1].access(editorCanSaveWithoutPermission: true) == .writeOnly)
+  precondition(requests[3].access(editorCanSaveWithoutPermission: true) == .none)
+  precondition(requests[3].access(editorCanSaveWithoutPermission: false) == .full)
+  precondition(requests[7].access(editorCanSaveWithoutPermission: true) == .full)
+  for request in requests[4...6] { precondition(request.access(editorCanSaveWithoutPermission: true) == .full) }
+  precondition(MobileCalendarRequest.operations(enabled: false).isEmpty)
+  precondition(Set(MobileCalendarRequest.operations(enabled: true)) == Set(requests.map(\.operation)))
+
+  let saved = MobileCalendarEditorAction.saved
+  precondition(saved.status == "completed" && saved.calendar?.wire["editorOutcome"] as? String == "saved")
+  precondition(saved.calendar?.wire["identifier"] == nil)
+  try requests[3].accept(saved.calendar!)
+  let cancelled = MobileCalendarEditorAction.cancelled
+  precondition(cancelled.status == "cancelled" && cancelled.calendar == nil)
+  let closed = MobileCalendarEditorAction.closed
+  precondition(closed.status == "completed" && closed.calendar?.wire["editorOutcome"] as? String == "closed")
+  let deleted = MobileCalendarEditorAction.deleted
+  precondition(deleted.status == "completed" && deleted.calendar?.wire["editorOutcome"] as? String == "deleted")
+
+  let work = MobileCalendarDestination(identifier: "work", title: "Work")
+  try requests[4].accept(MobileCalendarResult(calendars: [work]))
+  try requests[5].accept(MobileCalendarResult(identifier: "moved-event"))
+  try requests[6].accept(MobileCalendarResult())
+  do { try requests[4].accept(MobileCalendarResult(calendars: [work, work])); fatalError("Accepted duplicate destinations") } catch {}
+  do { try requests[5].accept(MobileCalendarResult(editorOutcome: .saved)); fatalError("Accepted editor outcome for a direct update") } catch {}
+  do { try requests[6].accept(MobileCalendarResult(identifier: "event-1")); fatalError("Accepted an identifier on delete") } catch {}
+
+  let (start, end) = try requests[7].event!.allDayDates(in: TimeZone(identifier: "America/New_York")!)
+  precondition(start == MobileCalendarEvent.date("2026-03-08T00:00:00-05:00"))
+  precondition(end == MobileCalendarEvent.date("2026-03-09T00:00:00-04:00"))
+  var nonMidnight = requests[7]
+  nonMidnight.event?.start = "2026-03-08T01:00:00+14:00"
+  do { try nonMidnight.validate(); fatalError("Accepted non-midnight all-day date") } catch {}
   do { try requests[3].accept(MobileCalendarResult(identifier: "event-1")); fatalError("Accepted editor identifier") } catch {}
   do { try requests[0].accept(MobileCalendarResult()); fatalError("Accepted missing authorization") } catch {}
   do { try requests[1].accept(MobileCalendarResult(identifier: "event-1", events: [])); fatalError("Accepted unrelated events") } catch {}

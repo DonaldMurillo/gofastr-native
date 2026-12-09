@@ -12,46 +12,38 @@ starting audio. Cancel on backgrounding and ignore retired provider callbacks.
 
 ## Barcode scanner
 
-`GofastrScanner.swift` implements the typed `scanner/v1` sheet using
-AVFoundation metadata capture. It stops capture before returning the first
-accepted value, cancellation, background or interruption outcome. Permission
-is requested only on sheet appearance. Camera hardware and nonblank camera
-purpose text gate capability discovery. Simulator-only QR generation and
-Vision decoding, bounds, and the standalone XCUITest command are documented in
-[scanner](../../../docs/scanner.md). Hardware camera acceptance: **NOT RUN**.
+`GofastrScanner.swift` offers `image` through PHPicker and Vision, and `live`
+through AVFoundation when camera hardware and purpose text are available.
+Both modes use the same result validation and settle through the shared
+service runner after dismissal. Read provider bytes inside the file
+representation callback. The provider removes its temporary file when that
+callback returns. Decode the bounded image off the main thread. On
+cancellation, release the provider and ignore late work. See
+[scanner](../../../docs/scanner.md) for the app-facing API and acceptance.
 
 ## Calendar events
 
 The opt-in native build flag `--calendar` enables `calendar/v1`.
-`--calendar-usage` overrides the default purpose text used for
+`--calendar-usage` overrides the purpose text used for
 `NSCalendarsFullAccessUsageDescription`,
 `NSCalendarsWriteOnlyAccessUsageDescription`, and legacy
-`NSCalendarsUsageDescription`. Disabled builds advertise unavailable.
-Android advertises available but implements only `edit`.
+`NSCalendarsUsageDescription`.
 
-`device/calendar.Request` supports status (no prompt), add, and read. The
-Android-only `edit` operation (system editor) validates here and returns
-unsupported; see [calendar events](../../../docs/calendar-events.md).
-On iOS 17+, add requests write-only access and read requests full access;
-older systems use legacy event access. Denied access returns a denied outcome.
-Adds save once to the default calendar for new events. EventKit work runs on
-a private serial queue. Cancellation before execution prevents a save; once
-execution starts the observed save outcome is returned, never replayed.
+`GofastrCalendar.swift` opens the prefilled editor with EventKitUI. The
+delegate can confirm a save or report cancellation or deletion. A dismissal
+without a delegate action yields an unknown save outcome. Keep the store and
+event paired for the editor's lifetime. Direct provider work runs on a
+private serial queue. Cancellation before submission can prevent a write.
+After submission, return the provider outcome when it arrives and avoid
+replaying the write. See [calendar events](../../../docs/calendar-events.md)
+for operation discovery, authorization and limits.
 
-Titles are required plain text, at most 200 UTF-8 bytes; locations are at most
-200 bytes and notes at most 2000 bytes without control characters. Dates use
-RFC3339 timestamps; end may equal start. Reads require an increasing range of
-at most 366 days and return at most 100 events (default 20). Invalid or oversized
-external records are omitted. Results carry event identifiers, never OS paths.
-Trace records contain capability/status metadata, not event content.
-
-Foundation executable wire checks and UIKit compilation cover the adapter.
-The opt-in `scripts/ios_calendar_smoke.py` XCUITest installs the device-features
-example, grants calendar access with simctl, adds a sample event, verifies full
-authorization, and reads the event title/start back on screen. This passed on
-an iPhone 17 simulator with iOS 26.5. The read-result screenshot showed
-`GoFastr sample event` followed by its RFC3339 start timestamp.
-Permission-prompt, hardware, lifecycle, and accessibility acceptance: NOT RUN.
+An earlier simulator run of `scripts/ios_calendar_smoke.py` used pregranted
+access to add a sample event, report full authorization and display the
+event title and start on an iPhone 17 with iOS 26.5. The System Calendar
+editor, destination selection, update/delete, permission prompts, hardware
+and accessibility acceptance are **NOT RUN**. Executable Swift contract
+checks and SDK compilation cover the current adapter without a device.
 
 ## Push notifications (iOS)
 

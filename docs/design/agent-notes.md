@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - Calendar editor and selected-image scanner outcomes
+- Scope: UIKit services and typed device contracts.
+- Trigger: system editor dismissal and picker cancellation use different provider signals.
+- Approach: preserve the EventKitUI delegate action, leave uncertain editor closes explicit, and read bounded Photos provider file bytes inside the callback before decoding off the main thread.
+- Evidence: `GOWORK=off go test ./render/ios -run 'Test(Calendar|Scanner)SwiftContract'` covers outcome mapping, mode discovery, cancellation and Vision decoding on macOS.
+- Next time: exercise the Go service continuation alongside the provider-independent Swift cases. See [UIKit services](../../render/ios/docs/services.md).
+- Status: active.
+
 ## 2026-12-09 - Speech authorization and foreground lifecycle
 - Scope: UIKit services.
 - Trigger: iOS permission prompts can temporarily deactivate the scene before delivering an authorization callback.

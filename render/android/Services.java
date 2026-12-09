@@ -204,6 +204,7 @@ public final class Services {
     }
     private void calendar(JSONObject request) throws Exception {
         if(!"edit".equals(request.optString("operation"))){finish(outcome("unsupported","Android supports only the calendar editor."));return;}
+        if(!request.optString("calendarIdentifier").isEmpty()){finish(outcome("unsupported","Android selects the destination in the calendar editor."));return;}
         JSONObject event=request.getJSONObject("event");
         if(request.has("from") || request.has("to") || request.has("limit") || !event.optString("identifier").isEmpty())throw new IllegalArgumentException("Invalid calendar request");
         String title=event.getString("title"),location=event.optString("location"),notes=event.optString("notes");
