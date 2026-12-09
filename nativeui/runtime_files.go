@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
 type runtimeFiles struct {
@@ -15,6 +17,7 @@ type runtimeFiles struct {
 	resolved   bool
 	action     string
 	values     map[string]string
+	transfer   *filebridge.Transfer
 }
 
 func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAction, reply *Reply) {
@@ -41,6 +44,13 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		capability = Capability(declared)
 	}
 	support := session.contract.Capabilities[capability]
+	if definition.StreamPick != nil || definition.StreamExport != nil {
+		if session.contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+			reply.Response.Files = nil
+			reply.Error = commandFailure("unsupported", "Streamed files are unavailable in this renderer.")
+			return
+		}
+	}
 	if support != SupportAvailable && support != SupportFallback {
 		reply.Response.Files = nil
 		message := "File access is unavailable in this renderer."
@@ -62,6 +72,11 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	}
 	identifier := runtimeID()
 	session.files = &runtimeFiles{id: identifier, definition: *definition, action: record.sourceAction, values: maps.Clone(record.inputValues)}
+	if pick := definition.StreamPick; pick != nil {
+		session.files.transfer = filebridge.ClaimImport(identifier, pick.MaxBytes, pick.Accept)
+	} else if export := definition.StreamExport; export != nil {
+		session.files.transfer = filebridge.ClaimExport(identifier, export.Open)
+	}
 	runtime.presentationOwners[session.connection] = identifier
 	record.fileID, reply.FileID = identifier, identifier
 }
@@ -71,6 +86,9 @@ func (runtime *Runtime) releaseFiles(session *runtimeSession) {
 		return
 	}
 	runtime.releaseOwned(session, session.files.id)
+	if session.files.transfer != nil {
+		filebridge.Release(session.files.id)
+	}
 	session.files = nil
 }
 
@@ -80,6 +98,10 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		return reply
 	}
 	outcome := *command.FileResult
+	if outcome.Handle != nil {
+		reply.Error = commandFailure("invalid_request", "A renderer cannot supply a file handle.")
+		return reply
+	}
 	if outcome.File != nil {
 		if err := outcome.File.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
@@ -106,6 +128,17 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	switch outcome.Status {
 	case EffectCompleted:
+		if pending.transfer != nil {
+			if outcome.File != nil {
+				reply.Error = commandFailure("invalid_request", "A stream cannot return a document.")
+				return reply
+			}
+			if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
+				reply.Error = commandFailure("validation", "The export did not finish reading the file.")
+				return reply
+			}
+			break
+		}
 		if pending.definition.acquires() {
 			if outcome.File == nil {
 				reply.Error = commandFailure("validation", "The picker did not return a file.")
@@ -144,6 +177,16 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			reply.Error, reply.Editor = runtime.fail(ctx, validationErr), runtime.editorState(session)
 			return reply
 		}
+		if pending.definition.StreamPick != nil {
+			outcome.Handle = pending.transfer.TakeImport()
+			if outcome.Handle == nil {
+				reply.Error = commandFailure("validation", "The import did not finish reading the file.")
+				return reply
+			}
+		}
+	}
+	if pending.transfer != nil {
+		filebridge.Release(pending.id)
 	}
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
@@ -177,14 +220,21 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		if definition.Commit {
 			runtime.mutations.Unlock()
 		}
+		if err != nil {
+			outcome.Handle.Close()
+		}
 	} else {
 		result.Announcement = map[EffectStatus]string{
 			EffectCancelled: "File task cancelled", EffectDenied: "File access was denied", EffectUnsupported: "File access is unavailable", EffectFailed: "File access failed",
 		}[outcome.Status]
+		if definition.StreamExport != nil && outcome.Status == EffectCompleted {
+			result.Announcement = "File saved"
+		}
 	}
 	session.mu.Lock()
 	session.active, record.finished, record.response = false, true, result
 	if runtime.finishRevoked(session, &reply) {
+		outcome.Handle.Close()
 		return reply
 	}
 	if err != nil {

@@ -37,6 +37,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String root();
         String command(String payload) throws Exception;
         String render(String route,String values) throws Exception;
+        default StreamFiles.Bridge streamFiles() { return null; }
     }
     protected abstract Backend createBackend();
     protected String urlScheme() { return ""; }
@@ -76,7 +77,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onCreate(state);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
-        services = new Services(this);
+        services = new Services(this, backend.streamFiles());
         if (incomingSharesEnabled()) captureIncomingShare(getIntent(), state);
         shell = column(); shell.setBackgroundColor(background());
         shell.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -116,6 +117,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 operations.put("calendar/v1", Collections.singletonList("edit"));
+                if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
@@ -547,7 +549,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             ack(f,effects.get("navigation"),kind.equals("sheet")?"sheets/v1":"navigation/v1","completed");
         }
         if(response.has("presentation")) present(f,response.optJSONObject("presentation"),reply.optString("presentationId"));
-        if(response.has("files")) services.files(response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",reply.optString("fileId"),"fileResult",result),null,null,null));
+        if(response.has("files")) {
+            String id=reply.optString("fileId");
+            services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
+        }
         if(response.has("service")) services.run(response.optJSONObject("service"),result -> mutate(f,"service-result",JSON.object("serviceId",reply.optString("serviceId"),"serviceResult",result),null,null,null));
         if(nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
