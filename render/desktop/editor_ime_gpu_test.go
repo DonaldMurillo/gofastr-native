@@ -293,3 +293,32 @@ func TestTextAreaWrapsToItsWidth(t *testing.T) {
 		t.Fatalf("a page went to line %d, want %d", got, min(lines-1, page))
 	}
 }
+
+// Relative edits queued by assistive technology before the next frame each
+// apply to the field's value at that moment, so none is lost, and a
+// read-only field takes none of them.
+func TestQueuedAccessibilityEditsApplyInOrder(t *testing.T) {
+	value := ""
+	w, _ := newIMETestWindow(t, func() Node {
+		return TextInput("name", Field{Value: value, Change: func(v string) { value = v }})
+	})
+	actions := w.accDefaultActions()
+	for _, p := range []accPending{
+		{verb: "edittext", key: "name", row: 0, end: 0, text: "a"},
+		{verb: "edittext", key: "name", row: 1, end: 1, text: "b"},
+		{verb: "edittext", key: "name", row: 0, end: -1, text: "hello"},
+		{verb: "edittext", key: "name", row: 5, end: 5, text: " world"},
+		{verb: "edittext", key: "name", row: 0, end: 1, text: "H"},
+	} {
+		actions.run(p)
+	}
+	if value != "Hello world" {
+		t.Fatalf("value = %q, want %q", value, "Hello world")
+	}
+
+	const log = "kept"
+	r, _ := newIMETestWindow(t, func() Node {
+		return TextArea("log", Field{Value: log, ReadOnly: true, Change: func(string) { t.Fatal("a read-only area changed") }})
+	})
+	r.accDefaultActions().run(accPending{verb: "edittext", key: "log", row: 0, end: -1, text: "x"})
+}

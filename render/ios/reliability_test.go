@@ -37,6 +37,21 @@ func TestReliabilityUIKitLifecycleContracts(t *testing.T) {
 	}
 }
 
+func TestUIKitAppEventWiring(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	requireTokens(t, native, "UIKit app-event wiring missing",
+		`"lifecycle/v1": "available"`, `self.appEvents = reply.appEvents == true`,
+		`guard appEvents, let command = backend.command else { return }`,
+		`host.publishVisibility(UIApplication.shared.applicationState != .background)`,
+		"UIApplication.willEnterForegroundNotification", "self?.host.publishVisibility(true)",
+		"UIApplication.didEnterBackgroundNotification", "self?.host.publishVisibility(false)",
+		`sendAppEvent(["kind": "events-close"])`, `operations["network/v1"] = ["status"]`)
+	_, stop, ok := strings.Cut(native, "    public func stop()")
+	if !ok || !strings.Contains(stop, "host.closeAppEvents()\n        host.queue.async") {
+		t.Fatal("UIKit must close app events on the startup queue before stopping the backend")
+	}
+}
+
 const reliabilityChecks = `
 import Foundation
 

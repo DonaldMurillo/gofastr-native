@@ -55,9 +55,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
+    private final ExecutorService eventWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
     private boolean backendAcquired;
+    private boolean eventSource;
+    private boolean appVisible;
+    private AppEventRelay events;
     private String connection = "", activeTab = "", pendingRoute = "";
     private final Map<String,ArrayList<Frame>> stacks = new LinkedHashMap<>();
     private LinearLayout shell, bar, tabs;
@@ -95,7 +99,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 BackendRuntime.acquire(backend,getFilesDir().getAbsolutePath()+"/app");
                 backendAcquired = true;
                 Map<String,String> caps = new LinkedHashMap<>();
-                for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "clipboard", "live", "notifications", "privacy", "deviceinfo"}) caps.put(name+"/v1", "available");
+                for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "clipboard", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
                 caps.put("browser/v1", "unavailable");
@@ -117,12 +121,23 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 operations.put("calendar/v1", Collections.singletonList("edit"));
+                if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
+                eventSource = reply.optBoolean("appEvents");
+                JSONObject contract = reply.optJSONObject("contract");
+                JSONObject acceptedOperations = contract == null ? null : contract.optJSONObject("operations");
+                JSONArray network = acceptedOperations == null ? null : acceptedOperations.optJSONArray("network/v1");
+                boolean canObserve = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
                 main.post(() -> {
                     if (destroyed) return;
+                    if (eventSource) {
+                        events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
+                                canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null);
+                        events.visibility(appVisible);
+                    }
                     started = true;
                     String route = pendingRoute;
                     pendingRoute = "";
@@ -130,6 +145,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 });
             } catch (Exception e) { main.post(() -> failure("The app could not start.",e)); }
         });
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        appVisible = true;
+        if (events != null) events.visibility(true);
+    }
+
+    @Override protected void onStop() {
+        appVisible = false;
+        if (events != null) events.visibility(false);
+        super.onStop();
     }
 
     @Override protected void onResume() { super.onResume(); foreground=true; services.resume(); reopenLocked();if(current!=null){Frame frame=current;frame.recovered=false;if(frame.deferredResponse!=null){JSONObject response=frame.deferredResponse,reply=frame.deferredReply;frame.deferredResponse=null;frame.deferredReply=null;apply(frame,response,reply);}if(!frame.busy)watch(frame);} }
@@ -221,13 +248,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override protected void onDestroy() {
         destroyed=true; stopWatch();
+        if (events != null) events.close();
         if(presentation!=null) presentation.dismiss(); services.dispose();
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
-        snapshots.shutdown(); workers.shutdown(); watches.shutdown();
+        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown();
         lifecycle.execute(() -> {
-            try { snapshots.awaitTermination(15,TimeUnit.SECONDS); workers.awaitTermination(15,TimeUnit.SECONDS); if (backendAcquired) BackendRuntime.release(backend); }
+            try {
+                snapshots.awaitTermination(15,TimeUnit.SECONDS);
+                if (eventSource) {
+                    try { command(JSON.object("kind", "events-close", "connection", connection)); }
+                    catch (Exception e) { Log.w("gofastr-native", "Could not close app event source", e); }
+                }
+                workers.awaitTermination(15,TimeUnit.SECONDS);
+                if (backendAcquired) BackendRuntime.release(backend);
+            }
             catch(Exception e) { Log.e("gofastr-native","stop failed",e); }
         });
         super.onDestroy();
@@ -239,14 +275,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(reply.optInt("version")!=1) throw new IllegalStateException("Incompatible mobile protocol");
         return reply;
     }
+    private static boolean hasOperation(JSONArray operations, String operation) {
+        if (operations == null) return false;
+        for (int i = 0; i < operations.length(); i++) {
+            if (operation.equals(operations.optString(i))) return true;
+        }
+        return false;
+    }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
         hello.put("operations", new JSONObject(operations));
         try {
+            JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
+            JSONObject error = result.optJSONObject("error");
+            if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
+            // A binding built against an older Go runtime can still render.
+            hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
             return command(JSON.object("kind", "hello", "hello", hello));
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
+            hello.getJSONObject("capabilities").remove("lifecycle/v1");
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
