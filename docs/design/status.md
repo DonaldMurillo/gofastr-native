@@ -1312,11 +1312,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Form fields are text inputs, text areas, switches and select boxes.
   Date and time fields are text inputs showing `YYYY-MM-DD` and `HH:MM`.
 - A screen's text alone in a pane, such as the devices companion's app
-  log, is a read-only text area: the wheel and the arrow keys scroll it,
-  and its text can be selected and copied. Page Up and Page Down do not
-  move it yet. Lines do not wrap; a line wider than the pane scrolls
-  sideways with the caret. Beside a list or a form, and in a sheet, the text is a
-  paragraph as before.
+  log, is a read-only text area: the wheel, the arrow keys and Page Up
+  and Page Down scroll it, and its text can be selected and copied.
+  Beside a list or a form, and in a sheet, the text is a paragraph as
+  before.
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
@@ -1603,7 +1602,12 @@ Toolbar icons and the UI font in fields:
   method's caret rectangle and the preedit. Up and Down in a text area
   keep the caret's x position, and moving through a shorter line does
   not lose it; they used to keep the character count, which only
-  matched in a monospaced font. Text areas do not wrap lines.
+  matched in a monospaced font. Text areas wrap a line wider than
+  themselves after its last space that fits, or between characters in
+  a longer word, and wrap again when their width changes, keeping the
+  text at the top in view. Up, Down, Home and End move along the
+  wrapped lines, and Page Up and Page Down move the caret a page less
+  one line. Text inputs stay on one line and scroll sideways.
   `Field.Mono` keeps Go Mono for code or logs. Tables still use it.
 
 Unit tests cover the icon mapping, the SVG reading (arcs, relative
