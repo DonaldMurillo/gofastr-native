@@ -75,8 +75,11 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 		}
 		a.Extensions = definitions
 	}
-	if a.IOSCaptureBinding() && a.CameraUsage == defaultCameraUsage {
-		a.CameraUsage = "Use the camera when you choose to take a photo or record video."
+	if a.Renderer == "native" && a.HostTemplate == "" && a.CameraUsage == defaultCameraUsage {
+		a.CameraUsage = "Use the camera when you choose to take a photo, scan a code, or place an AR anchor."
+		if a.IOSCaptureBinding() {
+			a.CameraUsage = "Use the camera when you choose to take a photo, record video, scan a code, or place an AR anchor."
+		}
 	}
 	return assembleIOSBundle(r, a, out, t, signer, release, traceFlags)
 }

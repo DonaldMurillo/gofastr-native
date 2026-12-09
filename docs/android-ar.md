@@ -1,10 +1,8 @@
 # Local augmented reality on Android
 
-`ar/v1` is an opt-in native Android service. It is not available in the
-iOS or WebView renderers. The default Android build does not include the
-ARCore SDK, its resources or native libraries, or the AR camera permission.
-The separate iOS-only [ARKit component](arkit.md), `gofastr.arkit/v1`, is
-available as `extension/arkit`; it does not implement `ar/v1`.
+Native Android builds can opt into `ar/v1` with the ARCore SDK, resources,
+native libraries and camera permission. The same Go service is available
+through [UIKit on iOS](ios-ar.md).
 
 ## Enable it
 

@@ -30,8 +30,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
 		return
 	}
-	if definition.AR != nil && session.contract.Renderer != "android" {
-		reply.Error = commandFailure("unsupported", "AR services require the native Android renderer.")
+	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
+		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
 	}
 	if record.serviceID != "" {

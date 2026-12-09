@@ -87,12 +87,13 @@ struct MobileServiceRequest: Codable {
     var iap: MobileIAPRequest?
     let commit: Bool?
     var scan: MobileScanRequest? = nil
+    var ar: MobileARRequest? = nil
     /// A service extension operation. The key is "extension" on the wire.
     var `extension`: MobileServiceExtensionOperation? = nil
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -477,6 +478,7 @@ struct MobileServiceResult: Codable {
     var widget: MobileWidgetState?
     var contacts: MobileContactSelection?
     var scan: MobileScanResult?
+    var ar: MobileARResult?
     var authentication: MobileAuthenticationResult?
     var refresh: MobileRefreshState?
     var push: MobilePushState?
@@ -502,6 +504,7 @@ struct MobileServiceResult: Codable {
             if let transcript { value["transcript"] = transcript }
             if let contacts, let data = try? JSONEncoder().encode(contacts), let encoded = try? JSONSerialization.jsonObject(with: data) { value["contacts"] = encoded }
             if let scan { value["scan"] = scan.wire }
+            if let ar { value["ar"] = ar.wire }
             if let push, let data = try? JSONEncoder().encode(push), let encoded = try? JSONSerialization.jsonObject(with: data) { value["push"] = encoded }
             if let incomingShare { value["incomingShare"] = incomingShare.wire }
             if let calendar { value["calendar"] = calendar.wire }

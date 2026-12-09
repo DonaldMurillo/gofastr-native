@@ -284,6 +284,8 @@ final class MobileHost {
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
         if capabilities["scanner/v1"] == "available" { operations["scanner/v1"] = MobileScannerController.operations.map(\.rawValue) }
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
+        operations["ar/v1"] = ["check"]
+        if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
             // Older Go runtimes reject the extra field before opening a connection.
@@ -515,6 +517,7 @@ public final class GofastrNativeRenderer {
             privacyCover = cover
         }
         host.active = false
+        host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }

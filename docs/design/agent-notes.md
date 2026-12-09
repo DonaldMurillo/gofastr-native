@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - UIKit one-shot AR placement
+- Scope: UIKit services and ARKit.
+- Trigger: the permission alert can make the scene inactive, and ARKit can deliver callbacks after camera teardown.
+- Approach: wait for an active scene after authorization, match the current session and anchor, and pause and detach before reporting.
+- Evidence: `TestARServiceSwiftContract` exercises delayed authorization, stale callbacks and cleanup order. `TestIOSARCompilesAgainstDeviceSDKAndGoBindings` links the example without a device run.
+- Next time: run the [AR verification commands](../ios-ar.md#verification) and record camera reuse after cancellation and interruption on hardware.
+- Status: active.
+
 ## 2026-12-09 - UIKit capture permission and writer lifetime
 - Scope: UIKit, capture, compiled extensions.
 - Trigger: camera, audio and location permission alerts can deactivate the scene before delivering their callbacks.
