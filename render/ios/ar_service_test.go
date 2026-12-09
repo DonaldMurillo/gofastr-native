@@ -42,21 +42,17 @@ func TestARServiceSourceWiring(t *testing.T) {
 			`"ar/v1": "available"`,
 			"if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil || request.openURL != nil || request.ar != nil",
 			"if let ar = request.ar { performAR(ar, token: token); return }",
-			"if request.operation == .check",
-			"if let unavailable = capabilities.placementUnavailable",
 			"let placement = MobileARPlacementController(window: window)",
 			"if let ar = controller as? MobileARPlacementController { ar.cancel(); return }",
 		},
-		"GofastrForeground.swift": {"runner.suspendAR(preservePermissionPrompt: preservePermissionPrompt)", "runner.cancel()"},
+		"GofastrForeground.swift": {"runner.cancel()"},
 		"GofastrARService.swift": {
 			"#if targetEnvironment(simulator)", "ARWorldTrackingConfiguration.isSupported",
 			`"NSCameraUsageDescription"`,
 			`placement.begin(authorization)`, "configuration.planeDetection = [.horizontal, .vertical]",
 			"allowing: .existingPlaneGeometry", "placement.expectAnchor(anchor.identifier)",
 			"sceneView.session.add(anchor: anchor)", "placement.observedAnchor(id, position:",
-			"sessionWasInterrupted", "viewWillDisappear", "UIScene.didDisconnectNotification",
-			"self.sceneView?.session === session else { return }", "sceneView.session.pause()",
-			"sceneView.delegate = nil",
+			"sessionWasInterrupted", "self.sceneView?.session === session else { return }",
 		},
 	}, "%s is missing AR wiring")
 	service := readSource(t, Sources, "GofastrARService.swift")
@@ -67,6 +63,82 @@ func TestARServiceSourceWiring(t *testing.T) {
 	extension := readSource(t, os.DirFS("../../extension/arkit"), "GofastrAR.swift")
 	requireTokens(t, extension, "scene component lost its independent implementation",
 		`static let name = "gofastr.arkit/v1"`, "MobileARWorld.surface(in: arView", "makeFixtureScene()")
+}
+
+// Exercise the privacy and settlement wiring on hosts without an iOS SDK.
+func TestARServicePrivacyAndSettlement(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`if request.operation == .check {
+            finish(token, MobileServiceResult(status: "completed", ar: MobileARResult(availability: capabilities.availability)))
+            return
+        }`,
+			`if let unavailable = capabilities.placementUnavailable {
+            finish(token, MobileServiceResult(status: "unsupported", message: unavailable))
+            return
+        }`,
+			`guard let presenter, let window = presenter.viewIfLoaded?.window,
+              presenter.presentedViewController == nil else {
+            finish(token, MobileServiceResult(status: "cancelled", message: "The AR screen is no longer visible."))
+            return
+        }`,
+		},
+		"GofastrARPlacement.swift": {
+			`guard position.count == 3, position.allSatisfy(\.isFinite) else { return nil }`,
+			`guard phase == .idle else { return }
+        guard isActive() else { cancel(); return }
+        phase = .authorizing`,
+			`private func authorized(_ granted: Bool) {
+        guard phase == .authorizing else { return }`,
+			`guard phase == .authorized, isActive() else { return }
+        phase = .tracking
+        start()`,
+			`if preservePermissionPrompt, phase == .authorizing || phase == .authorized { return }
+        cancel()`,
+			`guard isTracking, anchorID == id, anchor == nil else { return false }`,
+			`func fail(_ message: String, cameraDenied: Bool = false) {
+        guard isTracking else { return }`,
+			`guard phase != .ended else { return }
+        phase = .ended`,
+			`stop()
+        report(result)`,
+		},
+		"GofastrARService.swift": {
+			`let inactive = scene == nil ? UIApplication.willResignActiveNotification : UIScene.willDeactivateNotification`,
+			`let background = scene == nil ? UIApplication.didEnterBackgroundNotification : UIScene.didEnterBackgroundNotification`,
+			`observers.append(center.addObserver(forName: inactive, object: scene, queue: .main) { [weak self] _ in
+            self?.suspend(preservePermissionPrompt: true)
+        })`,
+			`observers.append(center.addObserver(forName: background, object: scene, queue: .main) { [weak self] _ in
+            self?.cancel()
+        })`,
+			`observers.append(center.addObserver(forName: UIScene.didDisconnectNotification, object: scene, queue: .main) { [weak self] _ in
+                self?.cancel()
+            })`,
+			`override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        cancel()
+    }`,
+			`@objc private func done() {
+        guard active else { cancel(); return }
+        placement.complete()`,
+			`sceneView.delegate = nil
+        sceneView.session.pause()
+        sceneView.scene = SCNScene()
+        sceneView.removeFromSuperview()`,
+			`private func place(at point: CGPoint, in sceneView: ARSCNView) {
+        guard placement.canPlace, active else { return }`,
+		},
+		"GofastrForeground.swift": {
+			`guard model.ar?.operation == .place, !reported else { return }
+        if started {
+            runner.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
+        } else {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled"))
+        }`,
+		},
+	}, "%s lost an AR privacy or settlement guard")
 }
 
 const arServiceChecks = `
