@@ -6,36 +6,41 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.provider.MediaStore;
 import barcodebind.Barcodebind;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
-/** Serves scanner/v1 on Android by decoding one still photo or selected image in Go. */
+/** Serves scanner/v1 using the same offline decoder for camera frames, photos and images. */
 public final class GofastrBarcode implements Extensions.ServiceFactory {
+    private static final String LIVE = "live", PHOTO = "photo", IMAGE = "image";
     private static final int MAX_IMAGE_BYTES = 16 << 20;
     private static final long MAX_SOURCE_PIXELS = 100_000_000L;
 
     @Override public Map<String,String> capabilities(ExtensionHost host) {
-        Map<String,String> capabilities = new LinkedHashMap<>();
-        capabilities.put("scanner/v1", "available");
-        return capabilities;
+        return Collections.singletonMap("scanner/v1", "available");
     }
 
     @Override public Map<String,List<String>> supportedOperations(ExtensionHost host) {
-        List<String> modes = canTakePhoto(host) ? Arrays.asList("image", "photo") : Collections.singletonList("image");
-        return Collections.singletonMap("scanner/v1", modes);
+        return Collections.singletonMap("scanner/v1", modes(host));
     }
 
-    private static boolean canTakePhoto(ExtensionHost host) {
-        return host.canUseCamera() && host.activity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+    private static List<String> modes(ExtensionHost host) {
+        List<String> modes = new ArrayList<>();
+        PackageManager packages = host.activity().getPackageManager();
+        if (host.canUseCamera() && packages.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            if (GofastrLiveBarcode.cameraId() >= 0) modes.add(LIVE);
+            if (new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(packages) != null) modes.add(PHOTO);
+        }
+        modes.add(IMAGE);
+        return modes;
     }
 
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
@@ -44,13 +49,22 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
             result.accept(Services.outcome("unsupported", "Android cannot read the requested code formats."));
             return;
         }
-        boolean camera = canTakePhoto(host);
-        String[] choices = camera ? new String[]{"Take photo", "Choose image"} : new String[]{"Choose image"};
+        List<String> modes = modes(host);
+        String[] choices = new String[modes.size()];
+        for (int i = 0; i < choices.length; i++) {
+            switch (modes.get(i)) {
+                case LIVE: choices[i] = "Scan live"; break;
+                case PHOTO: choices[i] = "Take photo"; break;
+                default: choices[i] = "Choose image";
+            }
+        }
         boolean[] chosen = {false};
         AlertDialog dialog = new AlertDialog.Builder(host.activity()).setTitle(request.optString("title"))
             .setItems(choices, (d, which) -> {
                 chosen[0] = true;
-                start(host, scan, camera && which == 0, result);
+                String mode = modes.get(which);
+                if (LIVE.equals(mode)) new GofastrLiveBarcode(host, request.optString("title"), scan, result).start();
+                else startStill(host, scan, PHOTO.equals(mode), result);
             })
             .setNegativeButton("Cancel", null)
             .create();
@@ -58,7 +72,7 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
         dialog.show();
     }
 
-    private static void start(ExtensionHost host, String scan, boolean camera, Consumer<JSONObject> result) {
+    private static void startStill(ExtensionHost host, String scan, boolean camera, Consumer<JSONObject> result) {
         Consumer<Uri> selected = uri -> host.execute(() -> {
             JSONObject outcome;
             try {

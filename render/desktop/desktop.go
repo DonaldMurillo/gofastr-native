@@ -75,6 +75,13 @@ type Table struct {
 	Cell     func(row, column int) string
 	Select   func(row int)
 	Copy     string // optional clipboard text for the selected row
+	// Subtitle and Trailing, when either is set, draw each row as a list
+	// row two lines high: the first column's text over the row's
+	// subtitle in a smaller, muted face, with the trailing text, such as
+	// a state, at the right. The GPU renderer draws them; the Windows
+	// system-control renderer shows the columns only.
+	Subtitle func(row int) string
+	Trailing func(row int) string
 }
 
 type Detail struct {

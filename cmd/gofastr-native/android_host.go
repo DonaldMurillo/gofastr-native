@@ -172,6 +172,10 @@ func (a app) AndroidExtensionPermissions() []string {
 	return permissions
 }
 
+func (a app) AndroidDeclaresCamera() bool {
+	return a.ARCoreAAR != "" || slices.Contains(a.AndroidExtensionPermissions(), "android.permission.CAMERA")
+}
+
 // discoverWebViewFeatures collects the browser features the WebView
 // adapters in the app's dependency graph declare.
 func discoverWebViewFeatures(r *runner, packagePath string) ([]string, error) {

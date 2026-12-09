@@ -1,5 +1,7 @@
 package desktop
 
+import "strings"
+
 // viewport is renderer-owned state. A view update can replace the data source
 // without changing where the user is looking.
 type viewport struct {
@@ -34,3 +36,45 @@ func (v *viewport) reveal(row int) {
 }
 
 const rowHeight = 26
+
+// listRowHeight is the height of a two-line list row (see Table.Subtitle).
+const listRowHeight = 46
+
+// listRows reports whether t draws its rows as two-line list rows.
+func (t Table) listRows() bool { return t.Subtitle != nil || t.Trailing != nil }
+
+// rowHeight is the height of one of t's rows.
+func (t Table) rowHeight() int {
+	if t.listRows() {
+		return listRowHeight
+	}
+	return rowHeight
+}
+
+// rowText is one row's text as a screen reader reads it: its cells
+// between bars, or a list row's title, subtitle and trailing text.
+func (t Table) rowText(row int) string {
+	cells := make([]string, len(t.Columns))
+	if t.Cell != nil {
+		for c := range t.Columns {
+			cells[c] = t.Cell(row, c)
+		}
+	}
+	if !t.listRows() {
+		return strings.Join(cells, " | ")
+	}
+	parts := []string{}
+	for _, cell := range cells {
+		if cell != "" {
+			parts = append(parts, cell)
+		}
+	}
+	for _, more := range []func(int) string{t.Subtitle, t.Trailing} {
+		if more != nil {
+			if s := more(row); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return strings.Join(parts, ", ")
+}

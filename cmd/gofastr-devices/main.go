@@ -1,45 +1,30 @@
-// Command gofastr-devices opens a window that shows the phones, simulators
-// and emulators this computer reaches, the apps installed on them, and the
-// builds gofastr-native made. It can launch, install, uninstall and read
-// the log of an app.
+// Command gofastr-devices opens the devices companion in a window: the
+// phones, simulators and emulators this computer reaches, the apps
+// installed on them, and the builds gofastr-native made. It can launch,
+// install, uninstall and read the log of an app.
 //
-// It runs on macOS. Builds made with gofastr-native are read from the build
-// history (see gofastr-native's GOFASTR_NATIVE_HISTORY).
+// It draws the companion's screens (package devicesnative) with the GPU
+// window, so it runs from source on macOS, Windows and Linux. To build the
+// same companion as an app drawn by a native renderer, see
+// cmd/gofastr-devices/devicesnative. Builds are read from the build history
+// (see gofastr-native's GOFASTR_NATIVE_HISTORY).
 package main
 
 import (
-	"context"
-	"fmt"
 	"os"
-	"os/signal"
 
-	"github.com/DonaldMurillo/gofastr/framework"
-
-	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
-	"github.com/DonaldMurillo/gofastr-native/internal/companion"
-	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-devices/devicesnative"
 	"github.com/DonaldMurillo/gofastr-native/render/desktop"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "gofastr-devices:", err)
-		os.Exit(1)
-	}
-}
-
-func run() error {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-
-	history, err := buildhistory.DefaultPath()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "gofastr-devices: build history unavailable:", err)
-	}
-	window := companion.New(ctx, devicekit.Tools{}, history)
-	window.Start()
-	app := framework.NewApp(framework.WithConfig(framework.AppConfig{
-		Name: "GoFastr Devices", DisableSignalHandling: true,
+	os.Exit(desktop.MainScreens(nativeframe.App{
+		Name:    "Devices",
+		ID:      "dev.gofastr.devices",
+		Start:   devicesnative.Start,
+		Stop:    devicesnative.Stop,
+		Root:    devicesnative.Root,
+		Command: devicesnative.Command,
 	}))
-	return app.Run(ctx, desktop.Host{View: window.View, Updates: window.Updates()})
 }

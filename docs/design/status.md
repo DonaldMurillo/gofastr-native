@@ -1301,13 +1301,22 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
   More are icon buttons too.
-- A list beside the selected item is a split view. A list with
+- A list beside the selected item is a split view. Its rows are two
+  lines, as on macOS: the title over the subtitle in a smaller, muted
+  face, with the metadata (a state or a size) at the right, read by a
+  screen reader as "title, subtitle, metadata". A list with
   multiple selection shows check boxes, since arrow keys in a table
   select rows. Search, select and toggle filters, and Load More work as
   on Windows. Typing in the search box is kept until the results for it
   arrive.
 - Form fields are text inputs, text areas, switches and select boxes.
   Date and time fields are text inputs showing `YYYY-MM-DD` and `HH:MM`.
+- A screen's text alone in a pane, such as the devices companion's app
+  log, is a read-only text area: the wheel and the arrow keys scroll it,
+  and its text can be selected and copied. Page Up and Page Down do not
+  move it yet. Lines do not wrap; a line wider than the pane scrolls
+  sideways with the caret. Beside a list or a form, and in a sheet, the text is a
+  paragraph as before.
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
@@ -1792,10 +1801,10 @@ the QR image/Vision fixture and cancellation through the real service wire.
 Hardware camera acceptance: **NOT RUN**; simulator checks do not establish
 physical barcode, permission, interruption or accessibility acceptance.
 Native Android serves the same `scanner/v1` request through the opt-in
-`extension/barcode` adapter, which decodes one camera photo or selected image
-offline in Go. Go decoder tests and the Android SDK compile check pass;
-emulator and hardware runs are **NOT RUN**. Android cannot read PDF417 or
-Aztec. WebView has no scanner adapter.
+`extension/barcode` adapter. It decodes live camera frames, a still photo or a
+selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
+Java lifecycle tests and the Android SDK compile check pass. Emulator and
+hardware runs are **NOT RUN**. WebView has no scanner adapter.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2047,7 +2056,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   API 35 emulator by its AVD name. A physical Android phone: NOT RUN. A
   paired iPhone that `devicectl` cannot reach is taken to report no
   `transportType`; that case was not observed: NOT RUN.
-- Build history and `gofastr-devices`. `run` recorded Chord Harp builds
+- Build history and `gofastr-devices`. (This run used the hand-built
+  window `gofastr-devices` opened before it moved to the `devicesnative`
+  screens; the run of those screens is the next item.) `run` recorded Chord Harp builds
   for the iPhone (with the development profile's team, expiry and device
   list), the iOS 26.5 simulator and an API 35 emulator. On one Mac the
   window listed all three devices and the app on the iPhone. Driven
@@ -2171,11 +2182,12 @@ reading the next seven days. Permission prompts/hardware acceptance: NOT RUN.
 
 The negotiated renderer contract reports those calendar operations and
 [scanner modes](../scanner.md). UIKit reports live scanning when available.
-The compiled Android barcode adapter reports image selection and adds still
-photo capture when the build enables the camera and the device has one. Go
-tests cover screen access to these facts. On-device operation discovery and
-scanner acceptance for this change: NOT RUN. `inspect` also covers AppKit,
-Win32, GTK and GPU using [synthetic profiles](../debugging.md#profiles).
+The compiled Android barcode adapter reports image selection and adds live
+preview when the build enables the camera and the device has one. Still photo
+capture also needs a system camera app. Go and Java tests cover operation
+discovery. On-device operation discovery and scanner acceptance: **NOT RUN**.
+`inspect` also covers AppKit, Win32, GTK and GPU using
+[synthetic profiles](../debugging.md#profiles).
 
 Follow the [milestones and acceptance gates](mobile-roadmap.md#build-order-and-acceptance-gates):
 

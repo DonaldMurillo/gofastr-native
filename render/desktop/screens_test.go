@@ -95,12 +95,17 @@ func (h *screensHarness) has(key string) bool {
 	return ok
 }
 
-// shows reports whether any text, paragraph or heading reads value.
+// shows reports whether any text, paragraph, heading or read-only area
+// reads value.
 func (h *screensHarness) shows(value string) bool {
 	for _, item := range h.s.items {
 		switch item.node.kind {
 		case textNode, paragraphNode, headingNode:
 			if item.node.value == value {
+				return true
+			}
+		case areaNode:
+			if f := item.node.value.(Field); f.ReadOnly && f.Value == value {
 				return true
 			}
 		}
@@ -433,6 +438,23 @@ func TestScreensDrawEachLineOfText(t *testing.T) {
 	}
 	if textLines("") != nil {
 		t.Error("an empty text drew a line")
+	}
+}
+
+// Text alone in a pane, such as an app's log, can run past the window: it
+// is a read-only area that scrolls and copies but takes no edits.
+func TestScreensTextAloneIsAReadOnlyArea(t *testing.T) {
+	h := openScreens(t)
+	h.rowsTab()
+	h.check("pane0-pick-0", true)
+	text := h.node("pane1-text")
+	field, ok := text.value.(Field)
+	if text.kind != areaNode || !ok || !field.ReadOnly || field.Change != nil || field.Value != "One row." {
+		t.Fatalf("the row's text is %v %+v", text.kind, field)
+	}
+	item, _ := h.s.find("pane1-text")
+	if !item.focusable() || item.editable() {
+		t.Fatalf("focusable %v, editable %v", item.focusable(), item.editable())
 	}
 }
 

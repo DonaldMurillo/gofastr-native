@@ -300,7 +300,8 @@ func (s *scene) place(node Node, box image.Rectangle) {
 	default:
 		if node.kind == tableNode {
 			rows, _ := item.tableBounds()
-			item.state.viewport.update(node.value.(Table), rows.Dy()/rowHeight)
+			table := node.value.(Table)
+			item.state.viewport.update(table, rows.Dy()/table.rowHeight())
 		}
 		if node.kind == inputNode || node.kind == areaNode {
 			if item.state.edit == nil {
@@ -463,7 +464,11 @@ func (p placedNode) tableBounds() (rows, scroll image.Rectangle) {
 	r := p.box
 	y := min(r.Max.Y, r.Min.Y+30)
 	right := max(r.Min.X, r.Max.X-12)
-	bottom := y + (r.Max.Y-y)/rowHeight*rowHeight
+	height := rowHeight
+	if t, ok := p.node.value.(Table); ok {
+		height = t.rowHeight()
+	}
+	bottom := y + (r.Max.Y-y)/height*height
 	return image.Rect(r.Min.X, y, right, bottom), image.Rect(right, y, r.Max.X, r.Max.Y)
 }
 
@@ -502,7 +507,7 @@ func (p placedNode) focusable() bool {
 		return p.node.value.(Detail).Copy != ""
 	case inputNode, areaNode:
 		f := p.node.value.(Field)
-		return f.Change != nil && !f.Disabled
+		return (f.Change != nil || f.ReadOnly) && !f.Disabled
 	case checkboxNode, switchNode:
 		t := p.node.value.(Toggle)
 		return t.Change != nil && !t.Disabled
@@ -516,6 +521,12 @@ func (p placedNode) focusable() bool {
 		return r.Change != nil && !r.Disabled && r.Max > r.Min && !math.IsInf(r.Min, 0) && !math.IsInf(r.Max, 0)
 	}
 	return false
+}
+
+// editable reports whether the node is a text field that takes edits.
+func (p placedNode) editable() bool {
+	f, ok := p.node.value.(Field)
+	return ok && p.isText() && f.editable()
 }
 
 func (s *scene) find(key string) (placedNode, bool) {
