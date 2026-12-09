@@ -102,3 +102,100 @@ func TestLinuxHostSource(t *testing.T) {
 		t.Errorf("overlay %v", overlay.Replace)
 	}
 }
+
+func TestLinuxWebViewBuildDryRun(t *testing.T) {
+	out := t.TempDir()
+	saved := linuxHostOS
+	linuxHostOS = "linux"
+	defer func() { linuxHostOS = saved }()
+	for _, sub := range []string{"build", "run"} {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{sub, "--pkg", "../../examples/notes/notesmobile", "--out", out, "--dry-run",
+			"--platform", "linux", "--renderer", "webview"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("%s: exit %d: %s", sub, code, stderr.String())
+		}
+		plan := stdout.String()
+		for _, want := range []string{
+			"generate the WebKitGTK host",
+			"GOOS=linux CGO_ENABLED=0",
+			"go build -overlay",
+			filepath.Join(out, "Notesmobile"),
+			"examples/notes/notesmobile/" + linuxMainDir,
+			"(dry run: nothing was executed)",
+		} {
+			if !strings.Contains(plan, want) {
+				t.Errorf("%s plan lacks %q:\n%s", sub, want, plan)
+			}
+		}
+		if strings.Contains(plan, "gomobile") {
+			t.Errorf("%s: the Linux web build binds with gomobile:\n%s", sub, plan)
+		}
+		if started := strings.Contains(plan, "start Notesmobile"); started != (sub == "run") {
+			t.Errorf("%s: start step present %v", sub, started)
+		}
+		if entries, _ := os.ReadDir(out); len(entries) != 0 {
+			t.Errorf("%s --dry-run wrote %d entries", sub, len(entries))
+		}
+	}
+
+	linuxHostOS = "darwin"
+	r := &runner{ctx: context.Background(), out: &bytes.Buffer{}}
+	err := runLinux(r, app{Exe: "Notesmobile", Renderer: "webview"}, "/out/Notesmobile", runOpts{})
+	if err == nil || !strings.Contains(err.Error(), "run needs a Linux computer with WebKitGTK 6.0") {
+		t.Fatalf("a non-Linux host was not refused: %v", err)
+	}
+}
+
+func TestLinuxWebViewHostSource(t *testing.T) {
+	a := app{PkgPath: "example.com/notes/notesmobile", Name: `Notes "Desk"`, ID: "com.example.notes", Exe: "Notesmobile", Renderer: "webview", Debuggable: true}
+	work := t.TempDir()
+	pkgDir := filepath.Join(t.TempDir(), "notesmobile")
+	if err := writeLinuxHost(a, pkgDir, work); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(filepath.Join(work, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", source, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("generated main does not parse: %v\n%s", err, source)
+	}
+	imports := map[string]bool{}
+	for _, spec := range file.Imports {
+		imports[strings.Trim(spec.Path.Value, `"`)] = true
+	}
+	for _, want := range []string{a.PkgPath, "github.com/DonaldMurillo/gofastr-native/render/webkitgtk"} {
+		if !imports[want] {
+			t.Errorf("generated main does not import %s", want)
+		}
+	}
+	if imports["github.com/DonaldMurillo/gofastr-native/render/linux"] {
+		t.Error("the web host's main imports the GTK renderer")
+	}
+	text := string(source)
+	for _, want := range []string{"webkitgtk.Main(", `"Notes \"Desk\""`, `"com.example.notes"`, "DevTools: true", "app.Handle(", "app.Open(", "Bridge: app.Bridge"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("generated main lacks %q:\n%s", want, text)
+		}
+	}
+	var overlay struct{ Replace map[string]string }
+	encoded, err := os.ReadFile(filepath.Join(work, "overlay.json"))
+	if err != nil || json.Unmarshal(encoded, &overlay) != nil {
+		t.Fatalf("overlay: %v %s", err, encoded)
+	}
+	if got := overlay.Replace[filepath.Join(pkgDir, linuxMainDir, "main.go")]; got != filepath.Join(work, "main.go") || len(overlay.Replace) != 1 {
+		t.Errorf("overlay %v", overlay.Replace)
+	}
+
+	// A build that is not for development has no developer tools.
+	a.Debuggable = false
+	release, err := linuxWebMainSource(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(release, []byte("DevTools: false")) || bytes.Contains(release, []byte("DevTools: true")) {
+		t.Errorf("a non-development build turns DevTools on:\n%s", release)
+	}
+}

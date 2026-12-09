@@ -21,7 +21,7 @@ func desktopPlatform(p string) bool {
 var desktopRenderers = map[string]string{
 	"macos":   "--renderer native, webview or gpu",
 	"windows": "--renderer native, webview or gpu",
-	"linux":   "--renderer native",
+	"linux":   "--renderer native or webview",
 }
 
 // errDesktopNotBuilt is returned by a desktop platform whose build has not

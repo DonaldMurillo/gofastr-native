@@ -50,7 +50,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		version:           fs.String("version", "", "app version"),
 		out:               fs.String("out", "", "output directory"),
 		hostTemplate:      fs.String("host-template", "", "caller-owned native host template"),
-		renderer:          fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu (macOS, Windows) on desktop"),
+		renderer:          fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu (macOS, Windows), native or webview (Linux) on desktop"),
 		cameraUsage:       fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
 		microphoneUsage:   fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		urlScheme:         fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
@@ -127,11 +127,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			}
 		}
 	case desktopPlatform(*f.platform):
-		// macOS and Windows have a web host and the GPU window too; Linux
-		// draws only native screens so far.
+		// Every desktop has a web host; macOS and Windows have the GPU
+		// window too.
 		switch {
-		case *f.renderer == "native":
-		case *f.renderer == "webview" && *f.platform != "linux":
+		case *f.renderer == "native", *f.renderer == "webview":
 		case *f.renderer == "gpu" && *f.platform != "linux":
 		default:
 			fmt.Fprintf(stderr, "--platform %s supports only %s so far\n", *f.platform, desktopRenderers[*f.platform])
