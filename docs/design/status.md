@@ -1299,12 +1299,52 @@ from the buffer, and the paused table kept its viewport while 20,000 rows
 arrived. Log Explorer ran and drew sharp text at 2x. A clipboard round trip of
 non-ASCII text without `LANG` set passed.
 
-Not on macOS: VoiceOver (the window exposes no accessibility tree), the
-Win32 native-control renderer (`Host.NativeControls` returns an error), a
-native menu bar, and Mac text-editing shortcuts beyond Cmd+A/C/X/V
-(Option and Cmd arrows). Text entry with a real input method (Japanese,
-Chinese) is NOT RUN; Ebitengine's macOS text input is used but untested here.
-The Notes desktop command still needs Windows for its single-instance lock.
+The window exposes its controls through NSAccessibility. Each element of
+the scene's accessibility snapshot (the one the Windows UI Automation
+provider reads) becomes an `NSAccessibilityElement` subclass instance, and
+the content view answers for its children, hit testing and the focused
+element. Roles map to their AppKit counterparts: buttons, check boxes,
+pop-up buttons, text fields and areas, a table with rows, a tab group with
+tab buttons, a menu button with its menu and items, a slider, headings and
+static text. An attribute is settable only where the scene would keep the
+change: AppKit reports settability from the element's class, so each set
+of setters has its own subclass, and a field that turns read-only moves to
+one without `setAccessibilityValue:`. Actions are queued and run on the UI
+thread like keyboard input. Notifications are posted when a snapshot's
+hash changes: focus, value, title, selected rows and children, menu
+opened, element destroyed and layout; a status line change is an
+announcement. Unit tests cover the role, value and frame mapping, the
+refusals, the notification list, and the real Objective-C objects without
+a window.
+
+A throwaway client outside the repository read a test window through the
+macOS Accessibility API (`AXUIElement`), by process, with no input sent to
+the desktop. It read the tree (roles, descriptions, values, screen frames,
+enabled and selected states), found AXValue settable only on the editable
+field, and hit-tested a button, a check box and a table row to the right
+elements. It pressed a button, a check box and a tab, set the editable
+field's text, selected a row, moved the focus to a field, a check box and
+a tab, opened the menu button, moved within its menu and picked an item;
+each reached the view's callback. The application's focused element
+followed each move, including while a text field held the focus, when
+Ebitengine's text input view is the first responder. An `AXObserver`
+received the focus, value, selected children, selected rows, menu opened,
+layout, element destroyed and announcement notifications. The devices
+companion's window read the same way: tab group, heading, Refresh, the
+device table and its rows, splitter and status.
+
+NOT RUN: a VoiceOver listening pass (it needs a person), an Intel Mac, and
+text input through accessibility beyond replacing the whole value (no
+selected-text or insertion-point attributes). A write to a read-only
+field's value is ignored, but AppKit still reports success to the client;
+the field reports AXValue as not settable.
+
+Not on macOS: the Win32 native-control renderer (`Host.NativeControls`
+returns an error), a native menu bar, and Mac text-editing shortcuts beyond
+Cmd+A/C/X/V (Option and Cmd arrows). Text entry with a real input method
+(Japanese, Chinese) is NOT RUN; Ebitengine's macOS text input is used but
+untested here. The Notes desktop command still needs Windows for its
+single-instance lock.
 
 Views can add a `Draw` surface that takes pointer press, drag and release
 events, a `Slider`, and `View.Animate` for per-frame redraws. Unit tests
@@ -2313,9 +2353,8 @@ and recovers retired live reads without replaying writes or replacing inputs.
   process-owned event loop, windows, a tray and menus. What mobile wants is
   the OS-neutral half (the capability registry, grants, the bridge chokepoint,
   app state), and that lives inside `battery/desktop`.
-- **Two internal helpers are copied.** `cmd/gofastr-native` copies
-  `internal/fileperm.WriteOwnerOnly`, and `internal/simtest/` spells out the Chrome start
-  timeouts that `internal/chromedptest` holds.
+- **An internal helper is copied.** `cmd/gofastr-native` copies
+  `internal/fileperm.WriteOwnerOnly`.
 - **The adaptive theme is opt-in.** The external Notes presentation selects
   `mobileui.Theme(platform)`; a scaffold must also choose its presentation.
 - **The framework's 404 page has no styles.** On the phone it renders as bare

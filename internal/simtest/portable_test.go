@@ -16,7 +16,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/handler"
 	"github.com/DonaldMurillo/gofastr/framework/localapp"
 	"github.com/chromedp/cdproto/browser"
-	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/chromedp"
 )
 
@@ -42,40 +41,40 @@ func TestPortableNotesFlowsInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, traffic := mobileScreensBrowser(t, host, true)
-	check := func(actions ...chromedp.Action) {
+	check := func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
 		stage, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		if err := chromedp.Run(stage, actions...); err != nil {
+		if err := chromedp.Do(stage, actions...); err != nil {
 			var diagnostic string
-			_ = chromedp.Run(ctx, chromedp.Evaluate(`JSON.stringify({route:location.pathname+location.search,config:document.querySelector('[data-gfw-config]')?.dataset.gfwConfig,instance:document.querySelector('[data-gfw-screen]')?.dataset.gfwInstance,body:document.body.innerText})`, &diagnostic))
+			_ = chromedp.Do(ctx, keep(chromedp.Evaluate[string](`JSON.stringify({route:location.pathname+location.search,config:document.querySelector('[data-gfw-config]')?.dataset.gfwConfig,instance:document.querySelector('[data-gfw-screen]')?.dataset.gfwInstance,body:document.body.innerText})`), &diagnostic))
 			t.Fatalf("%v\n%s", err, diagnostic)
 		}
 	}
-	check(chromedp.Navigate(origin+"/notes?search=needle&order=relevance"), chromedp.WaitVisible(`[data-gfw-screen][data-gfw-instance]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelectorAll('.gfm-row mark').length >= 3`, nil),
-		chromedp.Poll(`document.querySelector('.gfm-row h2')?.textContent === 'Needle' && document.querySelector('.gfm-row p')?.textContent.includes('needle passage')`, nil),
-		chromedp.Click(`[data-gfw-selection-toggle]`, chromedp.ByQuery), chromedp.Click(`[data-gfw-select-loaded]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelectorAll('[data-gfw-select]:checked').length === 2`, nil),
-		chromedp.Click(`[data-gfw-clear-selection]`, chromedp.ByQuery), chromedp.Poll(`document.querySelectorAll('[data-gfw-select]:checked').length === 0`, nil),
-		chromedp.Click(`[data-gfw-select-loaded]`, chromedp.ByQuery), clickMobileAction("Tag selected"), chromedp.WaitVisible(`[data-gfw-option="ideas"]`, chromedp.ByQuery))
-	check(chromedp.Click(`[data-gfw-option="ideas"]`, chromedp.ByQuery), chromedp.Click(`[data-gfw-choice="apply"]`, chromedp.ByQuery), presentationClosed(),
-		chromedp.Poll(`document.querySelectorAll('.gfw-row-metadata').length === 2 && Array.from(document.querySelectorAll('.gfw-row-metadata')).every(node => node.textContent.includes('ideas'))`, nil),
-		chromedp.Poll(`document.querySelectorAll('.gfm-row mark').length >= 3`, nil))
+	check(chromedp.Navigate(origin+"/notes?search=needle&order=relevance"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-screen][data-gfw-instance]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelectorAll('.gfm-row mark').length >= 3`),
+		chromedp.Poll[chromedp.Void](`document.querySelector('.gfm-row h2')?.textContent === 'Needle' && document.querySelector('.gfm-row p')?.textContent.includes('needle passage')`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-selection-toggle]`)), chromedp.Click(chromedp.CSS(`[data-gfw-select-loaded]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelectorAll('[data-gfw-select]:checked').length === 2`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-clear-selection]`)), chromedp.Poll[chromedp.Void](`document.querySelectorAll('[data-gfw-select]:checked').length === 0`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-select-loaded]`)), clickMobileAction("Tag selected"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-option="ideas"]`)))
+	check(chromedp.Click(chromedp.CSS(`[data-gfw-option="ideas"]`)), chromedp.Click(chromedp.CSS(`[data-gfw-choice="apply"]`)), presentationClosed(),
+		chromedp.Poll[chromedp.Void](`document.querySelectorAll('.gfw-row-metadata').length === 2 && Array.from(document.querySelectorAll('.gfw-row-metadata')).every(node => node.textContent.includes('ideas'))`),
+		chromedp.Poll[chromedp.Void](`document.querySelectorAll('.gfm-row mark').length >= 3`))
 	var pixels []byte
-	check(chromedp.CaptureScreenshot(&pixels))
+	check(keep(chromedp.CaptureScreenshot(), &pixels))
 	if err = os.WriteFile(filepath.Join(shotsDir(t), "portable-search.png"), pixels, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check(chromedp.Navigate(origin+"/settings/backup"), chromedp.WaitVisible(`[data-gfw-screen][data-gfw-instance]`, chromedp.ByQuery),
-		clickMobileAction("Choose backup to restore"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.SetUploadFiles(`[data-gfw-file-input]`, []string{input}, chromedp.ByQuery), fileDialogClosed(),
-		chromedp.WaitVisible(`.gfm-section-heading`, chromedp.ByQuery), chromedp.Poll(`document.body.innerText.includes('1 to restore') && document.body.innerText.includes('Imported backup')`, nil), chromedp.Poll(`!!document.querySelector('[data-gfw-screen]')?.dataset.gfwInstance`, nil))
+	check(chromedp.Navigate(origin+"/settings/backup"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-screen][data-gfw-instance]`)),
+		clickMobileAction("Choose backup to restore"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.SetUploadFiles(chromedp.CSS(`[data-gfw-file-input]`), []string{input}), fileDialogClosed(),
+		chromedp.WaitVisible(chromedp.CSS(`.gfm-section-heading`)), chromedp.Poll[chromedp.Void](`document.body.innerText.includes('1 to restore') && document.body.innerText.includes('Imported backup')`), chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-screen]')?.dataset.gfwInstance`))
 	items, err := service.BackupNotes(auth)
 	if err != nil || len(items) != 2 {
 		t.Fatal("browser file picker restored without review")
 	}
-	check(chromedp.CaptureScreenshot(&pixels))
+	check(keep(chromedp.CaptureScreenshot(), &pixels))
 	if err = os.WriteFile(filepath.Join(shotsDir(t), "portable-backup-review.png"), pixels, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,18 +86,21 @@ func TestPortableNotesFlowsInBrowser(t *testing.T) {
 	// Verify an actual browser download, rather than just its admitted protocol.
 	downloadDir := t.TempDir()
 	downloaded := make(chan struct{}, 1)
-	chromedp.ListenBrowser(ctx, func(event any) {
+	if err := chromedp.ListenBrowser(ctx, func(event any) {
 		if progress, ok := event.(*browser.EventDownloadProgress); ok && progress.State == browser.DownloadProgressStateCompleted {
 			select {
 			case downloaded <- struct{}{}:
 			default:
 			}
 		}
-	})
-	check(chromedp.ActionFunc(func(ctx context.Context) error {
-		return browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorAllow).WithDownloadPath(downloadDir).WithEventsEnabled(true).Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+		_, err := chromedp.CallBrowser(ctx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{Behavior: browser.SetDownloadBehaviorBehaviorAllow, DownloadPath: downloadDir, EventsEnabled: new(true)})
+		return err
 	}),
-		clickMobileAction("Export backup"), chromedp.WaitVisible(`[data-gfw-file-download]`, chromedp.ByQuery), chromedp.Click(`[data-gfw-file-download]`, chromedp.ByQuery), fileDialogClosed())
+		clickMobileAction("Export backup"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-download]`)), chromedp.Click(chromedp.CSS(`[data-gfw-file-download]`)), fileDialogClosed())
 	select {
 	case <-downloaded:
 	case <-time.After(5 * time.Second):
