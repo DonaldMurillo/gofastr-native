@@ -677,8 +677,11 @@ func (p *axProvider) Drain() {
 	items, closed := p.queue, p.closed
 	p.queue = nil
 	p.mu.Unlock()
-	if !closed {
-		p.actions.run(items)
+	if closed {
+		return
+	}
+	for _, it := range items {
+		p.actions.run(it)
 	}
 }
 
