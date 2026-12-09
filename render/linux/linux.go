@@ -30,11 +30,13 @@ type App = nativeframe.App
 const RendererName = "gtk"
 
 // renderer lists the capabilities this renderer provides. The runtime
-// refuses to open a screen that requires anything else. Every hello must
-// offer the editor; this step shows a form's fields as text, and says so.
+// refuses to open a screen that requires anything else. Forms are
+// editable, and the controller keeps their drafts and asks before leaving
+// unsaved changes, so the window offers the editor and drafts.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 }}
 

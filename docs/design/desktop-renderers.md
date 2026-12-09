@@ -1,6 +1,6 @@
 # Desktop renderers
 
-Status: macOS and Windows steps 1 to 3, Linux step 1 and the macOS and
+Status: macOS and Windows steps 1 to 3, Linux steps 1 and 2 and the macOS and
 Windows web hosts are built; see
 [status](status.md#macos-native-renderer-appkit),
 [status](status.md#windows-native-renderer),
@@ -152,7 +152,7 @@ dynamically and is not redistributed.
 | Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
 | `Tabs` | `GtkStackSidebar` |
 | `List` | `GtkListView` with a model, `GtkSearchEntry` |
-| `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates |
+| `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
 
 The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
 `dlopen` at startup and binds the functions it calls. Signal handlers
@@ -208,7 +208,7 @@ entry says which; a container run leaves the desktop run NOT RUN.
    - Windows: the same three steps (built).
    - Linux: the same, after Windows. Build pipeline and a GTK 4 window
      drawing the list, navigation, title, actions and tabs (built); then
-     forms and drafts; then sheets and search.
+     forms and drafts (built); then sheets and search.
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
