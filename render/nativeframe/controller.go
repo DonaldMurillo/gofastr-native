@@ -90,6 +90,18 @@ type session struct {
 	// picked are the selected row IDs of a list with multiple selection,
 	// sorted.
 	picked []string
+	// opened is the controller's count of opened screens when this one
+	// opened. The runtime ends live reads of every screen opened before
+	// the newest.
+	opened uint64
+	// dataVersion is the version of a live list's data on view.
+	dataVersion string
+	// liveStopped says why live updates stopped for this list, or "".
+	liveStopped string
+	// liveRecovered marks a list read again after the runtime refused to
+	// watch it; liveRetries counts watches tried again in a row.
+	liveRecovered bool
+	liveRetries   int
 }
 
 func (s *session) isForm() bool { return s.screen.Form != nil }
@@ -155,6 +167,17 @@ type Controller struct {
 	// a form's changes. Searches wait, since they would replace the list
 	// the choice was made from.
 	asking bool
+
+	// opened counts screens opened. watched is the live list being
+	// watched, or nil; liveGen changes whenever watching stops, so the
+	// reply to an older watch is ignored. liveRunning is set while a
+	// watch is with the runtime, and livePause cancels the wait before
+	// the next one.
+	opened      uint64
+	watched     *session
+	liveGen     uint64
+	liveRunning bool
+	livePause   func()
 
 	// Commands run in the order they were sent, one at a time.
 	order   sync.Mutex
@@ -224,7 +247,7 @@ func (c *Controller) hello(root string) {
 func (c *Controller) startFailed(message string) {
 	c.busy, c.status = false, ""
 	c.failed = message
-	c.surface.Changed()
+	c.changed()
 	c.surface.Alert(message)
 }
 
@@ -240,6 +263,12 @@ func (c *Controller) Shutdown() error {
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
+	}
+	// A watch can wait for seconds; a checkpoint for its list ends it.
+	if s := c.watched; s != nil && c.liveRunning && !s.closed {
+		c.liveGen++
+		c.liveRunning = false
+		c.send(s, "checkpoint", nil, func(nativeui.Reply, error) {})
 	}
 	c.calls.Wait()
 	if !c.appStarted.Load() {
@@ -282,7 +311,12 @@ func (c *Controller) Depth() int { return len(c.stack) }
 // Frame returns what to draw. wide reports whether the window has room
 // for a list and a detail pane side by side.
 func (c *Controller) Frame(wide bool) Frame {
-	c.wide = wide
+	if c.wide != wide {
+		// The window has room for more or fewer screens: the list on
+		// view may be another one.
+		c.wide = wide
+		c.updateLive()
+	}
 	frame := Frame{Title: c.app.Name, ActiveTab: -1, Busy: c.busy}
 	if len(c.stack) == 0 {
 		frame.Panes = []PaneView{{Key: "empty", Heading: c.app.Name, Text: c.failed}}
@@ -325,7 +359,7 @@ func (c *Controller) Frame(wide bool) Frame {
 		frame.Sheet = &SheetView{Pane: pane, Dismiss: dismiss}
 		notice = pane.Notice
 	}
-	frame.Status = joinStatus(c.status, notice)
+	frame.Status = joinStatus(c.status, notice, c.liveStatus())
 	return frame
 }
 
@@ -454,7 +488,7 @@ func (c *Controller) OpenRow(level, index int) {
 	serial := s.serial
 	c.leaveFrom(level+1, func() {
 		if c.at(level) == nil || c.stack[level].serial != serial {
-			c.surface.Changed()
+			c.changed()
 			return
 		}
 		c.begin("Opening…")
@@ -463,7 +497,7 @@ func (c *Controller) OpenRow(level, index int) {
 			c.replaceAbove(level, serial, fresh)
 			c.finish("")
 		}, c.openFailed)
-	}, c.surface.Changed)
+	}, c.changed)
 }
 
 // OpenTab replaces the navigation stack with tab index's route, after
@@ -494,7 +528,7 @@ func (c *Controller) OpenTab(index int) {
 			c.stack = []*session{fresh}
 			c.finish("")
 		}, c.openFailed)
-	}, c.surface.Changed)
+	}, c.changed)
 }
 
 // Back leaves the top screen and shows the one below it, read again.
@@ -510,7 +544,7 @@ func (c *Controller) Back() {
 		c.closeFrom(len(c.stack) - 1)
 		c.status = ""
 		c.reload(nil)
-	}, c.surface.Changed)
+	}, c.changed)
 }
 
 // Close leaves every open form, top first, and calls proceed when the
@@ -523,7 +557,7 @@ func (c *Controller) Close(proceed func()) {
 		proceed()
 		return
 	}
-	c.leaveFrom(0, proceed, c.surface.Changed)
+	c.leaveFrom(0, proceed, c.changed)
 }
 
 // Edit records a change to field key of the form at level. A disabled
@@ -540,7 +574,7 @@ func (c *Controller) Edit(level int, key string, value string) {
 		return
 	}
 	if fields[i].Kind == "select" && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
-		c.surface.Changed()
+		c.changed()
 		return
 	}
 	if old, ok := s.values[key]; !ok || old == value {
@@ -552,7 +586,7 @@ func (c *Controller) Edit(level int, key string, value string) {
 	s.message = ""
 	s.stopCheckpoint()
 	s.cancelCheckpoint = c.surface.After(CheckpointDelay, func() { c.checkpoint(s) })
-	c.surface.Changed()
+	c.changed()
 }
 
 func (c *Controller) checkpoint(s *session) {
@@ -569,7 +603,7 @@ func (c *Controller) checkpoint(s *session) {
 		if revision == s.revision {
 			s.changed = false
 		}
-		c.surface.Changed()
+		c.changed()
 	})
 }
 
@@ -744,7 +778,7 @@ func (c *Controller) fileResult(s *session, values map[string]string, id string,
 // sends respond too; the runtime runs nothing for it. The controller
 // stays busy throughout, so nothing else starts meanwhile.
 func (c *Controller) present(s *session, values map[string]string, presentation nativeui.Presentation, id, warning string, picked []string) {
-	c.surface.Changed()
+	c.changed()
 	c.surface.Present(presentView(presentation, warning, picked), func(choice string, selected []string) {
 		if selected == nil {
 			selected = []string{}
@@ -820,7 +854,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 				c.replaceAbove(level, serial, fresh)
 				c.finish(announced)
 			}, c.openFailed)
-		}, c.surface.Changed)
+		}, c.changed)
 	case navigation != nil && (navigation.Kind == "pop" || navigation.Kind == "dismiss") &&
 		c.sheetAt >= 0 && level >= c.sheetAt && (navigation.Kind == "dismiss" || level == c.sheetAt):
 		// Dismissing the sheet, or popping its first screen, closes it.
@@ -859,7 +893,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 		announced := c.status
 		c.leaveFrom(level+1, func() {
 			if slices.Index(c.stack, s) != level || c.at(target) == nil {
-				c.surface.Changed()
+				c.changed()
 				return
 			}
 			c.status = announced
@@ -872,7 +906,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 				return
 			}
 			c.reload(nil)
-		}, c.surface.Changed)
+		}, c.changed)
 	default:
 		if response.Screen != nil && !s.isForm() {
 			s.screen = *response.Screen
@@ -936,12 +970,12 @@ func (c *Controller) endSheet(then func()) {
 	}
 	c.leaveFrom(at, func() {
 		if c.sheetAt != at {
-			c.surface.Changed()
+			c.changed()
 			return
 		}
 		c.closeFrom(at)
 		then()
-	}, c.surface.Changed)
+	}, c.changed)
 }
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
@@ -949,7 +983,7 @@ func (c *Controller) CloseSheet() {
 	if c.busy || c.sheetAt < 0 {
 		return
 	}
-	c.endSheet(c.surface.Changed)
+	c.endSheet(c.changed)
 }
 
 // Search asks for a list's results once typing in its search box pauses.
@@ -969,7 +1003,10 @@ func (c *Controller) Search(level int, text string) {
 		if now := c.at(level); now != nil && now.screen.Route == route {
 			c.Query(level, key, text)
 		}
+		c.updateLive()
 	})
+	// Typing stops watching the list; its results are watched instead.
+	c.updateLive()
 }
 
 // LoadMore reads a list's next page.
@@ -1004,7 +1041,7 @@ func (c *Controller) Query(level int, key, value string) {
 		query[paging.Key] = ""
 	}
 	s.pending = query
-	c.surface.Changed()
+	c.changed()
 	c.requery(s)
 }
 
@@ -1079,7 +1116,7 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	ids = slices.Compact(ids)
 	if maximum := s.screen.List.Selection.Maximum; maximum > 0 && len(ids) > maximum {
 		c.status = fmt.Sprintf("You can select up to %d items.", maximum)
-		c.surface.Changed()
+		c.changed()
 		return false
 	}
 	if slices.Equal(ids, s.picked) {
@@ -1096,7 +1133,7 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	case len(ids) > 1 && level+1 < c.mainLen():
 		c.closeBeside(level, s, previous)
 	default:
-		c.surface.Changed()
+		c.changed()
 	}
 	return true
 }
@@ -1112,15 +1149,15 @@ func (c *Controller) closeBeside(level int, s *session, previous []string) {
 				c.closeBeside(level, s, previous)
 			}
 		}
-		c.surface.Changed()
+		c.changed()
 		return
 	}
 	c.leaveFrom(level+1, func() {
 		c.closeFrom(level + 1)
-		c.surface.Changed()
+		c.changed()
 	}, func() {
 		s.picked = previous
-		c.surface.Changed()
+		c.changed()
 	})
 }
 
@@ -1227,7 +1264,7 @@ func (c *Controller) leave(s *session, proceed, cancelled func()) {
 			c.flushQueries()
 			return
 		}
-		c.surface.Changed()
+		c.changed()
 		c.asking = true
 		c.surface.Ask(leavePrompt(s.screen.Form), func(choice string) {
 			c.asking = false
@@ -1302,10 +1339,10 @@ func (c *Controller) notify(s *session, message string) {
 	if s.isForm() && slices.Contains(c.stack, s) {
 		s.message = message
 		s.reported = s.revision
-		c.surface.Changed()
+		c.changed()
 		return
 	}
-	c.surface.Changed()
+	c.changed()
 	c.surface.Alert(message)
 }
 
@@ -1357,8 +1394,12 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 			return
 		}
 		c.serial++
+		c.opened++
 		fresh := &session{instance: reply.Instance, screen: *reply.Screen, editor: reply.Editor,
-			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, row: -1}
+			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, row: -1, opened: c.opened}
+		if live := reply.Screen.Live; live != nil {
+			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
+		}
 		if list := reply.Screen.List; list != nil && list.Selection != nil {
 			fresh.picked = slices.Sorted(slices.Values(list.Selection.Selected))
 		}
@@ -1431,14 +1472,14 @@ func replyFailure(reply nativeui.Reply, err error, fallback string) string {
 // begin marks a request in flight.
 func (c *Controller) begin(status string) {
 	c.busy, c.status = true, status
-	c.surface.Changed()
+	c.changed()
 }
 
 // finish ends the request in flight, shows status, and runs the row or
 // tab chosen meanwhile.
 func (c *Controller) finish(status string) {
 	c.busy, c.status = false, status
-	c.surface.Changed()
+	c.changed()
 	if next := c.waiting; next != nil {
 		c.waiting = nil
 		next()

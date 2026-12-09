@@ -32,7 +32,8 @@ const RendererName = "gtk"
 // refuses to open a screen that requires anything else. Forms are
 // editable, and the controller keeps their drafts and asks before leaving
 // unsaved changes, so the window offers the editor and drafts. Sheets
-// are modal windows and presentations modal dialogs.
+// are modal windows and presentations modal dialogs. The controller
+// watches a live list's data and reads it again when it changes.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
@@ -40,6 +41,7 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabiliti
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+	nativeui.CapabilityLive:         nativeui.SupportAvailable,
 }}
 
 // Icons map nativeui icons to symbolic icon names from the freedesktop

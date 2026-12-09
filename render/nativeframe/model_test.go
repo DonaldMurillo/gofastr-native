@@ -759,6 +759,7 @@ var testRenderer = Renderer{Name: "win32", Label: "test", Capabilities: map[nati
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+	nativeui.CapabilityLive:         nativeui.SupportAvailable,
 }}
 
 // appOf is the App a generated main package would pass for f.
