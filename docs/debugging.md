@@ -117,6 +117,14 @@ These calls run no application code:
 - `nativeui.Outline(app, screen)` reduces a rendered screen to its structure: requirements, action IDs, field keys and kinds, row and image counts, tab routes, list controls. It drops titles, labels, values, row IDs, unregistered action IDs and unregistered destinations.
 - `nativeui.RendererContract(ctx)` returns the negotiated contract inside a Runtime command, and false elsewhere, for example in the WebView's server-rendered first paint.
 
+The startup `hello` may include an `operations` object keyed by capability.
+Each value lists the operations or modes the renderer implements for that
+capability. `Contract.OperationSupport` reports the advertised support for a
+listed name. A missing name returns `SupportUnavailable`. Check `Operations`
+for a capability entry to tell whether the renderer reported details. The
+existing `Capabilities` map and requirements still work with older renderers.
+Use service results to check grants and OS outcomes.
+
 Screen-definition failures are `*nativeui.DefinitionError` values. They carry the route pattern and a fixed part and unwrap to the original sentinel (`ErrScreenNotFound`, `ErrInvalidRoute`), so `errors.Is` keeps working.
 
 ## gofastr-native inspect
@@ -188,16 +196,17 @@ The profiles are assumptions taken from renderer source, not device measurements
 
 | Profile | Renderer | Assumed capabilities |
 |---|---|---|
-| `uikit` | uikit | navigation, editor, drafts, share, haptics, sheets, announcement, presentation, files, live, privacy. No services or extensions. |
-| `android` | android | The uikit set plus sharing, clipboard, notifications, deviceinfo. Audio, incoming shares, secure storage and widgets unavailable (build flags off). |
-| `webview` | webview | navigation, editor, drafts, announcement, presentation, live. Sheets, share and files as fallback. Haptics, photos and camera unavailable. No services host, so no clipboard, sharing or privacy. |
+| `uikit` | uikit | Core UIKit screens and built-in services such as contacts, notifications, sharing, clipboard, and purchases. Assumes iOS 16+ without opt-ins, camera or extensions. |
+| `android` | android | Core Android screens and built-in services such as device info, clipboard, notifications and calendar `edit`. Assumes no opt-ins, optional providers or extensions. |
+| `webview` | webview | Navigation, editor, drafts, announcement, presentation and live reads. Sheets, share and files as fallback. Assumes the bundled file adapter, with no services host or optional browser APIs. |
 | `minimal` | webview | navigation and editor only. |
+| `appkit`, `win32`, `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation and sheets. |
 
-`--profile all`, the default, runs all four.
+`--profile all`, the default, runs every profile.
 
 ### Output and exit codes
 
-Text output prints one line per screen: status, ID, pattern if known, depth, parent and either the outline or the refusal code. `--json` prints the profiles, per-screen results and any failure. `--dry-run` prints the package and profiles and builds nothing.
+Text output prints each profile's assumed operation details where present and one line per screen with status, ID, pattern if known, depth, parent and either the outline or the refusal code. `--json` prints the profiles, per-screen results and any failure. `--dry-run` prints the package and profiles and builds nothing.
 
 When the harness stops early, the report names a fixed phase (`start`, `inspect-app`, `root`, `hello`, `open`, `close`, `stop`, `harness` or `result`), the profile and screen ID if any, and a cause: `panic`, a fixed harness word, or up to four Go type names from the error's unwrap chain, such as `*fs.PathError>syscall.Errno`. It never prints the error text. Partial results up to that point are kept.
 

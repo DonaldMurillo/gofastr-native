@@ -21,10 +21,11 @@ import (
 )
 
 type hello struct {
-	Minimum      int               `json:"minimum"`
-	Maximum      int               `json:"maximum"`
-	Renderer     string            `json:"renderer"`
-	Capabilities map[string]string `json:"capabilities"`
+	Minimum      int                 `json:"minimum"`
+	Maximum      int                 `json:"maximum"`
+	Renderer     string              `json:"renderer"`
+	Capabilities map[string]string   `json:"capabilities"`
+	Operations   map[string][]string `json:"operations,omitempty"`
 }
 
 type profile struct {
@@ -348,7 +349,15 @@ func walk(p plan, pr profile) (result, *failure) {
 	}
 	h := pr.Hello
 	var connected reply
-	if f := guard("hello", func() (err error) { connected, err = send(command{Kind: "hello", Hello: &h}); return }); f != nil {
+	if f := guard("hello", func() (err error) {
+		connected, err = send(command{Kind: "hello", Hello: &h})
+		if len(h.Operations) != 0 && err != nil && err.Error() == "nativeui: invalid command" {
+			// Older runtimes reject the field before opening a connection.
+			h.Operations = nil
+			connected, err = send(command{Kind: "hello", Hello: &h})
+		}
+		return err
+	}); f != nil {
 		return stop(f, "")
 	}
 	if connected.Error != nil {

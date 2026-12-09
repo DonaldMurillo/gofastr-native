@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/calendar"
+	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -91,6 +93,67 @@ func TestRendererContractOnlyInsideRuntime(t *testing.T) {
 	snapshot := runtime.Inspect()
 	if snapshot.Connections[0].Capabilities[nativeui.CapabilityFiles] == "mutated" {
 		t.Fatal("RendererContract exposed the negotiated map")
+	}
+}
+
+func TestRendererOperationsReachGoScreens(t *testing.T) {
+	for _, test := range []struct {
+		renderer string
+		calendar []string
+		scan     []string
+		want     string
+	}{
+		{"android", []string{string(calendar.Edit)}, []string{scanner.ModeImage, scanner.ModePhoto}, "editor image photo"},
+		{"android", []string{string(calendar.Edit)}, []string{scanner.ModeImage}, "editor image"},
+		{"uikit", []string{string(calendar.Status), string(calendar.Add), string(calendar.Read)}, []string{scanner.ModeLive}, "save live"},
+		{"android", nil, nil, "legacy"},
+	} {
+		t.Run(test.want, func(t *testing.T) {
+			app, err := nativeui.New("/", nativeui.Route{Path: "/", Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+				contract, _ := nativeui.RendererContract(ctx)
+				var operations []string
+				if contract.OperationSupport(nativeui.CapabilityCalendar, string(calendar.Add)) == nativeui.SupportAvailable {
+					operations = append(operations, "save")
+				}
+				if contract.OperationSupport(nativeui.CapabilityCalendar, string(calendar.Edit)) == nativeui.SupportAvailable {
+					operations = append(operations, "editor")
+				}
+				for _, mode := range []string{scanner.ModeImage, scanner.ModePhoto, scanner.ModeLive} {
+					if contract.OperationSupport(nativeui.CapabilityScanner, mode) == nativeui.SupportAvailable {
+						operations = append(operations, mode)
+					}
+				}
+				if modes := contract.Operations[nativeui.CapabilityScanner]; len(modes) > 0 {
+					modes[0] = "mutated"
+				} else if contract.Capabilities[nativeui.CapabilityScanner] == nativeui.SupportAvailable {
+					operations = append(operations, "legacy")
+				}
+				return nativeui.Screen{Title: "Operations", Text: strings.Join(operations, " ")}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: allCapabilities()}
+			hello.Capabilities[nativeui.CapabilityScanner] = nativeui.SupportAvailable
+			hello.Capabilities[nativeui.CapabilityCalendar] = nativeui.SupportAvailable
+			if test.scan != nil {
+				hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScanner: test.scan, nativeui.CapabilityCalendar: test.calendar}
+			}
+			connected := wire(t, runtime, nativeui.Command{Kind: "hello", Hello: &hello})
+			if connected.Error != nil || connected.Contract == nil {
+				t.Fatalf("hello = %+v", connected)
+			}
+			for range 2 {
+				opened := wire(t, runtime, nativeui.Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+				if opened.Error != nil || opened.Screen == nil || opened.Screen.Text != test.want {
+					t.Fatalf("go screen = %+v, want %q", opened, test.want)
+				}
+			}
+		})
 	}
 }
 

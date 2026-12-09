@@ -18,6 +18,20 @@ platforms. A completed result requires `ServiceResult.Scan`, with
 `Value` and `Symbology`; cancelled, denied, unsupported and failed outcomes carry
 no scanned content. Do not automatically open URLs or execute scanned text.
 
+Go screens can query the negotiated scanner modes with `RendererContract`.
+Use `scanner.ModeLive` for a live preview, `scanner.ModeImage` for image
+selection, and `scanner.ModePhoto` for a still camera photo.
+
+```go
+contract, ok := nativeui.RendererContract(ctx)
+canChooseImage := ok && contract.OperationSupport(nativeui.CapabilityScanner, scanner.ModeImage) == nativeui.SupportAvailable
+```
+
+The renderer still chooses how to present the request. An older renderer may
+advertise `scanner/v1` without listing modes. Check the capability to retain
+the generic scan action for those renderers. Permission and cancellation are
+reported when the action runs.
+
 The title is required, plain UTF-8 text without control characters, at most 200
 bytes. Empty symbologies means all supported formats: `qr`, `ean13`, `ean8`,
 `upce`, `code39`, `code93`, `code128`, `itf14`, `pdf417`, `aztec`, `datamatrix`.
@@ -54,10 +68,12 @@ builds ignore it because it has no UIKit adapter. Without it, Android reports
 `scanner/v1` unavailable and a scan settles as `unsupported`. The adapter
 accepts no file operations; scans always go through `ServiceRequest.Scan`.
 
-A scan opens a dialog titled with `Request.Title`. **Take photo** hands off to
-the system camera app; it appears only when the device has a camera and
-`--camera-usage` is nonempty. Without a camera app it reports `failed`. **Choose image** opens the
-Storage Access Framework picker for one image and needs no storage permission.
+A scan opens a dialog titled with `Request.Title`. The adapter always reports
+`image` for **Choose image**, which opens the Storage Access Framework picker
+for one image and needs no storage permission. It reports `photo` and shows
+**Take photo** when the device has a camera and `--camera-usage` is nonempty.
+**Take photo** hands off to the system camera app. Without a camera app it
+reports `failed`.
 The adapter delegates camera access instead of declaring
 `android.permission.CAMERA`. If another feature declares that permission,
 Android requires it to be granted before the camera app opens.
