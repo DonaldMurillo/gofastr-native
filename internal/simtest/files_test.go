@@ -34,47 +34,52 @@ func runNotesFiles(t *testing.T, platform mobileui.Platform) {
 		}
 	}
 	ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android)
-	chromedp.ListenTarget(ctx, func(event any) {
+	if err := chromedp.Listen(ctx, func(event any) {
 		if entry, ok := event.(*log.EventEntryAdded); ok {
 			t.Logf("browser log: %s", entry.Entry.Text)
 		}
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	downloaded := make(chan struct{}, 8)
 	stage := 0
-	chromedp.ListenBrowser(ctx, func(event any) {
+	if err := chromedp.ListenBrowser(ctx, func(event any) {
 		if beginning, ok := event.(*browser.EventDownloadWillBegin); ok {
 			t.Logf("download started: %s", beginning.SuggestedFilename)
 		}
 		if progress, ok := event.(*browser.EventDownloadProgress); ok && progress.State == browser.DownloadProgressStateCompleted {
 			downloaded <- struct{}{}
 		}
-	})
-	check := func(actions ...chromedp.Action) {
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
 		stage++
 		t.Logf("%s file flow stage %d", platform, stage)
-		if err := chromedp.Run(ctx, actions...); err != nil {
+		if err := chromedp.Do(ctx, actions...); err != nil {
 			var body, location string
-			_ = chromedp.Run(ctx, chromedp.Text("body", &body, chromedp.ByQuery), chromedp.Location(&location))
+			_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body), keep(chromedp.Location(), &location))
 			t.Fatalf("%s files stage %d: %v\n%s\n%s", platform, stage, err, location, body)
 		}
 	}
 	check(chromedp.Navigate(origin+"/"), clickMobileAction("Files"), waitForFileScreen("/files"),
-		clickMobileAction("Import note"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.Poll(`!!document.activeElement?.closest('[data-gfw-file]')`, nil),
-		chromedp.KeyEvent("\u001b"), fileDialogClosed(), chromedp.Poll(`document.body.innerText.includes('File task cancelled')`, nil),
-		clickMobileAction("Import note"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.SetUploadFiles(`[data-gfw-file-input]`, []string{importPath}, chromedp.ByQuery),
-		fileDialogClosed(), chromedp.WaitVisible(`input[name="title"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('input[name="title"]').value === 'Imported idea'`, nil))
+		clickMobileAction("Import note"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.Poll[chromedp.Void](`!!document.activeElement?.closest('[data-gfw-file]')`),
+		chromedp.KeyEvent("\u001b"), fileDialogClosed(), chromedp.Poll[chromedp.Void](`document.body.innerText.includes('File task cancelled')`),
+		clickMobileAction("Import note"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.SetUploadFiles(chromedp.CSS(`[data-gfw-file-input]`), []string{importPath}),
+		fileDialogClosed(), chromedp.WaitVisible(chromedp.CSS(`input[name="title"]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('input[name="title"]').value === 'Imported idea'`))
 	var noteURL string
-	check(chromedp.Location(&noteURL), log.Enable(), chromedp.ActionFunc(func(ctx context.Context) error {
-		return browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorAllow).WithDownloadPath(directory).WithEventsEnabled(true).Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser))
+	check(keep(chromedp.Location(), &noteURL), command(log.Enable, cdp.Empty{}), chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+		_, err := chromedp.CallBrowser(ctx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{Behavior: browser.SetDownloadBehaviorBehaviorAllow, DownloadPath: directory, EventsEnabled: new(true)})
+		return err
 	}), setMobileField(`input[name="title"]`, "Exported locally"), setMobileField(`textarea[name="body"]`, "Unsaved content"),
-		clickMobileAction("Export"), chromedp.WaitVisible(`[data-gfw-file-download]`, chromedp.ByQuery),
-		chromedp.Click(`[data-gfw-file-download]`, chromedp.ByQuery), fileDialogClosed(),
-		chromedp.Poll(`document.body.innerText.includes('Download initiated')`, nil),
-		chromedp.Poll(`document.querySelector('input[name="title"]').value === 'Exported locally'`, nil))
+		clickMobileAction("Export"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-download]`)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-file-download]`)), fileDialogClosed(),
+		chromedp.Poll[chromedp.Void](`document.body.innerText.includes('Download initiated')`),
+		chromedp.Poll[chromedp.Void](`document.querySelector('input[name="title"]').value === 'Exported locally'`))
 	select {
 	case <-downloaded:
 	case <-time.After(5 * time.Second):
@@ -91,48 +96,48 @@ func runNotesFiles(t *testing.T, platform mobileui.Platform) {
 		t.Fatalf("downloaded export mismatch: %q %v", bytes, err)
 	}
 	check(clickMobileAction("Attachments"),
-		chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-		chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+		chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
 		waitForFileScreen(strings.TrimPrefix(noteURL, origin)+"/files"))
-	check(clickMobileAction("Add file"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.SetUploadFiles(`[data-gfw-file-input]`, []string{attachmentPath}, chromedp.ByQuery),
-		fileDialogClosed(), chromedp.Poll(`document.querySelector('[data-gfw-file-preview] pre')?.textContent === 'Private attachment'`, nil))
+	check(clickMobileAction("Add file"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.SetUploadFiles(chromedp.CSS(`[data-gfw-file-input]`), []string{attachmentPath}),
+		fileDialogClosed(), chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-file-preview] pre')?.textContent === 'Private attachment'`))
 	var attachmentURL string
-	check(chromedp.Location(&attachmentURL),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery), waitForFileScreen(strings.TrimPrefix(noteURL, origin)+"/files"),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery), chromedp.WaitVisible(`[data-gfw-attachment]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfw-attachment]').textContent.includes('brief.txt') && document.querySelector('textarea[name="body"]').value === 'Unsaved content'`, nil),
-		chromedp.Evaluate(`document.documentElement.style.fontSize = '200%'`, nil),
-		chromedp.ScrollIntoView(`[data-gfw-attachment]`, chromedp.ByQuery),
-		chromedp.Poll(`document.documentElement.scrollWidth <= innerWidth + 1`, nil))
+	check(keep(chromedp.Location(), &attachmentURL),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)), waitForFileScreen(strings.TrimPrefix(noteURL, origin)+"/files"),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-attachment]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-attachment]').textContent.includes('brief.txt') && document.querySelector('textarea[name="body"]').value === 'Unsaved content'`),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = '200%'`),
+		chromedp.ScrollIntoView(chromedp.CSS(`[data-gfw-attachment]`)),
+		chromedp.Poll[chromedp.Void](`document.documentElement.scrollWidth <= innerWidth + 1`))
 	var attachmentPixels []byte
-	check(chromedp.CaptureScreenshot(&attachmentPixels))
+	check(keep(chromedp.CaptureScreenshot(), &attachmentPixels))
 	if err := os.WriteFile(filepath.Join(shotsDir(t), string(platform)+"-note-with-file.png"), attachmentPixels, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check(chromedp.Evaluate(`document.documentElement.style.fontSize = ''`, nil),
-		chromedp.Click(`[data-gfw-attachment]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-		chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
+	check(chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = ''`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-attachment]`)),
+		chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+		chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
 		waitForFileScreen(strings.TrimPrefix(attachmentURL, origin)),
-		clickMobileAction("Export file"), chromedp.WaitVisible(`[data-gfw-file-download]`, chromedp.ByQuery),
-		chromedp.Click(`[data-gfw-file-cancel]`, chromedp.ByQuery), fileDialogClosed(),
-		clickMobileAction("Remove"), chromedp.WaitVisible(`[data-gfw-presentation]`, chromedp.ByQuery),
-		chromedp.Click(`[data-gfw-choice="remove"]`, chromedp.ByQuery), presentationClosed(),
+		clickMobileAction("Export file"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-download]`)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-file-cancel]`)), fileDialogClosed(),
+		clickMobileAction("Remove"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-presentation]`)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-choice="remove"]`)), presentationClosed(),
 		waitForFileScreen(strings.TrimPrefix(noteURL, origin)),
-		chromedp.Poll(`document.querySelector('[data-gfw-attachments]').hidden && document.querySelector('textarea[name="body"]').value === 'Unsaved content'`, nil),
-		clickMobileAction("Add file"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.SetUploadFiles(`[data-gfw-file-input]`, []string{attachmentPath}, chromedp.ByQuery), fileDialogClosed(),
-		chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-		chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.body.innerText.includes('Private attachment stored on this device')`, nil),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery), chromedp.WaitVisible(`[data-gfw-attachment]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('textarea[name="body"]').value === 'Unsaved content'`, nil))
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-attachments]').hidden && document.querySelector('textarea[name="body"]').value === 'Unsaved content'`),
+		clickMobileAction("Add file"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.SetUploadFiles(chromedp.CSS(`[data-gfw-file-input]`), []string{attachmentPath}), fileDialogClosed(),
+		chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+		chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+		chromedp.Poll[chromedp.Void](`document.body.innerText.includes('Private attachment stored on this device')`),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-attachment]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value === 'Unsaved content'`))
 	var pixels []byte
-	check(chromedp.Navigate(origin+"/files"), clickMobileAction("Import note"), chromedp.WaitVisible(`[data-gfw-file]`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.documentElement.style.fontSize = '200%'`, nil),
-		chromedp.Poll(`(() => { const dialog = document.querySelector('[data-gfw-file]'); return dialog.scrollWidth <= dialog.clientWidth + 1; })()`, nil),
-		chromedp.CaptureScreenshot(&pixels))
+	check(chromedp.Navigate(origin+"/files"), clickMobileAction("Import note"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file]`)),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = '200%'`),
+		chromedp.Poll[chromedp.Void](`(() => { const dialog = document.querySelector('[data-gfw-file]'); return dialog.scrollWidth <= dialog.clientWidth + 1; })()`),
+		keep(chromedp.CaptureScreenshot(), &pixels))
 	if err := os.WriteFile(filepath.Join(shotsDir(t), fmt.Sprintf("%s-file-picker.png", platform)), pixels, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -143,20 +148,20 @@ func runNotesFiles(t *testing.T, platform mobileui.Platform) {
 	}
 }
 
-func fileDialogClosed() chromedp.Action {
-	return chromedp.Poll(`!document.querySelector('[data-gfw-file]')`, nil)
+func fileDialogClosed() chromedp.Action[chromedp.Void] {
+	return chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-file]')`)
 }
 
-func waitForFileScreen(route string) chromedp.Action {
+func waitForFileScreen(route string) chromedp.Action[chromedp.Void] {
 	predicate := fmt.Sprintf(`(() => {
 		const screen = document.querySelector('[data-gfw-config]');
 		return screen && screen.dataset.gfwInstance && JSON.parse(screen.dataset.gfwConfig).route === %s;
 	})()`, mustJSON(route))
-	return chromedp.ActionFunc(func(ctx context.Context) error {
+	return chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		for {
-			err := chromedp.Poll(predicate, nil, chromedp.WithPollingTimeout(0)).Do(ctx)
+			_, err := chromedp.Poll[chromedp.Void](predicate, chromedp.WithPollingTimeout(0))(ctx, tab)
 			if err == nil || !strings.Contains(err.Error(), "Cannot find context with specified id (-32000)") {
 				return err
 			}

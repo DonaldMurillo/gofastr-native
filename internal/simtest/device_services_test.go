@@ -10,8 +10,8 @@ import (
 
 	"github.com/DonaldMurillo/gofastr/core/handler"
 	"github.com/DonaldMurillo/gofastr/framework/localapp"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
-	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/notes/notes"
@@ -29,8 +29,8 @@ func TestNotesDeviceServicesProtocolWebView(t *testing.T) {
 				t.Fatal(err)
 			}
 			check := deviceBrowserCheck(t, ctx)
-			check(chromedp.ActionFunc(func(ctx context.Context) error {
-				_, err := page.AddScriptToEvaluateOnNewDocument(fmt.Sprintf(`
+			check(chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+				_, err := cdp.Call(ctx, tab, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: fmt.Sprintf(`
 					window.__deviceRequests = [];
 					window.__deviceOutcome = 'completed';
 					window.__gofastrDeviceServices = {
@@ -43,7 +43,7 @@ func TestNotesDeviceServicesProtocolWebView(t *testing.T) {
 							};
 							return { status: window.__deviceOutcome, ...(request.notification ? { identifier: request.notification.identifier } : {}) };
 						}
-					};`, mustJSON(deviceAudioFixture()))).Do(ctx)
+					};`, mustJSON(deviceAudioFixture()))})
 				return err
 			}), chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
 				setMobileField(`input[name="title"]`, "Unsaved service title"),
@@ -52,34 +52,34 @@ func TestNotesDeviceServicesProtocolWebView(t *testing.T) {
 				setMobileField(`input[name="reminder_time"]`, "09:30"))
 			perform := func(label string) {
 				t.Helper()
-				check(clickMobileAction(label), chromedp.WaitVisible(`[data-gfw-service-perform]`, chromedp.ByQuery),
-					chromedp.Click(`[data-gfw-service-perform]`, chromedp.ByQuery),
-					chromedp.Poll(`!document.querySelector('[data-gfw-service]')`, nil))
+				check(clickMobileAction(label), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-service-perform]`)),
+					chromedp.Click(chromedp.CSS(`[data-gfw-service-perform]`)),
+					chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-service]')`))
 			}
 			perform("Share note")
-			check(chromedp.Poll(`window.__deviceRequests.length === 1 && window.__deviceRequests[0].share.text === 'Unsaved service title\n\nPrivate unsaved text café' && new TextDecoder().decode(Uint8Array.from(atob(window.__deviceRequests[0].share.files[0].data), character => character.charCodeAt(0))) === window.__deviceRequests[0].share.text`, nil))
+			check(chromedp.Poll[chromedp.Void](`window.__deviceRequests.length === 1 && window.__deviceRequests[0].share.text === 'Unsaved service title\n\nPrivate unsaved text café' && new TextDecoder().decode(Uint8Array.from(atob(window.__deviceRequests[0].share.files[0].data), character => character.charCodeAt(0))) === window.__deviceRequests[0].share.text`))
 			perform("Copy note")
-			check(chromedp.Poll(`window.__deviceRequests.length === 2 && window.__deviceRequests[1].clipboard.text === window.__deviceRequests[0].share.text`, nil),
-				chromedp.Evaluate(`window.__deviceOutcome = 'denied'`, nil))
+			check(chromedp.Poll[chromedp.Void](`window.__deviceRequests.length === 2 && window.__deviceRequests[1].clipboard.text === window.__deviceRequests[0].share.text`),
+				chromedp.Evaluate[chromedp.Void](`window.__deviceOutcome = 'denied'`))
 			perform("Copy note")
-			check(chromedp.Poll(`document.body.innerText.includes('Device access denied') && window.__deviceRequests.length === 3`, nil),
-				chromedp.Evaluate(`window.__deviceOutcome = 'completed'`, nil))
+			check(chromedp.Poll[chromedp.Void](`document.body.innerText.includes('Device access denied') && window.__deviceRequests.length === 3`),
+				chromedp.Evaluate[chromedp.Void](`window.__deviceOutcome = 'completed'`))
 			perform("Schedule reminder")
-			check(chromedp.Poll(`window.__deviceRequests.length === 4 && window.__deviceRequests[3].notification.date === '2099-12-31' && window.__deviceRequests[3].notification.time === '09:30'`, nil))
+			check(chromedp.Poll[chromedp.Void](`window.__deviceRequests.length === 4 && window.__deviceRequests[3].notification.date === '2099-12-31' && window.__deviceRequests[3].notification.time === '09:30'`))
 			perform("Check reminder status")
 			perform("Cancel reminder")
-			check(chromedp.Poll(`window.__deviceRequests.length === 6 && window.__deviceRequests[4].notification.operation === 'status' && window.__deviceRequests[5].notification.operation === 'cancel' && document.querySelector('textarea[name="body"]').value === 'Private unsaved text café'`, nil))
+			check(chromedp.Poll[chromedp.Void](`window.__deviceRequests.length === 6 && window.__deviceRequests[4].notification.operation === 'status' && window.__deviceRequests[5].notification.operation === 'cancel' && document.querySelector('textarea[name="body"]').value === 'Private unsaved text café'`))
 			perform("Record audio")
-			check(chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-				chromedp.WaitVisible(`[data-gfw-audio-playback]`, chromedp.ByQuery))
+			check(chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+				chromedp.WaitVisible(chromedp.CSS(`[data-gfw-audio-playback]`)))
 			var recordingURL string
-			check(chromedp.Location(&recordingURL), chromedp.Poll(`window.__deviceRequests.length === 7 && !!document.querySelector('[data-gfw-audio-playback]').src`, nil))
-			check(chromedp.Navigate(recordingURL), chromedp.WaitVisible(`[data-gfw-audio-playback]`, chromedp.ByQuery))
+			check(keep(chromedp.Location(), &recordingURL), chromedp.Poll[chromedp.Void](`window.__deviceRequests.length === 7 && !!document.querySelector('[data-gfw-audio-playback]').src`))
+			check(chromedp.Navigate(recordingURL), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-audio-playback]`)))
 			perform("Share file")
-			check(chromedp.Poll(fmt.Sprintf(`window.__deviceRequests.length === 1 && window.__deviceRequests[0].share.files[0].data === %s && window.__deviceRequests[0].share.files[0].mediaType === 'audio/wav'`, mustJSON(deviceAudioFixture())), nil),
+			check(chromedp.Poll[chromedp.Void](fmt.Sprintf(`window.__deviceRequests.length === 1 && window.__deviceRequests[0].share.files[0].data === %s && window.__deviceRequests[0].share.files[0].mediaType === 'audio/wav'`, mustJSON(deviceAudioFixture()))),
 				chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
-				chromedp.Poll(`document.querySelector('textarea[name="body"]').value === 'Private unsaved text café' && document.querySelector('[data-gfw-attachments]').textContent.includes('voice-fixture.wav')`, nil))
+				chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value === 'Private unsaved text café' && document.querySelector('[data-gfw-attachments]').textContent.includes('voice-fixture.wav')`))
 			assertDeviceTraffic(t, traffic)
 		})
 	}
@@ -94,10 +94,10 @@ func TestNotesBrowserReminderUnsupported(t *testing.T) {
 	check := deviceBrowserCheck(t, ctx)
 	check(chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
 		setMobileField(`input[name="reminder_date"]`, "2099-12-31"), setMobileField(`input[name="reminder_time"]`, "09:30"),
-		clickMobileAction("Schedule reminder"), chromedp.WaitVisible(`[data-gfw-service]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfw-service]').textContent.includes('Scheduled reminders are unavailable in a plain browser')`, nil),
-		chromedp.Click(`[data-gfw-service-perform]`, chromedp.ByQuery),
-		chromedp.Poll(`!document.querySelector('[data-gfw-service]') && document.body.innerText.includes('unsupported in this host')`, nil))
+		clickMobileAction("Schedule reminder"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-service]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-service]').textContent.includes('Scheduled reminders are unavailable in a plain browser')`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-service-perform]`)),
+		chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-service]') && document.body.innerText.includes('unsupported in this host')`))
 	assertDeviceTraffic(t, traffic)
 }
 
@@ -110,17 +110,17 @@ func TestNotesAudioRecordingBrowser(t *testing.T) {
 	}
 	check := deviceBrowserCheck(t, ctx)
 	check(chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
-		clickMobileAction("Record audio"), chromedp.WaitVisible(`[data-gfw-audio-record]`, chromedp.ByQuery),
-		chromedp.Click(`[data-gfw-audio-record]`, chromedp.ByQuery),
-		chromedp.Poll(`!!document.querySelector('[data-gfw-audio-stop]') && !document.querySelector('[data-gfw-audio-stop]').hidden && !document.querySelector('[data-gfw-audio-stop]').disabled`, nil),
-		chromedp.Evaluate(`window.__recordingStarted = performance.now()`, nil),
-		chromedp.Poll(`performance.now() - window.__recordingStarted > 400`, nil),
-		chromedp.Click(`[data-gfw-audio-stop]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfw-audio-accept]')?.disabled === false`, nil),
-		chromedp.Click(`[data-gfw-audio-accept]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`[data-gfw-audio-playback]`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelector('[data-gfw-audio-playback]').load()`, nil),
-		chromedp.Poll(`document.querySelector('[data-gfw-audio-playback]').readyState >= 2 && !document.querySelector('[data-gfw-audio-playback]').error`, nil))
+		clickMobileAction("Record audio"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-audio-record]`)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-audio-record]`)),
+		chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-audio-stop]') && !document.querySelector('[data-gfw-audio-stop]').hidden && !document.querySelector('[data-gfw-audio-stop]').disabled`),
+		chromedp.Evaluate[chromedp.Void](`window.__recordingStarted = performance.now()`),
+		chromedp.Poll[chromedp.Void](`performance.now() - window.__recordingStarted > 400`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-audio-stop]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-audio-accept]')?.disabled === false`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-audio-accept]`)),
+		chromedp.WaitVisible(chromedp.CSS(`[data-gfw-audio-playback]`)),
+		chromedp.Evaluate[chromedp.Void](`document.querySelector('[data-gfw-audio-playback]').load()`),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-audio-playback]').readyState >= 2 && !document.querySelector('[data-gfw-audio-playback]').error`))
 	assertDeviceTraffic(t, traffic)
 }
 
@@ -144,27 +144,27 @@ func TestNotesLivePagingWebView(t *testing.T) {
 			}
 			check := deviceBrowserCheck(t, ctx)
 			check(chromedp.Navigate(origin+"/notes"), waitForFileScreen("/notes"),
-				chromedp.Poll(`document.querySelectorAll('a.gfm-row').length === 10 && !!document.querySelector('[data-gfw-screen]').dataset.gfwInstance`, nil),
-				chromedp.Evaluate(`window.__deviceSeen = new Set(Array.from(document.querySelectorAll('a.gfm-row'), row => row.textContent.match(/Paged seed \d+/)?.[0]).filter(Boolean))`, nil))
+				chromedp.Poll[chromedp.Void](`document.querySelectorAll('a.gfm-row').length === 10 && !!document.querySelector('[data-gfw-screen]').dataset.gfwInstance`),
+				chromedp.Evaluate[chromedp.Void](`window.__deviceSeen = new Set(Array.from(document.querySelectorAll('a.gfm-row'), row => row.textContent.match(/Paged seed \d+/)?.[0]).filter(Boolean))`))
 			for batch := 0; batch < 20; batch++ {
 				// Showing live controls can move the link after a cursor window shrinks.
-				check(chromedp.WaitVisible(`[data-gfw-load-more]`, chromedp.ByQuery),
-					chromedp.Poll(`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'watching'`, nil),
-					chromedp.Evaluate(`window.__deviceBeforePage = document.querySelector('[data-gfw-screen]').dataset.gfwInstance`, nil),
-					chromedp.Click(`[data-gfw-load-more]`, chromedp.ByQuery),
-					chromedp.Poll(`!!document.querySelector('[data-gfw-screen]').dataset.gfwInstance && document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__deviceBeforePage`, nil),
-					chromedp.Evaluate(`Array.from(document.querySelectorAll('a.gfm-row'), row => row.textContent.match(/Paged seed \d+/)?.[0]).filter(Boolean).forEach(title => window.__deviceSeen.add(title))`, nil))
+				check(chromedp.WaitVisible(chromedp.CSS(`[data-gfw-load-more]`)),
+					chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'watching'`),
+					chromedp.Evaluate[chromedp.Void](`window.__deviceBeforePage = document.querySelector('[data-gfw-screen]').dataset.gfwInstance`),
+					chromedp.Click(chromedp.CSS(`[data-gfw-load-more]`)),
+					chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-screen]').dataset.gfwInstance && document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__deviceBeforePage`),
+					chromedp.Evaluate[chromedp.Void](`Array.from(document.querySelectorAll('a.gfm-row'), row => row.textContent.match(/Paged seed \d+/)?.[0]).filter(Boolean).forEach(title => window.__deviceSeen.add(title))`))
 			}
-			check(chromedp.Poll(`window.__deviceSeen.size >= 210`, nil),
+			check(chromedp.Poll[chromedp.Void](`window.__deviceSeen.size >= 210`),
 				chromedp.Navigate(origin+"/notes?view=active&tag=&order=title&search=&page=1"), waitForFileScreen("/notes?view=active&tag=&order=title&search=&page=1"),
-				chromedp.Poll(`document.querySelectorAll('a.gfm-row').length === 10 && !!document.querySelector('[data-gfw-screen]').dataset.gfwInstance`, nil),
-				chromedp.Evaluate(`(() => {
+				chromedp.Poll[chromedp.Void](`document.querySelectorAll('a.gfm-row').length === 10 && !!document.querySelector('[data-gfw-screen]').dataset.gfwInstance`),
+				chromedp.Evaluate[chromedp.Void](`(() => {
 					const selected = document.querySelector('[data-gfw-select]');
 					selected.click();
 					window.__deviceSelected = selected.dataset.gfwSelect;
-				})()`, nil),
-				chromedp.Poll(`document.querySelector('[data-gfw-select="' + window.__deviceSelected + '"]').checked`, nil))
-			check(chromedp.Evaluate(`(async () => {
+				})()`),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-select="' + window.__deviceSelected + '"]').checked`))
+			check(chromedp.Evaluate[chromedp.Void](`(async () => {
 				const send = async command => {
 					const response = await window.__gofastr_transport('/_mobile/actions', {
 						method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GoFastr-Mobile-Protocol': '1', ...(document.querySelector('[name="_csrf"]') ? { 'X-CSRF-Token': document.querySelector('[name="_csrf"]').value } : {}) },
@@ -181,26 +181,24 @@ func TestNotesLivePagingWebView(t *testing.T) {
 				await send({ ...command, kind: 'action' });
 				await send({ ...command, kind: 'complete' });
 				await send({ kind: 'close', connection, instance, values: {} });
-			})()`, nil, func(parameters *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
-				return parameters.WithAwaitPromise(true)
-			}),
-				chromedp.Poll(`Array.from(document.querySelectorAll('a.gfm-row')).some(row => row.textContent.includes('Live added beyond initial snapshot'))`, nil, chromedp.WithPollingTimeout(15*time.Second)),
-				chromedp.Poll(`document.querySelector('[data-gfw-select="' + window.__deviceSelected + '"]')?.checked === true`, nil),
-				chromedp.WaitVisible(`[data-gfw-live-cancel]`, chromedp.ByQuery),
-				chromedp.Click(`[data-gfw-live-cancel]`, chromedp.ByQuery),
-				chromedp.Poll(`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'cancelled'`, nil),
-				chromedp.Evaluate(`window.__deviceOriginalPort = window.__simPort.onmessage;
+			})()`, chromedp.EvalAwaitPromise),
+				chromedp.Poll[chromedp.Void](`Array.from(document.querySelectorAll('a.gfm-row')).some(row => row.textContent.includes('Live added beyond initial snapshot'))`, chromedp.WithPollingTimeout(15*time.Second)),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-select="' + window.__deviceSelected + '"]')?.checked === true`),
+				chromedp.WaitVisible(chromedp.CSS(`[data-gfw-live-cancel]`)),
+				chromedp.Click(chromedp.CSS(`[data-gfw-live-cancel]`)),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'cancelled'`),
+				chromedp.Evaluate[chromedp.Void](`window.__deviceOriginalPort = window.__simPort.onmessage;
 					window.__simPort.onmessage = event => {
 						const request = JSON.parse(event.data);
 						if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(atob(request.body || '')).kind === 'open') {
 							window.__simPort.postMessage(JSON.stringify({ id: request.id, error: 'Read outage fixture' }));
 						} else window.__deviceOriginalPort(event);
-					}`, nil),
-				chromedp.Click(`[data-gfw-live-retry]`, chromedp.ByQuery),
-				chromedp.Poll(`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'error' && document.querySelector('[data-gfw-live-status]').textContent.includes('Read outage fixture')`, nil),
-				chromedp.Evaluate(`window.__simPort.onmessage = window.__deviceOriginalPort`, nil),
-				chromedp.Click(`[data-gfw-live-retry]`, chromedp.ByQuery),
-				chromedp.Poll(`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'watching' && document.querySelector('[data-gfw-select="' + window.__deviceSelected + '"]')?.checked === true`, nil))
+					}`),
+				chromedp.Click(chromedp.CSS(`[data-gfw-live-retry]`)),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'error' && document.querySelector('[data-gfw-live-status]').textContent.includes('Read outage fixture')`),
+				chromedp.Evaluate[chromedp.Void](`window.__simPort.onmessage = window.__deviceOriginalPort`),
+				chromedp.Click(chromedp.CSS(`[data-gfw-live-retry]`)),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'watching' && document.querySelector('[data-gfw-select="' + window.__deviceSelected + '"]')?.checked === true`))
 			traffic.mu.Lock()
 			defer traffic.mu.Unlock()
 			if len(traffic.errs) != 0 {
@@ -220,14 +218,14 @@ func TestNotesLivePagingWindowBoundary(t *testing.T) {
 	check := deviceBrowserCheck(t, ctx)
 	for attempt := 0; attempt < 10; attempt++ {
 		check(chromedp.Navigate(origin+"/notes?page=10"), waitForFileScreen("/notes?page=10"),
-			chromedp.Poll(`document.querySelectorAll('a.gfm-row').length === 100 && !!document.querySelector('[data-gfw-screen]').dataset.gfwInstance`, nil))
+			chromedp.Poll[chromedp.Void](`document.querySelectorAll('a.gfm-row').length === 100 && !!document.querySelector('[data-gfw-screen]').dataset.gfwInstance`))
 		for batch := 0; batch < 2; batch++ {
-			check(chromedp.WaitVisible(`[data-gfw-load-more]`, chromedp.ByQuery),
-				chromedp.Poll(`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'watching'`, nil),
-				chromedp.Evaluate(`window.__deviceBeforePage = document.querySelector('[data-gfw-screen]').dataset.gfwInstance`, nil),
-				chromedp.Click(`[data-gfw-load-more]`, chromedp.ByQuery),
-				chromedp.Poll(`!!document.querySelector('[data-gfw-screen]').dataset.gfwInstance && document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__deviceBeforePage`, nil),
-				chromedp.Poll(fmt.Sprintf(`document.querySelectorAll('a.gfm-row').length === %d`, (batch+1)*10), nil))
+			check(chromedp.WaitVisible(chromedp.CSS(`[data-gfw-load-more]`)),
+				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwLiveState === 'watching'`),
+				chromedp.Evaluate[chromedp.Void](`window.__deviceBeforePage = document.querySelector('[data-gfw-screen]').dataset.gfwInstance`),
+				chromedp.Click(chromedp.CSS(`[data-gfw-load-more]`)),
+				chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-screen]').dataset.gfwInstance && document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__deviceBeforePage`),
+				chromedp.Poll[chromedp.Void](fmt.Sprintf(`document.querySelectorAll('a.gfm-row').length === %d`, (batch+1)*10)))
 		}
 	}
 }
@@ -243,18 +241,18 @@ func deviceNotesBrowser(t *testing.T, platform mobileui.Platform, options ...chr
 	return ctx, notesapp.Service(app), handler.SetUser(context.Background(), user), traffic
 }
 
-func deviceBrowserCheck(t *testing.T, ctx context.Context) func(...chromedp.Action) {
+func deviceBrowserCheck(t *testing.T, ctx context.Context) func(...chromedp.Action[chromedp.Void]) {
 	t.Helper()
 	stage := 0
-	return func(actions ...chromedp.Action) {
+	return func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
 		stage++
 		stageContext, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		if err := chromedp.Run(stageContext, actions...); err != nil {
+		if err := chromedp.Do(stageContext, actions...); err != nil {
 			var body, location, details string
-			_ = chromedp.Run(ctx, chromedp.Text("body", &body, chromedp.ByQuery), chromedp.Location(&location),
-				chromedp.Evaluate(`JSON.stringify({ screens: Array.from(document.querySelectorAll('[data-gfw-screen]'), root => ({ hidden: root.hidden, instance: root.dataset.gfwInstance, route: JSON.parse(root.dataset.gfwConfig || '{}').route })), modules: Object.keys(window.__gofastr?.loadedModules || {}), transport: typeof window.__gofastr_transport, rows: document.querySelectorAll('a.gfm-row').length })`, &details))
+			_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body), keep(chromedp.Location(), &location),
+				keep(chromedp.Evaluate[string](`JSON.stringify({ screens: Array.from(document.querySelectorAll('[data-gfw-screen]'), root => ({ hidden: root.hidden, instance: root.dataset.gfwInstance, route: JSON.parse(root.dataset.gfwConfig || '{}').route })), modules: Object.keys(window.__gofastr?.loadedModules || {}), transport: typeof window.__gofastr_transport, rows: document.querySelectorAll('a.gfm-row').length })`), &details))
 			t.Fatalf("device service stage %d: %v\n%s\n%s\n%s", stage, err, location, details, body)
 		}
 	}

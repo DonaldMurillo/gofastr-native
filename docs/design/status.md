@@ -2349,9 +2349,8 @@ and recovers retired live reads without replaying writes or replacing inputs.
   process-owned event loop, windows, a tray and menus. What mobile wants is
   the OS-neutral half (the capability registry, grants, the bridge chokepoint,
   app state), and that lives inside `battery/desktop`.
-- **Two internal helpers are copied.** `cmd/gofastr-native` copies
-  `internal/fileperm.WriteOwnerOnly`, and `internal/simtest/` spells out the Chrome start
-  timeouts that `internal/chromedptest` holds.
+- **An internal helper is copied.** `cmd/gofastr-native` copies
+  `internal/fileperm.WriteOwnerOnly`.
 - **The adaptive theme is opt-in.** The external Notes presentation selects
   `mobileui.Theme(platform)`; a scaffold must also choose its presentation.
 - **The framework's 404 page has no styles.** On the phone it renders as bare
