@@ -22,11 +22,11 @@ package webview2
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/webhost"
 )
 
 // Origin is the scheme://host the web view loads the app under. The
@@ -84,73 +84,19 @@ func (a App) Validate() error {
 }
 
 // ours reports whether uri is on the app's origin.
-func ours(uri string) bool {
-	return uri == Origin || strings.HasPrefix(uri, Origin+"/")
-}
+func ours(uri string) bool { return webhost.Ours(Origin, uri) }
 
-// navigation is what the window does with a navigation.
-type navigation int
-
-const (
-	// navAllow keeps the navigation in the window: the app's own pages
-	// and the browser's internal documents.
-	navAllow navigation = iota
-	// navExternal opens the address in the default browser or mail app.
-	navExternal
-	// navBlock refuses it.
-	navBlock
-)
-
-// classify decides where uri opens. Only http, https and mailto addresses
-// reach another app; a file, shell or custom-scheme address does not.
-func classify(uri string) navigation {
-	if ours(uri) {
-		return navAllow
-	}
-	u, err := url.Parse(uri)
-	if err != nil {
-		return navBlock
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "about", "data", "blob":
-		return navAllow
-	case "http", "https":
-		if u.Host == "" {
-			return navBlock
-		}
-		return navExternal
-	case "mailto":
-		return navExternal
-	}
-	return navBlock
-}
-
-// wantsStream reports whether a request asks for a streamed answer: the
-// iOS and macOS hosts route the same requests to Open.
-func wantsStream(headerLines string) bool {
-	for line := range strings.SplitSeq(headerLines, "\n") {
-		name, value, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(name), "Accept") && strings.Contains(value, "text/event-stream") {
-			return true
-		}
-	}
-	return false
-}
+// classify decides where uri opens: the app's pages and the browser's
+// internal documents stay in the window, http, https and mailto addresses
+// open in their default app, and the rest are blocked.
+func classify(uri string) webhost.Navigation { return webhost.Classify(Origin, uri) }
 
 // webViewHeaders turns "Name: value\n" lines into the CRLF-separated block
-// CreateWebResourceResponse takes, dropping lines without a name and any
-// carriage return or line feed inside a value.
+// CreateWebResourceResponse takes, as webhost.HeaderPairs cleans them.
 func webViewHeaders(lines string) string {
 	var out []string
-	for line := range strings.SplitSeq(lines, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		name, value, ok := strings.Cut(line, ":")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" {
-			continue
-		}
-		value = strings.ReplaceAll(strings.TrimSpace(value), "\r", "")
-		out = append(out, name+": "+value)
+	for _, kv := range webhost.HeaderPairs(lines) {
+		out = append(out, kv[0]+": "+kv[1])
 	}
 	return strings.Join(out, "\r\n")
 }
@@ -266,44 +212,4 @@ type webSettings struct {
 // development build.
 func settingsFor(devTools bool) webSettings {
 	return webSettings{DevTools: devTools, ContextMenus: true}
-}
-
-// bridgeAnswer is the part of a Bridge reply the host reads: a native
-// form's answer is shown as the page's next document.
-type bridgeAnswer struct {
-	ID       string      `json:"id,omitempty"`
-	Status   int         `json:"status,omitempty"`
-	Headers  [][2]string `json:"headers,omitempty"`
-	Body     string      `json:"body,omitempty"`
-	URL      string      `json:"url,omitempty"`
-	Navigate bool        `json:"navigate,omitempty"`
-	Error    string      `json:"error,omitempty"`
-}
-
-// shownReply is what the page hears after its form's answer is shown.
-func shownReply(id string, err error) string {
-	reply := map[string]any{"navigate": true}
-	if id != "" {
-		reply["id"] = id
-	}
-	if err != nil {
-		reply = map[string]any{"error": fmt.Sprintf("could not show the answer: %v", err)}
-		if id != "" {
-			reply["id"] = id
-		}
-	}
-	b, _ := json.Marshal(reply)
-	return string(b)
-}
-
-// headerLines turns a reply's header pairs into "Name: value\n" lines.
-func headerLines(pairs [][2]string) string {
-	var b strings.Builder
-	for _, kv := range pairs {
-		b.WriteString(kv[0])
-		b.WriteString(": ")
-		b.WriteString(kv[1])
-		b.WriteByte('\n')
-	}
-	return b.String()
 }

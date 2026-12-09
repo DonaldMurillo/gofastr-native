@@ -149,6 +149,20 @@ This repository holds two Go modules, tagged separately:
   WebView2 does not stream an intercepted response. `bridge.js` also
   talks to `window.chrome.webview`. See
   [status](docs/design/status.md#windows-web-host-webview2).
+- `build` and `run --platform linux --renderer webview` build a WebView
+  app package into `<Exe>`, which shows its pages in a WebKitGTK 6.0
+  window at `gofastr://app`, served by the Go app in the same process.
+  The new `render/webkitgtk` package opens GTK 4 and WebKitGTK with
+  `dlopen` in pure Go, with no cgo, and names the package to install when
+  WebKitGTK is missing. Server-Sent Events stream to the page as the app
+  sends them, `bridge.js` uses the same message handler as on iOS and
+  macOS, reachable from the main frame only, and a redirect answer to a page load lands on its target. The
+  header bar shows the page's title with Back and Forward buttons; Ctrl+R
+  and F5 reload, Alt+Left and Alt+Right go back and forward, F11 toggles
+  full screen, the window follows the desktop's dark style and reopens at
+  its last size, web and mail links open in the default app, and
+  development builds allow DevTools. Data lives in `$XDG_DATA_HOME/<ID>`.
+  See [status](docs/design/status.md#linux-web-host-webkitgtk).
 - `desktop.Scroll` is a vertical scroll area for the GPU window, with a
   scroll bar while its content overflows. The wheel, the trackpad, the
   bar, and Page Up and Page Down scroll it, and Tab or a focus request

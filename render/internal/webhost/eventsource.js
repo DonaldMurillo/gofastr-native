@@ -1,4 +1,5 @@
-// gofastr-native WebView2 host: EventSource for the app's own origin.
+// gofastr-native desktop web hosts: EventSource for the app's own origin,
+// for a web view that cannot stream an answer. The WebView2 host uses it.
 //
 // WebView2 reads a WebResourceRequested response body whole before the
 // page sees any of it, so a Server-Sent Events stream served that way
