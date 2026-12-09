@@ -74,6 +74,7 @@ type app struct {
 	Origin          string
 	Host            string
 	HostTemplate    string
+	Icon            string // absolute path of a square PNG app icon (macOS)
 	Renderer        string
 	CameraUsage     string
 	MicrophoneUsage string

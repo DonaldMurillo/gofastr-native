@@ -39,6 +39,9 @@ type appList struct {
 	apps   []devicekit.App
 	err    error
 	loaded time.Time
+	// tried is when a watch last read the apps, whether or not the read
+	// worked, so a failing read waits its turn like one that works.
+	tried time.Time
 }
 
 // builtFor names the platform a build is for, in a reason it cannot

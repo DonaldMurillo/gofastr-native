@@ -23,6 +23,20 @@ This repository holds two Go modules, tagged separately:
   `NSSpeechRecognitionUsageDescription` together with
   `--microphone-usage`; without both, UIKit advertises only `speak`. See
   [speech](docs/speech.md). iOS simulator and device runs: NOT RUN.
+- `build --platform macos` takes `--icon`, a square PNG at least 512
+  pixels wide. The app bundle gets an `AppIcon.icns` made from it at each
+  size macOS draws.
+- The devices companion has an app icon,
+  `cmd/gofastr-devices/icon/icon.png`. [Running on devices](docs/running-on-devices.md#keep-it-in-the-dock)
+  shows how to build it as `Devices.app` and keep it in the Dock.
+- The devices companion's device list and a device's app list are live:
+  a window that supports `live/v1` redraws them when a device appears,
+  goes away or changes state, or an app is installed or removed. The
+  companion reads the devices every 3 seconds and the apps every 10
+  while such a screen shows.
+- On macOS, `adb` is also found in Homebrew's `/opt/homebrew/bin` and
+  `/usr/local/bin`, for an app opened from the Dock without the shell's
+  `PATH`.
 - `build` and `run` record each finished build in a local history
   (`builds.jsonl` in the user configuration directory; set
   `GOFASTR_NATIVE_HISTORY` to another path or `off`): app, version,
