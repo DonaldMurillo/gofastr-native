@@ -19,7 +19,6 @@ func TestDesktopPlatformFlags(t *testing.T) {
 		code int
 		want string
 	}{
-		{[]string{"--platform", "linux", "--renderer", "native"}, 1, "--platform linux: not built yet"},
 		{[]string{"--platform", "windows"}, 2, "supports only --renderer native"},
 		{[]string{"--platform", "linux", "--renderer", "webview"}, 2, "supports only --renderer native"},
 		{[]string{"--platform", "windows", "--renderer", "native", "--url-scheme", "notes"}, 2, "--url-scheme applies only to phone platforms"},
