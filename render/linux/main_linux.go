@@ -1,0 +1,63 @@
+package linux
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
+
+// Main runs app in a window until the window closes and returns the
+// process exit code, printing any error. A generated main package calls
+// it.
+func Main(app App) int {
+	if err := Run(app); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", app.Name, err)
+		return 1
+	}
+	return 0
+}
+
+// Run opens the window, starts the app with its data in DataDir(app.ID)
+// and returns when the window closes, after the app's Stop. Every GTK call
+// runs on the calling goroutine's thread, which Run locks.
+func Run(app App) error {
+	if err := app.Validate(); err != nil {
+		return fmt.Errorf("linux: %w", err)
+	}
+	if current != nil {
+		return errors.New("linux: a window is already running in this process")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	dir, err := DataDir(app.ID)
+	if err != nil {
+		return err
+	}
+	if err := loadGTK(); err != nil {
+		return fmt.Errorf("linux: %w", err)
+	}
+	handlersOnce.Do(makeHandlers)
+	w := &window{app: app, dir: dir, wantTab: -1, timers: map[uintptr]uint32{}, afterRuns: map[uintptr]func(){}, dialogs: map[uintptr]func(int){}}
+	w.controller = nativeframe.NewController(renderer, app, w, runner)
+	current = w
+	// An ID GApplication accepts makes the app single-instance: a second
+	// launch shows the running window. Any other ID runs without one.
+	var id *byte
+	if gApplicationIDIsValid(app.ID) {
+		id = cString(app.ID)
+	}
+	w.gapp = gtkApplicationNew(id, 0)
+	runtime.KeepAlive(id)
+	connect(w.gapp, "activate", onActivate, 0)
+	status := gApplicationRun(w.gapp, 0, 0)
+	gObjectUnref(w.gapp)
+	err = w.controller.Shutdown()
+	current = nil
+	if status != 0 && err == nil {
+		err = fmt.Errorf("linux: the application exited with status %d", status)
+	}
+	return err
+}

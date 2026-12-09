@@ -1,10 +1,12 @@
 # Desktop renderers
 
-Status: macOS and Windows steps 1 to 3 and the macOS web host are
-built; see [status](status.md#macos-native-renderer-appkit),
-[status](status.md#windows-native-renderer) and
-[status](status.md#macos-web-host-wkwebview). `--platform linux` is
-accepted by `build` and `run` and stops with "not built yet".
+Status: macOS and Windows steps 1 to 3, Linux step 1 and the macOS and
+Windows web hosts are built; see
+[status](status.md#macos-native-renderer-appkit),
+[status](status.md#windows-native-renderer),
+[status](status.md#linux-gtk-4-renderer),
+[status](status.md#macos-web-host-wkwebview) and
+[status](status.md#windows-web-host-webview2).
 
 ## Goal
 
@@ -147,16 +149,29 @@ dynamically and is not redistributed.
 | Screen part | GTK 4 |
 |---|---|
 | Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
+| Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
 | `Tabs` | `GtkStackSidebar` |
 | `List` | `GtkListView` with a model, `GtkSearchEntry` |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates |
 
-`build` makes the executable; packaging (AppImage, Flatpak) comes later.
+The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
+`dlopen` at startup and binds the functions it calls. Signal handlers
+are `purego` callbacks, made once for each kind of handler because
+`purego` can make only a fixed number. `GtkStackSidebar` rather than
+`GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
+title and fits only a few short labels.
+
+`build` makes the executable from a generated main package placed
+through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any
+operating system; GOARCH comes from the environment. `hello` names the
+renderer `gtk`. Packaging (a `.desktop` file, AppImage, Flatpak) comes
+later.
 
 ## Web and GPU
 
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
-  WebKitGTK), the same pages the phone WebView host shows.
+  WebKitGTK), the same pages the phone WebView host shows. The Windows
+  host is `render/webview2`.
 - GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
   the Ebitengine renderer draws the same app with the same navigation,
   drafts, sheets and presentations as the Win32 window.
@@ -164,8 +179,8 @@ dynamically and is not redistributed.
 ## CLI
 
 - `build` and `run --platform macos|windows|linux --renderer native`,
-  `--platform macos --renderer webview`, and `--platform macos|windows
-  --renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
+  `--platform macos|windows --renderer webview`, and `--platform
+  macos|windows --renderer gpu`. Output goes to `dist/desktop/<platform>`. Phone-only flags (location,
   push, widgets, URL schemes, `--device` and the rest) are refused.
 - Each platform's build and run live in their own file:
   `desktopmac.go`, `desktopwin.go`, `desktoplinux.go`. Shared changes
@@ -180,7 +195,8 @@ Each renderer lands with unit tests for its screen-to-control mapping
 and a run of `examples/notes/notesnative` on its operating system, with
 what was checked written in `status.md`. A build that was not opened is
 NOT RUN; a screenshot is not an accessibility check. Linux checks run on
-a Linux desktop or under WSLg, and the status entry says which.
+a Linux desktop, under WSLg, or under Xvfb in a container, and the status
+entry says which; a container run leaves the desktop run NOT RUN.
 
 ## Order
 
@@ -190,11 +206,14 @@ a Linux desktop or under WSLg, and the status entry says which.
      list, navigation, title, actions and tabs (built); then forms and
      drafts (built); then sheets and search (built).
    - Windows: the same three steps (built).
-   - Linux: the same, after Windows.
+   - Linux: the same, after Windows. Build pipeline and a GTK 4 window
+     drawing the list, navigation, title, actions and tabs (built); then
+     forms and drafts; then sheets and search.
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked
    on macOS and Windows).
-5. Web (macOS built: `--platform macos --renderer webview`), then GPU
+5. Web (macOS and Windows built: `--platform macos|windows --renderer
+   webview`; Linux to come), then GPU
    (`desktop.RunScreens` and `build --renderer gpu` built for macOS and
    Windows).
