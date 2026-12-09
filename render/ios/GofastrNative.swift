@@ -277,7 +277,7 @@ final class MobileHost {
             }
             completion(result)
         }
-        var operations: [String: [String]] = [:]
+        var operations = MobileComponentExtensions.operations()
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
@@ -418,10 +418,11 @@ public final class GofastrNativeRenderer {
             case .failure(let error): launch.showFailure(error)
             }
         }
-        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
-            lifecycleObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.suspend() })
-        }
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.suspend(preservePermissionPrompts: true)
+        })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.suspend()
             self?.host.publishVisibility(false)
             self?.lockProtectedScreens()
         })
@@ -500,7 +501,11 @@ public final class GofastrNativeRenderer {
     }
 
     public func suspend() {
-        guard Thread.isMainThread else { DispatchQueue.main.async { self.suspend() }; return }
+        suspend(preservePermissionPrompts: false)
+    }
+
+    private func suspend(preservePermissionPrompts: Bool) {
+        guard Thread.isMainThread else { DispatchQueue.main.async { self.suspend(preservePermissionPrompts: preservePermissionPrompts) }; return }
         guard !stopped else { return }
         if retainedScreens.contains(where: { $0.protectionReturnRoute != nil }), privacyCover == nil, let window {
             let cover = UIView(frame: window.bounds)
@@ -510,7 +515,7 @@ public final class GofastrNativeRenderer {
             privacyCover = cover
         }
         host.active = false
-        retainedScreens.forEach { $0.suspendReads() }
+        retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
 
@@ -1433,11 +1438,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func setNavigationInFlight(_ value: Bool) { setBusy(value) }
 
-    func suspendReads() {
+    func suspendReads(preservePermissionPrompts: Bool = false) {
         guard isViewLoaded else { return }
         cancelWatch()
         attachmentList?.stop()
-        componentViews?.dispose()
+        if preservePermissionPrompts { componentViews?.suspendForPermissionPrompts() }
+        else { componentViews?.dispose() }
         pendingSearch?.cancel()
         pendingSearch = nil
         revision += 1

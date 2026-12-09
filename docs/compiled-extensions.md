@@ -8,9 +8,11 @@ There are three contracts: **bounded file acquisition**, **keyed rendering
 components** and **device services** with a typed request and result (see
 [the extension API reference](extension-api.md)). The photo library exercises acquisition; the media
 library owns Notes attachment rendering on UIKit and WebView. The
-[capture library](capture.md) omits `ios`. Its `android` adapter adds bound Go
-packages, permissions and a foreground service (see [Android](android.md)),
-and its `webview` adapter declares the browser permissions it needs. See
+[capture library](capture.md) ships adapters for all three renderers. The
+UIKit adapter includes a Go binding package for local recording. The Android
+adapter adds bound Go packages, permissions and a foreground service
+(see [Android](android.md)). The WebView adapter declares the browser
+permissions it needs. See
 [rendering extensions](rendering-extensions.md) for the component API and
 [extension tooling](extension-tooling.md) for authoring and checks. Desktop/TUI
 rendering, a marketplace and a stable binary ABI are not implemented; the

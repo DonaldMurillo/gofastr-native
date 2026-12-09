@@ -48,6 +48,8 @@ func TestRegistryRejectsInvalidRegistrationsAndOperations(t *testing.T) {
 		func(value *extension.Definition) { value.Manifest.IOS.Factory = "Injected.self);exit(0)//" },
 		func(value *extension.Definition) { value.Manifest.IOS.Sources = []string{"../escape.swift"} },
 		func(value *extension.Definition) { value.Manifest.IOS.Sources = []string{"photos.js"} },
+		func(value *extension.Definition) { value.Manifest.IOS.Bind = []string{"../other"} },
+		func(value *extension.Definition) { value.Manifest.IOS.Bind = []string{"bind", "bind"} },
 		func(value *extension.Definition) { value.Manifest.WebView.Script = "https://remote/script.js" },
 		func(value *extension.Definition) { value.Manifest.Capabilities = []string{"photos/v1", "photos/v1"} },
 		func(value *extension.Definition) { value.Validate = nil },

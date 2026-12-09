@@ -112,10 +112,18 @@ func watch(ctx context.Context, _ nativeui.Request, seen string) (string, error)
 	}
 }
 
-func captureScreen(_ context.Context, _ nativeui.Request, background bool) (nativeui.Screen, error) {
+func captureScreen(ctx context.Context, _ nativeui.Request, background bool) (nativeui.Screen, error) {
 	session := capture.Current()
 	active := session != nil && session.State().Active()
 	values := snapshot()
+	contract, uikit := captureContract(ctx)
+	if uikit && !supports(contract, "record") {
+		return nativeui.Screen{
+			Title: "Capture", Text: "Camera recording is unavailable on this device.",
+			Actions: []nativeui.Action{{ID: "recordings", Label: "Recordings"}},
+		}, nil
+	}
+	applyCaptureModes(values, contract, uikit)
 	view := capture.View{Preview: true, Camera: capture.Facing(values["camera"])}
 	if active {
 		view.Session = session
@@ -129,6 +137,14 @@ func captureScreen(_ context.Context, _ nativeui.Request, background bool) (nati
 		Live:       &nativeui.Live{Version: version()},
 		Components: []extension.Component{block},
 		Text:       describe(session, background),
+	}
+	if uikit && !active {
+		const foregroundOnly = "Recording ends when you leave this screen or the app goes into the background."
+		if session == nil {
+			screen.Text = foregroundOnly
+		} else {
+			screen.Text += "\n" + foregroundOnly
+		}
 	}
 	if active {
 		screen.Actions = []nativeui.Action{{ID: "stop", Label: "Stop", Primary: true}}
@@ -174,23 +190,74 @@ func summary(values map[string]string) string {
 	return text + "."
 }
 
-func settingsScreen(context.Context, nativeui.Request) (nativeui.Screen, error) {
+func settingsScreen(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
 	values := snapshot()
+	contract, uikit := captureContract(ctx)
+	applyCaptureModes(values, contract, uikit)
+	fields := []nativeui.Field{
+		{Key: "camera", Label: "Camera", Kind: "select", Value: values["camera"], Options: []nativeui.Option{{Value: "back", Label: "Back"}, {Value: "front", Label: "Front"}}},
+		{Key: "quality", Label: "Quality", Kind: "select", Value: values["quality"], Options: []nativeui.Option{{Value: "480", Label: "480p"}, {Value: "720", Label: "720p"}, {Value: "1080", Label: "1080p"}}},
+		{Key: "record", Label: "Record to this phone", Kind: "toggle", Value: values["record"]},
+		{Key: "stream", Label: "Stream live (WHIP)", Kind: "toggle", Value: values["stream"]},
+		{Key: "endpoint", Label: "WHIP endpoint", Kind: "text", Placeholder: "https://example.com/whip/live", Value: values["endpoint"]},
+		{Key: "token", Label: "Bearer token", Kind: "text", Value: values["token"]},
+		{Key: "audio", Label: "Microphone", Kind: "toggle", Value: values["audio"]},
+		{Key: "location", Label: "Location", Kind: "toggle", Value: values["location"]},
+		{Key: "motion", Label: "Camera direction", Kind: "toggle", Value: values["motion"]},
+	}
+	if uikit {
+		var supported []nativeui.Field
+		for _, field := range fields {
+			switch field.Key {
+			case "camera":
+				if !supports(contract, "back-camera") || !supports(contract, "front-camera") {
+					continue
+				}
+			case "quality":
+			case "audio", "location":
+				if !supports(contract, field.Key) {
+					continue
+				}
+			default:
+				continue
+			}
+			supported = append(supported, field)
+		}
+		fields = supported
+	}
 	return nativeui.Screen{
 		Title:   "Settings",
 		Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
-		Form: &nativeui.Form{Fields: []nativeui.Field{
-			{Key: "camera", Label: "Camera", Kind: "select", Value: values["camera"], Options: []nativeui.Option{{Value: "back", Label: "Back"}, {Value: "front", Label: "Front"}}},
-			{Key: "quality", Label: "Quality", Kind: "select", Value: values["quality"], Options: []nativeui.Option{{Value: "480", Label: "480p"}, {Value: "720", Label: "720p"}, {Value: "1080", Label: "1080p"}}},
-			{Key: "record", Label: "Record to this phone", Kind: "toggle", Value: values["record"]},
-			{Key: "stream", Label: "Stream live (WHIP)", Kind: "toggle", Value: values["stream"]},
-			{Key: "endpoint", Label: "WHIP endpoint", Kind: "text", Placeholder: "https://example.com/whip/live", Value: values["endpoint"]},
-			{Key: "token", Label: "Bearer token", Kind: "text", Value: values["token"]},
-			{Key: "audio", Label: "Microphone", Kind: "toggle", Value: values["audio"]},
-			{Key: "location", Label: "Location", Kind: "toggle", Value: values["location"]},
-			{Key: "motion", Label: "Camera direction", Kind: "toggle", Value: values["motion"]},
-		}},
+		Form:    &nativeui.Form{Fields: fields},
 	}, nil
+}
+
+func captureContract(ctx context.Context) (nativeui.Contract, bool) {
+	contract, _ := nativeui.RendererContract(ctx)
+	return contract, contract.Renderer == "uikit"
+}
+
+func supports(contract nativeui.Contract, mode string) bool {
+	return contract.OperationSupport(nativeui.Capability(capture.Name), mode) == nativeui.SupportAvailable
+}
+
+func applyCaptureModes(values map[string]string, contract nativeui.Contract, uikit bool) {
+	if !uikit {
+		return
+	}
+	values["record"] = "true"
+	values["stream"], values["motion"] = "false", "false"
+	for _, mode := range []string{"audio", "location"} {
+		if !supports(contract, mode) {
+			values[mode] = "false"
+		}
+	}
+	if !supports(contract, values["camera"]+"-camera") {
+		values["camera"] = "back"
+		if supports(contract, "front-camera") {
+			values["camera"] = "front"
+		}
+	}
 }
 
 func save(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
@@ -234,8 +301,13 @@ func configure(values map[string]string) capture.Config {
 	return config
 }
 
-func start(context.Context, nativeui.Request) (nativeui.Result, error) {
+func start(ctx context.Context, _ nativeui.Request) (nativeui.Result, error) {
 	values := snapshot()
+	contract, uikit := captureContract(ctx)
+	if uikit && !supports(contract, "record") {
+		return nativeui.Result{Announcement: "Camera recording is unavailable on this device."}, nil
+	}
+	applyCaptureModes(values, contract, uikit)
 	config := configure(values)
 	if config.Stream && values["endpoint"] == "" {
 		return nativeui.Result{Announcement: "Enter a WHIP endpoint in Settings to stream."}, nil
@@ -283,12 +355,15 @@ func describe(session *capture.Session, background bool) string {
 			lines = append(lines, fmt.Sprintf("Dropped %d samples the stream could not keep up with.", status.Dropped))
 		}
 	case capture.Stopped:
-		lines = append(lines, "Stopped.")
+		lines = append(lines, firstNonEmpty(status.Message, "Stopped."))
 	case capture.Failed:
 		lines = append(lines, "Capture failed: "+firstNonEmpty(status.Message, status.Reason))
 	}
 	if status.SinkError != "" {
 		lines = append(lines, "Stream: "+status.SinkError)
+	}
+	if status.State == capture.Running && session.Config().Audio && !status.Info.Audio {
+		lines = append(lines, "Sound is off: microphone access or input was unavailable.")
 	}
 	if location := status.Location; location != nil {
 		lines = append(lines, fmt.Sprintf("Location %.6f, %.6f (±%.0f m, %s).", location.Latitude, location.Longitude, location.Accuracy, location.Provider))

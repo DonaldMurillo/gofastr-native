@@ -187,6 +187,18 @@ final class RenderingProbe {
         precondition(last.disposals == 1 && events.count == countBeforeFactoryReplace)
         reconciler.disposeAll()
 
+        try reconciler.reconcile([first, second])
+        let awaitingPermission = reconciler.resources[0]
+        let suspendedSibling = reconciler.resources[1]
+        let beforeInactivity = events.count
+        reconciler.dispose(where: { $0 !== awaitingPermission })
+        precondition(reconciler.resources.count == 1 && reconciler.resources[0] === awaitingPermission)
+        precondition(suspendedSibling.disposals == 1 && events.count == beforeInactivity)
+        try reconciler.reconcile([first, second])
+        precondition(reconciler.resources[0] === awaitingPermission && awaitingPermission.disposals == 0)
+        reconciler.disposeAll()
+        precondition(awaitingPermission.disposals == 1)
+
         var released: RenderingProbe?
         do {
             let temporary = MobileComponentReconciler<RenderingProbe>(make: { _, emit in

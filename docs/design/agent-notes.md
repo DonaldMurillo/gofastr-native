@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - UIKit capture permission and writer lifetime
+- Scope: UIKit, capture, compiled extensions.
+- Trigger: camera, audio and location permission alerts can deactivate the scene before delivering their callbacks.
+- Approach: retain the authorizing component across inactivity, stop on background or removal, and finalize the last Go segment without opening another sidecar.
+- Evidence: the executable Swift contract covers stale authorization and repeat settlement. The iOS device SDK build links the generated capture bindings without running the app.
+- Next time: run `GOWORK=off go test ./extension/capture ./cmd/gofastr-native -run IOSCapture` and verify prompts, interruption and playback on a physical iPhone.
+- Status: active.
+
 ## 2026-12-09 - Calendar editor and selected-image scanner outcomes
 - Scope: UIKit services and typed device contracts.
 - Trigger: system editor dismissal and picker cancellation use different provider signals.
