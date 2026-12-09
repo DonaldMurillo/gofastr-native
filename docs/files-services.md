@@ -43,12 +43,80 @@ Export returns `FileRequest{ID: "export", Export: &document}`. No continuation i
 required: export is a renderer side effect, not a repository write. Exporting a
 note uses the latest submitted buffer without saving or clearing its draft.
 
-`device/files.Store` supplies `Put`, `List`, `Read`, and `Delete`. Stored `File`
-metadata contains an opaque random handle, filename, media type, and byte count,
-not a device path. Reads/deletes require the original application collection.
-Notes verifies note visibility through its owner-scoped service **before each
-attachment operation**, and groups attachments by saved note ID. Attachment
-storage is separate from the Notes repository, not an alternate entity pipeline.
+`device/files.Store` supplies `Put`, `List`, `Read`, and `Delete` for small
+attachments. Stored `File` metadata contains an opaque random handle, filename,
+media type, and byte count. Reads and deletes require the original application
+collection. Notes verifies note visibility through its owner-scoped service
+before each attachment operation, and groups attachments by saved note ID.
+Attachment storage is separate from the Notes repository.
+
+## Stream a file
+
+Windows GPU and native Android advertise the `stream` operation under
+`files/v1`. Check `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
+for `nativeui.SupportAvailable` before offering a stream action.
+
+Return a `StreamPick` from an action and register its ID in `Route.Files`.
+The application sets a positive `MaxBytes` for the private snapshot on disk.
+An import that exceeds the limit fails before the continuation runs.
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "import",
+    StreamPick: &files.StreamPick{Title: "Choose a file", MaxBytes: 64 << 20},
+}}, nil
+```
+
+The successful continuation receives `FileResult.Handle`. Use `Info()` for
+the filename, media type and observed byte count. `Open()` starts a fresh
+reader each time. Close each reader after use. The continuation owns the
+handle when the file result settles successfully, and must call `Close()` when
+the app no longer needs the snapshot. `Close()` revokes open readers too.
+Closing a handle twice is safe. The runtime closes the handle itself when the
+continuation fails, when the `Result` it returns is rejected, or when a
+protected screen locks before the result settles. Do not keep the handle for
+later use in those cases.
+
+Return a `StreamExport` with a filename, media type and a Go source factory.
+This example exports an imported handle which the app still owns.
+
+```go
+info := handle.Info()
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "export",
+    StreamExport: &files.StreamExport{
+        Name: info.Name, MediaType: info.MediaType,
+        Open: func(context.Context) (io.ReadCloser, error) { return handle.Open() },
+    },
+}}, nil
+```
+
+The renderer opens the source on a worker after the user chooses a destination.
+The factory must honor cancellation. The renderer closes the source, and its
+`Close` must safely interrupt a pending read. The file effect still shares
+the foreground slot with other pickers and presentations. The adapters move
+bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
+through the command JSON. The app never receives a selected path or provider URI.
+
+Windows writes to a temporary file beside the destination and replaces it
+after a clean copy and close. Android reads from the selected Storage Access
+Framework provider, including streams that cannot seek. Android creates a
+new document for each export and asks the provider to delete it if the copy
+is interrupted. A provider can refuse deletion or defer its own writes after
+the stream closes. An imported handle owns a private copy for the current
+process. The adapter retains no permission grant for the original document.
+Android cancels a running import or export when the activity pauses, for
+example when the screen turns off or the person switches apps. The Android
+picker shows every file type. A file with an extension outside `Extensions`,
+a provider name longer than 200 bytes or an unparseable provider media type
+then fails the import instead of being filtered or renamed. Windows filters
+extensions in the dialog.
+
+Folder and multi-file selection, restart-persistent grants, outgoing shares,
+transfer progress reporting, and recovery of exports after process death remain in
+[#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
+That issue also tracks resumable background transfers.
 
 ## File cards in a screen
 
@@ -112,9 +180,8 @@ add remote executable presentation or upload attachments to a server.
 
 ## Deliberate prototype limits
 
-- Single-file operations, **1 MiB maximum** per transfer. This first slice uses
-  bounded base64 handoffs, not streaming or a chunk protocol. Large media needs
-  a separate handle/stream design rather than increasing this bound blindly.
+- The original `Pick`, `Photo` and `Export` operations use bounded base64
+  handoffs and keep the **1 MiB maximum** per transfer.
 - Attachment storage: **16 MiB of content / 64 files per installation**. Metadata
   and base64 storage overhead are additional. Atomic file replacement, private
   directory/file modes, root-confined opens, collection checks, and random
@@ -154,6 +221,12 @@ add remote executable presentation or upload attachments to a server.
   exercise Swift DTOs/bounded I/O and browser settlement/recovery.
 - These checks do not establish physical-device/provider, VoiceOver/IME, or
   actual WKWebView/Android WebView chooser/download acceptance. Chromium's
-  Android styling is not native Android validation. Native Android remains
-  deferred; physical-camera acceptance is tracked separately in
+  Android styling is not native Android validation. Physical-camera acceptance
+  is tracked separately in
   [photo services](photos-services.md).
+- Gallery on Windows GPU saved and re-imported 2,097,152 bytes through the
+  system pickers. Its reported SHA-256 matched the saved file. Cancelling the
+  Open dialog returned to Files with a cancelled outcome.
+- Native Android Gallery built and signed for ARM64 and x86-64 with the SDK
+  and generated binary bindings. Android emulator and provider acceptance
+  were NOT RUN.

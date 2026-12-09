@@ -3,6 +3,8 @@ package {{.ID}};
 
 import dev.gofastr.nativeui.GofastrActivity;
 import dev.gofastr.nativeui.Extensions;
+import dev.gofastr.nativeui.StreamFiles;
+import streambind.Streambind;
 import {{.JavaPkg}}.{{.JavaClass}};
 
 public final class MainActivity extends GofastrActivity {
@@ -14,6 +16,19 @@ public final class MainActivity extends GofastrActivity {
             public String root() { return {{.JavaClass}}.root(); }
             public String command(String payload) throws Exception { return {{.JavaClass}}.command(payload); }
             public String render(String route, String values) throws Exception { return {{.JavaClass}}.render(route, values); }
+            public StreamFiles.Bridge streamFiles() {
+                return new StreamFiles.Bridge() {
+                    public int chunkSize() { return (int) Streambind.ChunkSize; }
+                    public void beginImport(String id, String directory, String name, String type) throws Exception {
+                        Streambind.beginImport(id, directory, name, type);
+                    }
+                    public void writeImport(String id, byte[] bytes, int count) throws Exception { Streambind.writeImport(id, bytes, count); }
+                    public void finishImport(String id) throws Exception { Streambind.finishImport(id); }
+                    public int readExport(String id, byte[] bytes) throws Exception { return (int) Streambind.readExport(id, bytes); }
+                    public void cancel(String id) { Streambind.cancel(id); }
+                    public void release(String id) { Streambind.release(id); }
+                };
+            }
         };
     }
     @Override protected String urlScheme() { return "{{.URLScheme}}"; }
