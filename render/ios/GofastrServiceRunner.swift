@@ -9,6 +9,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var contactsRequest: MobileContactsRequest?
     private weak var presenter: UIViewController?
     private let openRoute: (String) -> Bool
+    private let nativeServices: Bool
     private let queue = DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
@@ -26,13 +27,31 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var durableServiceActive = false
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
+    private var networkSnapshot: GofastrNetworkSnapshot?
     private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] in self?.cancel() }
 
-    public init(presenter: UIViewController, openRoute: @escaping (String) -> Bool) {
+    public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool) {
+        self.init(presenter: presenter, openRoute: openRoute, nativeServices: false)
+    }
+
+    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool) {
         self.presenter = presenter
         self.openRoute = openRoute
+        self.nativeServices = nativeServices
         super.init()
         MobileNotificationRouter.shared.install(openRoute)
+    }
+
+    static func nativeCapabilities() -> [String: String] {
+        capabilities().merging(["network/v1": "available", "deviceinfo/v1": "available"]) { _, native in native }
+            .merging(speechCapabilities.facts) { _, native in native }
+    }
+
+    private static var speechCapabilities: MobileSpeechCapabilities {
+        MobileSpeechCapabilities(
+            microphonePurpose: Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String,
+            recognitionPurpose: Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String
+        )
     }
 
     public static func capabilities() -> [String: String] {
@@ -89,6 +108,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         guard Thread.isMainThread else { DispatchQueue.main.async { self.cancel() }; return }
         guard let token = settlement.active else { return }
         if let scanner = (controller as? UINavigationController)?.viewControllers.first as? MobileScannerController { scanner.cancel(); return }
+        if let speech = (controller as? UINavigationController)?.viewControllers.first as? MobileSpeechController { speech.cancel(); return }
         if calendarActive { calendar.cancel(); return }
         if secureStorageActive { secureStorage.cancel(); return }
         if locationActive { location.cancel(); return }
@@ -100,8 +120,22 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if request.deviceInfo != nil {
-            finish(token, MobileServiceResult(status: "unsupported", message: "Device snapshots are unavailable on this renderer."))
+        if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil {
+            finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
+            return
+        }
+        if request.network != nil {
+            let snapshot = GofastrNetworkSnapshot()
+            networkSnapshot = snapshot
+            snapshot.start { [weak self] result in
+                guard let self, self.settlement.active == token else { return }
+                self.networkSnapshot = nil
+                self.finish(token, result)
+            }
+            return
+        }
+        if let deviceInfo = request.deviceInfo {
+            finish(token, MobileServiceResult(status: "completed", deviceInfo: GofastrDeviceSnapshot.read(deviceInfo)))
             return
         }
         if let locationRequest = request.location {
@@ -199,6 +233,23 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         else if let share = request.share { performShare(share, token: token, presenter: presenter) }
         else if let browser = request.browser { performBrowser(browser, presenter: presenter) }
         else if let audio = request.audio { performAudio(audio, token: token, presenter: presenter) }
+        else if let speech = request.speech {
+            guard speech.operation == .speak || Self.speechCapabilities.recognitionConfigured else {
+                finish(token, MobileServiceResult(status: "unsupported", message: "Dictation requires microphone and speech recognition purpose text."))
+                return
+            }
+            guard MobileSpeechController.isActive(window.windowScene) else {
+                finish(token, MobileServiceResult(status: "cancelled", message: "Speech needs an active foreground window."))
+                return
+            }
+            let activity = MobileSpeechController(speech, scene: window.windowScene) { [weak self] result in self?.finish(token, result) }
+            let navigation = UINavigationController(rootViewController: activity)
+            navigation.modalPresentationStyle = .formSheet
+            navigation.isModalInPresentation = true
+            controller = navigation
+            presenter.present(navigation, animated: true)
+            navigation.presentationController?.delegate = dismissalDelegate
+        }
         else if let scan = request.scan {
             guard MobileScannerController.available else { finish(token, MobileServiceResult(status: "unsupported")); return }
             let scanner = MobileScannerController(request: scan) { [weak self] result in self?.finish(token, result) }
@@ -358,6 +409,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private func finish(_ token: UUID, _ result: MobileServiceResult) {
         precondition(Thread.isMainThread)
         guard settlement.finish(token) else { return }
+        networkSnapshot?.cancel()
+        networkSnapshot = nil
         scheduling = false
         cancellingSchedule = false
         let completion = self.completion

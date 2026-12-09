@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - Speech authorization and foreground lifecycle
+- Scope: UIKit services.
+- Trigger: iOS permission prompts can temporarily deactivate the scene before delivering an authorization callback.
+- Approach: continue authorization only when the scene becomes active. Cancel on backgrounding even during a prompt, and release audio before dismissing and settling the service.
+- Evidence: `GOWORK=off go test ./render/ios -run TestDeviceSnapshotsAndSpeechSwiftContract` exercises a permission callback received while inactive and late callbacks after cancellation.
+- Next time: test the prompt, active capture, and background transitions independently. See [UIKit services](../../render/ios/docs/services.md).
+- Status: active.
+
 ## 2026-12-02 - Extensions an outside module can ship
 - Scope: extension, nativeui, render/android, render/ios, render/webview, CLI, docs.
 - Trigger: an evaluation from a separate module found that a device service needed a fork, Java adapters reached renderer internals, nothing versioned the adapter contract, `extension check` passed broken JavaScript, Java and Swift, and the WebView adapter could only be previewed with `internal/browsersim`.
