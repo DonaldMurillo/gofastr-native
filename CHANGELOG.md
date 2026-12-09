@@ -288,6 +288,13 @@ This repository holds two Go modules, tagged separately:
 - `examples/chordharp` lists the CLI as a module `tool`, so its README
   commands (now `go tool gofastr-native`) build again; `go run` of the CLI
   from that module failed on a missing `go.sum` entry.
+- `mobilehost.Host.Stop` waits until no connection to `Config.Data`'s
+  database is in use or still opening, and returns an error naming them
+  if its context ends first. `sql.DB.Close` does not wait for those
+  connections, and GoFastr's erasure-retention sweep runs a query on a
+  goroutine the app's shutdown does not join. A sweep that opened its
+  connection after Stop could create `app.db` again in a data directory
+  the caller was deleting.
 
 #### Changed
 
