@@ -1,9 +1,47 @@
 package desktop
 
-import "github.com/hajimehoshi/ebiten/v2"
+import (
+	"os"
+	"syscall"
+	"unsafe"
+
+	"github.com/hajimehoshi/ebiten/v2"
+	"golang.org/x/sys/windows"
+)
 
 const (
 	graphicsLibrary = ebiten.GraphicsLibraryDirectX
 	// shortcutKey is the modifier for copy, cut, paste and select all.
 	shortcutKey = ebiten.KeyControl
 )
+
+var (
+	getClassName    = user32.NewProc("GetClassNameW")
+	isWindowVisible = user32.NewProc("IsWindowVisible")
+	enumWindows     = user32.NewProc("EnumWindows")
+)
+
+// findGPUWindow locates the visible Ebitengine window in this process.
+func findGPUWindow() uintptr {
+	found := uintptr(0)
+	enumWindows.Call(gpuWindowCallback, uintptr(unsafe.Pointer(&found)))
+	return found
+}
+
+var gpuWindowCallback = syscall.NewCallback(func(hwnd uintptr, target *uintptr) uintptr {
+	var buf [16]uint16
+	n, _, _ := getClassName.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if windows.UTF16ToString(buf[:n]) != "GLFW30" {
+		return 1
+	}
+	var pid uint32
+	getWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if int(pid) != os.Getpid() {
+		return 1
+	}
+	if v, _, _ := isWindowVisible.Call(hwnd); v == 0 {
+		return 1
+	}
+	*target = hwnd
+	return 0
+})

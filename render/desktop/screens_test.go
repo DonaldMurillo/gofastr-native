@@ -35,7 +35,7 @@ func openScreens(t *testing.T) *screensHarness {
 		h.timers = append(h.timers, run)
 		return func() bool { return true }
 	}
-	h.w = newScreens(app, t.TempDir(), inline, after)
+	h.w = newScreens(app, t.TempDir(), inline, after, nil)
 	h.refresh()
 	if !h.f.Started {
 		t.Fatal("the app did not start")
