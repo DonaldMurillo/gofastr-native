@@ -369,7 +369,11 @@ Android SDK and generated bindings and checks the merged manifests.
 `go test ./internal/simtest -run TestCaptureWebViewRecords` drives the WebView
 adapter in headless Chromium with its synthetic camera and microphone: it
 records H.264 and Opus, and checks that live refreshes keep the screen and the
-playing preview.
+playing preview. It waits for the visible frame count to become nonzero before
+stopping: the recording status and first location fix can arrive before encoded
+video does. When `ffprobe` is available, it also decodes both saved tracks.
+See the [capture startup note](design/agent-notes.md#2026-12-09---capture-startup-is-not-encoded-media-readiness)
+for the reproduced failure and synchronization rule.
 
 NOT RUN: physical devices and ARM64, Android versions other than 14, the front
 camera, 480p and 1080p, raw gyroscope output, TalkBack, and streaming over the
