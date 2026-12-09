@@ -12,7 +12,9 @@ func TestAndroidBarcodeOperationDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	modes := androidJavaSection(t, string(source), "    private static List<String> modes(", "    @Override public void perform(")
+	perform := androidJavaSection(t, string(source), "public void perform(", "    private static void start(")
 	runAndroidJavaFixture(t, "BarcodeOperations", `import java.util.*;
+import java.util.function.*;
 class BarcodeOperations {
     static final String LIVE = "live", PHOTO = "photo", IMAGE = "image";
     static class PackageManager {
@@ -27,6 +29,7 @@ class BarcodeOperations {
     static class ExtensionHost {
         final Activity activity = new Activity();
         boolean cameraEnabled = true;
+        final List<String> started = new ArrayList<>();
         Activity activity() { return activity; }
         boolean canUseCamera() { return cameraEnabled; }
     }
@@ -39,12 +42,37 @@ class BarcodeOperations {
         static int id;
         static int cameraId() { return id; }
     }
-`+modes+`
+    static class JSONObject {
+        final Map<String, String> fields;
+        JSONObject(Map<String, String> fields) { this.fields = fields; }
+        String optString(String key) { return fields.getOrDefault(key, ""); }
+    }
+    static class Barcodebind {
+        static boolean supports(String request) { return true; }
+    }
+    static class Services {
+        static JSONObject outcome(String status, String message) { return new JSONObject(Map.of("status", status)); }
+    }
+    static class AlertDialog {
+        void setOnDismissListener(Consumer<AlertDialog> listener) {}
+        void show() { throw new AssertionError("explicit scan mode opened the chooser"); }
+        static class Builder {
+            Builder(Activity activity) {}
+            Builder setTitle(String title) { return this; }
+            Builder setItems(String[] choices, BiConsumer<AlertDialog, Integer> selected) { return this; }
+            Builder setNegativeButton(String title, Object listener) { return this; }
+            AlertDialog create() { return new AlertDialog(); }
+        }
+    }
+    static void start(ExtensionHost host, String title, String scan, String mode, Consumer<JSONObject> result) {
+        host.started.add(mode);
+    }
+`+modes+perform+`
     static void expect(ExtensionHost host, String... expected) {
         List<String> found = modes(host);
         if (!found.equals(List.of(expected))) throw new AssertionError(found);
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         ExtensionHost host = new ExtensionHost();
         expect(host, LIVE, PHOTO, IMAGE);
         host.activity.packages.photo = false;
@@ -58,6 +86,18 @@ class BarcodeOperations {
         GofastrLiveBarcode.id = 0;
         host.cameraEnabled = false;
         expect(host, IMAGE);
+
+        BarcodeOperations scanner = new BarcodeOperations();
+        List<String> outcomes = new ArrayList<>();
+        Consumer<JSONObject> result = outcome -> outcomes.add(outcome.optString("status"));
+        scanner.perform(host, new JSONObject(Map.of("mode", IMAGE)), result);
+        if (!host.started.equals(List.of(IMAGE)) || !outcomes.isEmpty()) {
+            throw new AssertionError("advertised image mode did not start directly");
+        }
+        scanner.perform(host, new JSONObject(Map.of("mode", LIVE)), result);
+        if (!host.started.equals(List.of(IMAGE)) || !outcomes.equals(List.of("unsupported"))) {
+            throw new AssertionError("unadvertised live mode did not settle as unsupported");
+        }
     }
 }`)
 }

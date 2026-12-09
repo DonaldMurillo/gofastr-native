@@ -1,11 +1,13 @@
 # Native device features
 
-`featuresnative` demonstrates incoming shares, secure storage, widgets, and
-calendar events using shared Go service contracts. Enable each service with
-its build flag; disabled services return unsupported rather than requesting
-permission. Calendar status, add and read are iOS-only. On Android, **Open
-calendar editor** opens the system calendar editor; closing it does not
-confirm a save, and the other calendar actions return unsupported.
+`featuresnative` demonstrates native device services through shared Go
+contracts. Calendar status, add and read are iOS-only. **Open calendar editor**
+prefills the system editor on both platforms. iOS reports a confirmed save or
+cancel when EventKitUI supplies that outcome. Android reports closure with the
+save outcome unknown. See [calendar events](../../docs/calendar-events.md).
+
+The main screen shows the available [scanner modes](../../docs/scanner.md).
+On iOS, **Scan selected image** works with camera access disabled.
 
 ## Calendar simulator build
 
@@ -18,19 +20,20 @@ GOWORK=off go run ./cmd/gofastr-native build --platform ios-sim \
 `--calendar-usage` optionally sets the calendar purpose text. Install
 `Featuresnative.app` on a compatible simulator, open **Calendar events**, then:
 
+- **Open calendar editor** (under More actions) lets you review and save the
+  prefilled sample event or cancel.
 - **Add sample event** saves a one-hour `GoFastr sample event` tomorrow.
 - **Calendar status** (under More actions) reports authorization without prompting.
 - **Read next 7 days** (under More actions) shows returned titles and RFC3339
   start timestamps in the on-screen status area, or an explicit empty result.
 
-Action IDs are `calendar-add`, `calendar-status`, and `calendar-read`;
+Action IDs are `calendar-edit`, `calendar-add`, `calendar-status`, and `calendar-read`.
 the native result accessibility ID remains `native.status`.
 
 ## Opt-in simulator UI acceptance
 
-There is no existing iOS simulator interaction runner. The calendar smoke
-script follows the Android smoke-script convention, using an isolated
-standalone XCUITest runner against the unmodified app:
+The calendar smoke script uses a standalone XCUITest target for direct add,
+status and read:
 
 ```sh
 GOFASTR_IOS_CALENDAR_UI=1 python3 scripts/ios_calendar_smoke.py \

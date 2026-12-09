@@ -106,6 +106,8 @@ func TestRendererOperationsReachGoScreens(t *testing.T) {
 		{"android", []string{string(calendar.Edit)}, []string{scanner.ModeImage, scanner.ModePhoto}, "editor image photo"},
 		{"android", []string{string(calendar.Edit)}, []string{scanner.ModeImage}, "editor image"},
 		{"uikit", []string{string(calendar.Status), string(calendar.Add), string(calendar.Read)}, []string{scanner.ModeLive}, "save live"},
+		{"uikit", []string{string(calendar.Add), string(calendar.Edit), string(calendar.Calendars), string(calendar.Update), string(calendar.Delete)}, []string{scanner.ModeLive, scanner.ModeImage}, "save editor calendars update delete image live"},
+		{"uikit", nil, []string{scanner.ModeImage}, "image"},
 		{"android", nil, nil, "legacy"},
 	} {
 		t.Run(test.want, func(t *testing.T) {
@@ -117,6 +119,11 @@ func TestRendererOperationsReachGoScreens(t *testing.T) {
 				}
 				if contract.OperationSupport(nativeui.CapabilityCalendar, string(calendar.Edit)) == nativeui.SupportAvailable {
 					operations = append(operations, "editor")
+				}
+				for _, operation := range []calendar.Operation{calendar.Calendars, calendar.Update, calendar.Delete} {
+					if contract.OperationSupport(nativeui.CapabilityCalendar, string(operation)) == nativeui.SupportAvailable {
+						operations = append(operations, string(operation))
+					}
 				}
 				for _, mode := range []string{scanner.ModeImage, scanner.ModePhoto, scanner.ModeLive} {
 					if contract.OperationSupport(nativeui.CapabilityScanner, mode) == nativeui.SupportAvailable {
@@ -141,7 +148,10 @@ func TestRendererOperationsReachGoScreens(t *testing.T) {
 			hello.Capabilities[nativeui.CapabilityScanner] = nativeui.SupportAvailable
 			hello.Capabilities[nativeui.CapabilityCalendar] = nativeui.SupportAvailable
 			if test.scan != nil {
-				hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScanner: test.scan, nativeui.CapabilityCalendar: test.calendar}
+				hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScanner: test.scan}
+				if test.calendar != nil {
+					hello.Operations[nativeui.CapabilityCalendar] = test.calendar
+				}
 			}
 			connected := wire(t, runtime, nativeui.Command{Kind: "hello", Hello: &hello})
 			if connected.Error != nil || connected.Contract == nil {
