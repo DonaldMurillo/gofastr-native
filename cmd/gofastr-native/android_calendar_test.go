@@ -12,6 +12,67 @@ import (
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
+func TestAndroidCalendarEditorDestination(t *testing.T) {
+	data, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calendar := androidJavaSection(t, string(data), "    private static boolean calendarText(", "    public void releaseCapture(")
+	runAndroidJavaFixture(t, "CalendarEditorDestination", `import java.util.*;
+class CalendarEditorDestination {
+    static final int CALENDAR = 1;
+    int activityCode;
+    final Host host = new Host();
+    final List<String> outcomes = new ArrayList<>();
+
+    static class JSONObject {
+        final Map<String, Object> fields;
+        JSONObject(Map<String, Object> fields) { this.fields = fields; }
+        String optString(String key) { return (String) fields.getOrDefault(key, ""); }
+        String getString(String key) { return (String) fields.get(key); }
+        boolean getBoolean(String key) { return (Boolean) fields.get(key); }
+        JSONObject getJSONObject(String key) { return (JSONObject) fields.get(key); }
+        boolean has(String key) { return fields.containsKey(key); }
+    }
+    static class Intent {
+        static final String ACTION_INSERT = "insert";
+        Intent(String action, String uri) {}
+        Intent putExtra(String key, Object value) { return this; }
+    }
+    static class CalendarContract {
+        static final String EXTRA_EVENT_BEGIN_TIME = "begin", EXTRA_EVENT_END_TIME = "end", EXTRA_EVENT_ALL_DAY = "allDay";
+        static class Events {
+            static final String CONTENT_URI = "events", TITLE = "title", EVENT_LOCATION = "location", DESCRIPTION = "notes";
+        }
+    }
+    static class ActivityNotFoundException extends RuntimeException {}
+    static class Host {
+        int launches;
+        void startActivityForResult(Intent intent, int code) {
+            if (code != CALENDAR) throw new AssertionError("unexpected activity code: " + code);
+            launches++;
+        }
+    }
+    static String outcome(String status, String message) { return status; }
+    void finish(String status) { outcomes.add(status); }
+`+calendar+`
+    public static void main(String[] args) throws Exception {
+        CalendarEditorDestination service = new CalendarEditorDestination();
+        JSONObject event = new JSONObject(Map.of(
+            "title", "Meeting", "start", "2026-01-01T12:00:00Z", "end", "2026-01-01T13:00:00Z", "allDay", false));
+        service.calendar(new JSONObject(Map.of("operation", "edit", "event", event, "calendarIdentifier", "work")));
+        if (service.host.launches != 0 || !service.outcomes.equals(List.of("unsupported"))) {
+            throw new AssertionError("named destination must settle as unsupported before launching the editor");
+        }
+        service.outcomes.clear();
+        service.calendar(new JSONObject(Map.of("operation", "edit", "event", event)));
+        if (service.host.launches != 1 || !service.outcomes.isEmpty()) {
+            throw new AssertionError("editor must launch when the destination is omitted");
+        }
+    }
+}`)
+}
+
 // TestAndroidCalendarTimeMatchesGo runs the renderer's RFC 3339 parser on
 // times Go marshals, so the editor receives the instant Go validated.
 func TestAndroidCalendarTimeMatchesGo(t *testing.T) {

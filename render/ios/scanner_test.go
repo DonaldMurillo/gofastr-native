@@ -10,6 +10,19 @@ func TestScannerSwiftContract(t *testing.T) {
 		"scanner wire checks do not compile", "scanner validation regression", append([]string{"-O"}, sources...), nil)
 }
 
+func TestScannerImageAcquisitionContract(t *testing.T) {
+	scanner := readSource(t, Sources, "GofastrScanner.swift")
+	requireTokens(t, scanner, "missing picker privacy or bounded file acquisition",
+		"var configuration = PHPickerConfiguration()",
+		"configuration.filter = .images", "configuration.selectionLimit = 1",
+		"private static let maximumBytes = 16 * 1024 * 1024",
+		"let size = file.fileSize,",
+		"size > 0, size <= maximumBytes else { throw MobileServiceFailure.invalid }")
+	requireTokens(t, scanner, "missing picker callback or settlement guard",
+		"guard self.picker === picker else { return }",
+		"guard state.finish() else { return }")
+}
+
 const scannerChecks = `
 import Foundation
 #if canImport(Vision)

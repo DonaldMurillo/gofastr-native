@@ -38,6 +38,26 @@ func TestCalendarSwiftContract(t *testing.T) {
 	compileRunChecks(t, directory, "calendar", calendarChecks, "calendar compile", "calendar contract", source, []string{path})
 }
 
+func TestCalendarSourceContract(t *testing.T) {
+	calendar := readSource(t, Sources, "GofastrCalendar.swift")
+	requireTokens(t, calendar, "missing calendar write guards",
+		"guard !recurring(event) else { throw MobileCalendarFailure.recurring }",
+		"guard event.calendar?.allowsContentModifications == true else { throw MobileCalendarFailure.readOnly }",
+		"guard target.allowsContentModifications else { throw MobileCalendarFailure.readOnly }")
+	requireTokens(t, calendar, "missing calendar permission or callback guards",
+		`if operation == "status" || operation == "edit" && (calendarIdentifier ?? "").isEmpty && editorCanSaveWithoutPermission { return .none }`,
+		"if #available(iOS 17.0, *) { editorCanSaveWithoutPermission = true }",
+		"else { editorCanSaveWithoutPermission = false }",
+		"let access = request.access(editorCanSaveWithoutPermission: editorCanSaveWithoutPermission)",
+		"if access == .writeOnly { store.requestWriteOnlyAccessToEvents(completion: granted) }",
+		"guard let self, self.settlement.active == token else { return }",
+		"guard editor === controller, let token = settlement.active else { return }",
+		"guard settlement.finish(token) else { return }")
+	native := readSource(t, Sources, "GofastrNative.swift")
+	requireTokens(t, native, "calendar capability discovery must advertise the request's supported operations",
+		`operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true)`)
+}
+
 const calendarChecks = `
 import Foundation
 @main struct Checks {
