@@ -101,6 +101,17 @@ type screens struct {
 	// list's route, until the list shows results for it. A redraw before
 	// then keeps the newer typing.
 	typed map[string]string
+
+	// width is the window's width in logical pixels, or 0 before the
+	// window reports one, which draws the wide layout.
+	width int
+	// wide is the layout the last view drew: screens side by side, or
+	// one at a time.
+	wide bool
+	// relaid is set when a resize changes the layout, with focused the
+	// key of the control that had the focus then.
+	relaid  bool
+	focused string
 }
 
 type screensAsk struct {
@@ -113,6 +124,13 @@ type screensPresent struct {
 	answer func(string, []string)
 	picked []string
 }
+
+// splitWidth is the narrowest window, in logical pixels, that shows a
+// list beside the item picked from it: the Win32 window's list width
+// (360) plus its narrowest detail (480). The Win32 window also takes its
+// tab sidebar off the width; this window draws its tabs above the
+// screens, so they take none of it.
+const splitWidth = 360 + 480
 
 // newScreens makes the window's state. run and after default to a
 // goroutine and time.AfterFunc; tests pass their own.
@@ -210,8 +228,22 @@ func (w *screens) view() View {
 	return w.build()
 }
 
+// resized takes the window's new width and the focused control's key. It
+// reports whether the layout changes, so the window builds the view again.
+func (w *screens) resized(width int, focus string) bool {
+	w.width = width
+	if w.wideAt() == w.wide {
+		return false
+	}
+	w.relaid, w.focused = true, focus
+	return true
+}
+
+func (w *screens) wideAt() bool { return w.width == 0 || w.width >= splitWidth }
+
 func (w *screens) build() View {
-	frame := w.controller.Frame(true)
+	w.wide = w.wideAt()
+	frame := w.controller.Frame(w.wide)
 	w.forgetTyped(frame)
 	content := w.frameNode(frame)
 	if sheet := frame.Sheet; sheet != nil {
@@ -235,7 +267,60 @@ func (w *screens) build() View {
 	if title == "" {
 		title = w.app.Name
 	}
-	return View{Title: title, Content: content, Focus: w.focusRequest(frame), Close: w.close}
+	focus := w.focusRequest(frame)
+	if w.relaid {
+		w.relaid = false
+		if focus == "" {
+			focus = w.refocus(frame, content)
+		}
+	}
+	return View{Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized}
+}
+
+// refocus is where the focus goes when a resize changes the layout and
+// takes away the focused control. In one screen at a time that is the
+// shown screen's Back, which returns to the list the focus was in. Side
+// by side, it is the list the item was picked from, since the detail
+// shows no Back. A control that is still shown, such as a field being
+// typed in, keeps the focus.
+func (w *screens) refocus(frame nativeframe.Frame, content Node) string {
+	if w.focused == "" || hasKey(content, w.focused) || len(frame.Panes) == 0 {
+		return ""
+	}
+	var keys []string
+	if w.wide {
+		p := frame.Panes[0]
+		key := paneKey(p)
+		keys = append(keys, key+"-rows")
+		if p.List != nil {
+			chosen := 0
+			if len(p.List.Chosen) > 0 {
+				chosen = p.List.Chosen[0]
+			}
+			keys = append(keys, fmt.Sprintf("%s-pick-%d", key, chosen), key+"-search")
+		}
+	} else {
+		keys = append(keys, paneKey(frame.Panes[len(frame.Panes)-1])+"-back")
+	}
+	for _, key := range keys {
+		if hasKey(content, key) {
+			return key
+		}
+	}
+	return ""
+}
+
+// hasKey reports whether node or a node inside it has key.
+func hasKey(node Node, key string) bool {
+	if node.key == key {
+		return true
+	}
+	for _, child := range node.children {
+		if hasKey(child, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // close lets the window close once every open form may be left: the
@@ -439,15 +524,22 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 		nodes = append(nodes, textLines(list.Empty)...)
 	case list.Multiple:
 		// Check boxes: arrow keys in a table select a row, which here
-		// would add it to the selection.
+		// would add it to the selection. Side by side, picking one row
+		// opens it; one screen at a time, and in a sheet, picking keeps
+		// the list, so each row that leads somewhere has an Open button.
+		open := sheet || !w.wide
 		for i, row := range list.Rows {
 			label := row.Title
 			if row.Detail != "" {
 				label += " · " + row.Detail
 			}
 			index := i
-			nodes = append(nodes, Checkbox(fmt.Sprintf("%s-pick-%d", key, i), Toggle{Label: label, Checked: slices.Contains(list.Chosen, i), Disabled: !row.Selectable,
-				Change: func(on bool) { w.controller.Select(level, toggled(list.Chosen, index, on)) }}))
+			check := Checkbox(fmt.Sprintf("%s-pick-%d", key, i), Toggle{Label: label, Checked: slices.Contains(list.Chosen, i), Disabled: !row.Selectable,
+				Change: func(on bool) { w.controller.Select(level, toggled(list.Chosen, index, on)) }})
+			if open && row.Enabled {
+				check = HStack(8, check, PushButton(fmt.Sprintf("%s-open-%d", key, i), Button{Label: "Open", Press: func() { w.controller.OpenRow(level, index) }}).Width(buttonWidth("Open"))).Height(34)
+			}
+			nodes = append(nodes, check)
 		}
 	default:
 		rows := list.Rows

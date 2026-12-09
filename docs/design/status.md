@@ -1499,7 +1499,46 @@ NOT RUN for scrolling: a trackpad and a high-resolution wheel, Narrator
 and other screen readers (Narrator was not started, to leave the
 desktop alone), and a window on a second monitor at another scale.
 
-Known gaps: screens are always drawn in the wide layout. Buttons are sized from their label's
+A window narrower than 840 logical pixels shows one screen at a time,
+the same width at which the Win32 window stops putting the detail
+beside the list (its tab sidebar aside: the GPU window draws tabs above
+the screens). The list fills the window, and an opened item replaces
+it with Back. The window lays out again when its width crosses 840,
+keeping the open item and the picked rows. A control the resize takes
+away passes the focus on: the list's to the item's Back when the window
+narrows, Back's to the list when it widens. A field that stays on
+screen keeps the focus, its text and its caret. Rows of a list with
+multiple selection get an Open button in a narrow window and in a
+sheet, where picking a row does not open it. Screens tests cover 839
+and 840 pixels, Back in a narrow window, resizing with a note open and
+its row picked, a saved sheet in a narrow window, and resizing both ways
+while a note has unsaved typing.
+
+On Windows 10 at 150% scale, the Notes example's GPU build was driven
+with real mouse and key input:
+
+- At 985 logical pixels of client area, New note pushed the form.
+  Narrowing the window to 805 while typing its title kept the text,
+  and more typing went on at the caret.
+- Done went back to the list, which showed one note with an Open
+  button. Open showed the note alone with Back.
+- Widening to 985 showed the note beside the list. Narrowing again
+  showed it alone; Back returned to the list, and widening then showed
+  the list with "Select an item to see it here."
+- Picking the note's check box in the wide window opened it beside the
+  list. Narrowing showed it alone, and widening again showed it beside
+  the list, still checked, with the focus back on its check box.
+
+A note opened with Open in a narrow window is not picked, so widening
+shows it beside the list with its check box clear, as Enter does in
+the Win32 window.
+
+NOT RUN for the narrow layout: macOS, a window dragged across the width
+with the mouse (the check resized it with MoveWindow, not by dragging
+an edge), Narrator and other screen readers, and a second monitor at
+another scale.
+
+Known gaps: buttons are sized from their label's
 length, not measured. Icons are not drawn. A list with multiple
 selection draws its rows as check boxes, with no highlight beyond the
 check. Inputs use the toolkit's monospaced font.
