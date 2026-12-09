@@ -20,9 +20,8 @@ This repository holds two Go modules, tagged separately:
   builds made by this version. See
   [the devices window and build history](docs/running-on-devices.md#the-devices-window-and-build-history).
 - `build` and `run` accept `--platform macos`, `windows` and `linux` with
-  `--renderer native`, writing to `dist/desktop/<platform>`; Linux stops
-  with "not built yet" until its renderer lands. Phone-only flags and
-  release flags are refused for them. See
+  `--renderer native`, writing to `dist/desktop/<platform>`. Phone-only
+  flags and release flags are refused for them. See
   [desktop renderers](docs/design/desktop-renderers.md).
 - `--platform macos --renderer native` builds and opens a Mac app drawn by
   `render/macos`, a new AppKit renderer: tabs in a sidebar, the list beside
@@ -55,6 +54,16 @@ This repository holds two Go modules, tagged separately:
   group. A saved new item stays open and selected. `nativeui` accepts
   `win32` as a renderer name in `hello`, and `render/windows.App` takes
   `Command` in place of `Render` and `Dispatch`.
+- `render/linux` draws `nativeui` screens with GTK 4, reached through
+  purego without cgo: a header bar with the title, Back, icon buttons and
+  a More menu for actions, tabs in a stack sidebar, and lists in a
+  `GtkListView` whose rows open the next screen. Back and Alt+Left
+  return. `build --platform linux --renderer native` writes the
+  executable from any operating system with `CGO_ENABLED=0`, and `run`
+  starts it on Linux. It needs GTK 4.12 or newer at run time. Forms show
+  as text, and search, filters, paging and sheets are not drawn yet.
+  `nativeui` accepts `gtk` as a renderer name in `hello`. See
+  [status](docs/design/status.md#linux-gtk-4-renderer).
 - The Windows renderer draws list search (a search box), select and
   toggle filters (a Filter menu), Load More paging and multiple selection,
   whose row IDs go to the list's actions. `sheet` navigation opens an

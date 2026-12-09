@@ -1,11 +1,12 @@
 # Desktop renderers
 
-Status: macOS and Windows steps 1 to 3 and the macOS and Windows web
-hosts are built; see [status](status.md#macos-native-renderer-appkit),
+Status: macOS and Windows steps 1 to 3, Linux step 1 and the macOS and
+Windows web hosts are built; see
+[status](status.md#macos-native-renderer-appkit),
 [status](status.md#windows-native-renderer),
+[status](status.md#linux-gtk-4-renderer),
 [status](status.md#macos-web-host-wkwebview) and
-[status](status.md#windows-web-host-webview2). `--platform linux` is
-accepted by `build` and `run` and stops with "not built yet".
+[status](status.md#windows-web-host-webview2).
 
 ## Goal
 
@@ -148,11 +149,23 @@ dynamically and is not redistributed.
 | Screen part | GTK 4 |
 |---|---|
 | Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
+| Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
 | `Tabs` | `GtkStackSidebar` |
 | `List` | `GtkListView` with a model, `GtkSearchEntry` |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates |
 
-`build` makes the executable; packaging (AppImage, Flatpak) comes later.
+The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
+`dlopen` at startup and binds the functions it calls. Signal handlers
+are `purego` callbacks, made once for each kind of handler because
+`purego` can make only a fixed number. `GtkStackSidebar` rather than
+`GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
+title and fits only a few short labels.
+
+`build` makes the executable from a generated main package placed
+through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any
+operating system; GOARCH comes from the environment. `hello` names the
+renderer `gtk`. Packaging (a `.desktop` file, AppImage, Flatpak) comes
+later.
 
 ## Web and GPU
 
@@ -182,7 +195,8 @@ Each renderer lands with unit tests for its screen-to-control mapping
 and a run of `examples/notes/notesnative` on its operating system, with
 what was checked written in `status.md`. A build that was not opened is
 NOT RUN; a screenshot is not an accessibility check. Linux checks run on
-a Linux desktop or under WSLg, and the status entry says which.
+a Linux desktop, under WSLg, or under Xvfb in a container, and the status
+entry says which; a container run leaves the desktop run NOT RUN.
 
 ## Order
 
@@ -192,7 +206,9 @@ a Linux desktop or under WSLg, and the status entry says which.
      list, navigation, title, actions and tabs (built); then forms and
      drafts (built); then sheets and search (built).
    - Windows: the same three steps (built).
-   - Linux: the same, after Windows.
+   - Linux: the same, after Windows. Build pipeline and a GTK 4 window
+     drawing the list, navigation, title, actions and tabs (built); then
+     forms and drafts; then sheets and search.
 3. `nativeui` additions the desktop needs, as they come up.
 4. `gofastr-devices` rewritten as a `nativeui` app, so it runs natively
    on each desktop (built: `cmd/gofastr-devices/devicesnative`; checked

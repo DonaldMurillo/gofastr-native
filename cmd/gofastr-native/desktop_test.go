@@ -19,7 +19,6 @@ func TestDesktopPlatformFlags(t *testing.T) {
 		code int
 		want string
 	}{
-		{[]string{"--platform", "linux", "--renderer", "native"}, 1, "--platform linux: not built yet"},
 		// webview is the default renderer, and Windows has a web host: the
 		// native package is refused for lacking its API, not the flag.
 		{[]string{"--platform", "windows"}, 1, "does not export Handle, Open, Bridge"},
