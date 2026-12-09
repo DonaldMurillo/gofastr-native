@@ -559,7 +559,13 @@ messages to open the stream, the host calls `Open` and posts the body
 back in chunks, and the script parses the events. Other origins get the
 browser's `EventSource`. An `Accept: text/event-stream` request that
 still reaches the filter gets 204. The stream ends when the page closes
-it, navigates away, or the window closes.
+it, navigates away, or the window closes. As a browser's `EventSource`
+does, a source whose stream ends or cannot be opened reconnects after
+the retry delay with `Last-Event-ID`, and an answer other than 200
+`text/event-stream` closes it for good. Node tests run the script with
+a fake `chrome.webview`: a CRLF split between chunks, a reconnect with
+the last event ID and `retry` delay, `close` cancelling a reconnect, and
+a 204 closing the source. The reconnect on Windows is NOT RUN.
 
 `bridge.js` posts to `window.chrome.webview` with the same `gofastr`
 message shape as iOS and macOS, and the host passes it to `Bridge`. A
