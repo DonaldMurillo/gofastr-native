@@ -178,8 +178,7 @@ This repository holds two Go modules, tagged separately:
   for `nativeui` lists: the title over the subtitle, with the metadata at
   the right, instead of a monospace table that cut the subtitle and
   dropped the metadata. `nativeframe.RowView` carries `Subtitle` and
-  `Metadata` beside the joined `Detail`. In the list pane of a split,
-  actions that fit stay beside the heading.
+  `Metadata` beside the joined `Detail`.
 - `desktop.Scroll` is a vertical scroll area for the GPU window, with a
   scroll bar while its content overflows. The wheel, the trackpad, the
   bar, and Page Up and Page Down scroll it, and Tab or a focus request
