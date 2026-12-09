@@ -395,6 +395,73 @@ func TestServiceOnlyStopWaitsForTeardown(t *testing.T) {
 	requireNoServiceTransport(t, host)
 }
 
+// A query the app does not join (GoFastr's erasure-retention sweep runs on
+// such a goroutine) can hold a connection across App.Shutdown. Closing the
+// database does not close it, so Stop must wait: SQLite files written or
+// created after Stop returns break a caller that deletes the directory.
+func TestStopWaitsForDatabaseConnectionsTheAppDoesNotJoin(t *testing.T) {
+	_, data, host := lifecycleHost(t, func(*framework.App) {}, 0)
+	if err := host.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := data.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- host.Stop(ctx) }()
+	select {
+	case <-host.done:
+	case <-ctx.Done():
+		t.Fatal("app run did not return")
+	}
+	if err := data.DB.Ping(); err == nil {
+		t.Fatal("stop hooks did not close the database")
+	}
+	select {
+	case err := <-stopDone:
+		t.Fatalf("Stop returned while a connection was in use: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	var one int
+	if err := conn.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("held connection closed under its query: %d, %v", one, err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Stop did not return after the connection closed")
+	}
+	if open := data.DB.Stats().OpenConnections; open != 0 {
+		t.Fatalf("Stop left %d database connections open", open)
+	}
+}
+
+func TestStopReportsADatabaseConnectionThatOutlivesItsContext(t *testing.T) {
+	_, data, host := lifecycleHost(t, func(*framework.App) {}, 0)
+	if err := host.Start(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := data.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := host.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "database connections still in use") {
+		t.Fatalf("Stop did not report the held connection: %v", err)
+	}
+}
+
 func TestStartupFailureDrainsAndStopIsRepeatable(t *testing.T) {
 	failure := errors.New("startup failed")
 	for _, phase := range []string{"early-validation", "http-validation", "migration", "seed", "init", "start"} {

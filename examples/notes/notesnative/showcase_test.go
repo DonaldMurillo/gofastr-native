@@ -128,7 +128,12 @@ func startApp(t *testing.T) string {
 	if err := Start(directory); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = Stop() })
+	// Runs before TempDir's cleanup: Stop must leave nothing writing there.
+	t.Cleanup(func() {
+		if err := Stop(); err != nil {
+			t.Error(err)
+		}
+	})
 	return directory
 }
 
