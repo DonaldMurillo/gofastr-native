@@ -64,6 +64,8 @@ func (w *gpuWindow) revealCaret(item placedNode) {
 	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.theme.mono))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
+	// A field in a scroll area comes back into view as it is edited.
+	w.scene.reveal(item.node.key)
 }
 
 // revealPreedit keeps the composition visible: the caret an IME user sees sits
@@ -78,6 +80,7 @@ func (w *gpuWindow) revealPreedit(item placedNode) {
 	x := int(text.Advance(b.value[lo:from]+w.text.preedit, w.theme.mono))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
+	w.scene.reveal(item.node.key)
 }
 
 func (w *gpuWindow) textPosition(item placedNode, point image.Point) int {
@@ -115,6 +118,16 @@ func (w *gpuWindow) startInput(key string) {
 			start, end := b.selection()
 			caret := w.caret(item)
 			clip := item.textClip()
+			if item.scroll != "" {
+				// Keep the input method's window by the visible part of
+				// a field scrolled partly out of view, or at the edge of
+				// the area when it is scrolled wholly out of view.
+				if visible := clip.Intersect(item.clip); !visible.Empty() {
+					clip = visible
+				} else {
+					clip = item.clip
+				}
+			}
 			caret.X = max(clip.Min.X, min(caret.X, clip.Max.X))
 			caret.Y = max(clip.Min.Y, min(caret.Y, clip.Max.Y))
 			return &textinput.SessionOptions{
