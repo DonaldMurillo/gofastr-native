@@ -588,7 +588,9 @@ func (p *accProvider) Drain() {
 	if closed {
 		return
 	}
-	p.actions.run(items)
+	for _, it := range items {
+		p.actions.run(it)
+	}
 }
 
 // Publish installs a new snapshot and raises UI Automation events for the

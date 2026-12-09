@@ -216,10 +216,11 @@ Platform pieces, against what macOS and Windows have:
   for a dark one through the `_GTK_THEME_VARIANT` window property, but
   Ebitengine does not expose the X11 window to set it on, so the title
   bar keeps the window manager's default.
-- No screen reader access. The window keeps its accessibility tree
-  (`accessibility.go`) but does not publish it over AT-SPI, so Orca sees
-  an empty window. On Windows the tree goes out through UI Automation;
-  macOS has no bridge either.
+- Screen reader access over AT-SPI2. The window publishes its
+  accessibility tree (`accessibility.go`) on the accessibility bus with
+  godbus, as Windows does through UI Automation; see
+  [status](status.md#screen-reader-access-over-at-spi). It needs
+  at-spi2-core, which a desktop install already runs.
 - Text input through Ebitengine's `exp/textinput`, which on X11 uses
   XIM. IBus and Fcitx serve XIM when `XMODIFIERS` names them
   (`@im=ibus`, `@im=fcitx`). With an input method that offers the
