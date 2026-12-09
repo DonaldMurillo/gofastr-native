@@ -2106,6 +2106,25 @@ and recovers retired live reads without replaying writes or replacing inputs.
   copy. The
   Windows renderer drew it and installed and uninstalled a build on an
   Android emulator (see [Windows native renderer](#windows-native-renderer)).
+- The companion's device list and a device's app list are `live/v1`
+  screens. Their version is a hash of the screen as drawn, so a change the
+  screen does not show, such as a developer disk image mounting, does not
+  redraw it. Their watch reads the devices every 3 seconds and a device's
+  apps every 10. An app read that fails keeps the last list and does not
+  count as a change. A read cut short when the watch ends is dropped.
+  Tested through the runtime's command protocol against a fake source: a
+  new emulator and a new app each answer a watch as changed. The desktop
+  windows do not watch live screens yet, so in them the lists still change
+  only on Refresh or after 30 seconds. A live run against real devices:
+  NOT RUN.
+- `build --platform macos --icon` makes `AppIcon.icns` with `sips` and
+  `iconutil` and names it in Info.plist, for the GPU window and the
+  AppKit renderer alike. `cmd/gofastr-devices/icon/icon.png` is the
+  companion's icon, drawn by `gen.go` beside it. On 9 Dec 2026 the
+  companion built with it on one Mac, as `Devices.app`, and opened through
+  Launch Services (`open`, as the Dock does, without the shell's `PATH`).
+  It listed an iPhone over Wi-Fi and a shut-down simulator. The icon in
+  the Dock was not looked at: NOT RUN.
 - The scene lifecycle. Built with Xcode 27.2, `examples/chordharp` had
   crashed at launch on the iOS 27.2.1 iPhone (`EXC_BREAKPOINT` in
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, from the

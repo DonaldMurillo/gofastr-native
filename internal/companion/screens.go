@@ -29,7 +29,10 @@ import (
 //
 // Screens read the tools when they are drawn. Device and app lists are
 // kept for listTTL so moving between screens does not run the tools each
-// time; Refresh reads them again.
+// time; Refresh reads them again. While a window shows the device list or
+// a device's apps, it watches them (live.go): the companion reads the
+// devices every few seconds and the apps less often, and the window
+// redraws when what it shows changed.
 
 // Root is the companion app's first screen.
 const Root = "/devices"
@@ -63,8 +66,9 @@ func (s *screens) routes() (*nativeui.App, error) {
 		return nativeui.Result{}, nil
 	}
 	return nativeui.New(Root,
-		nativeui.Route{Path: "/devices", Screen: s.devicesScreen, Actions: map[string]nativeui.Handle{"refresh": refresh}},
-		nativeui.Route{Path: "/devices/{device}", Screen: s.deviceScreen, Actions: map[string]nativeui.Handle{
+		nativeui.Route{Path: "/devices", Screen: s.devicesScreen, Watch: s.watch(s.devicesScreen, nil),
+			Actions: map[string]nativeui.Handle{"refresh": refresh}},
+		nativeui.Route{Path: "/devices/{device}", Screen: s.deviceScreen, Watch: s.watch(s.deviceScreen, s.readApps), Actions: map[string]nativeui.Handle{
 			"refresh": refresh,
 			"about": func(_ context.Context, r nativeui.Request) (nativeui.Result, error) {
 				return push(r.Route + "/about"), nil
@@ -288,8 +292,8 @@ func (s *screens) devicesScreen(ctx context.Context, _ nativeui.Request) (native
 		notes = append(notes, oneLine(err))
 	}
 	list.Footer = strings.Join(append([]string{count(len(devices), "device")}, notes...), " · ")
-	return nativeui.Screen{Title: "Devices", Prompt: "On this computer", Tabs: tabs, ActiveTab: "devices",
-		Actions: []nativeui.Action{refreshAction}, List: list}, nil
+	return live(nativeui.Screen{Title: "Devices", Prompt: "On this computer", Tabs: tabs, ActiveTab: "devices",
+		Actions: []nativeui.Action{refreshAction}, List: list}), nil
 }
 
 func (s *screens) deviceScreen(ctx context.Context, r nativeui.Request) (nativeui.Screen, error) {
@@ -303,7 +307,7 @@ func (s *screens) deviceScreen(ctx context.Context, r nativeui.Request) (nativeu
 	if !d.Ready() {
 		list.Empty = "Apps are listed when the device is ready: " + stateLabel(d) + "."
 		screen.List = list
-		return screen, nil
+		return live(screen), nil
 	}
 	apps, readErr := s.listApps(ctx, d)
 	query := strings.ToLower(strings.TrimSpace(r.Values["search"]))
@@ -333,7 +337,7 @@ func (s *screens) deviceScreen(ctx context.Context, r nativeui.Request) (nativeu
 		list.Footer += " · Couldn’t read the apps: " + oneLine(readErr)
 	}
 	screen.List = list
-	return screen, nil
+	return live(screen), nil
 }
 
 // logsReadable reports whether the tools can read an app's log on d:

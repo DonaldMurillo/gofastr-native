@@ -124,6 +124,9 @@ func buildGPU(r *runner, a app, platform, dir string) (string, error) {
 	if platform != "macos" {
 		return exe, nil
 	}
+	if err := addMacIcon(r, a, contents, work); err != nil {
+		return "", err
+	}
 	if err := r.do("write Info.plist into the bundle", func() error {
 		return writeRendered("templates/macos/Info.plist.tmpl", filepath.Join(contents, "Info.plist"), a)
 	}); err != nil {

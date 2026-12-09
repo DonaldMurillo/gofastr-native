@@ -238,7 +238,11 @@ source on macOS, Windows and Linux.
   network), iOS simulators, and Android emulators and phones `adb` sees,
   with what stands between each one and an install: not paired, Developer
   Mode off, unreachable, USB debugging not allowed. **Refresh** reads the
-  devices again; the list is otherwise kept for 30 seconds.
+  devices again; the list is otherwise kept for 30 seconds. In a window
+  that supports live updates, the list follows the devices by itself:
+  while it shows, the companion reads the devices every 3 seconds and a
+  device's apps every 10, and the window redraws when what it shows
+  changed. An app read that fails keeps the last list.
 - A device opens to its apps, which are searchable. An app opens to a
   screen with **Launch**, **Install** (the latest build in the history
   that fits the device), **Show Log** (its recent log lines on a
@@ -266,6 +270,28 @@ go run ./cmd/gofastr-native build --platform macos --renderer native \
 ```
 
 Use `--platform windows` or `--platform linux` for the others.
+
+### Keep it in the Dock
+
+To open the companion like any other Mac app, build it with its icon and
+copy it to your Applications folder:
+
+```sh
+go run ./cmd/gofastr-native build --platform macos --renderer gpu \
+  --pkg ./cmd/gofastr-devices/devicesnative --name Devices --id dev.gofastr.devices \
+  --icon cmd/gofastr-devices/icon/icon.png --out dist/devices
+mkdir -p ~/Applications
+cp -R dist/devices/Devicesnative.app ~/Applications/Devices.app
+open ~/Applications/Devices.app
+```
+
+Then right-click its Dock icon and choose **Options → Keep in Dock**. An
+app opened from the Dock or Finder does not get your shell's `PATH`. The
+companion finds `xcrun` in `/usr/bin`, and looks for `adb` in
+`$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, Android Studio's default SDK folder
+and Homebrew's folders. An `adb` anywhere else is not found. Install it
+in one of those folders, or start the companion with `go run` from a
+shell that has it on its `PATH`. Build again after you update the source.
 
 ## Release builds and other topics
 

@@ -8,6 +8,10 @@
 	<string>{{xml .Name}}</string>
 	<key>CFBundleExecutable</key>
 	<string>{{xml .Exe}}</string>
+{{- if .Icon}}
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+{{- end}}
 	<key>CFBundleIdentifier</key>
 	<string>{{xml .ID}}</string>
 	<key>CFBundleInfoDictionaryVersion</key>

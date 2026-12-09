@@ -6,6 +6,8 @@ import (
 	"flag"
 	"go/parser"
 	"go/token"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,5 +244,59 @@ func TestGPUHostSource(t *testing.T) {
 		if manifest := strings.Contains(text, "render/windows/manifest"); manifest != (platform == "windows") {
 			t.Errorf("%s: manifest imported %v", platform, manifest)
 		}
+	}
+}
+
+func TestMacOSIcon(t *testing.T) {
+	square := filepath.Join(t.TempDir(), "icon.png")
+	wide := filepath.Join(t.TempDir(), "wide.png")
+	for path, size := range map[string]image.Point{square: {512, 512}, wide: {1024, 512}} {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, image.NewNRGBA(image.Rectangle{Max: size})); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	cases := []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"--platform", "windows", "--renderer", "gpu", "--icon", square}, 2, "--icon applies only to --platform macos"},
+		{[]string{"--platform", "macos", "--renderer", "gpu", "--icon", wide}, 2, "is 1024x512; want a square PNG"},
+		{[]string{"--platform", "macos", "--renderer", "gpu", "--icon", filepath.Join(t.TempDir(), "missing.png")}, 2, "--icon"},
+	}
+	for _, c := range cases {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"build", "--pkg", "../../cmd/gofastr-devices/devicesnative", "--out", t.TempDir(), "--dry-run"}, c.args...)
+		if code := run(context.Background(), args, &stdout, &stderr); code != c.code || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("%v: exit %d, stderr %q; want %d and %q", c.args, code, stderr.String(), c.code, c.want)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"build", "--pkg", "../../cmd/gofastr-devices/devicesnative", "--out", t.TempDir(), "--dry-run", "--platform", "macos", "--renderer", "gpu", "--icon", square}
+	if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	plan := stdout.String()
+	for _, want := range []string{"sips -z 1024 1024 " + square, "icon_16x16.png", "iconutil -c icns", "Resources/AppIcon.icns"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("plan lacks %q:\n%s", want, plan)
+		}
+	}
+	a, err := newApp("example.com/devices", "devices", "dev.example.devices", "Devices", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Icon = square
+	plist := filepath.Join(t.TempDir(), "Info.plist")
+	if err := writeRendered("templates/macos/Info.plist.tmpl", plist, a); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(plist); !strings.Contains(string(data), "<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>") {
+		t.Errorf("Info.plist names no icon:\n%s", data)
 	}
 }
