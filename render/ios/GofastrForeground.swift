@@ -95,7 +95,7 @@ final class MobileServiceTask: MobileForegroundTask {
         self.source = source
         self.focus = focus
         self.respond = respond
-        runner = GofastrServiceRunner(presenter: source, openRoute: openRoute)
+        runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true)
     }
 
     func show() {

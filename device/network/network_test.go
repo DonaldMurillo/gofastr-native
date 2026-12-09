@@ -19,6 +19,9 @@ func TestStatus(t *testing.T) {
 	if err := request.Accept(Result{Transport: "none"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := request.Accept(Result{Connected: true, Transport: "wifi", ValidationUnknown: true}); err != nil {
+		t.Fatal(err)
+	}
 	for _, operation := range []string{"", "subscribe", "STATUS"} {
 		bad := Request{Operation: operation}
 		if bad.Validate() == nil || bad.Accept(Result{Transport: "none"}) == nil {
@@ -28,6 +31,14 @@ func TestStatus(t *testing.T) {
 	for _, result := range []Result{{}, {Transport: "unknown"}, {Transport: "wifi"}, {Connected: true, Transport: "none"}, {Connected: true, Transport: "unknown"}, {Transport: "none", Metered: true}, {Transport: "none", Validated: true}} {
 		if request.Accept(result) == nil {
 			t.Fatalf("accepted %#v", result)
+		}
+	}
+	for _, result := range []Result{
+		{Transport: "none", ValidationUnknown: true},
+		{Connected: true, Transport: "wifi", Validated: true, ValidationUnknown: true},
+	} {
+		if request.Accept(result) == nil {
+			t.Fatalf("accepted inconsistent validation: %#v", result)
 		}
 	}
 }

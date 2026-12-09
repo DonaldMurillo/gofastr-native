@@ -1924,13 +1924,17 @@ physical devices and accessibility are NOT RUN. WebView is unsupported.
 iOS renderer. Android and WebView explicitly report the service as unsupported.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 
-[Network status](../network-status.md) has an opt-in Android native adapter and
-a device-features demo action. It reports one snapshot, with no subscriptions.
-iOS and WebView are not implemented.
+[Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
+are available in UIKit and native Android. The device-features demo exercises
+one-shot reads. UIKit reports unknown internet validation on connected paths and
+unknown battery details when the OS cannot supply them. WebView is unsupported.
 
-[Speech services](../android.md#speech) provide foreground text-to-speech and
-single-utterance dictation through the native Android renderer. UIKit and
-WebView do not have these adapters.
+[Speech services](../speech.md) provide foreground text-to-speech and
+single-utterance dictation through UIKit and native Android. UIKit requires both
+purpose strings for dictation and waits for authorization after an explicit
+action. Executable Swift checks cover the wire format, authorization, denial,
+cancellation and backgrounding with a mocked provider. iOS simulator and
+physical-device acceptance for snapshots and speech are **NOT RUN**.
 
 The [Notes integrations](../../examples/notes/docs/device-features.md) add reviewed shared
 imports, explicitly selected note widgets, and biometric-protected text notes.
