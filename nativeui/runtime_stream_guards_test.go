@@ -21,6 +21,17 @@ type streamFixture struct {
 
 func newStreamFixture(t *testing.T, protected bool, request FileRequest, respond FileRespond) *streamFixture {
 	t.Helper()
+	f, issued := openStreamFixture(t, protected, request, respond)
+	if issued.Error != nil || issued.FileID == "" {
+		t.Fatalf("stream not issued: %+v", issued)
+	}
+	return f
+}
+
+// openStreamFixture runs the "go" action and returns the first reply that
+// failed, or the completion that issued the stream.
+func openStreamFixture(t *testing.T, protected bool, request FileRequest, respond FileRespond) (*streamFixture, Reply) {
+	t.Helper()
 	request.ID = "go"
 	screen := Screen{Title: "Files", Text: "Stream", Actions: []Action{{ID: "go", Label: "Go"}}}
 	if protected {
@@ -51,16 +62,15 @@ func newStreamFixture(t *testing.T, protected bool, request FileRequest, respond
 	f.instance = opened.Instance
 	action := Command{Kind: "action", Connection: f.connection, Instance: f.instance, RequestID: "go", Action: "go"}
 	if reply := f.send(action); reply.Error != nil {
-		t.Fatal(reply.Error)
+		return f, reply
 	}
 	action.Kind = "complete"
 	issued := f.send(action)
-	if issued.Error != nil || issued.FileID == "" {
-		t.Fatalf("stream not issued: %+v", issued)
-	}
 	f.transfer = issued.FileID
-	t.Cleanup(func() { filebridge.Release(f.transfer) })
-	return f
+	if f.transfer != "" {
+		t.Cleanup(func() { filebridge.Release(f.transfer) })
+	}
+	return f, issued
 }
 
 func (f *streamFixture) send(command Command) Reply {
@@ -171,6 +181,46 @@ func TestStreamImportHandleClosedWhenScreenLocks(t *testing.T) {
 	}
 	if _, err := imported.Open(); !errors.Is(err, files.ErrRevoked) {
 		t.Fatalf("handle stayed open after the screen locked: %v", err)
+	}
+}
+
+func TestStreamImportAppliesApplicationPolicy(t *testing.T) {
+	pick := &files.StreamPick{Title: "Pick", Extensions: []string{".txt"}, MaxBytes: 4}
+	for _, test := range []struct {
+		name, file, mediaType, data string
+	}{
+		{"refused extension", "notes.bin", "text/plain", "abc"},
+		{"refused name", "..", "text/plain", "abc"},
+		{"refused media type", "notes.txt", "text/plain\x00", "abc"},
+		{"over limit", "notes.txt", "text/plain", "12345"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newStreamFixture(t, false, FileRequest{StreamPick: pick}, nil)
+			err := filebridge.BeginImport(f.transfer, t.TempDir(), test.file, test.mediaType)
+			if err == nil {
+				err = filebridge.WriteImport(f.transfer, []byte(test.data))
+			}
+			if err == nil {
+				t.Fatalf("%s was imported against the application's StreamPick", test.file)
+			}
+		})
+	}
+}
+
+func TestInvalidStreamRequestIsRejected(t *testing.T) {
+	open := func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("x")), nil }
+	for name, request := range map[string]FileRequest{
+		"pick without a limit":    {StreamPick: &files.StreamPick{Title: "Pick"}},
+		"pick with an extension":  {StreamPick: &files.StreamPick{Title: "Pick", Extensions: []string{"txt"}, MaxBytes: 16}},
+		"export without a source": {StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain"}},
+		"export with a bad name":  {StreamExport: &files.StreamExport{Name: "a/b.txt", MediaType: "text/plain", Open: open}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, reply := openStreamFixture(t, false, request, nil)
+			if reply.Error == nil || reply.FileID != "" {
+				t.Fatalf("invalid stream request reached the renderer: %+v", reply)
+			}
+		})
 	}
 }
 

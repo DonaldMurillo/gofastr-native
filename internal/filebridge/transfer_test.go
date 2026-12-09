@@ -225,6 +225,33 @@ func TestStreamImportChecksMetadataAndChunks(t *testing.T) {
 	}
 }
 
+func TestStreamImportStopsOnDiskWriteError(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	task := ClaimImport(id, 1<<20, func(string, string) error { return nil })
+	defer Release(id)
+	if err := BeginImport(id, dir, "test.bin", "application/octet-stream"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteImport(id, []byte("123")); err != nil {
+		t.Fatal(err)
+	}
+	// A closed scratch descriptor stands in for a full disk.
+	task.imported.blob.file.Close()
+	if err := WriteImport(id, []byte("456")); err == nil {
+		t.Fatal("a failed disk write was accepted")
+	}
+	if size := task.imported.info.Size; size != 3 {
+		t.Fatalf("size after a failed write: %d", size)
+	}
+	if err := FinishImport(id); err == nil {
+		t.Fatal("a short import was finished")
+	}
+	if handle := task.TakeImport(); handle != nil {
+		handle.Close()
+		t.Fatal("a short import was published")
+	}
+}
+
 func TestStreamImportStopsAfterCancel(t *testing.T) {
 	for _, finished := range []bool{false, true} {
 		id, dir := t.Name(), t.TempDir()

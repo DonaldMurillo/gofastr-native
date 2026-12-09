@@ -10,9 +10,25 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 )
 
-type streamRecorder struct{ recorder }
+// streamRecorder keeps each stream it is asked to run and answers it
+// with outcome when set.
+type streamRecorder struct {
+	recorder
+	streams []streamCall
+	outcome func(id string) nativeui.FileResult
+}
 
-func (*streamRecorder) StreamFile(string, nativeui.FileRequest, func(nativeui.FileResult)) {}
+type streamCall struct {
+	id      string
+	request nativeui.FileRequest
+}
+
+func (r *streamRecorder) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	r.streams = append(r.streams, streamCall{id, request})
+	if r.outcome != nil {
+		answer(r.outcome(id))
+	}
+}
 
 func TestHelloAdvertisesStreamsOnlyWithAChooser(t *testing.T) {
 	for _, test := range []struct {

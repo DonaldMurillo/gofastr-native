@@ -1,0 +1,115 @@
+package nativeframe
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+// streamApp is one screen whose "export" action asks for a streamed
+// export. results are the statuses of the file results the window sent.
+type streamApp struct {
+	App
+	results []nativeui.EffectStatus
+}
+
+func newStreamApp(t *testing.T) *streamApp {
+	t.Helper()
+	app, err := nativeui.New("/",
+		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Files", Text: "Export", Actions: []nativeui.Action{{ID: "export", Label: "Export"}}}, nil
+		}, Actions: map[string]nativeui.Handle{"export": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Files: &nativeui.FileRequest{ID: "export", StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain",
+				Open: func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("saved")), nil }}}}, nil
+		}}, Files: map[string]nativeui.FileRespond{"export": func(context.Context, nativeui.Request, nativeui.FileResult) (nativeui.Result, error) {
+			return nativeui.Result{}, nil
+		}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &streamApp{}
+	var runtime *nativeui.Runtime
+	a.App = App{Name: "Files", ID: "dev.example.files",
+		Start: func(string) error {
+			runtime, err = nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+			return err
+		},
+		Stop: func() error { return nil },
+		Root: app.Root,
+		Command: func(payload string) (string, error) {
+			var command nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &command); err != nil {
+				t.Fatal(err)
+			}
+			if command.Kind == "file-result" && command.FileResult != nil {
+				a.results = append(a.results, command.FileResult.Status)
+			}
+			return runtime.CommandJSON(context.Background(), payload)
+		}}
+	return a
+}
+
+func streamController(t *testing.T, app *streamApp, surface *streamRecorder) *Controller {
+	t.Helper()
+	renderer := testRenderer
+	renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+	c := NewController(renderer, app.App, surface, inline)
+	c.Start(t.TempDir())
+	if !c.Started() {
+		t.Fatal("controller did not start")
+	}
+	return c
+}
+
+func TestStreamResponseOpensStreamSurface(t *testing.T) {
+	app := newStreamApp(t)
+	surface := &streamRecorder{}
+	c := streamController(t, app, surface)
+	c.Action(0, "export")
+	if len(surface.streams) != 1 {
+		t.Fatalf("stream requests sent to the window: %d", len(surface.streams))
+	}
+	call := surface.streams[0]
+	t.Cleanup(func() { filebridge.Release(call.id) })
+	if call.id == "" || filebridge.Check(call.id) != nil {
+		t.Fatalf("the window did not receive the claimed transfer ID %q", call.id)
+	}
+	if export := call.request.StreamExport; export == nil || export.Name != "out.txt" {
+		t.Fatalf("the window received %+v", call.request)
+	}
+	if !c.filePending {
+		t.Fatal("the stream was settled before the window answered")
+	}
+}
+
+func TestRejectedStreamCompletionSettlesAsFailed(t *testing.T) {
+	app := newStreamApp(t)
+	// The window reports success without reading the export, so the
+	// runtime rejects the completion for validation.
+	surface := &streamRecorder{outcome: func(string) nativeui.FileResult {
+		return nativeui.FileResult{Status: nativeui.EffectCompleted}
+	}}
+	c := streamController(t, app, surface)
+	c.Action(0, "export")
+	if len(surface.streams) != 1 {
+		t.Fatalf("stream requests sent to the window: %d", len(surface.streams))
+	}
+	want := []nativeui.EffectStatus{nativeui.EffectCompleted, nativeui.EffectFailed}
+	if len(app.results) != len(want) || app.results[0] != want[0] || app.results[1] != want[1] {
+		t.Fatalf("file results sent %v, want %v", app.results, want)
+	}
+	if c.filePending || c.busy {
+		t.Fatal("the window stayed busy after the stream failed")
+	}
+	if filebridge.Check(surface.streams[0].id) == nil {
+		t.Fatal("the transfer stayed open after it failed")
+	}
+}
