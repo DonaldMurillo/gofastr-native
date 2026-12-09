@@ -269,6 +269,17 @@ func (app *App) result(ctx context.Context, route Route, result Result) (Respons
 			frozen.Extension = &operation
 			response.Files = &frozen
 		}
+		if result.Files.StreamPick != nil {
+			frozen, pick := *result.Files, *result.Files.StreamPick
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.StreamPick = &pick
+			response.Files = &frozen
+		}
+		if result.Files.StreamExport != nil {
+			frozen, export := *result.Files, *result.Files.StreamExport
+			frozen.StreamExport = &export
+			response.Files = &frozen
+		}
 	}
 	if result.Presentation != nil {
 		if err := validatePresentation(*result.Presentation, route.Presentations); err != nil {

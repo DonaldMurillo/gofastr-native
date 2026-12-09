@@ -45,6 +45,11 @@ type FileSurface interface {
 	File(request nativeui.FileRequest, answer func(nativeui.FileResult))
 }
 
+// StreamFileSurface receives the runtime's opaque transfer ID with each stream.
+type StreamFileSurface interface {
+	StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult))
+}
+
 // Runner moves backend work off the window's thread. work runs elsewhere;
 // the function it returns runs back on the window's thread.
 type Runner func(work func() func())
@@ -229,6 +234,9 @@ func (c *Controller) Start(dataDir string) {
 
 func (c *Controller) hello(root string) {
 	hello := &nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: c.renderer.Name, Capabilities: maps.Clone(c.renderer.Capabilities)}
+	if _, ok := c.surface.(StreamFileSurface); ok && hello.Capabilities[nativeui.CapabilityFiles] == nativeui.SupportAvailable {
+		hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation}}
+	}
 	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
 			c.startFailed(message)
@@ -702,12 +710,23 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			}
 			s.errors, s.message = nil, ""
 		}
-		if surface, ok := c.surface.(FileSurface); ok && reply.FileID != "" && response.Files != nil &&
-			(response.Files.Pick != nil || response.Files.Export != nil) {
-			c.filePending = true
-			c.begin(c.status)
-			c.file(s, values, surface, *response.Files, reply.FileID)
-			return
+		if file := response.Files; file != nil && reply.FileID != "" {
+			switch {
+			case file.StreamPick != nil || file.StreamExport != nil:
+				if surface, ok := c.surface.(StreamFileSurface); ok {
+					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
+						surface.StreamFile(reply.FileID, *file, answer)
+					})
+					return
+				}
+			case file.Pick != nil || file.Export != nil:
+				if surface, ok := c.surface.(FileSurface); ok {
+					c.file(s, values, reply.FileID, file.Export != nil, func(answer func(nativeui.FileResult)) {
+						surface.File(*file, answer)
+					})
+					return
+				}
+			}
 		}
 		c.status = joinStatus(response.Announcement, announcement, unsupportedEffect(response.Result))
 		if response.Presentation != nil {
@@ -723,9 +742,11 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 	})
 }
 
-func (c *Controller) file(s *session, values map[string]string, surface FileSurface, file nativeui.FileRequest, id string) {
+func (c *Controller) file(s *session, values map[string]string, id string, exporting bool, run func(func(nativeui.FileResult))) {
+	c.filePending = true
+	c.begin(c.status)
 	answered := false
-	surface.File(file, func(outcome nativeui.FileResult) {
+	run(func(outcome nativeui.FileResult) {
 		if answered {
 			return
 		}
@@ -735,7 +756,7 @@ func (c *Controller) file(s *session, values map[string]string, surface FileSurf
 		if s.isForm() {
 			maps.Copy(submitted, s.values)
 		}
-		c.fileResult(s, submitted, id, outcome, file.Export != nil)
+		c.fileResult(s, submitted, id, outcome, exporting)
 	})
 }
 
@@ -745,7 +766,7 @@ func (c *Controller) fileResult(s *session, values map[string]string, id string,
 		command.RequestID, command.FileID, command.FileResult, command.Values = request, id, &outcome, values
 	}, func(reply nativeui.Reply, err error) {
 		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
-			if reply.Error.Code == "validation" && outcome.File != nil {
+			if reply.Error.Code == "validation" && outcome.Status == nativeui.EffectCompleted {
 				// The runtime rejected the input before it ran the continuation.
 				// Settle the open task as failed so the editor can be used again.
 				c.fileResult(s, values, id, nativeui.FileResult{Status: nativeui.EffectFailed}, false)

@@ -24,6 +24,7 @@ var errDesktopNotBuilt = errors.New("not built yet; see docs/design/desktop-rend
 // build does not have.
 var phoneOnlyFlags = []string{
 	"location", "location-usage", "calendar", "calendar-usage", "camera-usage", "microphone-usage",
+	"speech-usage",
 	"url-scheme", "app-link-hosts", "receive-shares", "secure-storage", "biometric-usage", "widgets",
 	"sign-in-with-apple", "background-refresh", "push", "app-group", "push-config", "push-libraries",
 	"arcore-aar", "network-status", "host-template", "device",

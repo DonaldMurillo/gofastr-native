@@ -67,7 +67,8 @@ func TestLocationServiceNegotiationAndLifecycle(t *testing.T) {
 	if start < 0 || end <= start {
 		t.Fatal("missing host negotiation")
 	}
-	if !strings.Contains(native[start:end], ".merging(GofastrServiceRunner.capabilities())") {
+	if !strings.Contains(native[start:end], ".merging(GofastrServiceRunner.nativeCapabilities())") ||
+		!strings.Contains(readSource(t, Sources, "GofastrServiceRunner.swift"), "capabilities().merging(") {
 		t.Fatal("host omits location capabilities")
 	}
 }

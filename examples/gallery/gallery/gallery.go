@@ -7,11 +7,13 @@ package gallery
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,9 +25,6 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
-	"github.com/DonaldMurillo/gofastr-native/extension"
-	"github.com/DonaldMurillo/gofastr-native/extension/arkit"
-	"github.com/DonaldMurillo/gofastr-native/extension/maps"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -63,15 +62,13 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	if err != nil {
 		return nil, err
 	}
+	controls := append([]nativeui.Row{{ID: "fields", Title: "Form fields", Subtitle: "Six field kinds, required, disabled, validation", Destination: "/gallery/fields"}}, platformControlRows()...)
 	routes := []nativeui.Route{
-		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", []nativeui.Row{
-			{ID: "fields", Title: "Form fields", Subtitle: "Six field kinds, required, disabled, validation", Destination: "/gallery/fields"},
-			{ID: "map", Title: "Map", Subtitle: "MapKit pins and optional location (iOS)", Destination: "/gallery/map"},
-			{ID: "ar", Title: "AR scene", Subtitle: "ARKit planes and placed objects (iOS)", Destination: "/gallery/ar"},
-			{ID: "document", Title: "Document form", Subtitle: "Document style with a details section", Icon: nativeui.IconFile, Destination: "/gallery/document"},
-			{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
-			{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
-		}, called),
+		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
+			nativeui.Row{ID: "document", Title: "Document form", Subtitle: "Document style with a details section", Icon: nativeui.IconFile, Destination: "/gallery/document"},
+			nativeui.Row{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
+			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
+		), called),
 		fieldsRoute(demo, called),
 		documentRoute(demo, called),
 		draftRoute(called),
@@ -156,25 +153,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		}},
 	}
 	routes = append(routes, navigationRoutes(called)...)
-	routes = append(routes, nativeui.Route{Path: "/gallery/map", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-		block, err := maps.Block("places", maps.Content{Region: &maps.Region{Latitude: 37.78, Longitude: -122.42, LatitudeDelta: 0.08, LongitudeDelta: 0.08}, ShowsUserLocation: true, Pins: []maps.Pin{
-			{ID: "ferry", Title: "Ferry Building", Latitude: 37.7955, Longitude: -122.3937, Destination: "/gallery/places/ferry"},
-			{ID: "park", Title: "Yerba Buena Gardens", Latitude: 37.785, Longitude: -122.402, Destination: "/gallery/places/park"},
-			{ID: "hall", Title: "City Hall", Latitude: 37.7793, Longitude: -122.4193, Destination: "/gallery/places/hall"},
-		}})
-		return nativeui.Screen{Title: "Map", Text: "Select a pin, then its detail button to open the place.", Components: []extension.Component{block}}, err
-	}}, nativeui.Route{Path: "/gallery/places/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
-		return nativeui.Screen{Title: "Place", Text: "Selected place: " + request.Params["id"]}, nil
-	}}, nativeui.Route{Path: "/gallery/ar", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-		block, err := arkit.Block("scene", arkit.Content{Planes: []arkit.Plane{arkit.Horizontal}, ShowsPlanes: true, Coaching: true, LightEstimation: true, Objects: []arkit.Object{
-			{ID: "cube", Title: "Blue cube", Shape: arkit.Box, Size: 0.25, Color: "#2F6FDE", Position: &arkit.Vector{Y: -0.45, Z: -1.2}, Destination: "/gallery/ar/objects/cube"},
-			{ID: "ball", Title: "Orange ball", Shape: arkit.Sphere, Size: 0.15, Color: "#F28C28", Destination: "/gallery/ar/objects/ball"},
-		}})
-		return nativeui.Screen{Title: "AR scene", Text: "Tap a surface to place the ball, then tap an object to open it.", Components: []extension.Component{block}}, err
-	}}, nativeui.Route{Path: "/gallery/ar/objects/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
-		return nativeui.Screen{Title: "Object", Text: "Selected object: " + request.Params["id"]}, nil
-	}})
-	return nativeui.NewWithExtensions(Root, []extension.Definition{maps.Definition(), arkit.Definition()}, routes...)
+	return platformApp(routes)
 }
 
 func contactsRoute(demo *state) nativeui.Route {
@@ -591,11 +570,18 @@ func navigationRoutes(called func(string)) []nativeui.Route {
 const ExportText = "This file was generated by the GoFastr gallery.\n"
 
 func filesRoute(called func(string)) nativeui.Route {
-	return nativeui.Route{Path: "/device/files", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+	return nativeui.Route{Path: "/device/files", Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
 		called("/device/files screen")
-		return nativeui.Screen{Title: "Files", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityFiles}},
+		screen := nativeui.Screen{Title: "Files", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityFiles}},
 			Text:    "Needs files/v1. Export saves a fixed text file you choose where to put. Import reports the media type and size only; the gallery never shows a file's name or content.",
-			Actions: []nativeui.Action{{ID: "export", Label: "Export"}, {ID: "import", Label: "Import", Primary: true}}}, nil
+			Actions: []nativeui.Action{{ID: "export", Label: "Export"}, {ID: "import", Label: "Import", Primary: true}}}
+		if contract, ok := nativeui.RendererContract(ctx); ok && contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation) == nativeui.SupportAvailable {
+			screen.Text = "Export and Import handle files up to 1 MiB. Export 2 MiB sample writes a test file. Import large file reads up to 64 MiB and reports its size and SHA-256."
+			screen.Actions = append(screen.Actions,
+				nativeui.Action{ID: "stream-export", Label: "Export 2 MiB sample"},
+				nativeui.Action{ID: "stream-import", Label: "Import large file"})
+		}
+		return screen, nil
 	}, Actions: map[string]nativeui.Handle{
 		"export": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 			called("/device/files export")
@@ -605,13 +591,51 @@ func filesRoute(called func(string)) nativeui.Route {
 			called("/device/files import")
 			return nativeui.Result{Files: &nativeui.FileRequest{ID: "import", Pick: &files.Pick{Title: "Choose a file", MaxBytes: 1 << 20}}}, nil
 		},
+		"stream-export": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			called("/device/files stream-export")
+			return nativeui.Result{Files: &nativeui.FileRequest{ID: "stream-export", StreamExport: &files.StreamExport{
+				Name: "gallery-sample-2mib.bin", MediaType: "application/octet-stream",
+				Open: func(context.Context) (io.ReadCloser, error) {
+					return io.NopCloser(io.LimitReader(&sampleBytes{}, 2<<20)), nil
+				},
+			}}}, nil
+		},
+		"stream-import": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			called("/device/files stream-import")
+			return nativeui.Result{Files: &nativeui.FileRequest{ID: "stream-import", StreamPick: &files.StreamPick{
+				Title: "Choose a file up to 64 MiB", MaxBytes: 64 << 20,
+			}}}, nil
+		},
 	}, Files: map[string]nativeui.FileRespond{"import": func(_ context.Context, _ nativeui.Request, result nativeui.FileResult) (nativeui.Result, error) {
 		called("/device/files import-result")
 		if result.Status != nativeui.EffectCompleted || result.File == nil {
 			return nativeui.Result{Announcement: "Import " + string(result.Status) + ". Nothing was read."}, nil
 		}
 		return nativeui.Result{Announcement: fmt.Sprintf("Import completed: %d bytes of %s.", len(result.File.Data), mediaType(result.File.MediaType))}, nil
+	}, "stream-import": func(_ context.Context, _ nativeui.Request, result nativeui.FileResult) (nativeui.Result, error) {
+		defer result.Handle.Close()
+		input, err := result.Handle.Open()
+		if err != nil {
+			return nativeui.Result{}, err
+		}
+		defer input.Close()
+		digest := sha256.New()
+		size, err := io.Copy(digest, input)
+		if err != nil {
+			return nativeui.Result{}, err
+		}
+		return nativeui.Result{Announcement: fmt.Sprintf("Imported %d bytes. SHA-256 %x", size, digest.Sum(nil))}, nil
 	}}}
+}
+
+type sampleBytes struct{ next byte }
+
+func (sample *sampleBytes) Read(buf []byte) (int, error) {
+	for i := range buf {
+		buf[i] = sample.next
+		sample.next++
+	}
+	return len(buf), nil
 }
 
 // mediaType keeps only a well-formed type/subtype so a picker cannot inject text.

@@ -122,6 +122,11 @@ type session struct {
 
 func connect(t *testing.T, app *nativeui.App, renderer string, capabilities map[nativeui.Capability]nativeui.Support) *session {
 	t.Helper()
+	return connectOperations(t, app, renderer, capabilities, nil)
+}
+
+func connectOperations(t *testing.T, app *nativeui.App, renderer string, capabilities map[nativeui.Capability]nativeui.Support, operations map[nativeui.Capability][]string) *session {
+	t.Helper()
 	drafts, err := behavior.NewFileDraftStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +136,7 @@ func connect(t *testing.T, app *nativeui.App, renderer string, capabilities map[
 		t.Fatal(err)
 	}
 	s := &session{t: t, runtime: runtime}
-	hello := s.send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: capabilities}})
+	hello := s.send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: capabilities, Operations: operations}})
 	if hello.Error != nil {
 		t.Fatalf("hello: %+v", hello.Error)
 	}
@@ -163,7 +168,9 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := connect(t, app, "uikit", everything())
+	s := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityFiles: {nativeui.FileStreamOperation},
+	})
 	dispatched := map[string]bool{}
 	for _, destination := range reachable(t, app) {
 		opened := s.send(nativeui.Command{Kind: "open", Route: destination})

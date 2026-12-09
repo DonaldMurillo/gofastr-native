@@ -156,7 +156,11 @@ func newApp() (*nativeui.App, error) {
 		if result.Status == nativeui.EffectCompleted {
 			switch {
 			case result.Network != nil:
-				message = fmt.Sprintf("Connected: %t; transport: %s; metered: %t; validated: %t.", result.Network.Connected, result.Network.Transport, result.Network.Metered, result.Network.Validated)
+				validation := fmt.Sprint(result.Network.Validated)
+				if result.Network.ValidationUnknown {
+					validation = "unknown"
+				}
+				message = fmt.Sprintf("Connected: %t; transport: %s; metered: %t; validated: %s.", result.Network.Connected, result.Network.Transport, result.Network.Metered, validation)
 			case result.DeviceInfo != nil:
 				message = snapshotText(*result.DeviceInfo)
 			case result.Scan != nil:
@@ -263,8 +267,8 @@ func newApp() (*nativeui.App, error) {
 			defer inboxMu.Unlock()
 			return nativeui.Screen{Title: "Scan result", Text: scanMessage}, nil
 		}},
-		deviceRoute("/features/network", "Network status", "Query the active Android network. Re-query after changing connectivity or resuming the app.", []nativeui.Action{{ID: "status", Label: "Check network status", Primary: true}}, map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})}),
-		deviceRoute("/features/device", "Device and battery", "Read a device or battery snapshot. No permission or subscription is required on Android. Other renderers report unsupported.", []nativeui.Action{
+		deviceRoute("/features/network", "Network status", "Check the active network. Re-query after changing connectivity or resuming the app.", []nativeui.Action{{ID: "status", Label: "Check network status", Primary: true}}, map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})}),
+		deviceRoute("/features/device", "Device and battery", "Read a device or battery snapshot without granting a permission.", []nativeui.Action{
 			{ID: "info", Label: "Device info", Primary: true}, {ID: "battery", Label: "Battery"},
 		}, map[string]nativeui.Handle{
 			"info":    service(nativeui.ServiceRequest{DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}}),
@@ -390,7 +394,11 @@ func snapshotText(result deviceinfo.Result) string {
 		if version == "" {
 			version = "unknown"
 		}
-		return fmt.Sprintf("Device: %s %s; %s %s (API %d); locale %s; app %s.", info.Manufacturer, info.Model, info.Platform, info.OSVersion, info.APILevel, info.Locale, version)
+		os := info.Platform + " " + info.OSVersion
+		if info.APILevel > 0 {
+			os += fmt.Sprintf(" (API %d)", info.APILevel)
+		}
+		return fmt.Sprintf("Device: %s %s; %s; locale %s; app %s.", info.Manufacturer, info.Model, os, info.Locale, version)
 	}
 	if battery := result.Battery; battery != nil {
 		level := "unknown"
