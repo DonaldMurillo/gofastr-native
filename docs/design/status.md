@@ -2048,7 +2048,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   API 35 emulator by its AVD name. A physical Android phone: NOT RUN. A
   paired iPhone that `devicectl` cannot reach is taken to report no
   `transportType`; that case was not observed: NOT RUN.
-- Build history and `gofastr-devices`. `run` recorded Chord Harp builds
+- Build history and `gofastr-devices`. (This run used the hand-built
+  window `gofastr-devices` opened before it moved to the `devicesnative`
+  screens; the run of those screens is the next item.) `run` recorded Chord Harp builds
   for the iPhone (with the development profile's team, expiry and device
   list), the iOS 26.5 simulator and an API 35 emulator. On one Mac the
   window listed all three devices and the app on the iPhone. Driven

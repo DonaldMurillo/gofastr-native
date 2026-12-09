@@ -366,3 +366,21 @@ func TestDeviceAndAppLabels(t *testing.T) {
 		t.Fatalf("app rows %+v", rows)
 	}
 }
+
+// A read that fails after one that worked keeps the apps it listed and
+// says the last read failed.
+func TestFailedReadKeepsTheLastAppList(t *testing.T) {
+	src := &fakeSource{devices: []devicekit.Device{sim}, apps: map[string][]devicekit.App{"SIM": {notes}}}
+	r := newRenderer(t, src, "")
+	if rows := rowTitles(r.open("/devices/SIM", nil)); strings.Join(rows, ",") != "Notes" {
+		t.Fatalf("first read %q", rows)
+	}
+	src.mu.Lock()
+	src.appsErr = errors.New("tunnel closed")
+	src.mu.Unlock()
+	r.act(r.open("/devices/SIM", nil), "refresh", nil)
+	screen := r.open("/devices/SIM", nil)
+	if rows := rowTitles(screen); strings.Join(rows, ",") != "Notes" || !strings.Contains(screen.Screen.List.Footer, "Couldn’t read the apps: tunnel closed") {
+		t.Fatalf("after a failed read: %q, footer %q", rows, screen.Screen.List.Footer)
+	}
+}

@@ -202,18 +202,27 @@ func (s *screens) app(ctx context.Context, d devicekit.Device, id string) (devic
 	return devicekit.App{}, notFound("This app")
 }
 
-// forget drops what was read, so the next draw reads the tools again: the
-// device list and every app list, or one device's apps.
+// forget makes the next read ask the tools again: for every device, or
+// for one device's apps. The apps already read stay, so a read that fails
+// still shows them.
 func (s *screens) forget(device string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	stale := func(id string) {
+		if list, ok := s.apps[id]; ok {
+			list.loaded = time.Time{}
+			s.apps[id] = list
+		}
+	}
 	if device == "" {
 		s.devicesAt = time.Time{}
-		s.apps = make(map[string]appList)
+		for id := range s.apps {
+			stale(id)
+		}
 		return
 	}
 	if id, err := url.PathUnescape(device); err == nil {
-		delete(s.apps, id)
+		stale(id)
 	}
 }
 

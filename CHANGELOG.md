@@ -270,6 +270,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Changed
 
+- `go run ./cmd/gofastr-devices` opens the companion's `nativeui` screens
+  (`devicesnative`) in the GPU window instead of a separate hand-built
+  window, so there is one companion, and it runs from source on Windows
+  and Linux as well as macOS. Its Devices tab opens a device's apps and an
+  app's actions as screens rather than Apps and Log tabs. Refresh keeps the
+  apps already read, so a read that fails still lists them.
 - The CLI reads devices through the new `internal/devicekit` package, which
   also lists simulators, Android devices and the apps on each. It reads
   Xcode 27's `devicectl` `properties` block, falling back to the deprecated
