@@ -137,6 +137,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Fixed
 
+- In the GPU window, the wheel, the scroll bar and Page Up and Page Down
+  no longer jump back while a text field in the scrolled form has the
+  focus.
 - On macOS the GPU window could keep showing "Starting…" or an older
   screen when its view changed while it was covered or not yet shown,
   until the next input. It now draws again when it is uncovered.
