@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -61,10 +62,19 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 
 // ScreensDataDir is the per-user data directory for app id, created if
 // needed: %LOCALAPPDATA%\<id> on Windows, ~/Library/Application
-// Support/<id> on macOS and the user configuration directory elsewhere.
+// Support/<id> on macOS, $XDG_DATA_HOME/<id> (or ~/.local/share/<id>) on
+// Linux, the same directory the GTK renderer uses, and the user
+// configuration directory elsewhere.
 func ScreensDataDir(id string) (string, error) {
 	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
 		return "", fmt.Errorf("desktop: app ID %q is not a directory name", id)
+	}
+	if runtime.GOOS == "linux" {
+		dir, err := xdg.DataDir(id)
+		if err != nil {
+			return "", fmt.Errorf("desktop: %w", err)
+		}
+		return dir, nil
 	}
 	base := os.Getenv("LOCALAPPDATA")
 	if runtime.GOOS != "windows" || base == "" {

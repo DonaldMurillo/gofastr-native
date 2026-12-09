@@ -1248,7 +1248,7 @@ not wired, so the pages fall back as they do in a browser.
 
 ## macOS desktop renderer
 
-The GPU renderer's Ebitengine code builds for Windows and macOS. On macOS it
+The GPU renderer's Ebitengine code builds for Windows, macOS and Linux. On macOS it
 draws with Metal, uses Cmd for copy, cut, paste and select all, and copies
 and pastes through `pbcopy` and `pbpaste`. The opt-in
 `GOFASTR_DESKTOP_GPU_TEST=1` check opened a real Metal window on an Apple
@@ -1268,8 +1268,8 @@ The Notes desktop command still needs Windows for its single-instance lock.
 Views can add a `Draw` surface that takes pointer press, drag and release
 events, a `Slider`, and `View.Animate` for per-frame redraws. Unit tests
 drive surface events, slider click, drag and keys, and the animate frame mode
-without a window. Most build only for macOS and Windows; CI runs them on
-macOS. With `GOFASTR_DESKTOP_GPU_TEST=1`, the `waveform` package
+without a window. Most build for macOS, Windows and Linux; CI runs them
+on macOS and on Linux. With `GOFASTR_DESKTOP_GPU_TEST=1`, the `waveform` package
 animated eight 55,000-bucket waveforms for 300 frames on the same Mac:
 Update+Draw p99 was 2.9-3.3 ms, and frames arrived every 8.3 ms (120 Hz).
 Drawing one rectangle per pixel column was fast enough, so waveforms are not
@@ -1283,8 +1283,9 @@ Windows run of these controls are NOT RUN.
 Win32 window draws, so it has the same navigation, drafts, sheets,
 search and presentations. It names itself `gpu` in the runtime's
 `hello`, which `nativeui` accepts, and keeps the app's data in
-`%LOCALAPPDATA%\<ID>` on Windows and `~/Library/Application Support/<ID>`
-on macOS.
+`%LOCALAPPDATA%\<ID>` on Windows, `~/Library/Application Support/<ID>`
+on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
+[Linux GPU window](#linux-gpu-window)).
 
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are buttons, the rest
@@ -1341,14 +1342,15 @@ on macOS.
   title bar and repaints its caption, since Windows 10 otherwise draws
   the new colours only after the window is next activated.
 
-`build --platform macos|windows --renderer gpu` builds it from the same
+`build --platform macos|windows|linux --renderer gpu` builds it from the same
 bind package as `--renderer native` (`Start`, `Stop`, `Root`,
 `Command`). The CLI generates a `main` package that passes those
 functions to `desktop.MainScreens` and compiles it through a
 `go build -overlay`, so nothing is written into the app's source tree.
 macOS gets an ad-hoc signed `.app` with an `Info.plist`; Windows gets
-`<Exe>.exe` with the renderer's manifest, built with `-H=windowsgui`.
-`run` opens it as it does the native builds.
+`<Exe>.exe` with the renderer's manifest, built with `-H=windowsgui`;
+Linux gets a plain `<Exe>` binary, built with `CGO_ENABLED=0` from any
+operating system. `run` opens it as it does the native builds.
 
 Unit tests lay the window out without a GPU and drive it over the test
 app the Win32 tests use: tabs, rows and actions, editing a note and the
@@ -1542,6 +1544,89 @@ Known gaps: buttons are sized from their label's
 length, not measured. Icons are not drawn. A list with multiple
 selection draws its rows as check boxes, with no highlight beyond the
 check. Inputs use the toolkit's monospaced font.
+
+## Linux GPU window
+
+`render/desktop` builds for linux/amd64 and linux/arm64 and draws with
+OpenGL in an X11 window, under XWayland in a Wayland session.
+Ebitengine v2.10.6 opens libX11, its extensions and libGL with `dlopen`
+through `purego`, so the window needs no cgo, and
+`build --platform linux --renderer gpu` cross-compiles from macOS or
+Windows with `CGO_ENABLED=0`, as the GTK renderer does. Why that beats a
+Linux-only or container build, and the libraries the binary loads, are
+in [desktop renderers](desktop-renderers.md#linux-the-gpu-window).
+
+On Linux the window keeps its data in `$XDG_DATA_HOME/<ID>` (or
+`~/.local/share/<ID>`), the GTK renderer's directory. Ctrl is the
+shortcut key. Copy and paste go through `wl-copy` and `wl-paste`,
+`xclip` or `xsel`, whichever is installed first in that order (the
+Wayland pair only in a Wayland session); with none of them copy and
+paste do nothing. There is no occlusion watch, since X11's Expose event
+already wakes the window to present a frame, and no dark title bar.
+
+Checked under Xvfb (1400 by 900, 24-bit) with the openbox window
+manager, in a Debian trixie linux/arm64 container with Go 1.27.4,
+running on an Apple silicon Mac, with Mesa's software OpenGL
+(`LIBGL_ALWAYS_SOFTWARE=1`). The container had only the X11 and GL
+runtime libraries, no development headers. The Notes example
+(`examples/notes/notesnative`) was built twice: inside the container,
+and on macOS with `GOARCH=arm64`. Both ran. Driven with xdotool and
+wmctrl, with screenshots read back after each step:
+
+- The window opened at 1120 by 700 with the tabs, the toolbar, the
+  search box, the three filters and "No notes yet."
+- New note opened the form. Typing reached the title and the note's
+  text, and the status line read "Unsaved changes". Done showed "Note
+  saved", and the list showed the note with the note open beside it.
+- The Files and Settings tabs showed their screens, and Notes came back.
+- In a window 420 pixels high the form showed its scroll bar. Four
+  wheel steps over it scrolled to the reminder fields. Back at the top,
+  four Tabs from the title moved the focus to the reminder date and
+  scrolled it into view. With the
+  focus in the reminder date and the form at its top, Page Down showed
+  the end of the form.
+- At 760 pixels wide the open note filled the window with Back, and
+  Back showed the list alone with an Open button on the row. Open
+  showed the note alone again.
+- Editing the title and asking the window manager to close the window
+  asked "Keep your draft?" with the focus on Keep Draft. Keep Draft
+  exited, and the draft file was in `$XDG_DATA_HOME`. The binary built
+  on macOS, started on the same data, listed the saved note and showed
+  "Unsaved draft restored" when the note opened. A second close and
+  Discard Changes exited and removed the draft.
+- Ctrl+A and Ctrl+C in the title put its text on the clipboard, read
+  back with `xclip -o`. Text put there with `xclip` and Ctrl+V landed at
+  the caret in the note.
+- Minimizing the window and mapping it again redrew it: the restored
+  window matched a capture from before, pixel for pixel.
+
+The `render/desktop` tests passed in the container with cgo on and
+off, and `go vet ./...` and `go test ./...` passed with cgo on, apart
+from repocheck, which needs the git metadata the container's copy of
+the checkout lacked. The opt-in
+`GOFASTR_DESKTOP_GPU_TEST=1` check opened the window under Xvfb,
+reported OpenGL as the graphics library, read back the custom paint
+node and the selected-row indicator, and kept the paused table's
+viewport while rows arrived. Two frame-mode unit tests now skip after
+that check, since Ebitengine refuses new images once a game has ended
+in the process. The `waveform` package's opt-in frame-time check failed
+its 8 ms budget under software rendering: Update+Draw p50 5.7 ms, p99
+11.7 ms. It says nothing about a GPU driver.
+
+xdotool clicks needed a pause between press and release. A press and
+release that both arrive inside one frame never shows as a press,
+since Ebitengine reads the button once a frame. A person's click is
+far longer than a frame; a scripted one may not be.
+
+NOT RUN: a Linux desktop, Wayland (XWayland included), a GPU driver
+(only Mesa's software OpenGL), linux/amd64 (it builds and vets, but
+only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
+`wl-copy` and `xsel`, and a display scale other than 1.
+
+Known gaps on Linux: no screen reader access, since the accessibility
+tree is not published over AT-SPI and Orca sees an empty window; no dark
+title bar; copy and paste need one of the command-line clipboard tools;
+no packaging beyond the binary.
 
 ## Desktop multi-track audio
 
@@ -1949,7 +2034,9 @@ app packages on all three (see
 [macOS web host](#macos-web-host-wkwebview),
 [Windows web host](#windows-web-host-webview2) and
 [Linux web host](#linux-web-host-webkitgtk)); the Linux one has also been
-checked only in a container.
+checked only in a container. The GPU window runs on all three; on Linux
+it has been checked under Xvfb with software OpenGL (see
+[Linux GPU window](#linux-gpu-window)).
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only

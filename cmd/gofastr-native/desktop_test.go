@@ -27,9 +27,9 @@ func TestDesktopPlatformFlags(t *testing.T) {
 		{[]string{"--platform", "linux", "--renderer", "native", "--device", "x"}, 2, "--device applies only to phone platforms"},
 		{[]string{"--platform", "macos", "--renderer", "native", "--profile", "release"}, 2, "release builds for --platform macos are not supported yet"},
 		{[]string{"--platform", "beos", "--renderer", "native"}, 2, "macos, windows, or linux"},
-		{[]string{"--platform", "linux", "--renderer", "gpu"}, 2, "supports only --renderer native or webview so far"},
+		{[]string{"--platform", "linux", "--renderer", "canvas"}, 2, "supports only --renderer native, webview or gpu"},
 		{[]string{"--platform", "windows", "--renderer", "webview"}, 1, "does not export Handle, Open, Bridge"},
-		{[]string{"--platform", "ios-sim", "--renderer", "gpu"}, 2, "--renderer gpu is for --platform macos and windows"},
+		{[]string{"--platform", "ios-sim", "--renderer", "gpu"}, 2, "--renderer gpu is for --platform macos, windows and linux"},
 	}
 	for _, c := range cases {
 		var stdout, stderr bytes.Buffer
@@ -196,6 +196,7 @@ func TestGPUBuildPlan(t *testing.T) {
 	for _, c := range []struct{ platform, artifact, env string }{
 		{"macos", "Notesnative.app", "GOOS=darwin"},
 		{"windows", "Notesnative.exe", "GOOS=windows"},
+		{"linux", "Notesnative", "GOOS=linux CGO_ENABLED=0"},
 	} {
 		out := t.TempDir()
 		var stdout, stderr bytes.Buffer
@@ -208,6 +209,9 @@ func TestGPUBuildPlan(t *testing.T) {
 			if !strings.Contains(plan, want) {
 				t.Errorf("%s plan lacks %q:\n%s", c.platform, want, plan)
 			}
+		}
+		if c.platform == "linux" && (strings.Contains(plan, "-ldflags") || strings.Contains(plan, "Notesnative.exe") || strings.Contains(plan, "Notesnative.app")) {
+			t.Errorf("linux plan builds something other than a plain binary:\n%s", plan)
 		}
 		if signed := strings.Contains(plan, "codesign --force --sign -"); signed != (c.platform == "macos") {
 			t.Errorf("%s: signed %v", c.platform, signed)
@@ -223,7 +227,7 @@ func TestGPUBuildPlan(t *testing.T) {
 
 func TestGPUHostSource(t *testing.T) {
 	a := app{PkgPath: "example.com/notes/notesapp", Name: `Notes "Desk"`, ID: "com.example.notes", Exe: "Notesapp"}
-	for _, platform := range []string{"macos", "windows"} {
+	for _, platform := range []string{"macos", "windows", "linux"} {
 		source, err := gpuMainSource(a, platform)
 		if err != nil {
 			t.Fatal(err)

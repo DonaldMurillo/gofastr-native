@@ -16,14 +16,6 @@ func desktopPlatform(p string) bool {
 	return p == "macos" || p == "windows" || p == "linux"
 }
 
-// desktopRenderers names the renderers each desktop platform builds, for
-// the message refusing another.
-var desktopRenderers = map[string]string{
-	"macos":   "--renderer native, webview or gpu",
-	"windows": "--renderer native, webview or gpu",
-	"linux":   "--renderer native or webview",
-}
-
 // errDesktopNotBuilt is returned by a desktop platform whose build has not
 // been written yet.
 var errDesktopNotBuilt = errors.New("not built yet; see docs/design/desktop-renderers.md")
