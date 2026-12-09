@@ -362,7 +362,7 @@ func (w *gpuWindow) wheel(hit placedNode, delta float64) {
 		hit.state.wheel -= float64(steps)
 		hit.state.viewport.scroll(steps)
 		return
-	case hit.node.kind == areaNode && len(hit.state.edit.lines) > visibleTextLines(hit):
+	case hit.node.kind == areaNode && w.wrappedLines(hit) > visibleTextLines(hit):
 		b := hit.state.edit
 		b.scrollLine = max(0, min(len(b.lines)-visibleTextLines(hit), b.scrollLine-int(delta*3)))
 		return
