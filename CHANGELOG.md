@@ -208,6 +208,9 @@ This repository holds two Go modules, tagged separately:
   list's Refresh beside it. A searched list counts "3 of 91 builds", and
   a build that cannot install names its platform in words ("built for the
   iOS Simulator").
+- The devices companion shows a started simulator as Ready, like a phone
+  that takes installs, and a shut-down one as "Shut down". An app the
+  device names only by its ID shows that ID once.
 - In the GPU window, the wheel, the scroll bar and Page Up and Page Down
   no longer jump back while a text field in the scrolled form has the
   focus.

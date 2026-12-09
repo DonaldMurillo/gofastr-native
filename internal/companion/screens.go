@@ -302,10 +302,15 @@ func (s *screens) deviceScreen(ctx context.Context, r nativeui.Request) (nativeu
 		if query != "" && !strings.Contains(strings.ToLower(appName(a)+" "+a.ID), query) {
 			continue
 		}
-		subtitle := a.ID
-		if a.Version != "" {
-			subtitle += " · " + a.Version
+		// An app the device names only by its ID shows the ID once.
+		var parts []string
+		if appName(a) != a.ID {
+			parts = append(parts, a.ID)
 		}
+		if a.Version != "" {
+			parts = append(parts, a.Version)
+		}
+		subtitle := strings.Join(parts, " · ")
 		list.Rows = append(list.Rows, nativeui.Row{ID: a.ID, Title: appName(a), Subtitle: subtitle,
 			Destination:     "/devices/" + segment(d.ID) + "/apps/" + segment(a.ID),
 			TrailingActions: appRowActions(d)})
