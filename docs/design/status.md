@@ -1054,7 +1054,8 @@ message shape as iOS and macOS, and the host passes it to `Bridge`. A
 native form's answer is shown as the next document. An answer for an
 address with a fragment is kept under the address without it, which is
 what the following request asks for; a unit test covers the key, and
-the Windows run is NOT RUN. The window shows the
+the Windows re-check below showed an answer for `/native#result`. The
+window shows the
 page's title, reopens at its last size, position and maximized state,
 and follows the Windows theme for the title bar and the background
 behind the page. Ctrl+R and F5 reload, Alt+Left and Alt+Right go back
