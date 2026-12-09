@@ -35,6 +35,8 @@ const (
 type Request struct {
 	Title       string      `json:"title"`
 	Symbologies []Symbology `json:"symbologies,omitempty"`
+	// Mode selects one advertised scanner operation. Empty uses the renderer's default.
+	Mode string `json:"mode,omitempty"`
 }
 
 type Result struct {
@@ -53,6 +55,11 @@ func known(value Symbology) bool {
 func (request Request) Validate() error {
 	if strings.TrimSpace(request.Title) == "" || !uitext.Plain(request.Title, 200) {
 		return errors.New("scanner: a plain title of at most 200 bytes is required")
+	}
+	switch request.Mode {
+	case "", ModeLive, ModePhoto, ModeImage:
+	default:
+		return errors.New("scanner: unknown mode")
 	}
 	seen := make(map[Symbology]bool)
 	for _, value := range request.Symbologies {

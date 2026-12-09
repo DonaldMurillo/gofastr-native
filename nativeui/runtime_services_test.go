@@ -49,7 +49,7 @@ func TestCalendarEditOutcomes(t *testing.T) {
 	if request.capability() != CapabilityCalendar {
 		t.Fatal("wrong capability")
 	}
-	for _, result := range []ServiceResult{{Status: EffectCompleted}, {Status: EffectCompleted, Calendar: &calendar.Result{}}, {Status: EffectCancelled}, {Status: EffectUnsupported}, {Status: EffectFailed}} {
+	for _, result := range []ServiceResult{{Status: EffectCompleted}, {Status: EffectCompleted, Calendar: &calendar.Result{}}, {Status: EffectCompleted, Calendar: &calendar.Result{EditorOutcome: calendar.EditorSaved}}, {Status: EffectCancelled}, {Status: EffectUnsupported}, {Status: EffectFailed}} {
 		if err := request.accept(result); err != nil {
 			t.Fatal(result, err)
 		}
@@ -59,7 +59,7 @@ func TestCalendarEditOutcomes(t *testing.T) {
 		{Status: EffectCompleted, Calendar: &calendar.Result{Authorization: "full"}},
 		{Status: EffectCompleted, Calendar: &calendar.Result{Events: []calendar.Event{}}},
 		{Status: EffectCompleted, Identifier: "event"}, {Status: EffectCompleted, File: &files.Document{}},
-		{Status: EffectCancelled, Calendar: &calendar.Result{}},
+		{Status: EffectCancelled, Calendar: &calendar.Result{EditorOutcome: calendar.EditorSaved}},
 	} {
 		if request.accept(result) == nil {
 			t.Fatal("calendar editor content accepted", result)

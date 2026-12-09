@@ -10,6 +10,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -37,14 +38,9 @@ func TestEveryDemoActionUsesValidSharedServiceContracts(t *testing.T) {
 	}
 }
 
-func TestDemoAppEventsThroughBinding(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = Stop() })
-	owner := appEvents
-	owned, _ := owner.SubscribeLifecycle()
-	send := func(command nativeui.Command) nativeui.Reply {
+func demoCommand(t *testing.T) func(nativeui.Command) nativeui.Reply {
+	t.Helper()
+	return func(command nativeui.Command) nativeui.Reply {
 		t.Helper()
 		command.Version = nativeui.ProtocolVersion
 		data, err := json.Marshal(command)
@@ -61,6 +57,88 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 		}
 		return reply
 	}
+}
+
+func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
+	if err := Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	send := demoCommand(t)
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+			nativeui.CapabilityScanner: nativeui.SupportAvailable, nativeui.CapabilityCalendar: nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityScanner:  {scanner.ModeImage},
+			nativeui.CapabilityCalendar: {string(calendar.Edit)},
+		},
+	}})
+	start := func(route, action string) (nativeui.Command, nativeui.Reply) {
+		t.Helper()
+		opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: route})
+		if route == Root() && (len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "scan-image") {
+			t.Fatalf("image-only host exposed other scanner modes: %+v", opened.Screen.Actions)
+		}
+		command := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: action, RequestID: "start"}
+		send(command)
+		command.Kind = "complete"
+		shown := send(command)
+		if shown.ServiceID == "" || shown.Response.Service == nil {
+			t.Fatalf("service was not admitted: %+v", shown)
+		}
+		command.Kind, command.RequestID, command.ServiceID, command.Revision = "service-result", "observed", shown.ServiceID, 2
+		return command, shown
+	}
+	for _, test := range []struct {
+		result nativeui.ServiceResult
+		want   string
+	}{
+		{nativeui.ServiceResult{Status: nativeui.EffectCompleted, Calendar: &calendar.Result{EditorOutcome: calendar.EditorSaved}}, "Calendar event saved."},
+		{nativeui.ServiceResult{Status: nativeui.EffectCancelled}, "Calendar editor: cancelled"},
+		{nativeui.ServiceResult{Status: nativeui.EffectCompleted, Calendar: &calendar.Result{EditorOutcome: calendar.EditorClosed}}, "Calendar editor closed. Saving is not confirmed."},
+		{nativeui.ServiceResult{Status: nativeui.EffectCompleted}, "Calendar editor closed. Saving is not confirmed."},
+	} {
+		command, shown := start("/features/calendar", "calendar-edit")
+		request := shown.Response.Service.Calendar
+		if request == nil || request.Operation != calendar.Edit || request.Event == nil || request.Event.Title != "GoFastr sample event" {
+			t.Fatalf("editor request = %+v", request)
+		}
+		command.ServiceResult = &test.result
+		if reply := send(command); reply.Response.Announcement != test.want {
+			t.Fatalf("editor closed with %q, want %q", reply.Response.Announcement, test.want)
+		}
+		command.Kind = "complete"
+		send(command)
+	}
+
+	command, shown := start(Root(), "scan-image")
+	if request := shown.Response.Service.Scan; request == nil || request.Mode != scanner.ModeImage {
+		t.Fatalf("scanner request = %+v", request)
+	}
+	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCancelled}
+	result := send(command)
+	if result.Response.Navigation == nil || result.Response.Navigation.Route != "/features/scanned" {
+		t.Fatalf("scan continuation = %+v", result.Response)
+	}
+	command.Kind = "complete"
+	send(command)
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/scanned"})
+	if opened.Screen.Text != "Device result: cancelled" {
+		t.Fatalf("scan result = %+v", opened.Screen)
+	}
+}
+
+func TestDemoAppEventsThroughBinding(t *testing.T) {
+	if err := Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	owner := appEvents
+	owned, _ := owner.SubscribeLifecycle()
+	send := demoCommand(t)
 	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
 		Minimum: 1, Maximum: 1, Renderer: "android",
 		Capabilities: map[nativeui.Capability]nativeui.Support{
