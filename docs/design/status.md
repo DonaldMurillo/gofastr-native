@@ -100,6 +100,122 @@ caret movement, and surrogate-pair input. Microsoft Japanese IME and Pinyin
 were registered but disabled in the test account. Candidate selection with
 an enabled Windows IME is NOT RUN.
 
+## Linux GTK 4 renderer
+
+`render/linux` draws `nativeui` screens with GTK 4 widgets in the app's
+own process. This is step 1 of the
+[desktop renderers](desktop-renderers.md) plan: the build pipeline and a
+window that draws lists, navigation, the title, actions and tabs.
+`build --platform linux --renderer native` writes the executable `<Exe>`,
+and `run` starts it on a Linux computer.
+
+GTK is reached through `purego` with no cgo. The renderer opens
+`libgtk-4.so.1` with `dlopen` when the app starts, so the executable links
+GTK dynamically, does not ship it, and builds with `CGO_ENABLED=0` on any
+operating system. GOARCH comes from the environment. Signal handlers are
+`purego` callbacks; `purego` can make only a fixed number of them, so each
+kind of handler is made once and dispatches on its user data. Work that
+finishes on another goroutine returns to the GTK thread through
+`g_idle_add`. No cgo shim was needed. The window needs GTK 4.12 or newer
+(`gtk_list_view_scroll_to`) and says so when it finds an older one.
+
+The window, following the GNOME HIG:
+
+- A `GtkApplicationWindow` with a `GtkHeaderBar`. The header bar shows the
+  screen title, a Back button at the start, and the screen's actions at the
+  end: actions with an icon are icon buttons with a tooltip and accessible
+  name, a primary action without an icon is a text button with the
+  `suggested-action` style, and the rest go in a `view-more-symbolic` menu
+  button. Icons are freedesktop symbolic names from the Adwaita theme.
+  A spinner shows while a request runs.
+- Tabs in a `GtkStackSidebar` beside a `GtkStack` with a page for each
+  tab. The sidebar was picked over a `GtkStackSwitcher`: a switcher takes
+  the header bar's title, which shows the screen title here, and fits only
+  a few short labels. The sidebar matches the macOS sidebar and the
+  Windows navigation pane. It shows labels only, no icons.
+- Lists as a `GtkListView` over a `GtkStringList`, with a title line and a
+  dimmed detail line for each row. A single click or Enter opens a row;
+  disabled rows do not. A new screen's list takes the keyboard focus on
+  its first row. An empty list shows its empty text.
+- Back and Alt+Left return. A shortcut controller in the capture phase
+  sends Alt+Left to the `win.back` action, which the Back button uses too.
+- The app ID names the `GApplication` when it is a valid one, so a second
+  launch shows the running window.
+- Data lives in `$XDG_DATA_HOME/<ID>`, or `~/.local/share/<ID>` when
+  `XDG_DATA_HOME` is unset or relative.
+
+`hello` names the renderer `gtk` and offers navigation, editor and
+announcements. Every hello must offer the editor, but this step draws no
+form controls. What the window does not draw yet, it says in a dimmed line
+above the screen:
+
+- A form shows its fields as "Label: value" text.
+- List search, filters, Load More and multiple selection are not drawn.
+- A `sheet` screen shows in place of the window's screen, with Back
+  closing it and the sidebar disabled while it is open.
+- Alerts and the leave prompt use `GtkAlertDialog`. Presentations are not
+  offered to the runtime, so it does not send any.
+
+Checked in a Docker container, not on a Linux desktop: Debian trixie
+(linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
+`librsvg2-common`, under Xvfb at 1280 × 800 with no window manager and a
+D-Bus session bus. `go run ./cmd/gofastr-native build --platform linux --renderer native --pkg ./examples/notes/notesnative`
+ran inside the container and built the executable. Three notes were saved
+first through the controller and the command protocol. The window was
+driven with `xdotool` key and mouse events and captured with
+`import -window root`; the screenshots were looked at and are not
+committed. They showed:
+
+- the Notes list with three rows, the Notes, Files and Settings tabs in
+  the sidebar, and the compose and info icon buttons and the More menu in
+  the header bar;
+- Down and Enter, and a mouse click, opened a note: the title changed to
+  "Note", Back appeared, Share showed as an icon button, Done as a
+  suggested text button, and the form's fields as text under the notice;
+- Alt+Left and the Back button each returned to the list;
+- clicking Settings and Files in the sidebar opened those tabs, and Notes
+  returned; in Settings, Down and Enter opened Shared items;
+- the More menu listed the screen's text actions, and its Behaviors item
+  opened Behaviors;
+- the info button opened About Notes, a sheet, in place with the notice
+  and the sidebar disabled, and Alt+Left closed it;
+- a second launch exited with status 0 and the first window stayed the
+  only one;
+- the window's close button ran `Stop` and the process exited with
+  status 0. The app printed no GTK warnings or criticals.
+
+Without `librsvg2-common` the Adwaita SVG icons draw as missing images;
+desktop installs have it, and a minimal container does not.
+
+The unit tests in `render/linux` map frames from the fixture app and from
+hand-built frames to what the window shows, and check the data directory
+and the icon names; they run on every operating system. `cmd/gofastr-native`
+tests the dry-run plan, the generated main package and the refusal to run
+off Linux. `go vet` for linux/amd64 and linux/arm64 passed on macOS.
+
+An amd64 build was also checked. `GOARCH=amd64 go run ./cmd/gofastr-native build --platform linux ...`
+on an arm64 Mac wrote a dynamically linked x86-64 executable. It ran in a
+linux/amd64 Debian trixie container under emulation (GTK 4.18, Xvfb) with
+the same three notes: the list drew, Down and Enter opened a note,
+Alt+Left returned, the Settings tab opened, and closing the window exited
+with status 0. Emulation is not an amd64 computer; a run on one is NOT
+RUN.
+
+NOT RUN:
+
+- A Linux desktop session: GNOME, KDE or any window manager. The header
+  bar decorations were client-side under bare Xvfb.
+- Wayland. Only X11 (Xvfb) was used.
+- Orca and the accessibility tree. The accessible names are set but were
+  not read back.
+- HiDPI scaling, dark style and high contrast.
+- GTK older than 4.18; the 4.12 minimum comes from the API docs.
+
+Known gaps: forms are not editable and there are no drafts; no search,
+filters, paging or multiple selection; sheets are not dialogs; no
+master-detail in a wide window; Back focuses the list's first row rather
+than the row that was open; no app icon, `.desktop` file or packaging.
+
 ## Windows native renderer
 
 `render/windows` draws `nativeui` screens with Win32 controls in the app's
@@ -524,6 +640,93 @@ the Web Inspector nor the check hook.
 
 NOT RUN: external links, the Open panel, JavaScript dialogs, streamed
 responses (server-sent events), light mode, VoiceOver, an Intel Mac.
+
+## Windows web host (WebView2)
+
+`build --platform windows --renderer webview` compiles a WebView app
+package (`Start`, `Stop`, `Handle`, `Open`, `Bridge`, as on the phones)
+with a generated `main` package placed by `go build -overlay`, as
+`--renderer gpu` does: no gomobile, `CGO_ENABLED=0`, `-H=windowsgui` and
+the `render/windows/manifest` import. The output is
+`dist/desktop/windows/<Exe>.exe`.
+
+The host, `render/webview2`, drives WebView2 over COM from Go with
+`golang.org/x/sys/windows` and no other dependency. It does not use
+WebView2Loader.dll: it reads the installed Evergreen runtime's folder
+from the EdgeUpdate registry key and calls `EmbeddedBrowserWebView.dll`
+itself. The runtime is not shipped. When it is missing, the app says so
+and offers to open Microsoft's download page.
+
+The page loads at `https://app.gofastr.invalid/`. A `WebResourceRequested`
+filter on that origin sends every request to the app's `Handle`. The
+`.invalid` name never resolves on the network, and `https` makes the page
+a secure context, which `crypto.randomUUID` and other APIs require. A
+custom scheme would need WebView2's custom-scheme registration, which
+only newer runtimes have.
+
+Streams work differently from iOS and macOS. WebView2 reads the whole
+body of an intercepted response before the page sees any of it, so an
+endless Server-Sent Events answer never delivers an event. Microsoft's
+documentation for `ICoreWebView2WebResourceResponse` says as much, and a
+stream that handed data over as it arrived stalled the page here. The
+host therefore adds a script to every document that replaces
+`EventSource` for the app's own origin: it asks the host over web
+messages to open the stream, the host calls `Open` and posts the body
+back in chunks, and the script parses the events. Other origins get the
+browser's `EventSource`. An `Accept: text/event-stream` request that
+still reaches the filter gets 204. The stream ends when the page closes
+it, navigates away, or the window closes. As a browser's `EventSource`
+does, a source whose stream ends or cannot be opened reconnects after
+the retry delay with `Last-Event-ID`, and an answer other than 200
+`text/event-stream` closes it for good. Node tests run the script with
+a fake `chrome.webview`: a CRLF split between chunks, a reconnect with
+the last event ID and `retry` delay, `close` cancelling a reconnect, and
+a 204 closing the source. The reconnect on Windows is NOT RUN.
+
+`bridge.js` posts to `window.chrome.webview` with the same `gofastr`
+message shape as iOS and macOS, and the host passes it to `Bridge`. A
+native form's answer is shown as the next document. The window shows the
+page's title, reopens at its last size, position and maximized state,
+and follows the Windows theme for the title bar and the background
+behind the page. Ctrl+R and F5 reload, Alt+Left and Alt+Right go back
+and forward, and F11 toggles full screen. `http`, `https` and `mailto`
+links open in the default app; other schemes, such as `file:`, are
+blocked. A link that asks for a new window opens in this one. DevTools
+are on only in a development build, and desktop builds are always
+development builds today. WebView2's data and the app's data live in
+`%LOCALAPPDATA%\<ID>`, WebView2's under `WebView2`.
+
+The pages use `mobileui.IOS`: `mobileui.ForGOOS("windows")` has no
+Windows case and falls back to it. App text written for phones stays as
+written.
+
+Checked on one Windows 10 PC (x64, WebView2 Runtime installed, dark
+mode), driven through UI Automation and keystrokes sent to the window:
+
+- `examples/notes/notesmobile`: the notes list loaded with the page's
+  title in a dark title bar; New note opened the editor; typed text
+  showed the unsaved-draft line; Done saved the note and it appeared in
+  the list; the note opened with its title and text; Alt+Left went back
+  and Alt+Right forward; Ctrl+R reloaded; F11 filled the screen and
+  returned; after closing with the title-bar X and opening the app again
+  the note was still listed and the window came back at its size,
+  position and maximized state. Notes' pages open no event stream.
+- A throwaway test app for what Notes does not use: a `POST` body
+  reached `Handle`; a 302 redirect landed on its target; a
+  `target=_blank` link opened in the same window; a `file:` link was
+  blocked; a bridge form answer was shown as the next page; an
+  `EventSource` on the app's origin kept receiving events.
+
+Go tests check the build plan, the generated host (including that a
+build that is not debuggable has no DevTools), link classification,
+shortcuts, header handling, the saved placement, the stream messages and
+the `EventSource` script.
+
+NOT RUN: clicking an external `http` or `mailto` link (unit-tested
+only), the missing-runtime message, light mode, Narrator, a high-DPI
+second monitor, ARM64 and 32-bit x86, Windows 11, a release build
+(desktop release builds are refused), file inputs and JavaScript
+dialogs.
 
 ## macOS desktop renderer
 
@@ -1133,8 +1336,9 @@ Windows and GTK 4 on Linux over the same `nativeui` screens, is in
 drafts, sheets, presentations, search, filters, paging and multiple
 selection (see [macOS native renderer](#macos-native-renderer-appkit)).
 Windows builds and runs the same three steps (see
-[Windows native renderer](#windows-native-renderer)). `--platform linux`
-is accepted and stops with "not built yet".
+[Windows native renderer](#windows-native-renderer)). Linux builds and
+runs step 1, lists, navigation and tabs in GTK 4 (see
+[Linux GTK 4 renderer](#linux-gtk-4-renderer)); forms and drafts are next.
 
 Calendar events: bounded `device/calendar` add/read/status/edit contract. The
 opt-in iOS EventKit adapter implements status/add/read; Android implements only

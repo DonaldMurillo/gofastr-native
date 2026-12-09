@@ -20,7 +20,7 @@ func desktopPlatform(p string) bool {
 // the message refusing another.
 var desktopRenderers = map[string]string{
 	"macos":   "--renderer native, webview or gpu",
-	"windows": "--renderer native or gpu",
+	"windows": "--renderer native, webview or gpu",
 	"linux":   "--renderer native",
 }
 
