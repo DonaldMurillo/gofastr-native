@@ -155,6 +155,13 @@ This repository holds two Go modules, tagged separately:
   scrolls the focused control into view. The screens window puts forms,
   lists with multiple selection, sheets and presentation options in one,
   so a long form is no longer cut off at the bottom.
+- The GPU screens window shows one screen at a time when it is narrower
+  than 840 logical pixels, the Win32 window's list width plus its
+  narrowest detail: the list, or the opened item alone with Back. It
+  switches layout as the window crosses that width, keeping the open
+  item, the picked rows and a field's typing and caret. In a list with
+  multiple selection, a narrow window or a sheet gives each row an Open
+  button, since picking a row there does not open it.
 
 #### Fixed
 
