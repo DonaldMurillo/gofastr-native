@@ -170,3 +170,54 @@ func TestTypingBringsAScrolledFieldBack(t *testing.T) {
 		t.Fatalf("typed into field 0 at %v, outside the area %v", field.box, field.clip)
 	}
 }
+
+// Scrolling an area ends the input session of the text field focused in
+// it, so the input method's window follows the caret. The session that
+// starts again on the next frame leaves the area where it was scrolled.
+func TestScrollKeepsItsPlaceWhileAFieldInItTakesInput(t *testing.T) {
+	window, _ := scrollWindow(t)
+	area, _ := window.scene.find("form")
+	field := func() placedNode {
+		item, _ := window.scene.find("field-0")
+		return item
+	}
+	window.scene.request("field-0")
+	window.resumeInput(field())
+	if window.text.key != "field-0" {
+		t.Fatalf("test setup: no input session, key %q", window.text.key)
+	}
+	steps := []struct {
+		name   string
+		scroll func()
+	}{
+		{"the wheel", func() {
+			hit, _ := window.hit(center(area.box))
+			window.wheel(hit, -1)
+		}},
+		{"Page Down", func() { window.handleKeys(keyEvents{pageDown: true}) }},
+		{"the scroll bar", func() {
+			window.button(image.Pt(area.split.Min.X+6, area.split.Max.Y-1), true, true)
+			window.button(image.Pt(area.split.Min.X+6, area.split.Max.Y-1), false, false)
+		}},
+	}
+	for _, step := range steps {
+		before := area.state.offset
+		step.scroll()
+		moved := area.state.offset
+		if moved <= before {
+			t.Fatalf("%s did not scroll: offset %d, was %d", step.name, moved, before)
+		}
+		// The next frame: a new session for the focused field.
+		window.resumeInput(field())
+		window.scene.layout(window.scene.size)
+		if area.state.offset != moved || window.text.key != "field-0" || window.scene.focus != "field-0" {
+			t.Fatalf("after %s: offset %d, want %d; session %q, focus %q", step.name, area.state.offset, moved, window.text.key, window.scene.focus)
+		}
+	}
+	// Typing still brings the field back.
+	window.commitInput("field-0", "x", false, "", "")
+	window.scene.layout(window.scene.size)
+	if f := field(); !f.box.In(f.clip) {
+		t.Fatalf("typed into field 0 at %v, outside the area %v", f.box, f.clip)
+	}
+}

@@ -929,9 +929,45 @@ the end of the form and Page Up its top. Wheel events sent to the
 process did not scroll it: the window reads the pointer's real
 position, which was outside it.
 
-NOT RUN for scrolling: the mouse wheel and trackpad on a live window,
-dragging the scroll bar by hand, Windows, and UI Automation's offscreen
-and bounds reports, which need a Windows run with a client.
+On Windows 10 at 150% scale, the same new note in a window 430 logical
+pixels high (400 of client area) was driven with real mouse and key
+input and read back through UI Automation:
+
+- The mouse wheel over the form scrolled it 48 pixels a step. Over the
+  note's text area, with more lines than it shows, the wheel scrolled
+  the text three lines a step and left the form where it was, also
+  once the text reached its top.
+- Dragging the scroll bar scrolled the form to its end and back to the
+  top.
+- Tab walked from the note's text area through the switch, the tag
+  select and both reminder fields, each one wholly in view when it
+  took the focus, then round through the tabs, the list and the
+  toolbar to the title. Shift+Tab walked back the same way.
+- With the focus in the title, Page Down scrolled the form a page at a
+  time and Page Up scrolled it back, leaving the focus in the title.
+  With the focus in the text area, Page Down did not move the form.
+- A field scrolled wholly out of view reported IsOffscreen true and a
+  BoundingRectangle outside the area, above it under the toolbar or
+  below it. A field partly in view reported IsOffscreen false and
+  bounds clipped to the area.
+- Typing into the title while it was scrolled partly out of view
+  brought it back wholly into view.
+
+This run found a bug, now fixed: while a text field inside a scroll
+area had the focus, the wheel, the scroll bar and Page Up and Page Down
+moved the area for one frame and then jumped back. Scrolling ends the
+field's input session so the input method's window can follow the
+caret, and the session that started again on the next frame brought
+the field back into view. A new session now keeps the area where it
+is. A test covers the three ways to scroll with a focused field.
+
+Key events for Page Up and Page Down had to carry their extended scan
+codes: the window reads keys by scan code, and Page Down sent without
+one arrives as the keypad's 3.
+
+NOT RUN for scrolling: a trackpad and a high-resolution wheel, Narrator
+and other screen readers (Narrator was not started, to leave the
+desktop alone), and a window on a second monitor at another scale.
 
 Known gaps: screens are always drawn in the wide layout. Buttons are sized from their label's
 length, not measured. Icons are not drawn. A list with multiple
