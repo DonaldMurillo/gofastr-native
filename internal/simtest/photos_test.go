@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
-	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/chromedp"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -52,42 +51,45 @@ func runNotesPhotos(t *testing.T, platform mobileui.Platform) {
 	}
 	ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android)
 	downloaded := make(chan struct{}, 1)
-	chromedp.ListenBrowser(ctx, func(event any) {
+	if err := chromedp.ListenBrowser(ctx, func(event any) {
 		if progress, ok := event.(*browser.EventDownloadProgress); ok && progress.State == browser.DownloadProgressStateCompleted {
 			select {
 			case downloaded <- struct{}{}:
 			default:
 			}
 		}
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	stage := 0
-	check := func(actions ...chromedp.Action) {
+	check := func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
 		stage++
 		t.Logf("photo stage %d", stage)
 		stageContext, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		if err := chromedp.Run(stageContext, actions...); err != nil {
+		if err := chromedp.Do(stageContext, actions...); err != nil {
 			var body, location string
-			_ = chromedp.Run(ctx, chromedp.Text("body", &body, chromedp.ByQuery), chromedp.Location(&location))
+			_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body), keep(chromedp.Location(), &location))
 			t.Fatalf("%s photo stage %d: %v\n%s\n%s", platform, stage, err, location, body)
 		}
 	}
-	check(chromedp.Navigate(origin+"/"), clickMobileAction("New note"), chromedp.WaitVisible(`input[name="title"]`, chromedp.ByQuery),
+	check(chromedp.Navigate(origin+"/"), clickMobileAction("New note"), chromedp.WaitVisible(chromedp.CSS(`input[name="title"]`)),
 		setMobileField(`input[name="title"]`, "Photo attachments"), setMobileField(`textarea[name="body"]`, "A Go-authored photo task."),
-		clickMobileAction("Done"), waitForFileScreen("/notes"), chromedp.Click(`a.gfm-row`, chromedp.ByQuery),
-		chromedp.WaitVisible(`input[name="title"]`, chromedp.ByQuery), clickMobileAction("Attachments"),
-		clickMobileAction("Choose photo"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.Poll(`(() => { const root = document.querySelector('[data-gfw-screen]'); const config = JSON.parse(root.dataset.gfwConfig); return config.extensions?.length === 2 && window.__gofastr_file_extension_definitions?.some(adapter => adapter.name === 'gofastr.photos/v1') && window.__gofastr_component_extension_definitions?.some(adapter => adapter.name === 'gofastr.media/v1'); })()`, nil),
-		chromedp.Poll(`!!document.querySelector('[data-gfw-photo-source="library"]')`, nil),
-		chromedp.SetUploadFiles(`[data-gfw-file-input]`, []string{photoPath}, chromedp.ByQuery),
-		fileDialogClosed(), chromedp.Poll(`!!document.querySelector('[data-gfw-file-preview] [data-gfw-file-icon="photo"]') && document.querySelector('.gfw-file-description').textContent.includes('Photo')`, nil))
-	check(chromedp.Poll(`(() => { const photo = document.querySelector('[data-gfw-image] img'); return photo?.complete && photo.naturalWidth > 0; })()`, nil, chromedp.WithPollingTimeout(4*time.Second)))
+		clickMobileAction("Done"), waitForFileScreen("/notes"), chromedp.Click(chromedp.CSS(`a.gfm-row`)),
+		chromedp.WaitVisible(chromedp.CSS(`input[name="title"]`)), clickMobileAction("Attachments"),
+		clickMobileAction("Choose photo"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.Poll[chromedp.Void](`(() => { const root = document.querySelector('[data-gfw-screen]'); const config = JSON.parse(root.dataset.gfwConfig); return config.extensions?.length === 2 && window.__gofastr_file_extension_definitions?.some(adapter => adapter.name === 'gofastr.photos/v1') && window.__gofastr_component_extension_definitions?.some(adapter => adapter.name === 'gofastr.media/v1'); })()`),
+		chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-photo-source="library"]')`),
+		chromedp.SetUploadFiles(chromedp.CSS(`[data-gfw-file-input]`), []string{photoPath}),
+		fileDialogClosed(), chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-file-preview] [data-gfw-file-icon="photo"]') && document.querySelector('.gfw-file-description').textContent.includes('Photo')`))
+	check(chromedp.Poll[chromedp.Void](`(() => { const photo = document.querySelector('[data-gfw-image] img'); return photo?.complete && photo.naturalWidth > 0; })()`, chromedp.WithPollingTimeout(4*time.Second)))
 	var detailURL string
-	check(chromedp.Location(&detailURL), chromedp.ActionFunc(func(ctx context.Context) error {
-		return browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorAllow).WithDownloadPath(directory).WithEventsEnabled(true).Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser))
-	}), clickMobileAction("Export file"), chromedp.WaitVisible(`[data-gfw-file-download]`, chromedp.ByQuery),
-		chromedp.Click(`[data-gfw-file-download]`, chromedp.ByQuery), fileDialogClosed())
+	check(keep(chromedp.Location(), &detailURL), chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
+		_, err := chromedp.CallBrowser(ctx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{Behavior: browser.SetDownloadBehaviorBehaviorAllow, DownloadPath: directory, EventsEnabled: new(true)})
+		return err
+	}), clickMobileAction("Export file"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-download]`)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-file-download]`)), fileDialogClosed())
 	select {
 	case <-downloaded:
 	case <-time.After(5 * time.Second):
@@ -118,47 +120,47 @@ func runNotesPhotos(t *testing.T, platform mobileui.Platform) {
 	}
 	listURL := detailURL[:strings.LastIndex(detailURL, "/")]
 	noteURL := strings.TrimSuffix(listURL, "/files")
-	check(chromedp.Click(`a.gfm-back`, chromedp.ByQuery), waitForFileScreen(strings.TrimPrefix(listURL, origin)),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery), waitForFileScreen(strings.TrimPrefix(noteURL, origin)),
-		chromedp.Poll(`(() => { const photo = document.querySelector('[data-gfw-image] img'); return photo?.complete && photo.naturalWidth > 0 && document.querySelector('textarea[name="body"]').value === 'A Go-authored photo task.'; })()`, nil),
-		chromedp.Evaluate(`document.documentElement.style.fontSize = '200%'`, nil),
-		chromedp.ScrollIntoView(`[data-gfw-image]`, chromedp.ByQuery),
-		chromedp.Poll(`document.documentElement.scrollWidth <= innerWidth + 1`, nil))
+	check(chromedp.Click(chromedp.CSS(`a.gfm-back`)), waitForFileScreen(strings.TrimPrefix(listURL, origin)),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)), waitForFileScreen(strings.TrimPrefix(noteURL, origin)),
+		chromedp.Poll[chromedp.Void](`(() => { const photo = document.querySelector('[data-gfw-image] img'); return photo?.complete && photo.naturalWidth > 0 && document.querySelector('textarea[name="body"]').value === 'A Go-authored photo task.'; })()`),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = '200%'`),
+		chromedp.ScrollIntoView(chromedp.CSS(`[data-gfw-image]`)),
+		chromedp.Poll[chromedp.Void](`document.documentElement.scrollWidth <= innerWidth + 1`))
 	var editorPixels []byte
-	check(chromedp.CaptureScreenshot(&editorPixels))
+	check(keep(chromedp.CaptureScreenshot(), &editorPixels))
 	if err := os.WriteFile(filepath.Join(shotsDir(t), string(platform)+"-note-with-photo.png"), editorPixels, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check(chromedp.Evaluate(`document.documentElement.style.fontSize = ''`, nil),
+	check(chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = ''`),
 		setMobileField(`textarea[name="body"]`, "A Go-authored photo task. Unsaved text survives photos."),
-		chromedp.Click(`a[data-gfw-image]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
-		chromedp.Click(`dialog[open] [data-cui-confirm-part="accept-danger"]`, chromedp.ByQuery),
+		chromedp.Click(chromedp.CSS(`a[data-gfw-image]`)),
+		chromedp.WaitVisible(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
+		chromedp.Click(chromedp.CSS(`dialog[open] [data-cui-confirm-part="accept-danger"]`)),
 		waitForFileScreen(strings.TrimPrefix(detailURL, origin)),
-		chromedp.WaitNotPresent(`textarea[name="body"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('[data-gfw-image] img')?.naturalWidth > 0`, nil),
-		chromedp.Click(`a.gfm-back`, chromedp.ByQuery), waitForFileScreen(strings.TrimPrefix(noteURL, origin)),
-		chromedp.Poll(`document.querySelector('textarea[name="body"]').value.endsWith('Unsaved text survives photos.') && document.querySelector('[data-gfw-image] img')?.naturalWidth > 0`, nil))
-	check(chromedp.Navigate(listURL), waitForFileScreen(strings.TrimPrefix(listURL, origin)), clickMobileAction("Take photo"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.Poll(`!!document.querySelector('[data-gfw-photo-source="camera"]') && document.querySelector('[data-gfw-file-input]').getAttribute('capture') === 'environment'`, nil),
-		chromedp.Click(`[data-gfw-file-cancel]`, chromedp.ByQuery), fileDialogClosed(),
-		clickMobileAction("Choose photo"), chromedp.WaitVisible(`[data-gfw-file-input]`, chromedp.ByQuery),
-		chromedp.SetUploadFiles(`[data-gfw-file-input]`, []string{invalidPath}, chromedp.ByQuery), fileDialogClosed(),
-		chromedp.Poll(`location.href === `+fmt.Sprintf("%q", listURL)+` && document.querySelectorAll('a.gfm-row [data-gfw-file-icon="photo"]').length === 1`, nil),
-		clickMobileAction("Choose photo"), chromedp.WaitVisible(`[data-gfw-file]`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.documentElement.style.fontSize = '200%'`, nil),
-		chromedp.Poll(`(() => { const dialog = document.querySelector('[data-gfw-file]'); return dialog.scrollWidth <= dialog.clientWidth + 1; })()`, nil))
+		chromedp.WaitNotPresent(chromedp.CSS(`textarea[name="body"]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-image] img')?.naturalWidth > 0`),
+		chromedp.Click(chromedp.CSS(`a.gfm-back`)), waitForFileScreen(strings.TrimPrefix(noteURL, origin)),
+		chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name="body"]').value.endsWith('Unsaved text survives photos.') && document.querySelector('[data-gfw-image] img')?.naturalWidth > 0`))
+	check(chromedp.Navigate(listURL), waitForFileScreen(strings.TrimPrefix(listURL, origin)), clickMobileAction("Take photo"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-photo-source="camera"]') && document.querySelector('[data-gfw-file-input]').getAttribute('capture') === 'environment'`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-file-cancel]`)), fileDialogClosed(),
+		clickMobileAction("Choose photo"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file-input]`)),
+		chromedp.SetUploadFiles(chromedp.CSS(`[data-gfw-file-input]`), []string{invalidPath}), fileDialogClosed(),
+		chromedp.Poll[chromedp.Void](`location.href === `+fmt.Sprintf("%q", listURL)+` && document.querySelectorAll('a.gfm-row [data-gfw-file-icon="photo"]').length === 1`),
+		clickMobileAction("Choose photo"), chromedp.WaitVisible(chromedp.CSS(`[data-gfw-file]`)),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = '200%'`),
+		chromedp.Poll[chromedp.Void](`(() => { const dialog = document.querySelector('[data-gfw-file]'); return dialog.scrollWidth <= dialog.clientWidth + 1; })()`))
 	var pixels []byte
-	check(chromedp.CaptureScreenshot(&pixels), chromedp.Click(`[data-gfw-file-cancel]`, chromedp.ByQuery), fileDialogClosed())
+	check(keep(chromedp.CaptureScreenshot(), &pixels), chromedp.Click(chromedp.CSS(`[data-gfw-file-cancel]`)), fileDialogClosed())
 	if err := os.WriteFile(filepath.Join(shotsDir(t), string(platform)+"-photo-picker.png"), pixels, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check(chromedp.Evaluate(`document.documentElement.style.fontSize = ''`, nil),
+	check(chromedp.Evaluate[chromedp.Void](`document.documentElement.style.fontSize = ''`),
 		chromedp.Navigate(detailURL), clickMobileAction("Remove"),
-		chromedp.WaitVisible(`[data-gfw-presentation]`, chromedp.ByQuery),
-		chromedp.Click(`[data-gfw-choice="remove"]`, chromedp.ByQuery), presentationClosed(),
-		chromedp.Navigate(noteURL), chromedp.WaitVisible(`textarea[name="body"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelectorAll('[data-gfw-image]').length === 0 && document.querySelector('textarea[name="body"]').value.endsWith('Unsaved text survives photos.')`, nil))
+		chromedp.WaitVisible(chromedp.CSS(`[data-gfw-presentation]`)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-choice="remove"]`)), presentationClosed(),
+		chromedp.Navigate(noteURL), chromedp.WaitVisible(chromedp.CSS(`textarea[name="body"]`)),
+		chromedp.Poll[chromedp.Void](`document.querySelectorAll('[data-gfw-image]').length === 0 && document.querySelector('textarea[name="body"]').value.endsWith('Unsaved text survives photos.')`))
 	traffic.mu.Lock()
 	defer traffic.mu.Unlock()
 	if len(traffic.errs) != 0 {

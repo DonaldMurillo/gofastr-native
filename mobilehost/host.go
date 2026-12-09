@@ -302,8 +302,9 @@ func (h *Host) Stop(ctx context.Context) error {
 // waitDatabase waits until no connection to Config.Data's database is in
 // use or still opening. sql.DB.Close closes idle connections only: a
 // connection a query still holds closes when the query ends, and one still
-// opening opens after Close returns. GoFastr's erasure-retention sweep runs
-// such a query on a goroutine App.Shutdown does not wait for. A SQLite
+// opening opens after Close returns. App.Shutdown waits for GoFastr's own
+// erasure-retention sweep, but not for a query on a goroutine it does not
+// know about, such as one a caller started on Data.DB. A SQLite
 // connection that opens after the caller has deleted the data directory's
 // files creates app.db again. Once the app's stop hooks have closed the
 // database no new connection can start, so after this returns no

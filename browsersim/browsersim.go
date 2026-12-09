@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto"
-	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
@@ -126,14 +125,16 @@ func Open(ctx context.Context, host *mobilehost.Host, options Options) (*Session
 	}
 	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(executable), chromedp.NoSandbox,
-		chromedp.ProxyServer("http://127.0.0.1:9"), chromedp.WSURLReadTimeout(60*time.Second),
-		chromedp.WindowSize(430, 932))
+		chromedp.ProxyServer("http://127.0.0.1:9"), chromedp.WindowSize(430, 932))
 	if !options.Headless {
-		allocatorOptions = append(allocatorOptions, chromedp.Flag("headless", false), chromedp.Flag("hide-scrollbars", false))
+		// VisibleWindow maximizes the window; keep it phone-sized.
+		allocatorOptions = append(allocatorOptions, chromedp.VisibleWindow, chromedp.Flag("start-maximized", false))
 	}
 	session := &Session{host: host, android: options.Platform == mobileui.Android, origin: options.Origin, shown: map[string]mobilehost.BridgeReply{}}
 	allocator, cancelAllocator := chromedp.NewExecAllocator(ctx, allocatorOptions...)
-	browser, cancelBrowser := chromedp.NewContext(allocator, chromedp.WithBrowserOption(chromedp.WithDialTimeout(60*time.Second)))
+	// The listener is added before the first command, so it sees the first
+	// paused request.
+	browser, cancelBrowser := chromedp.NewContext(allocator, chromedp.WithListener(session.listen))
 	session.cancel = []context.CancelFunc{cancelBrowser, cancelAllocator}
 	session.ctx = browser
 	if options.Timeout > 0 {
@@ -141,7 +142,6 @@ func Open(ctx context.Context, host *mobilehost.Host, options Options) (*Session
 		session.ctx = bounded
 		session.cancel = append([]context.CancelFunc{cancel}, session.cancel...)
 	}
-	chromedp.ListenTarget(session.ctx, session.listen)
 	agent := iPhoneUA
 	if session.android {
 		agent = androidUA
@@ -150,29 +150,54 @@ func Open(ctx context.Context, host *mobilehost.Host, options Options) (*Session
 	if options.Dark {
 		scheme = "dark"
 	}
-	if err := chromedp.Run(session.ctx, cdpruntime.AddBinding("__simNativePost"), page.Enable(),
-		fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}),
-		emulation.SetDeviceMetricsOverride(390, 844, 3, true), emulation.SetTouchEmulationEnabled(true),
-		emulation.SetUserAgentOverride(agent),
-		emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}})); err != nil {
+	if err := session.setup(agent, scheme); err != nil {
 		session.Close()
 		return nil, err
 	}
 	return session, nil
 }
 
-// Context is the chromedp context for chromedp.Run.
+// setup prepares the tab: the bridge binding, request interception and the
+// phone's metrics, user agent and color scheme.
+func (session *Session) setup(agent, scheme string) error {
+	ctx := session.ctx
+	if _, err := chromedp.Call(ctx, cdpruntime.AddBinding, cdpruntime.AddBindingParams{Name: "__simNativePost"}); err != nil {
+		return err
+	}
+	if _, err := chromedp.Call(ctx, page.Enable, page.EnableParams{}); err != nil {
+		return err
+	}
+	if _, err := chromedp.Call(ctx, fetch.Enable, fetch.EnableParams{
+		Patterns: []*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}}); err != nil {
+		return err
+	}
+	if _, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{
+		Width: 390, Height: 844, DeviceScaleFactor: 3, Mobile: true}); err != nil {
+		return err
+	}
+	if _, err := chromedp.Call(ctx, emulation.SetTouchEmulationEnabled, emulation.SetTouchEmulationEnabledParams{Enabled: true}); err != nil {
+		return err
+	}
+	if _, err := chromedp.Call(ctx, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: agent}); err != nil {
+		return err
+	}
+	_, err := chromedp.Call(ctx, emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{
+		Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}})
+	return err
+}
+
+// Context is the chromedp context for chromedp.Do and chromedp.Run.
 func (session *Session) Context() context.Context { return session.ctx }
 
 // Navigate loads path on the host origin.
 func (session *Session) Navigate(path string) error {
-	return chromedp.Run(session.ctx, chromedp.Navigate(session.origin+path))
+	return chromedp.Do(session.ctx, chromedp.Navigate(session.origin+path))
 }
 
 // Screenshot writes a PNG of the visible viewport.
 func (session *Session) Screenshot(path string) error {
-	var image []byte
-	if err := chromedp.Run(session.ctx, chromedp.CaptureScreenshot(&image)); err != nil {
+	image, err := chromedp.Run(session.ctx, chromedp.CaptureScreenshot())
+	if err != nil {
 		return err
 	}
 	return os.WriteFile(path, image, 0o600)
@@ -225,10 +250,8 @@ func (session *Session) path(format string, values ...any) {
 	session.mu.Unlock()
 }
 
-func (session *Session) executor() context.Context {
-	return cdp.WithExecutor(session.ctx, chromedp.FromContext(session.ctx).Target)
-}
-
+// listen runs in the tab's message loop and must not send a command, so
+// anything that does moves to its own goroutine.
 func (session *Session) listen(event any) {
 	switch event := event.(type) {
 	case *fetch.EventRequestPaused:
@@ -239,20 +262,20 @@ func (session *Session) listen(event any) {
 		}
 	case *page.EventLoadEventFired:
 		go func() {
-			if _, _, err := cdpruntime.Evaluate(deliverPortJS).Do(session.executor()); err != nil && session.ctx.Err() == nil {
+			if err := session.evaluate(deliverPortJS); err != nil && session.ctx.Err() == nil {
 				session.note("bridge port: %v", err)
 			}
 		}()
 	case *page.EventJavascriptDialogOpening:
 		go func() {
-			if err := page.HandleJavaScriptDialog(true).Do(session.executor()); err != nil && session.ctx.Err() == nil {
+			if _, err := chromedp.Call(session.ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: true}); err != nil && session.ctx.Err() == nil {
 				session.note("dialog: %v", err)
 			}
 		}()
 	case *cdpruntime.EventExceptionThrown:
-		session.note("page exception: %s", event.ExceptionDetails.Error())
+		session.note("page exception: %s", (&chromedp.ExceptionError{ExceptionDetails: event.ExceptionDetails}).Error())
 	case *cdpruntime.EventConsoleAPICalled:
-		if event.Type == cdpruntime.APITypeError {
+		if event.Type == cdpruntime.ConsoleAPICalledTypeError {
 			var messages []string
 			for _, argument := range event.Args {
 				messages = append(messages, string(argument.Value)+argument.Description)
@@ -264,7 +287,6 @@ func (session *Session) listen(event any) {
 
 // serve answers one paused request from the in-process host.
 func (session *Session) serve(event *fetch.EventRequestPaused) {
-	executor := session.executor()
 	if event.Request.Method == http.MethodGet {
 		session.mu.Lock()
 		shown, ok := session.shown[event.Request.URL]
@@ -277,19 +299,20 @@ func (session *Session) serve(event *fetch.EventRequestPaused) {
 				entries = append(entries, &fetch.HeaderEntry{Name: pair[0], Value: pair[1]})
 			}
 			session.path("SHOW %s -> %d", event.Request.URL, shown.Status)
-			_ = fetch.FulfillRequest(event.RequestID, int64(shown.Status)).WithResponseHeaders(entries).WithBody(base64.StdEncoding.EncodeToString(body)).Do(executor)
+			_, _ = chromedp.Call(session.ctx, fetch.FulfillRequest, fetch.FulfillRequestParams{
+				RequestID: event.RequestID, ResponseCode: int64(shown.Status), ResponseHeaders: entries, Body: body})
 			return
 		}
 	}
 	target, err := url.Parse(event.Request.URL + event.Request.URLFragment)
 	if err != nil || !strings.HasPrefix(event.Request.URL, session.origin+"/") && event.Request.URL != session.origin {
 		session.note("blocked off-origin request %s", event.Request.URL)
-		_ = fetch.FailRequest(event.RequestID, network.ErrorReasonBlockedByClient).Do(executor)
+		session.fail(event.RequestID, network.ErrorReasonBlockedByClient)
 		return
 	}
 	if target.Path == "/__gofastr/sse" {
 		// CDP fulfills a complete body; a held stream cannot be shown here.
-		_ = fetch.FailRequest(event.RequestID, network.ErrorReasonAborted).Do(executor)
+		session.fail(event.RequestID, network.ErrorReasonAborted)
 		return
 	}
 	header := http.Header{}
@@ -298,11 +321,7 @@ func (session *Session) serve(event *fetch.EventRequestPaused) {
 	}
 	var body []byte
 	for _, entry := range event.Request.PostDataEntries {
-		decoded, err := base64.StdEncoding.DecodeString(entry.Bytes)
-		if err != nil {
-			session.note("bad post data on %s: %v", target.Path, err)
-		}
-		body = append(body, decoded...)
+		body = append(body, entry.Bytes...)
 	}
 	if session.android {
 		body = nil
@@ -312,7 +331,7 @@ func (session *Session) serve(event *fetch.EventRequestPaused) {
 	response, err := session.host.Do(requestCtx, &mobilehost.Request{Method: event.Request.Method, URL: event.Request.URL, Header: header, Body: body})
 	if err != nil {
 		session.note("host error on %s %s: %v", event.Request.Method, target.Path, err)
-		_ = fetch.FailRequest(event.RequestID, network.ErrorReasonFailed).Do(executor)
+		session.fail(event.RequestID, network.ErrorReasonFailed)
 		return
 	}
 	session.path("%s %s -> %d", event.Request.Method, target.Path, response.Status)
@@ -322,10 +341,22 @@ func (session *Session) serve(event *fetch.EventRequestPaused) {
 			entries = append(entries, &fetch.HeaderEntry{Name: key, Value: value})
 		}
 	}
-	if err := fetch.FulfillRequest(event.RequestID, int64(response.Status)).WithResponseHeaders(entries).
-		WithBody(base64.StdEncoding.EncodeToString(response.Body)).Do(executor); err != nil && !retiredInterception(err) && session.ctx.Err() == nil {
+	if _, err := chromedp.Call(session.ctx, fetch.FulfillRequest, fetch.FulfillRequestParams{
+		RequestID: event.RequestID, ResponseCode: int64(response.Status), ResponseHeaders: entries, Body: response.Body}); err != nil && !retiredInterception(err) && session.ctx.Err() == nil {
 		session.note("fulfill %s: %v", target.Path, err)
 	}
+}
+
+// fail answers one paused request with a network error.
+func (session *Session) fail(id fetch.RequestID, reason network.ErrorReason) {
+	_, _ = chromedp.Call(session.ctx, fetch.FailRequest, fetch.FailRequestParams{RequestID: id, ErrorReason: reason})
+}
+
+// evaluate runs expression in the page. Like Runtime.evaluate, it reports a
+// failed call and not an exception the expression throws.
+func (session *Session) evaluate(expression string) error {
+	_, err := chromedp.Call(session.ctx, cdpruntime.Evaluate, cdpruntime.EvaluateParams{Expression: expression})
+	return err
 }
 
 // retiredInterception reports a paused request that navigation already aborted.
@@ -345,7 +376,6 @@ const deliverPortJS = `(() => {
 
 // relay answers one bridge message the way the Android port listener does.
 func (session *Session) relay(payload string) {
-	executor := session.executor()
 	out := session.host.Bridge(payload)
 	var reply mobilehost.BridgeReply
 	if err := json.Unmarshal([]byte(out), &reply); err != nil {
@@ -357,14 +387,14 @@ func (session *Session) relay(payload string) {
 		session.mu.Lock()
 		session.shown[reply.URL] = reply
 		session.mu.Unlock()
-		if _, _, _, _, err := page.Navigate(reply.URL).Do(executor); err != nil {
+		if _, err := chromedp.Call(session.ctx, page.Navigate, page.NavigateParams{URL: reply.URL}); err != nil {
 			session.note("show %s: %v", reply.URL, err)
 		}
 		encoded, _ := json.Marshal(mobilehost.BridgeReply{ID: reply.ID, Navigate: true})
 		out = string(encoded)
 	}
 	quoted, _ := json.Marshal(out)
-	if _, _, err := cdpruntime.Evaluate("window.__simPort && window.__simPort.postMessage(" + string(quoted) + ")").Do(executor); err != nil && !retiredDocument(err) && session.ctx.Err() == nil {
+	if err := session.evaluate("window.__simPort && window.__simPort.postMessage(" + string(quoted) + ")"); err != nil && !retiredDocument(err) && session.ctx.Err() == nil {
 		session.note("reply %s: %v", reply.ID, err)
 	}
 }

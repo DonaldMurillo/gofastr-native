@@ -30,7 +30,8 @@ func TestAndroidSQLiteOverlayIsLocalAndRejectsSourceDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(content), "gofastrAndroidSyscall(") != 9 {
+	// Nine calls and the helper's own declaration.
+	if strings.Count(string(content), "gofastrAndroidSyscall(") != 10 {
 		t.Fatal("not all syscall entry points were adapted")
 	}
 }
