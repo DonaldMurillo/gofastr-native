@@ -45,14 +45,16 @@ when you made the change.
 
 - When starting work on a GitHub issue, apply the `codex-managed` label to
   enroll its discussion in follow-up.
-- Open pull requests for that work from a `codex/` branch, apply the same
-  label, and link the issue in the PR body. Use `Fixes #number` for a complete
-  fix and a regular issue link for partial work.
+- Apply the same label to the pull request and link the issue in the PR body.
+  Use `Fixes #number` for a complete fix and a regular issue link for partial
+  work. The label enrolls a PR from any branch. A `codex/` branch in this
+  repository also enrolls the PR automatically.
 - Follow linked issue comments, PR comments and reviews, and checks on the
   current head. Act on relevant feedback and failing CI without waiting for
   another request. Resume using GitHub's current state after an interruption.
-  The scheduled monitor follows each enrolled PR through merge. Report a
-  PR closed before merge and resume if it reopens or has a linked replacement.
+  The GoFastr workspace's `Follow GoFastr Native PRs` scheduled task follows
+  each enrolled PR through merge. Report a PR closed before merge and resume
+  if it reopens or has a linked replacement.
 
 ## Releases
 
