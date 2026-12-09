@@ -1311,11 +1311,13 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- The Windows GPU host advertises `files/v1` for one document up to
-  1 MiB. It opens Windows Open and Save As dialogs for `FileRequest.Pick`
-  and `FileRequest.Export`. The host sends the runtime a file result
-  and keeps the selected path private. Export leaves the note draft open.
-  The macOS and Linux GPU hosts still report file requests as unavailable.
+- The Windows GPU host opens Windows Open and Save As dialogs for small
+  `files/v1` documents up to 1 MiB. Export leaves the note draft open.
+  Windows GPU and native Android also advertise `files/v1` operation
+  `stream` for one file through the same picker lifecycle. Gallery exported
+  and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
+  Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
+  The macOS and Linux GPU hosts report file requests as unavailable.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
   used for a screen's text. `Dialog.Focus` names the control a dialog
   focuses when it opens: the keep-or-discard question opens on Keep

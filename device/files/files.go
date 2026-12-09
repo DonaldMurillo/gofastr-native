@@ -1,4 +1,4 @@
-// Package files supplies bounded documents and private, opaque attachment storage.
+// Package files supplies small documents, streamed files and private attachment storage.
 package files
 
 import (
@@ -45,16 +45,34 @@ type File struct {
 
 // Validate rejects unsafe labels and transfers outside the prototype limit.
 func (document Document) Validate() error {
-	if document.Name == "" || len(document.Name) > 200 || document.Name == "." || document.Name == ".." || strings.ContainsAny(document.Name, `/\\`) || strings.ContainsFunc(document.Name, unicode.IsControl) {
-		return errors.New("files: a plain filename is required")
+	if err := validateName(document.Name); err != nil {
+		return err
 	}
 	if len(document.Data) > MaxBytes {
 		return errors.New("files: documents must be 1 MiB or smaller")
 	}
-	if len(document.MediaType) > 128 {
+	return validateMediaType(document.MediaType)
+}
+
+func validateMetadata(name, mediaType string) error {
+	if err := validateName(name); err != nil {
+		return err
+	}
+	return validateMediaType(mediaType)
+}
+
+func validateName(name string) error {
+	if name == "" || len(name) > 200 || name == "." || name == ".." || strings.ContainsAny(name, `/\\`) || strings.ContainsFunc(name, unicode.IsControl) {
+		return errors.New("files: a plain filename is required")
+	}
+	return nil
+}
+
+func validateMediaType(mediaType string) error {
+	if len(mediaType) > 128 {
 		return errors.New("files: invalid media type")
 	}
-	if mediaType, _, err := mime.ParseMediaType(document.MediaType); err != nil || !strings.Contains(mediaType, "/") {
+	if kind, _, err := mime.ParseMediaType(mediaType); err != nil || !strings.Contains(kind, "/") {
 		return errors.New("files: invalid media type")
 	}
 	return nil
@@ -62,10 +80,17 @@ func (document Document) Validate() error {
 
 // Validate checks bounded, extension-based picker policy.
 func (pick Pick) Validate() error {
-	if pick.Title == "" || len(pick.Title) > 200 || pick.MaxBytes < 1 || pick.MaxBytes > MaxBytes || len(pick.Extensions) > 16 {
+	if pick.MaxBytes < 1 || pick.MaxBytes > MaxBytes {
 		return errors.New("files: invalid picker limits")
 	}
-	for _, extension := range pick.Extensions {
+	return validatePicker(pick.Title, pick.Extensions)
+}
+
+func validatePicker(title string, extensions []string) error {
+	if title == "" || len(title) > 200 || len(extensions) > 16 {
+		return errors.New("files: invalid picker limits")
+	}
+	for _, extension := range extensions {
 		if len(extension) < 2 || len(extension) > 16 || extension[0] != '.' || strings.ContainsAny(extension[1:], `./\\,; `) || strings.ContainsFunc(extension, unicode.IsControl) {
 			return errors.New("files: invalid picker extension")
 		}
@@ -81,11 +106,15 @@ func (pick Pick) Accept(document Document) error {
 	if len(document.Data) > pick.MaxBytes {
 		return errors.New("files: the selected file is too large")
 	}
-	if len(pick.Extensions) == 0 {
+	return acceptExtension(pick.Extensions, document.Name)
+}
+
+func acceptExtension(extensions []string, name string) error {
+	if len(extensions) == 0 {
 		return nil
 	}
-	for _, extension := range pick.Extensions {
-		if strings.EqualFold(filepath.Ext(document.Name), extension) {
+	for _, extension := range extensions {
+		if strings.EqualFold(filepath.Ext(name), extension) {
 			return nil
 		}
 	}

@@ -43,8 +43,10 @@ WorkManager, AndroidX, or Gradle dependency is added.
   validated in Go. A rejected result stays open for correction. Responses settle
   once, followed by read-only completion. Uncertain writes are not replayed.
 - Files use Android's Storage Access Framework. Only the selected URI is read.
-  Imports and exports are bounded to 1 MiB; exports write to the user's selected
-  destination. No broad storage permission or OS path crosses into Go.
+  Small documents stay within 1 MiB. [Streamed files](files-services.md#stream-a-file)
+  use bounded binary chunks with a separate application-set import limit.
+  Exports write to the destination the user chooses. The adapter requires no
+  broad storage permission and keeps provider URIs inside the Android host.
 - The photo library owns its Java acquisition adapter. Library selection uses a
   system chooser. Camera capture uses the system camera and a temporary private
   content URI. A worker bounds source bytes, samples decoding, applies orientation,
