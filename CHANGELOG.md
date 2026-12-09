@@ -186,6 +186,13 @@ This repository holds two Go modules, tagged separately:
   item, the picked rows and a field's typing and caret. In a list with
   multiple selection, a narrow window or a sheet gives each row an Open
   button, since picking a row there does not open it.
+- The GPU screens window draws toolbar actions with a `nativeui.Icon`,
+  Back and More as icon buttons. The label stays the accessible name and
+  shows as a tooltip when the pointer rests on the button.
+  `desktop.Button` and `desktop.Menu` have a new `Icon` field. The icons
+  are 13 Lucide SVG icons (ISC), stroked with Ebitengine's `vector`
+  package at the display's scale. See
+  [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
 
 #### Fixed
 
@@ -248,6 +255,12 @@ This repository holds two Go modules, tagged separately:
   blocks Xcode 27 still writes, so it keeps working when a later Xcode drops
   them. `doctor --platform ios-device` prints each device as `kind=`,
   `paired=` and `tunnel=` instead of `pairing=`.
+- Text inputs and text areas in the GPU window use the window's
+  proportional font, Go Regular, in place of Go Mono. The caret,
+  selection, clicks, scrolling and the input method's caret rectangle
+  are measured in it. Up and Down in a text area keep the caret's x
+  position instead of its character count. The new `Field.Mono` keeps
+  the monospaced font for code or logs.
 - The Windows renderer's controller and screen mapping moved to
   `render/nativeframe`, so other desktop renderers can draw the same
   frames. `nativeframe.NewController` takes a `Renderer` (its name in

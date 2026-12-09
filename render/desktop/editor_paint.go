@@ -37,12 +37,13 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 		return
 	}
 	composing := w.text.key == item.node.key && w.text.preedit != ""
+	face, paintFace := w.fieldFace(item), w.fieldPaintFace(item)
 	// The font's line box is shorter than a text line: centering it puts
 	// the letters in the middle of the line, between the caret's ends.
-	m := w.theme.mono.Metrics()
+	m := face.Metrics()
 	lift := (float64(textLineHeight) - m.HAscent - m.HDescent) / 2
 	if b.value == "" && !composing && field.Placeholder != "" {
-		p.drawText(clip, field.Placeholder, w.paintTheme.mono, muted, float64(clip.Min.X), float64(clip.Min.Y)+lift)
+		p.drawText(clip, field.Placeholder, paintFace, muted, float64(clip.Min.X), float64(clip.Min.Y)+lift)
 	}
 	start, end := b.selection()
 	x := clip.Min.X - b.scrollX
@@ -54,7 +55,7 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 		drawCaret := focused && item.focusable() && caretLine == line
 		caretX := x
 		if drawCaret {
-			caretX += int(text.Advance(b.value[lo:b.cursor], w.theme.mono))
+			caretX += int(text.Advance(b.value[lo:b.cursor], face))
 		}
 		var preeditX, clauseLeft, clauseRight int
 		if composing && drawCaret {
@@ -63,25 +64,25 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 			// composition on the caret's line.
 			var at int
 			value, at = composedLine(value, w.text.preedit, start, end, lo, hi)
-			preeditX = x + int(text.Advance(value[:at], w.theme.mono))
-			caretX = preeditX + int(text.Advance(w.text.preedit, w.theme.mono))
+			preeditX = x + int(text.Advance(value[:at], face))
+			caretX = preeditX + int(text.Advance(w.text.preedit, face))
 			p.fill(image.Rect(preeditX, y+18, caretX, y+20).Intersect(clip), accent)
 			// Highlight the clause the IME is currently converting.
-			clauseLeft = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditStart], w.theme.mono))
-			clauseRight = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditEnd], w.theme.mono))
+			clauseLeft = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditStart], face))
+			clauseRight = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditEnd], face))
 			if clauseRight > clauseLeft {
 				p.fill(image.Rect(clauseLeft, y+2, clauseRight, y+18).Intersect(clip), selected)
 			}
 		} else if focused && start < end && start <= hi && end > lo {
 			from, to := max(lo, start), min(hi, end)
-			left := x + int(text.Advance(b.value[lo:from], w.theme.mono))
-			right := x + int(text.Advance(b.value[lo:to], w.theme.mono))
+			left := x + int(text.Advance(b.value[lo:from], face))
+			right := x + int(text.Advance(b.value[lo:to], face))
 			if end > hi {
 				right += 6
 			}
 			p.fill(image.Rect(left, y, right, y+textLineHeight).Intersect(clip), selected)
 		}
-		p.drawText(clip, value, w.paintTheme.mono, ink, float64(x), float64(y)+lift)
+		p.drawText(clip, value, paintFace, ink, float64(x), float64(y)+lift)
 		if drawCaret {
 			p.fill(image.Rect(caretX, y+2, caretX+1, y+18).Intersect(clip), accent)
 		}

@@ -25,10 +25,6 @@ func TestTextBufferMovesAndDeletesGraphemes(t *testing.T) {
 	if b.value != "e\u0301\nsecond" || b.cursor != len("e\u0301") {
 		t.Fatalf("after delete: %#v", b)
 	}
-	b.move(b.vertical(1), false)
-	if b.value[:b.cursor] != "e\u0301\ns" {
-		t.Fatal("vertical move did not keep the character column")
-	}
 }
 
 func TestTextInputNormalizesPastedControlCharacters(t *testing.T) {
