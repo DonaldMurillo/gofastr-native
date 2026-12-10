@@ -82,6 +82,17 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	if !strings.Contains(string(services), `? ThermalStatus.snapshot(host, snapshot)`) {
 		t.Fatal("native services must dispatch thermal reads")
 	}
+	deviceInfo := androidJavaSection(t, string(services), `else if(request.has("deviceInfo")) {`, `else if(request.has("share"))`)
+	for _, routing := range []string{
+		`String operation = snapshot.optString("operation");`,
+		`finish("thermal".equals(operation) ? ThermalStatus.snapshot(host, snapshot)`,
+		`: "locale".equals(operation) ? DeviceLocale.read(host, snapshot)`,
+		`: DeviceInfo.snapshot(host, snapshot));`,
+	} {
+		if !strings.Contains(deviceInfo, routing) {
+			t.Errorf("native services must route device info reads by operation: missing %s", routing)
+		}
+	}
 }
 
 func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
