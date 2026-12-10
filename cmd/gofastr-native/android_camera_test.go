@@ -15,7 +15,7 @@ func TestAndroidIntentCameraPermission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	capture := androidJavaSection(t, string(source), "    public void capture(", "    private static boolean calendarText(")
+	capture := androidJavaSection(t, string(source), "    public void capture(", "    private void calendar(")
 	permissions := androidJavaSection(t, string(source), "    void permissionsResult(", "\n}")
 	runAndroidJavaFixture(t, "CameraPermission", `import java.io.File;
 import java.util.Arrays;
@@ -48,6 +48,10 @@ class CameraPermission {
         static final int PERMISSION_REQUEST=497;
         void permissionsResult(int[] grants) { throw new AssertionError("wrong callback"); }
     }
+    static class CalendarEvents {
+        static final int PERMISSION_REQUEST=409;
+        void permissionsResult(int[] grants) { throw new AssertionError("wrong callback"); }
+    }
     static class JSON { static String object(String key,String value) { return value; } }
     static class Host {
         PackageManager manager=new PackageManager();
@@ -68,6 +72,7 @@ class CameraPermission {
     }
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
+    final CalendarEvents calendar=new CalendarEvents();
     final Host host=new Host();
     Runnable permissionGranted;
     Consumer<Uri> picked;
