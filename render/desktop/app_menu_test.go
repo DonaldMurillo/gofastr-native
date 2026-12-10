@@ -24,7 +24,7 @@ func menuScreens(t *testing.T, run nativeframe.Runner) *screensHarness {
 		return nil
 	}
 	app := nativeframe.App{Name: "Fixture", ID: "dev.example.fixture", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
-	w := newScreens(app, t.TempDir(), run, func(time.Duration, func()) func() bool { return func() bool { return true } }, nil)
+	w := newScreens(app, t.TempDir(), run, func(time.Duration, func()) func() bool { return func() bool { return true } }, nil, nil)
 	t.Cleanup(func() { _ = w.controller.Shutdown() })
 	h := &screensHarness{t: t, f: f, w: w}
 	h.refresh()

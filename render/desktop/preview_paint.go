@@ -5,7 +5,6 @@ package desktop
 import (
 	"image"
 
-	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
@@ -20,26 +19,26 @@ type previewTexture struct {
 // pointers for changed snapshots. Release textures that stop appearing.
 type previewTextures struct {
 	frame uint64
-	items map[*nativeframe.MediaImageView]previewTexture
+	items map[mediaImage]previewTexture
 }
 
-func (p *previewTextures) get(view *nativeframe.MediaImageView) *ebiten.Image {
+func (p *previewTextures) get(view mediaImage) *ebiten.Image {
 	item, found := p.items[view]
 	if !found {
 		if len(p.items) == previewTextureLimit {
-			var oldest *nativeframe.MediaImageView
+			var oldest mediaImage
 			for key, item := range p.items {
-				if oldest == nil || item.seen < p.items[oldest].seen {
+				if oldest == (mediaImage{}) || item.seen < p.items[oldest].seen {
 					oldest = key
 				}
 			}
 			p.release(oldest)
 		}
-		if source, err := view.Picture.Decode(); err == nil {
+		if source, err := view.decode(); err == nil {
 			item.image = ebiten.NewImageFromImage(source)
 		}
 		if p.items == nil {
-			p.items = map[*nativeframe.MediaImageView]previewTexture{}
+			p.items = map[mediaImage]previewTexture{}
 		}
 	}
 	item.seen = p.frame
@@ -55,7 +54,7 @@ func (p *previewTextures) releaseHidden() {
 	}
 }
 
-func (p *previewTextures) release(key *nativeframe.MediaImageView) {
+func (p *previewTextures) release(key mediaImage) {
 	if img := p.items[key].image; img != nil {
 		img.Deallocate()
 	}
@@ -69,7 +68,7 @@ func (w *gpuWindow) drawMediaCard(p gpuPainter, box image.Rectangle, card mediaC
 	}
 	p.fill(box, outline)
 	p.fill(box.Inset(1), control)
-	if card.image != nil {
+	if card.image != (mediaImage{}) {
 		caption := image.Rect(box.Min.X, box.Max.Y-28, box.Max.X, box.Max.Y)
 		p.label(caption, card.title, w.paintTheme.small, textColor, 12)
 		body := image.Rect(box.Min.X, box.Min.Y, box.Max.X, caption.Min.Y).Inset(6)
