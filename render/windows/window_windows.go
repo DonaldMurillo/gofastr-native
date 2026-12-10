@@ -1,6 +1,7 @@
 package windows
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,6 +119,8 @@ type window struct {
 	hwnd           uintptr
 	controller     *nativeframe.Controller
 	services       nativeframe.DesktopServices
+	cancelPrint    context.CancelFunc
+	printWorkers   sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
@@ -682,7 +685,7 @@ func (w *window) update() {
 	w.invalidateNotificationMenu()
 	w.syncFileDrops()
 	w.syncAppMenu()
-	w.updateSheet(frame.Sheet)
+	w.updateSheet(frame.Sheet, frame.Status)
 }
 
 // show draws frame in this window.
@@ -993,13 +996,16 @@ func (w *window) layout() {
 	}
 	area := clientRect(w.hwnd)
 	statusHeight := w.px(statusEP)
+	buttonHeight := 0
 	if w.owner != nil {
-		// A sheet has its button row where the window has its status.
-		statusHeight = w.px(buttonEP) + 2*w.px(marginEP)
+		buttonHeight = w.px(buttonEP) + 2*w.px(marginEP)
+		if w.frame.Status == "" {
+			statusHeight = 0
+		}
 	}
-	contentBottom := int32(max(0, area.height()-statusHeight))
+	contentBottom := int32(max(0, area.height()-statusHeight-buttonHeight))
 	if w.owner != nil {
-		w.layoutSheetButtons(area, int(contentBottom))
+		w.layoutSheetButtons(area, int(contentBottom)+statusHeight)
 	}
 	w.navWidth = 0
 	if len(w.frame.Tabs) > 0 {
@@ -1687,6 +1693,10 @@ func (w *window) close() {
 }
 
 func (w *window) destroy() {
+	if w.cancelPrint != nil {
+		w.cancelPrint()
+		w.printWorkers.Wait()
+	}
 	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {
