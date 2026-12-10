@@ -23,6 +23,7 @@ const (
 // apps use for Save, Don't Save and Cancel.
 func (w *window) Ask(prompt nativeframe.LeavePrompt, answer func(choice string)) {
 	w.menuPrompt = true
+	w.invalidateNotificationMenu()
 	w.syncAppMenu()
 	defer func() {
 		w.menuPrompt = false

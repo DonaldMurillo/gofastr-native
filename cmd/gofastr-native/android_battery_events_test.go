@@ -104,7 +104,7 @@ public class BatteryEventChecks {
     final List<String> phases = new ArrayList<>();
     final List<JSONObject> changes = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            null, change -> DeviceInfo.observeBattery(context, change));
+            null, change -> DeviceInfo.observeBattery(context, change), null);
     long generation = 1;
     boolean wanted, hostLost;
 
