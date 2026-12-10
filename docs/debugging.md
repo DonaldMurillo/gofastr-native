@@ -201,7 +201,8 @@ The profiles are assumptions taken from renderer source, not device measurements
 | `webview` | webview | Navigation, editor, drafts, announcement, presentation and live reads. Sheets, share and files as fallback. Assumes the bundled file adapter, with no services host or optional browser APIs. |
 | `minimal` | webview | navigation and editor only. |
 | `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation and sheets. |
-| `win32`, `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. |
+| `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, file dialogs, clipboard `write` and external URL `open`. |
+| `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
 
 `--profile all`, the default, runs every profile.
 
