@@ -2033,13 +2033,19 @@ that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
 
 Windows GPU advertises `multi-import` under `files/v1` when the Windows
-chooser is available. The Windows Open dialog returns paths to the host,
-which copies them on a worker and reports ordered private handles after the
-full selection succeeds. Private-desktop fixtures supplied controlled picker
-results and checked the order and bytes, draft and focus retention, copy
-cancellation, cleanup after a later file failed, and transfer revocation when
-the owning window closed. Manual multi-file Open, graphics hardware, and
-accessibility acceptance were NOT RUN.
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check that only a window with both pickers advertises the
+operation. Manual multi-file Open, graphics hardware, and accessibility
+acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

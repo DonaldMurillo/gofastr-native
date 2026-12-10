@@ -246,6 +246,54 @@ func TestGPUWindowMultiFileImportReleasesDestroyedOwner(t *testing.T) {
 	}
 }
 
+// A window keeps one multi-file ticket at a time. A later pick from the same
+// window revokes an earlier ticket that has not settled.
+func TestGPUWindowMultiFileImportOwnerKeepsLatestTicket(t *testing.T) {
+	hwnd := openPrivateGPUWindow(t)
+	pick := &files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 8}
+	first, second := t.Name()+"-first", t.Name()+"-second"
+	for _, id := range []string{first, second} {
+		filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+		defer filebridge.Release(id)
+	}
+	opens := 0
+	choose := func(owner uintptr, request nativeui.FileRequest) ([]string, nativeui.EffectStatus) {
+		opens++
+		if owner != hwnd || request.MultiPick != pick {
+			t.Fatalf("Open received owner %#x and %+v", owner, request)
+		}
+		return nil, nativeui.EffectCancelled
+	}
+	if _, status := chooseMultiImport(0, first, nativeui.FileRequest{MultiPick: pick}, choose); status != nativeui.EffectFailed || opens != 0 {
+		t.Fatalf("a missing window returned %q after %d opens", status, opens)
+	}
+	for _, step := range []struct {
+		id                    string
+		firstLive, secondLive bool
+	}{
+		{first, true, true},
+		{first, true, true}, // The same ticket opening again stays live.
+		{second, false, true},
+	} {
+		chooseMultiImport(hwnd, step.id, nativeui.FileRequest{MultiPick: pick}, choose)
+		if owner, _ := multiFileOwners.Load(hwnd); owner != step.id {
+			t.Fatalf("window tracks %v, want %q", owner, step.id)
+		}
+		if live := filebridge.Check(first) == nil; live != step.firstLive {
+			t.Fatalf("after opening %q the first ticket is live %t", step.id, live)
+		}
+		if live := filebridge.Check(second) == nil; live != step.secondLive {
+			t.Fatalf("after opening %q the second ticket is live %t", step.id, live)
+		}
+	}
+	if ok, _, err := destroyWindow.Call(hwnd); ok == 0 {
+		t.Fatal(err)
+	}
+	if _, tracked := multiFileOwners.Load(hwnd); tracked || filebridge.Check(second) == nil || opens != 3 {
+		t.Fatalf("destroying the window left tracked %t, second live %t, opens %d", tracked, filebridge.Check(second) == nil, opens)
+	}
+}
+
 func checkGPUImportSnapshots(t *testing.T, dir string, want int) {
 	t.Helper()
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != want {
