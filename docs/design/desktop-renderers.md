@@ -91,7 +91,7 @@ selected item beside the list rather than pushed over it.
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
 | `Text` | Read-only `NSTextView` |
-| Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
+| Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, bounded rasterized PDF pages with Previous/Next controls (`pdf-preview/v1`), and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
 
@@ -133,10 +133,17 @@ sheet. The preview runs its screen's Go actions. Closing it returns to
 the mounted pane and restores focus. A media refresh uses the original
 screen instance and updates the media section in place.
 
-Image previews use bounded JPEG data, and file previews use metadata
-and up to 16 KiB of plain text. AppKit renders these from the screen
-snapshot. Quick Look integration and audio playback remain outside the
-AppKit preview support.
+Image previews use bounded JPEG data, plain-text previews show up to 16 KiB
+of selectable UTF-8, and PDF previews (`pdf-preview/v1`) rasterize one
+in-memory page at a time with `PDFKit` off the main thread from
+`FilePreview.PDF` (up to 1 MiB, up to 1,000 pages, source pages up to
+16,384 pt per edge, output bitmaps up to 2,048 px per edge, 10-second page
+deadline). Static bitmaps avoid running PDF JavaScript or interactive
+annotations/links, encrypted or password-locked PDFs are refused with an
+unavailable notice, and closing the preview sheet or owning window cancels
+in-flight work and clears retained bitmaps while keeping the source editor's
+draft, selection, and focus. Quick Look integration and audio playback remain
+outside the AppKit preview support.
 
 ## Windows: Win32 controls
 
