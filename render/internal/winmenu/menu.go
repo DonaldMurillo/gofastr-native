@@ -34,6 +34,11 @@ func (state State) Allowed() bool {
 	return !state.Owned && state.HasController && !state.Closing && !state.Prompt && !state.Sheet && !state.Busy
 }
 
+// CanDispatch reports whether the current menu can run a screen action.
+func (state State) CanDispatch() bool {
+	return state.Allowed() && !state.Reconciling && state.WindowEnabled
+}
+
 func (m Menu) Matches(p nativeframe.PaneView) bool {
 	return m.key == p.Key && slices.EqualFunc(m.groups, p.AppMenu, func(a, b nativeui.MenuGroup) bool {
 		return a.Label == b.Label && slices.Equal(a.Entries, b.Entries)
@@ -42,8 +47,7 @@ func (m Menu) Matches(p nativeframe.PaneView) bool {
 
 func (m Menu) Action(p nativeframe.PaneView, popup, position uintptr, state State) string {
 	entries := m.popups[popup]
-	if position >= uintptr(len(entries)) || !m.enabled || !state.Allowed() ||
-		state.Reconciling || !state.WindowEnabled || !m.Matches(p) {
+	if position >= uintptr(len(entries)) || !m.enabled || !state.CanDispatch() || !m.Matches(p) {
 		return ""
 	}
 	return entries[position].ActionID
