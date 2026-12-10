@@ -96,6 +96,7 @@ type pane struct {
 	hotRow                                                           int
 	form                                                             *formControls
 	media                                                            *mediaPanel
+	grid                                                             *gridPanel
 	progressLabel, progressBar                                       uintptr
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
@@ -377,6 +378,7 @@ func (w *window) createControls() error {
 		p.list = p.flatList
 		p.table = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsNoColumnHeader, ""))
 		send(p.table, lvmSetExtendedStyle, lvsExFullRowSelect|lvsExDoubleBuffer, lvsExFullRowSelect|lvsExDoubleBuffer)
+		keep(w.createGrid(p))
 		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")
 		p.moveUp = w.newButton(kindMoveUp, 0, "Move up", i, "")
 		p.moveDown = w.newButton(kindMoveDown, 0, "Move down", i, "")
@@ -520,6 +522,9 @@ func (w *window) setFonts() {
 		send(p.heading, wmSetFont, w.headingFont(p.view), 1)
 		w.formFonts(p)
 		w.mediaFonts(p)
+		for hwnd := range p.grid.controls {
+			send(hwnd, wmSetFont, w.fonts.body, 1)
+		}
 	}
 	send(w.placeholder, wmSetFont, w.fonts.body, 1)
 	send(w.status, wmSetFont, w.fonts.caption, 1)
@@ -586,6 +591,7 @@ func (w *window) applyTheme() {
 			}
 		}
 		w.themeMedia(p)
+		w.themeGrid(p)
 	}
 	redrawWindow.Call(w.hwnd, 0, 0, 0x1|0x4|0x80|0x100) // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
 }
@@ -701,6 +707,11 @@ func (w *window) update() {
 // show draws frame in this window.
 func (w *window) show(frame nativeframe.Frame) {
 	previousFocus := focused()
+	previousGrid, previousTile := w.gridControl(previousFocus)
+	previousGridKey := 0
+	if previousTile != nil {
+		previousGridKey = previousGrid.grid.key
+	}
 	oldLast := w.frame.Panes
 	w.reconciling = true
 	defer func() { w.reconciling = false }()
@@ -743,6 +754,14 @@ func (w *window) show(frame nativeframe.Frame) {
 	if b := w.byHandle[previousFocus]; b != nil && b.kind == kindPDFPage {
 		lost = lost || !isWindowEnabled(previousFocus)
 	}
+	if previousTile != nil && previousGrid.grid.key == previousGridKey && previousGrid.shown && isVisible(previousGrid.grid.hwnd) {
+		if p, tile := w.gridControl(previousFocus); p != nil && tile.row.GridFocusable() && !lost {
+			return // focus stayed on the same native control
+		}
+		if w.focusGrid(previousGrid) {
+			return
+		}
+	}
 	inMaster := len(frame.Panes) == 2 && (previousFocus == w.panes[0].list || previousFocus == w.panes[0].table)
 	// A search's results replace the list's screen; typing goes on.
 	inSearch := false
@@ -779,6 +798,11 @@ func shape(frame nativeframe.Frame) string {
 				copied.Search = &search
 			}
 			copied.Chosen, copied.Loading = nil, false
+			if copied.Grid != nil {
+				grid := *copied.Grid
+				grid.Focused = ""
+				copied.Grid = &grid
+			}
 			frame.Panes[i].List = &copied
 		}
 		if table := frame.Panes[i].Table; table != nil {
@@ -820,7 +844,7 @@ func setIfChanged(hwnd uintptr, text string) {
 }
 
 func (w *window) focusPane(p *pane) {
-	if w.focusForm(p) {
+	if w.focusForm(p) || w.focusGrid(p) {
 		return
 	}
 	for _, hwnd := range []uintptr{p.list, p.table, p.text, p.richText} {
@@ -896,6 +920,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	visible(p.more.hwnd, len(view.More) > 0)
 
 	list := view.List
+	w.updateGrid(p)
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
 	activeList := p.flatList
@@ -921,11 +946,14 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 		setIfChanged(p.header, list.Header)
 		setIfChanged(p.footer, list.Footer)
 		setIfChanged(p.empty, list.Empty)
-		visible(p.list, len(list.Rows) > 0)
+		visible(p.list, list.Grid == nil && len(list.Rows) > 0)
 		visible(p.empty, len(list.Rows) == 0)
-		if p.list == p.groupedList {
+		switch {
+		case list.Grid != nil:
+			// updateGrid draws the tiles; the list view stays hidden.
+		case p.list == p.groupedList:
 			w.updateGroupedList(p, old.List, list)
-		} else {
+		default:
 			flags := uintptr(0)
 			if !reset {
 				flags = 0x2 // LVSICF_NOSCROLL
@@ -1013,6 +1041,7 @@ func (w *window) hidePane(p *pane) {
 	w.removeMedia(p)
 	w.updateProgress(p, p.view.Progress, nil)
 	p.view = nativeframe.PaneView{}
+	w.updateGrid(p)
 }
 
 func (w *window) layout() {
@@ -1132,9 +1161,13 @@ func (w *window) layoutPane(p *pane, b rect) {
 			w.placeText(p, left, y, width, height)
 			y += height + g
 		}
-		// The list spans the pane; rows draw their own 12 px inset.
-		move(p.list, int(b.Left), y, b.width(), bottom-y)
-		send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
+		if list.Grid != nil {
+			w.layoutGrid(p, left, y, width, bottom-y)
+		} else {
+			// The list spans the pane; rows draw their own 12 px inset.
+			move(p.list, int(b.Left), y, b.width(), bottom-y)
+			send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
+		}
 		height := w.textHeight(p.empty, w.fonts.body, width)
 		move(p.empty, left, y+(bottom-y-height)/2, width, height)
 	} else if view.Table != nil {
@@ -1564,7 +1597,7 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 	case wmKeyDown:
-		if w.mediaKey(msg) {
+		if w.mediaKey(msg) || w.gridKey(msg) {
 			return true
 		}
 		switch msg.WParam {
@@ -1742,6 +1775,10 @@ func (w *window) destroy() {
 		if p != nil {
 			w.removeForm(p)
 			w.removeMedia(p)
+			w.clearGrid(p.grid)
+			if p.grid != nil {
+				w.access.clear(p.grid.hwnd)
+			}
 			w.access.clear(p.progressBar)
 		}
 	}

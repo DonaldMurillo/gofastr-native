@@ -58,7 +58,7 @@ func dialogPanelBox(box image.Rectangle, node Node) image.Rectangle {
 		width = 380
 	}
 	width = min(width, max(0, box.Dx()-48))
-	height := min(max(120, naturalHeight(node.children[1])), max(0, box.Dy()-48))
+	height := min(max(120, naturalHeight(node.children[1], width)), max(0, box.Dy()-48))
 	return image.Rect(box.Min.X+(box.Dx()-width)/2, box.Min.Y+(box.Dy()-height)/2,
 		box.Min.X+(box.Dx()+width)/2, box.Min.Y+(box.Dy()+height)/2)
 }
@@ -66,24 +66,30 @@ func dialogPanelBox(box image.Rectangle, node Node) image.Rectangle {
 // naturalHeight reports the height a stack subtree asks for. Children that
 // ask for flexible height count as zero, so content with flexible parts
 // should set an explicit Height. A scroll area asks for its content's.
-func naturalHeight(node Node) int {
+func naturalHeight(node Node, width int) int {
+	width = max(0, width-2*node.padding)
 	total := 0
 	switch node.kind {
+	case gridNode:
+		total = node.height
+		if total == 0 {
+			total = gridExtent(node, width)
+		}
 	case verticalNode:
 		for _, child := range node.children {
-			total += naturalHeight(child)
+			total += naturalHeight(child, width)
 		}
 		total += node.gap * max(0, len(node.children)-1)
 	case horizontalNode:
 		for _, child := range node.children {
-			total = max(total, naturalHeight(child))
+			total = max(total, naturalHeight(child, width))
 		}
 	case scrollNode:
 		// The panel grows to show the whole content, up to the window's
 		// height, and the area scrolls the rest.
 		total = node.request(false)
 		if total == 0 {
-			total = naturalHeight(node.children[0])
+			total = naturalHeight(node.children[0], width)
 		}
 	default:
 		total = node.request(false)

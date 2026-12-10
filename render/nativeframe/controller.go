@@ -81,9 +81,13 @@ type session struct {
 	// is read again, so row is found again from it.
 	destination string
 	// rowID identifies the row that opened this detail when the parent is a
-	// table, or a list that is sectioned or reorderable.
+	// table, or a list that is sectioned, reorderable or a grid, including
+	// when two tiles open the same route.
 	// selectedID is this list's selection when it supports reordering.
 	rowID, selectedID string
+	// Grid focus belongs to the collection session.
+	gridKey   int
+	gridFocus string
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -435,6 +439,10 @@ func (c *Controller) pane(level, selected int) PaneView {
 		}
 		list.Selected = selected
 		list.Loading = s.loading
+		if list.Grid != nil {
+			list.Grid.Key = s.gridKey
+			list.Grid.Focused = s.gridFocus
+		}
 		if list.Reorder {
 			list.Selected = rowIndex(s.screen.List, s.selectedID)
 			if c.reorderList(level) == s {
@@ -546,7 +554,7 @@ func (c *Controller) OpenRow(level, index int) {
 		return
 	}
 	var rowID string
-	if len(s.screen.List.Sections) != 0 || c.renderer.reorders(s.screen.List) {
+	if len(s.screen.List.Sections) != 0 || c.renderer.reorders(s.screen.List) || s.screen.List.Grid != nil {
 		rowID = row.ID
 	}
 	if c.busy {
@@ -1393,6 +1401,9 @@ func (c *Controller) adopt(old, fresh *session) {
 		fresh.selectedID = old.selectedID
 	}
 	adoptTable(old, fresh)
+	if fresh.screen.List != nil && fresh.screen.List.Grid != nil && old.screen.List != nil && old.screen.List.Grid != nil {
+		fresh.gridKey, fresh.gridFocus = old.gridKey, old.gridFocus
+	}
 	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
 		fresh.picked = nil
 		for _, row := range list.OrderedRows() {
@@ -1445,6 +1456,8 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	previous := s.picked
 	s.picked = ids
 	switch {
+	case s.screen.List.Grid != nil:
+		c.changed()
 	// One row opens beside the list. A narrow window or a sheet keeps
 	// the list, so more rows can be picked; Enter or a double-click
 	// opens one.
@@ -1728,7 +1741,7 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 		c.serial++
 		c.opened++
 		fresh := &session{instance: reply.Instance, screen: *reply.Screen, media: c.renderer.mapMedia(*reply.Screen), editor: reply.Editor,
-			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, paneSerial: c.serial, listKey: c.serial, row: -1, opened: c.opened}
+			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, paneSerial: c.serial, listKey: c.serial, gridKey: c.serial, row: -1, opened: c.opened}
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
 		}
