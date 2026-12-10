@@ -219,7 +219,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				var effects Result
 				effects, err = continuation(ctx, request, outcome)
 				if err == nil {
-					result, err = runtime.app.result(ctx, route, effects)
+					result, err = runtime.app.result(ctx, route, effects, false)
 				}
 			}
 		}

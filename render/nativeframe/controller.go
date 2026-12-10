@@ -758,7 +758,7 @@ func (c *Controller) action(level int, id string, drop fileStream) {
 					c.changed()
 				}
 			}
-			c.complete(request, s, 1, values, "", drop)
+			c.complete(request, s, 1, values, "", drop, false)
 		}
 	})
 }
@@ -782,7 +782,8 @@ func encodeSelection(ids []string) string {
 // values are what the action sent, including the list selection for any
 // foreground effect it opens. complete itself sends the live buffer.
 // announcement is a host outcome to show once the runtime settles it.
-func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string, drop fileStream) {
+// keepScreen preserves the open page and editor for print outcomes.
+func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string, drop fileStream, keepScreen bool) {
 	sent := s.revision
 	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
 		if s.closed {
@@ -791,7 +792,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 		settlingService := c.servicePending
 		if err != nil {
 			if settlingService && retries > 0 {
-				c.complete(request, s, retries-1, values, announcement, drop)
+				c.complete(request, s, retries-1, values, announcement, drop, keepScreen)
 				return
 			}
 			c.filePending, c.servicePending = false, false
@@ -815,7 +816,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			return
 		}
 		if outdated && !issuedService && retries > 0 {
-			c.complete(request, s, retries-1, values, announcement, drop)
+			c.complete(request, s, retries-1, values, announcement, drop, keepScreen)
 			return
 		}
 		c.filePending, c.servicePending = false, false
@@ -853,7 +854,8 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			s.changed = false
 			// A clean editor shows the values Go saved, which may be
 			// normalized. Newer typing is never replaced.
-			if !reply.Editor.Dirty {
+			printing := keepScreen || issuedService && response.Service.Print != nil
+			if !reply.Editor.Dirty && !printing {
 				for key, value := range reply.Editor.Values {
 					if _, ok := s.values[key]; ok {
 						s.values[key] = value
@@ -907,6 +909,10 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			c.present(s, values, *response.Presentation, reply.PresentationID, "", nil)
 			return
 		}
+		if keepScreen {
+			c.finish(c.status)
+			return
+		}
 		c.apply(*response, s)
 	})
 }
@@ -954,7 +960,7 @@ func (c *Controller) fileResult(s *session, values map[string]string, id string,
 		}
 		// Read completion even if the acknowledgement was lost. Never resubmit
 		// an outcome that might already have run the continuation.
-		c.complete(request, s, 1, values, announcement, nil)
+		c.complete(request, s, 1, values, announcement, nil, false)
 	})
 }
 
@@ -988,7 +994,7 @@ func (c *Controller) present(s *session, values map[string]string, presentation 
 				c.busy, c.status = false, ""
 				c.report(s, reply.Error)
 			default:
-				c.complete(request, s, 1, values, "", nil)
+				c.complete(request, s, 1, values, "", nil, false)
 			}
 		})
 	})
