@@ -111,6 +111,7 @@ func (session *runtimeSession) foreground() string {
 
 type runtimeAction struct {
 	action         string
+	dropRevision   *uint64
 	values         map[string]string
 	sourceAction   string
 	inputValues    map[string]string
@@ -513,7 +514,9 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if previous.action != command.Action || !maps.Equal(previous.values, command.Values) {
+		if previous.action != command.Action || !maps.Equal(previous.values, command.Values) ||
+			(previous.dropRevision != nil) != command.FileDrop ||
+			command.FileDrop && *previous.dropRevision != command.Revision {
 			reply.Error = commandFailure("conflict", "An action identity cannot be reused for different input.")
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This action is already running.")
@@ -524,6 +527,16 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		}
 		reply.Editor = runtime.editorState(session)
 		return reply
+	}
+	if command.FileDrop {
+		if session.contract.OperationSupport(CapabilityFiles, FileDropOperation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "File drop is unavailable in this renderer.")
+			return reply
+		}
+		if command.Action == "" || command.Action != session.screen.FileDropAction {
+			reply.Error = commandFailure("invalid_request", "This screen does not accept the dropped file.")
+			return reply
+		}
 	}
 	if session.active || len(session.actions) >= 64 {
 		reply.Error = commandFailure("pending", "An action is pending, or this screen must be reopened before another action.")
@@ -554,6 +567,10 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	record := &runtimeAction{action: command.Action, values: maps.Clone(command.Values), sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
+	if command.FileDrop {
+		revision := command.Revision
+		record.dropRevision = &revision
+	}
 	if session.editor != nil {
 		session.editor.Checkpoint(editorValues(session.screen, values))
 	}
@@ -594,6 +611,10 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 				session.uncertain = true
 			}
 		}
+	}
+	if command.FileDrop && record.failure == nil && (response.Files == nil || response.Files.StreamPick == nil) {
+		record.response = Response{Version: 1}
+		record.failure = commandFailure("validation", "This action does not import a streamed file.")
 	}
 	if runtime.finishRevoked(session, &reply) {
 		return reply
