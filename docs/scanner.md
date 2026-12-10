@@ -3,7 +3,7 @@
 `device/scanner` defines a one-shot `scanner/v1` device service. The native iOS
 renderer scans from a live camera preview or an image selected from Photos.
 The opt-in `extension/barcode` adapter on native Android also supports taking
-a still photo. WebView scans selected images when its browser can decode barcodes.
+a still photo. Compatible WebViews scan selected images and live camera frames.
 
 ```go
 request := nativeui.ServiceRequest{
@@ -42,15 +42,20 @@ Unknown and duplicate formats are rejected. `Request.Validate` checks requests;
 a requested known format. Scanned values may contain line breaks and other
 control characters; treat them as untrusted data.
 
-## WebView selected images
+## WebView scanning
 
-WebView advertises only the `image` operation and uses it as the default.
-Discovery requires a secure context, a single-file input with picker cancellation,
-`createImageBitmap` and a working [`BarcodeDetector`](https://developer.mozilla.org/en-US/docs/Web/API/BarcodeDetector)
+Both WebView modes require a secure context and a working
+[`BarcodeDetector`](https://developer.mozilla.org/en-US/docs/Web/API/BarcodeDetector)
 that reports at least one format the scanner contract can represent. The decoder
 searches the intersection of the browser's reported formats and the request.
-Live and still-camera modes, and requests with no matching formats, settle as
-`unsupported`.
+Requests with no matching formats and still-photo requests settle as `unsupported`.
+An unspecified mode uses `image` when available and `live` when it is the
+only option.
+
+### WebView selected images
+
+The `image` operation also requires a single-file input with picker cancellation
+and `createImageBitmap`.
 
 **Choose image** opens the browser's file picker for PNG and JPEG images.
 The renderer checks the file header for limits of 4096 pixels per side and
@@ -69,10 +74,37 @@ as `failed`. A completed scan sends only the value and symbology to the Go
 continuation. The image stays on the device. Scanning requires no camera or
 camera permission.
 
+### WebView live camera
+
+The `live` operation requires `getUserMedia` and inline video playback from a
+media stream. If the browser exposes the document's camera permissions policy,
+discovery checks that the policy allows camera access. Discovery makes no
+permission requests. The host must allow camera capture. `webhost.Build`
+blocks camera access by default. Apps that use live scanning can set
+`webhost.Options.PermissionsPolicy` to `geolocation=(), microphone=(), camera=(self)`.
+Android WebView builds also need a camera-enabled host. The Android shell
+enables camera permission handling for extensions that declare the `camera`
+WebView permission.
+
+Return `scanner.ModeLive` from a Go action. **Start camera** in the admitted scan
+dialog requests video access and prefers the rear camera. A refusal settles as
+`denied`. An absent camera settles as `unsupported`. The renderer scans one
+ready frame at a time and waits 100 milliseconds between attempts. The whole
+attempt has 30 seconds, including the permission request. A timeout, camera
+error or detector error settles as `failed`.
+
+The first matching code stops all tracks and returns only its value and
+symbology. The renderer keeps frames on the device. **Cancel**, camera track
+interruption or leaving the foreground stops the camera and cancels the scan.
+Document retirement releases the preview and discards late permission and
+decode results. A permission grant that arrives after settlement is stopped
+when it arrives.
+
 Run the WebView fixtures with `node --test render/webview/scanner.test.cjs`
-and `GOWORK=off go test ./internal/simtest -run TestSelectedImageScannerWebView`.
-The Chromium test decodes PNG pixels, checks the Go continuation with a
-controlled detector and tests the browser's own QR detector when available.
+and `GOWORK=off go test ./internal/simtest -run 'Test(Live|SelectedImage)ScannerWebView'`.
+The Chromium tests use a controlled detector with real PNG decoding or a
+synthetic camera stream. Native live decoding, actual WebView hosts, physical
+cameras and accessibility are **NOT RUN**.
 
 ## iOS permissions and lifecycle
 

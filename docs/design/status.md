@@ -2352,15 +2352,18 @@ selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
 hardware runs are **NOT RUN**.
 
-WebView advertises `scanner/v1` with the `image` operation when the browser
-reports compatible formats and the document has the picker and bitmap APIs.
-The image stays on the device. The Go continuation receives the code and
-format, cancellation, or an explicit failure for a code-free image. The
-Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
-and a controlled barcode detector. Both browsers reported native detection
-unavailable and returned `unsupported`. Native barcode decoding, WebView2,
-WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
-are **NOT RUN**.
+WebView advertises `scanner/v1` with the operations its secure document and
+browser detector support. `image` uses the local picker and bitmap APIs. `live`
+requires camera APIs and opens the camera only after **Start camera** in the
+Go-admitted dialog. The renderer stops the video tracks on settlement or loss
+of foreground ownership. Images and frames stay on the device. A completed Go
+continuation receives the value and symbology.
+
+Headless Chromium checks on Windows used a controlled detector with real PNG
+decoding and a synthetic camera stream. They covered negotiation, explicit
+start, cancellation, camera denial, track cleanup and typed Go results. Native
+barcode decoding, WebView2, WKWebView, WebKitGTK, Android WebView, physical
+cameras and accessibility are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
