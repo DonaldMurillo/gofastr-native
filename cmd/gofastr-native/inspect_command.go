@@ -27,6 +27,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -100,7 +101,7 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake")
 	setSupport(android, "unavailable", "ar", "audio", "background-refresh", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
@@ -117,6 +118,7 @@ func inspectProfiles() []inspectProfile {
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityCalendar):   {string(calendar.Edit)},
 			string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
+			string(nativeui.CapabilityKeepAwake):  {keepawake.Set},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
