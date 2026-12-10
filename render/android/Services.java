@@ -17,7 +17,6 @@ import android.util.Log;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
-import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -322,22 +321,12 @@ public final class Services {
         });
     }
     private void notification(JSONObject request) throws Exception {
-        String operation=request.optString("operation"),id=request.getString("identifier");
-        NotificationManager manager=(NotificationManager)host.getSystemService(Context.NOTIFICATION_SERVICE);
-        if(operation.equals("cancel")){ReminderReceiver.cancel(host,id);finish(JSON.object("status","completed","identifier",id,"message","Reminder cancelled."));return;}
-        if(operation.equals("status")){
-            String permission=manager.areNotificationsEnabled()?"authorized":"denied";
-            String message=ReminderReceiver.exists(host,id)?"Reminder is scheduled.":"No reminder is scheduled.";
-            finish(JSON.object("status","completed","permission",permission,"identifier",id,"message",message));return;
+        if ("schedule".equals(request.optString("operation")) && Reminders.needsPermission(host)) {
+            permissionGranted=()->{try{finish(Reminders.perform(host,request));}catch(Exception e){failed(e);}};
+            host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);
+            return;
         }
-        if(Build.VERSION.SDK_INT>=33 && host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGranted=()->{try{notification(request);}catch(Exception e){failed(e);}};host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);return;}
-        if(!manager.areNotificationsEnabled()){finish(JSON.object("status","denied","permission","denied","identifier",id,"message","Notifications are disabled for this app."));return;}
-        SimpleDateFormat format=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.ROOT);format.setLenient(false);
-        String local=request.getString("date")+" "+request.getString("time");
-        Date time=format.parse(local);if(time==null || !format.format(time).equals(local))throw new IllegalArgumentException("This local time does not exist");
-        long when=time.getTime();if(when<=System.currentTimeMillis())throw new IllegalArgumentException("Choose a future reminder time");
-        ReminderReceiver.schedule(host,request,when);
-        finish(JSON.object("status","completed","identifier",id,"permission","authorized","message","Reminder scheduled. Android may delay delivery to save battery."));
+        finish(Reminders.perform(host,request));
     }
     private void push(JSONObject request) {
         if(!Push.available()){finish(outcome("unsupported","Push notifications are not enabled for this build."));return;}
