@@ -74,9 +74,9 @@ validation, the Android SDK compile test builds the renderer, and
 `TestNativeAndroidContactsPickerManifest` checks the picker queries and the
 absent `READ_CONTACTS` permission. An Android 15 arm64 emulator run of
 `--contacts` passed: a seeded contact's name and phone number were selected
-and displayed, Back cancellation kept the selection, and the picker reopened. The crash buffer was empty. That run used a
-local Gallery build with the map screen stubbed out, because Gallery's native
-Android build currently stops at the iOS-only `gofastr.maps/v1` extension,
-which has no Android adapter.
+and displayed, Back cancellation kept the selection, and the picker reopened.
+The crash buffer was empty. That run used a local Gallery build with the map
+screen stubbed out. Gallery now builds with its shared map screen and an
+optional [Android tile provider](maps.md#android-provider-setup).
 Email selection, denied access, physical devices and providers, TalkBack and
 IME acceptance: NOT RUN.

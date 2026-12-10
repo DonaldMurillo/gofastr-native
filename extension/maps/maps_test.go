@@ -93,12 +93,12 @@ func TestValidation(t *testing.T) {
 	}
 }
 
-func TestIOSOnlyNegotiation(t *testing.T) {
+func TestMapNegotiation(t *testing.T) {
 	definition := maps.Definition()
 	if err := definition.Manifest.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !definition.Manifest.HasIOS() || definition.Manifest.HasWebView() || definition.Manifest.Android != nil {
+	if !definition.Manifest.HasIOS() || definition.Manifest.HasWebView() || definition.Manifest.Android == nil {
 		t.Fatal("unexpected adapter")
 	}
 	block, _ := maps.Block("map", valid())
@@ -114,14 +114,40 @@ func TestIOSOnlyNegotiation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, renderer := range []string{"android", "webview"} {
-		hello := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable}}})
-		if hello.Error != nil {
-			t.Fatal(hello.Error)
-		}
-		opened := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
-		if opened.Error == nil {
-			t.Fatal("unsupported map opened")
-		}
+	for _, test := range []struct {
+		name, renderer string
+		available      bool
+	}{
+		{"android with provider", "android", true},
+		{"android without provider", "android", false},
+		{"ios", "uikit", true},
+		{"webview", "webview", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			capabilities := map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			}
+			if test.available {
+				capabilities[maps.Name] = nativeui.SupportAvailable
+			}
+			hello := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: capabilities}})
+			if hello.Error != nil {
+				t.Fatal(hello.Error)
+			}
+			opened := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
+			if !test.available {
+				if opened.Error == nil {
+					t.Fatal("unsupported map opened")
+				}
+				return
+			}
+			if opened.Error != nil || opened.Screen == nil || len(opened.Screen.Components) != 1 {
+				t.Fatalf("configured map failed to open: %+v", opened)
+			}
+			if got := opened.Screen.Components[0].Destinations["pin.one"]; got != "/detail" {
+				t.Fatalf("pin.one routes to %q", got)
+			}
+		})
 	}
 }
