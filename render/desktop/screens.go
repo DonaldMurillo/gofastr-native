@@ -170,9 +170,14 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	w.run = run
 	renderer := screensRenderer
-	if chooseFile != nil {
+	if chooseFile != nil || runtime.GOOS == "windows" {
 		renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	}
+	if chooseFile != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+	}
+	if runtime.GOOS == "windows" {
+		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 	}
 	w.controller = nativeframe.NewController(renderer, app, w, run)
 	return w
@@ -741,7 +746,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))
 			}
-		default: // text, date and time
+		default: // text, date, time and number
 			placeholder := field.Placeholder
 			if placeholder == "" && field.Kind == "date" {
 				placeholder = "YYYY-MM-DD"

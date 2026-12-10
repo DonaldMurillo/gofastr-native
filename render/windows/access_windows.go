@@ -22,6 +22,8 @@ var (
 	clsidAccPropServices = windows.GUID{Data1: 0xb5f8350b, Data2: 0x0548, Data3: 0x48b1, Data4: [8]byte{0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}}
 	iidAccPropServices   = windows.GUID{Data1: 0x6e26e776, Data2: 0x04f0, Data3: 0x495d, Data4: [8]byte{0x80, 0xe4, 0x33, 0x30, 0x35, 0x2e, 0x31, 0x69}}
 	propAccName          = windows.GUID{Data1: 0x608d3df8, Data2: 0x8128, Data3: 0x4aa7, Data4: [8]byte{0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}}
+	propAccDescription   = windows.GUID{Data1: 0x4d48dfe4, Data2: 0xbd3f, Data3: 0x491f, Data4: [8]byte{0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}}
+	notifyWinEvent       = user32.NewProc("NotifyWinEvent")
 )
 
 // accessProps is the window thread's IAccPropServices, or 0.
@@ -65,11 +67,20 @@ func guidArgs(guid *windows.GUID) []uintptr {
 
 // setName sets hwnd's accessible name.
 func (a *accessProps) setName(hwnd uintptr, name string) {
+	a.setString(hwnd, propAccName, name)
+}
+
+// setDescription associates an error message with the edit control.
+func (a *accessProps) setDescription(hwnd uintptr, description string) {
+	a.setString(hwnd, propAccDescription, description)
+	notifyWinEvent.Call(0x800d, hwnd, 0xfffffffc, 0) // EVENT_OBJECT_DESCRIPTIONCHANGE
+}
+
+func (a *accessProps) setString(hwnd uintptr, guid windows.GUID, value string) {
 	if a == nil || a.services == nil || hwnd == 0 {
 		return
 	}
-	text := wide(name)
-	guid := propAccName
+	text := wide(value)
 	args := append([]uintptr{uintptr(a.services), hwnd, 0xfffffffc, 0}, guidArgs(&guid)...) // OBJID_CLIENT, CHILDID_SELF
 	args = append(args, uintptr(unsafe.Pointer(text)))
 	syscall.SyscallN(a.method(7), args...) // SetHwndPropStr
@@ -82,8 +93,8 @@ func (a *accessProps) clear(hwnd uintptr) {
 	if a == nil || a.services == nil || hwnd == 0 {
 		return
 	}
-	props := [1]windows.GUID{propAccName}
-	syscall.SyscallN(a.method(9), uintptr(a.services), hwnd, 0xfffffffc, 0, uintptr(unsafe.Pointer(&props[0])), 1) // ClearHwndProps
+	props := [...]windows.GUID{propAccName, propAccDescription}
+	syscall.SyscallN(a.method(9), uintptr(a.services), hwnd, 0xfffffffc, 0, uintptr(unsafe.Pointer(&props[0])), uintptr(len(props))) // ClearHwndProps
 	runtime.KeepAlive(&props)
 }
 

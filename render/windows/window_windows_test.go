@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	// Common controls 6 and per-monitor DPI awareness, as in a built app.
+	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	_ "github.com/DonaldMurillo/gofastr-native/render/windows/manifest"
@@ -351,6 +352,84 @@ func TestWindowFormsEditAndLeave(t *testing.T) {
 	pump(t, w)
 	if len(asked) != 3 || !f.Stopped || active != nil {
 		t.Fatalf("close: asked %d, stopped %v", len(asked), f.Stopped)
+	}
+}
+
+func TestWindowNumberFieldEditSaveAndRestore(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	app := App{Name: "Gallery", ID: "dev.example.gallery", Start: gallerynative.Start, Stop: gallerynative.Stop, Root: gallerynative.Root, Command: gallerynative.Command}
+	w, err := newWindow(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.destroy()
+	w.controller = nativeframe.NewController(renderer, app, w, w.runner)
+	defer w.controller.Shutdown()
+	w.controller.Start(t.TempDir())
+	pump(t, w)
+	open := func() *pane {
+		t.Helper()
+		w.controller.OpenRow(0, 1)
+		pump(t, w)
+		p := w.panes[len(w.frame.Panes)-1]
+		if p.form == nil || p.view.Route != "/gallery/number" {
+			t.Fatalf("number form did not open: %+v", p.view)
+		}
+		return p
+	}
+	p := open()
+	offset, reference := control(t, p, "offset"), control(t, p, "reference")
+	if windowText(offset) != "" || windowText(reference) != "0" || isWindowEnabled(reference) {
+		t.Fatal("expected empty offset and a disabled reference containing zero")
+	}
+	setText(reference, "0.0") // Even a targeted window message cannot change the editor baseline.
+	if state, _ := w.controller.State(1); state.Dirty || state.Values["reference"] != "0" {
+		t.Fatalf("disabled edit changed editor state: %+v", state)
+	}
+	setText(reference, "0")
+	const wmChar = 0x0102
+	for _, key := range "-1." {
+		send(offset, wmChar, uintptr(key), 1)
+	}
+	if state, _ := w.controller.State(1); state.Values["offset"] != "-1." {
+		t.Fatalf("numeric edit notifications: %+v", state)
+	}
+	save := func(p *pane) {
+		t.Helper()
+		send(w.hwnd, wmCommand, uintptr(p.primary.id), p.primary.hwnd)
+		pump(t, w)
+	}
+	save(p)
+	problem := p.form.fields[0].problem
+	if !shown(problem) || windowText(problem) == "" || windowText(offset) != "-1." {
+		t.Fatalf("validation lost partial text or its error: %q, %q", windowText(offset), windowText(problem))
+	}
+
+	w.ask = func(nativeframe.LeavePrompt) string { return "keep" }
+	w.act().Back()
+	pump(t, w)
+	if w.controller.Depth() != 1 {
+		t.Fatal("keeping draft did not leave the editor")
+	}
+	p = open()
+	offset = control(t, p, "offset")
+	if windowText(offset) != "-1." || windowText(p.form.status) != "Restored your offset draft." {
+		t.Fatal("partial draft did not restore into the edit control")
+	}
+	for _, value := range []string{"-1.50", "0", ""} {
+		setText(offset, value)
+		save(p)
+		state, _ := w.controller.State(1)
+		if state.Dirty || state.Values["offset"] != value || windowText(offset) != value || shown(p.form.fields[0].problem) {
+			t.Fatalf("save of %q: state %+v, control %q", value, state, windowText(offset))
+		}
+	}
+	w.act().Back()
+	pump(t, w)
+	p = open()
+	if got := windowText(control(t, p, "offset")); got != "" {
+		t.Fatalf("reopened empty value as %q", got)
 	}
 }
 
