@@ -192,6 +192,9 @@ public final class Services {
     public void releaseCapture(){if(cameraFile!=null){host.revokeUriPermission(TransferProvider.uri(host,cameraFile),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);TransferProvider.remove(cameraFile);cameraFile=null;}}
     public void shareText(String text,Consumer<JSONObject> callback){run(JSON.object("share",JSON.object("text",text)),callback);}
     public void run(JSONObject request,Consumer<JSONObject> callback) {
+        run(request,null,callback);
+    }
+    void run(JSONObject request,KeepAwake.Scope scope,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
@@ -199,6 +202,7 @@ public final class Services {
                 ClipboardManager clipboard=(ClipboardManager)host.getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("",request.getJSONObject("clipboard").optString("text")));finish(outcome("completed","Copied to clipboard."));
             }else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("keepAwake")) finish(host.keepAwake.perform(scope,request.getJSONObject("keepAwake")));
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));

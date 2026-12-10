@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
@@ -40,6 +41,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		session.contract.OperationSupport(CapabilityClipboard, sharing.ClipboardRead) == SupportUnavailable {
 		// Older hosts treat every clipboard request as a write, including empty text.
 		reply.Error = commandFailure("unsupported", "This window cannot read the clipboard.")
+		return
+	}
+	if definition.KeepAwake != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
 		return
 	}
 	if record.serviceID != "" {
