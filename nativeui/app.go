@@ -574,6 +574,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	if err := validateAppMenu(screen.AppMenu, seen); err != nil {
 		return definitionPart("app-menu", err)
 	}
+	if err := validateNotificationAreaMenu(screen.NotificationAreaMenu, seen); err != nil {
+		return definitionPart("notification-area-menu", err)
+	}
 	return nil
 }
 

@@ -1,18 +1,24 @@
 package windows
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 const (
-	notificationIconID = 1
-	ninSelect          = 0x0400
-	ninKeySelect       = 0x0401
-	wmLeftButtonUp     = 0x0202
-	wmContextMenu      = 0x007b
-	notificationOpen   = 1
-	notificationClose  = 2
+	notificationIconID      = 1
+	ninSelect               = 0x0400
+	ninKeySelect            = 0x0401
+	wmLeftButtonUp          = 0x0202
+	wmContextMenu           = 0x007b
+	notificationOpen        = 1
+	notificationClose       = 2
+	notificationFirstAction = 3
 )
 
 type notificationAction uint8
@@ -23,6 +29,7 @@ const (
 	showNotificationMenu
 	focusNotificationIcon
 	closeNotificationWindow
+	selectNotificationScreenAction
 )
 
 func notificationEvent(lparam uintptr, added, menuOpen bool) notificationAction {
@@ -40,6 +47,28 @@ func notificationEvent(lparam uintptr, added, menuOpen bool) notificationAction 
 	}
 }
 
+// notificationMenu keeps the entries bound to the screen and owner that
+// supplied them when the popup opened.
+type notificationMenu struct {
+	owner   uintptr
+	key     string
+	level   int
+	entries []nativeui.MenuEntry
+	stale   bool
+}
+
+func (m *notificationMenu) matches(p nativeframe.PaneView, owner uintptr, state winmenu.State) bool {
+	return !m.stale && state.CanDispatch() && owner == m.owner && p.Key == m.key && p.Level == m.level &&
+		slices.Equal(p.NotificationAreaMenu, m.entries)
+}
+
+func (m *notificationMenu) action(choice uintptr, p nativeframe.PaneView, owner uintptr, state winmenu.State) string {
+	if choice < notificationFirstAction || choice-notificationFirstAction >= uintptr(len(m.entries)) || !m.matches(p, owner, state) {
+		return ""
+	}
+	return m.entries[choice-notificationFirstAction].ActionID
+}
+
 func notificationMenuAction(choice uintptr, sameIcon, added bool, current, opened uint64) notificationAction {
 	if !sameIcon || !added || current != opened {
 		return ignoreNotification
@@ -52,7 +81,7 @@ func notificationMenuAction(choice uintptr, sameIcon, added bool, current, opene
 	case notificationClose:
 		return closeNotificationWindow
 	default:
-		return ignoreNotification
+		return selectNotificationScreenAction
 	}
 }
 
