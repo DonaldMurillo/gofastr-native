@@ -50,6 +50,10 @@ class CalendarProviderFixture {
     static JSONObject add(String destination, boolean allDay) {
         String start = allDay ? "2026-03-08T00:00:00-08:00" : "2026-03-08T09:00:00+02:00";
         String end = allDay ? "2026-03-09T00:00:00-07:00" : "2026-03-08T10:00:00+02:00";
+        return add(destination, allDay, start, end);
+    }
+
+    static JSONObject add(String destination, boolean allDay, String start, String end) {
         return JSON.object("operation", "add", "calendarIdentifier", destination,
             "event", JSON.object("title", "Meeting", "start", start, "end", end,
                 "allDay", allDay, "location", "Office", "notes", "Bring a draft"));
@@ -242,12 +246,35 @@ class CalendarProviderFixture {
         drain();
         result("failed");
         check(p.inserts == 2, "ambiguous default triggered a write");
+        p.calendars.clear();
+        p.calendars.add(row(7L, "Work", 500, 0));
+        p.calendars.add(row(9L, "Personal", 500, 0));
+        calendar(add("", false));
+        drain();
+        result("failed");
+        check(p.inserts == 2, "multiple writable calendars without a primary triggered a write");
         try { calendar(add("content://com.android.calendar/calendars/6", false)); throw new AssertionError("accepted a raw URI"); }
         catch (IllegalArgumentException expected) {}
         for (long i = 10; i < 130; i++) p.calendars.add(row(i, "Calendar " + i, 700, 0));
         calendar(CALENDARS_REQUEST);
         drain();
         check(completed().array("calendars").length() == 100, "calendar list limit");
+    }
+
+    void rejectsInvalidAllDayEvents() throws Exception {
+        host.grants.addAll(List.of(READ, WRITE));
+        host.provider.calendars.add(row(7L, "Work", 500, 0));
+        for (String[] bounds : new String[][]{
+                {"2026-03-08T00:01:00Z", "2026-03-09T00:00:00Z"},
+                {"2026-03-08T00:00:00Z", "2026-03-09T00:01:00Z"},
+                {"2026-03-08T00:00:00Z", "2026-03-08T00:00:00Z"}}) {
+            try {
+                calendar(add(CALENDAR_ID + "7", true, bounds[0], bounds[1]));
+                throw new AssertionError("accepted invalid all-day bounds " + Arrays.toString(bounds));
+            } catch (IllegalArgumentException expected) {}
+            drain();
+            check(host.provider.inserts == 0 && outcomes.isEmpty(), "invalid all-day event reached the provider");
+        }
     }
 
     void providerFailures() throws Exception {
@@ -285,6 +312,7 @@ class CalendarProviderFixture {
         new CalendarProviderFixture().editor();
         new CalendarProviderFixture().boundedReads();
         new CalendarProviderFixture().destinationsAndInsert();
+        new CalendarProviderFixture().rejectsInvalidAllDayEvents();
         new CalendarProviderFixture().providerFailures();
     }
 

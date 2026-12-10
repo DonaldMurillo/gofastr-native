@@ -50,7 +50,9 @@ class CameraPermission {
     }
     static class CalendarEvents {
         static final int PERMISSION_REQUEST=409;
-        void permissionsResult(int[] grants) { throw new AssertionError("wrong callback"); }
+        int calls;
+        int[] received;
+        void permissionsResult(int[] grants) { calls++; received=grants; }
     }
     static class JSON { static String object(String key,String value) { return value; } }
     static class Host {
@@ -100,6 +102,16 @@ class CameraPermission {
             if ("deny".equals(mode)) {
                 if (!"denied".equals(service.status) || host.launches!=0) throw new AssertionError(mode);
             } else if (host.launches!=1 || service.picked!=callback || service.activityCode!=CAMERA) throw new AssertionError(mode);
+            if (service.calendar.calls!=0) throw new AssertionError("camera result reached the calendar");
+        }
+        CameraPermission service=new CameraPermission();
+        Runnable otherPermission=()->{ throw new AssertionError("calendar completed another permission request"); };
+        service.permissionGranted=otherPermission;
+        int[] grants={0,-1};
+        service.permissionsResult(409,grants);
+        if (service.calendar.calls!=1 || !Arrays.equals(service.calendar.received,grants)
+                || service.permissionGranted!=otherPermission || service.status!=null || service.host.launches!=0) {
+            throw new AssertionError("calendar permission must be forwarded exactly once");
         }
     }
 }`)
