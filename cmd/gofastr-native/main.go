@@ -82,6 +82,7 @@ Flags (build, run):
   --calendar        enable iOS calendar events and Android calendar provider access
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
+  --bluetooth-le    enable foreground Bluetooth LE discovery on native Android 12+
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS

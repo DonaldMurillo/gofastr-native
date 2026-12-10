@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
@@ -144,6 +145,7 @@ func admitService(t *testing.T, runtime *Runtime, command Command) Reply {
 
 func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 	definitions := map[string]ServiceRequest{
+		"bluetooth": {ID: "device", BluetoothLE: &bluetoothle.Request{Operation: bluetoothle.Scan, ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"}, DurationMillis: 500, MaxResults: 1}},
 		"network":   {ID: "device", Network: &network.Request{Operation: network.Status}},
 		"calendar":  {ID: "device", Calendar: &calendar.Request{Operation: calendar.Edit, Event: &calendar.Event{Title: "Event", Start: time.Unix(1000, 0), End: time.Unix(2000, 0)}}},
 		"schedule":  {ID: "device", Notification: &notifications.Request{Operation: "schedule", Identifier: "notes:1", Title: "Remember", Route: "/device", Date: "2028-02-29", Time: "10:00"}},
@@ -160,7 +162,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 	for name, definition := range definitions {
 		renderer := "webview"
 		var clipboardOperations []string
-		if definition.Speech != nil {
+		if definition.Speech != nil || definition.BluetoothLE != nil {
 			renderer = "android"
 		}
 		if name == "read" {
@@ -179,6 +181,9 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					}
 					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != "Clipboard sample") {
 						t.Error("continuation lost the clipboard text")
+					}
+					if name == "bluetooth" && status == EffectCompleted && (outcome.BluetoothLE == nil || outcome.BluetoothLE.Devices == nil) {
+						t.Error("continuation lost the completed scan")
 					}
 					return Result{Announcement: string(outcome.Status)}, nil
 				}, nil, renderer, clipboardOperations...)
@@ -202,6 +207,9 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 				}
 				if name == "read" && status == EffectCompleted {
 					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: "Clipboard sample"}
+				}
+				if name == "bluetooth" && status == EffectCompleted {
+					command.ServiceResult.BluetoothLE = &bluetoothle.Result{Devices: []bluetoothle.Device{}}
 				}
 				for attempt := 0; attempt < 2; attempt++ {
 					if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil || reply.Response.Announcement != string(status) {

@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android Bluetooth LE discovery
+
+Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
+for advertised service UUIDs on Android 12 and later. Capability discovery
+does not request permission. Each scan has a duration and result limit, and
+device IDs are opaque and scoped to the app process.
+
+Go checks cover capability negotiation, request and result validation, and
+one-shot outcomes. The controlled JVM provider checks filtered discovery,
+permission failure, cancellation, owner loss, and late callbacks. The renderer
+compiled against the Android SDK and generated Go bindings. Android emulator
+runtime and service smoke, real BLE accessory discovery, physical-device
+acceptance, and TalkBack checks are **NOT RUN**.
+
 ## Android augmented reality
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
