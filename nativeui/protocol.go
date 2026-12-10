@@ -34,6 +34,7 @@ const (
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
 	CapabilityOpenURL         Capability = "open-url/v1"
+	CapabilityAppSettings     Capability = "app-settings/v1"
 	CapabilityAudio           Capability = "audio/v1"
 	CapabilityLive            Capability = "live/v1"
 	CapabilityIncomingShares  Capability = "incoming-shares/v1"
@@ -207,7 +208,7 @@ func BuiltinCapabilities() []Capability {
 }
 
 var builtinCapabilities = map[Capability]bool{
-	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true,
+	CapabilityAnnouncement: true, CapabilityAppSettings: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true,
 	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,

@@ -16,6 +16,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
@@ -77,11 +78,10 @@ func TestCalendarEditOutcomes(t *testing.T) {
 
 func serviceConnection(t *testing.T, runtime *Runtime) string {
 	t.Helper()
-	return serviceConnectionForRenderer(t, runtime, "webview")
+	return connectServiceFixture(t, runtime, serviceHello("webview"))
 }
 
-func serviceConnectionForRenderer(t *testing.T, runtime *Runtime, renderer string, clipboardOperations ...string) string {
-	t.Helper()
+func serviceHello(renderer string, clipboardOperations ...string) *Hello {
 	hello := &Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: map[Capability]Support{
 		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityNotifications: SupportUnavailable,
 		CapabilityCalendar: SupportAvailable, CapabilitySharing: SupportFallback, CapabilityClipboard: SupportFallback, CapabilityAudio: SupportFallback, CapabilityLive: SupportAvailable,
@@ -92,6 +92,11 @@ func serviceConnectionForRenderer(t *testing.T, runtime *Runtime, renderer strin
 	if len(clipboardOperations) != 0 {
 		hello.Operations = map[Capability][]string{CapabilityClipboard: clipboardOperations}
 	}
+	return hello
+}
+
+func connectServiceFixture(t *testing.T, runtime *Runtime, hello *Hello) string {
+	t.Helper()
 	reply := serviceCommand(t, context.Background(), runtime, Command{Kind: "hello", Hello: hello})
 	if reply.Error != nil {
 		t.Fatal(reply.Error)
@@ -105,6 +110,11 @@ func serviceFixture(t *testing.T, definition *ServiceRequest, handler ServiceRes
 }
 
 func serviceFixtureForRenderer(t *testing.T, definition *ServiceRequest, handler ServiceRespond, disabled *atomic.Bool, renderer string, clipboardOperations ...string) (*Runtime, Command) {
+	t.Helper()
+	return serviceFixtureWithHello(t, definition, handler, disabled, serviceHello(renderer, clipboardOperations...))
+}
+
+func serviceFixtureWithHello(t *testing.T, definition *ServiceRequest, handler ServiceRespond, disabled *atomic.Bool, hello *Hello) (*Runtime, Command) {
 	t.Helper()
 	app, err := New("/device", Route{Path: "/device", Screen: func(context.Context, Request) (Screen, error) {
 		actions := []Action{{ID: "start", Label: "Start"}}
@@ -120,7 +130,7 @@ func serviceFixtureForRenderer(t *testing.T, definition *ServiceRequest, handler
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection := serviceConnectionForRenderer(t, runtime, renderer, clipboardOperations...)
+	connection := connectServiceFixture(t, runtime, hello)
 	opened := serviceCommand(t, context.Background(), runtime, Command{Kind: "open", Connection: connection, Route: "/device"})
 	if opened.Error != nil {
 		t.Fatal(opened.Error)
@@ -153,6 +163,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 		"clipboard": {ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}},
 		"read":      {ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
 		"open-url":  {ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}},
+		"settings":  {ID: "device", AppSettings: &settings.Request{Operation: settings.OpenApp}},
 		"audio":     {ID: "device", Audio: &audio.Request{Title: "Record"}, Commit: true},
 		"speak":     {ID: "device", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello", Language: "en-US"}},
 		"recognize": {ID: "device", Speech: &speech.Request{Operation: speech.Recognize}},
@@ -160,16 +171,21 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 	for name, definition := range definitions {
 		renderer := "webview"
 		var clipboardOperations []string
-		if definition.Speech != nil {
+		if definition.Speech != nil || definition.AppSettings != nil {
 			renderer = "android"
 		}
 		if name == "read" {
 			renderer, clipboardOperations = "win32", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
 		}
+		hello := serviceHello(renderer, clipboardOperations...)
+		if definition.AppSettings != nil {
+			hello.Capabilities[CapabilityAppSettings] = SupportAvailable
+			hello.Operations = map[Capability][]string{CapabilityAppSettings: {settings.OpenApp}}
+		}
 		for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
 			t.Run(name+"/"+string(status), func(t *testing.T) {
 				var calls atomic.Int32
-				runtime, command := serviceFixtureForRenderer(t, &definition, func(_ context.Context, request Request, outcome ServiceResult) (Result, error) {
+				runtime, command := serviceFixtureWithHello(t, &definition, func(_ context.Context, request Request, outcome ServiceResult) (Result, error) {
 					calls.Add(1)
 					if request.Values["body"] != "newer draft" || outcome.Status != status {
 						t.Error("continuation lost current draft or observed outcome")
@@ -180,8 +196,14 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != "Clipboard sample") {
 						t.Error("continuation lost the clipboard text")
 					}
+					if name == "settings" && status == EffectCompleted && (outcome.AppSettings == nil || !outcome.AppSettings.HandedOff || outcome.Permission != "") {
+						t.Error("continuation did not receive a handoff-only result")
+					}
+					if name == "status" && status == EffectCompleted && (outcome.Permission != "denied" || outcome.AppSettings != nil) {
+						t.Error("notification status did not report permission independently")
+					}
 					return Result{Announcement: string(outcome.Status)}, nil
-				}, nil, renderer, clipboardOperations...)
+				}, nil, hello)
 				shown := admitService(t, runtime, command)
 				command.Kind, command.Action, command.RequestID = "complete", "start", "start"
 				if replay := serviceCommand(t, context.Background(), runtime, command); replay.ServiceID != shown.ServiceID {
@@ -202,6 +224,12 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 				}
 				if name == "read" && status == EffectCompleted {
 					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: "Clipboard sample"}
+				}
+				if name == "settings" && status == EffectCompleted {
+					command.ServiceResult.AppSettings = &settings.Result{HandedOff: true}
+				}
+				if name == "status" && status == EffectCompleted {
+					command.ServiceResult.Permission, command.ServiceResult.Identifier = "denied", definition.Notification.Identifier
 				}
 				for attempt := 0; attempt < 2; attempt++ {
 					if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil || reply.Response.Announcement != string(status) {
