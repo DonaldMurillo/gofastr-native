@@ -302,6 +302,7 @@ func (c *Controller) refreshLive(s *session, recovered bool) {
 		}
 		c.adopt(s, fresh)
 		fresh.pending, fresh.serial, fresh.liveRecovered = s.pending, s.serial, recovered
+		fresh.paneSerial = s.paneSerial
 		c.stack[at] = fresh
 		c.closeSession(s)
 		c.finish(status)

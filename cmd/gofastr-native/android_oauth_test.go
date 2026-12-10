@@ -14,7 +14,7 @@ func TestAndroidOAuthActionWiring(t *testing.T) {
 	for file, guards := range map[string][]string{
 		"GofastrActivity.java": {
 			`boolean admittedAction = f==current && actionGeneration==foregroundGeneration;`,
-			`services.run(response.optJSONObject("service"),admittedAction,`,
+			`services.run(service,admittedAction,`,
 			`if (services.isOAuthCallback(intent)) return;`,
 			`services.cancelOAuth();`,
 		},
