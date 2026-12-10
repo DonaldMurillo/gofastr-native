@@ -100,7 +100,7 @@ func TestNotificationIconLifecycle(t *testing.T) {
 }
 
 func TestNotificationIconRestoresAndGuardsClose(t *testing.T) {
-	useNotificationTestDesktop(t)
+	usePrivateTestDesktop(t)
 	f, w := openFixtureWindow(t)
 	var deletes int
 	w.notificationIcon = &notificationIcon{added: true, notify: func(command uint32, _ *notifyIconData) bool {
@@ -167,7 +167,7 @@ func TestNotificationIconRestoresAndGuardsClose(t *testing.T) {
 
 func openNotificationMenuWindow(t *testing.T) (*framefixture.Fixture, *window) {
 	t.Helper()
-	useNotificationTestDesktop(t)
+	usePrivateTestDesktop(t)
 	f := framefixture.New(t)
 	f.NotificationAreaMenu = func(s nativeui.Screen) []nativeui.MenuEntry {
 		switch s.Title {
@@ -319,7 +319,7 @@ func assertNotificationPopup(t *testing.T, menu uintptr, labels ...string) {
 }
 
 // Keep programmatic activation off the user's input desktop.
-func useNotificationTestDesktop(t *testing.T) {
+func usePrivateTestDesktop(t *testing.T) {
 	t.Helper()
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
@@ -327,7 +327,7 @@ func useNotificationTestDesktop(t *testing.T) {
 	if previous == 0 {
 		t.Skipf("cannot get the current desktop: %v", err)
 	}
-	name := wide("GoFastrNativeNotificationIconTest-" + strconv.Itoa(int(windows.GetCurrentProcessId())))
+	name := wide("GoFastrNativeTest-" + strconv.Itoa(int(windows.GetCurrentProcessId())))
 	desktop, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x000F01FF, 0) // DESKTOP_ALL_ACCESS
 	if desktop == 0 {
 		t.Skipf("cannot create a private desktop: %v", err)

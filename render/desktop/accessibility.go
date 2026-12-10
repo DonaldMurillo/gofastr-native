@@ -175,9 +175,9 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		case sliderNode:
 			r := item.node.value.(Range)
 			add(accElement{
-				Key: item.node.key, Role: accSliderRole, Name: r.Label,
+				Key: item.node.key, Role: accSliderRole, Name: r.Label, Help: item.node.help,
 				Min: r.Min, Max: r.Max, Step: r.Step,
-				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', 6, 64),
+				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', -1, 64),
 				Enabled: item.focusable(), Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 		case progressNode:

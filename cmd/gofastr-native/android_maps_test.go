@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/maps"
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
 const testMapProvider = `{"tiles":"https://tiles.example.org/{z}/{x}/{y}.png","maxZoom":20,"attribution":"Example tiles","attributionURL":"https://tiles.example.org/credits"}`
@@ -42,6 +45,56 @@ func TestAndroidMapProviderConfig(t *testing.T) {
 		if err := validateDeviceFeatures(app{AndroidMapConfig: "provider.json", Renderer: test.renderer}, test.platform); err == nil {
 			t.Errorf("allowed maps configuration for %s/%s", test.platform, test.renderer)
 		}
+	}
+}
+
+func TestAndroidMapRouteOverlayOperation(t *testing.T) {
+	source, err := fs.ReadFile(maps.Definition().Assets, "GofastrMaps.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations := androidJavaSection(t, string(source), "public List<String> operations(ExtensionHost host)", "}")
+	want := "Collections.singletonList(" + strconv.Quote(maps.RouteOverlayOperation) + ")"
+	if !strings.Contains(operations, want) {
+		t.Fatalf("Android maps must advertise the Go route operation %q, got %s", maps.RouteOverlayOperation, operations)
+	}
+}
+
+func TestAndroidMapComponentOperations(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	source, err := renderandroid.Sources.ReadFile("Extensions.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	fixtures := []struct{ name, source string }{
+		{"Extensions.java", string(source)},
+		{"ExtensionHost.java", "package dev.gofastr.nativeui; final class ExtensionHost {}"},
+		{"View.java", "package android.view; public class View {}"},
+		{"JSONObject.java", "package org.json; public class JSONObject {}"},
+	}
+	classes := filepath.Join(dir, "classes")
+	args := []string{"--release", "11", "-d", classes, filepath.Join("testdata", "AndroidComponentOperationsTest.java")}
+	for _, fixture := range fixtures {
+		path := filepath.Join(dir, fixture.name)
+		if err := writeSource(path, []byte(fixture.source)); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, path)
+	}
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile Android extension discovery fixture: %v\n%s", err, output)
+	}
+	if output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.AndroidComponentOperationsTest",
+		string(maps.Name), maps.RouteOverlayOperation).CombinedOutput(); err != nil {
+		t.Fatalf("Android extension operation discovery: %v\n%s", err, output)
 	}
 }
 
