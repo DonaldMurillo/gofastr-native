@@ -111,14 +111,16 @@ func TestClipboardImageWriteRoutesOnlyToImageHandler(t *testing.T) {
 			t.Fatalf("unexpected image write result: %+v", result)
 		}
 	})
-	request.Clipboard.Image = nil
-	services.perform(request, func(result nativeui.ServiceResult) {
-		results++
-		if result.Status != nativeui.EffectFailed {
-			t.Fatalf("invalid image write settled as %q", result.Status)
-		}
-	})
-	if writes != 1 || results != 3 {
+	for _, invalid := range []*sharing.ClipboardImage{nil, {MediaType: sharing.ClipboardPNGMediaType, Data: []byte("invalid PNG")}} {
+		request.Clipboard.Image = invalid
+		services.perform(request, func(result nativeui.ServiceResult) {
+			results++
+			if result.Status != nativeui.EffectFailed {
+				t.Fatalf("invalid image write settled as %q", result.Status)
+			}
+		})
+	}
+	if writes != 1 || results != 4 {
 		t.Fatalf("writes %d, results %d", writes, results)
 	}
 }

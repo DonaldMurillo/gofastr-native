@@ -33,10 +33,18 @@ func TestClipboardPNGValidation(t *testing.T) {
 	if _, err := png.DecodeConfig(bytes.NewReader(badCRC)); err != nil {
 		t.Fatalf("corrupt PNG fixture must pass header decoding: %v", err)
 	}
+	var large bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&large, image.NewNRGBA(image.Rect(0, 0, 600, 600))); err != nil {
+		t.Fatal(err)
+	}
+	if large.Len() <= MaxImageBytes {
+		t.Fatalf("valid oversized PNG fixture is only %d bytes", large.Len())
+	}
 	for name, invalid := range map[string]ClipboardImage{
 		"empty":      {MediaType: ClipboardPNGMediaType},
 		"type":       {MediaType: "image/jpeg", Data: valid.Data},
-		"oversize":   {MediaType: ClipboardPNGMediaType, Data: append(bytes.Clone(valid.Data), make([]byte, MaxImageBytes)...)},
+		"oversize":   {MediaType: ClipboardPNGMediaType, Data: large.Bytes()},
 		"wide":       testPNG(t, MaxImageDimension+1, 1),
 		"tall":       testPNG(t, 1, MaxImageDimension+1),
 		"truncated":  {MediaType: ClipboardPNGMediaType, Data: valid.Data[:len(valid.Data)-13]},
@@ -69,6 +77,7 @@ func TestClipboardImageWireAndOperation(t *testing.T) {
 		{Operation: ClipboardReadImage, Image: &image},
 		{Operation: ClipboardReadImage, Text: "text"},
 		{Operation: ClipboardWriteImage},
+		{Operation: ClipboardWriteImage, Image: &ClipboardImage{MediaType: ClipboardPNGMediaType, Data: []byte("invalid PNG")}},
 		{Operation: ClipboardWriteImage, Image: &image, Text: "text"},
 	} {
 		if bad.Validate() == nil {
