@@ -72,7 +72,7 @@ func transferStream(id, path, dir string, pick *files.StreamPick) nativeui.Effec
 	}
 	var err error
 	if pick != nil {
-		err = importStream(id, path, dir, pick.MaxBytes)
+		err = importStream(id, path, dir, pick.MaxBytes, os.Open)
 	} else {
 		err = hostfiles.WriteFile(path, func(file *os.File) error { return copyExport(id, file) },
 			func() error { return filebridge.Check(id) })
@@ -104,7 +104,7 @@ func copyExport(id string, file io.Writer) error {
 	}
 }
 
-func importStream(id, path, dir string, maxBytes int64) error {
+func importStream(id, path, dir string, maxBytes int64, open func(string) (*os.File, error)) error {
 	// Check before opening so a directory or device is never used as a
 	// stream. Check the open file again in case the path changed.
 	info, err := os.Stat(path)
@@ -114,7 +114,7 @@ func importStream(id, path, dir string, maxBytes int64) error {
 	if !info.Mode().IsRegular() || info.Size() > maxBytes {
 		return errors.New("invalid input file")
 	}
-	input, err := os.Open(path)
+	input, err := open(path)
 	if err != nil {
 		return err
 	}

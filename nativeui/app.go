@@ -541,6 +541,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	if screen.FileDropAction != "" && !seen[screen.FileDropAction] {
 		return definitionPart("file-drop", errors.New("nativeui: file drop requires a declared screen action"))
 	}
+	if err := validateAppMenu(screen.AppMenu, seen); err != nil {
+		return definitionPart("app-menu", err)
+	}
 	return nil
 }
 

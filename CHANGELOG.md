@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android apps built with `--calendar` can check calendar permission,
+  read events within a bounded date range, list writable calendars, and add
+  events directly. See [calendar events](docs/calendar-events.md).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
@@ -102,6 +105,8 @@ This repository holds two Go modules, tagged separately:
   `build --platform windows --renderer native` writes `<Exe>.exe` and
   `run` starts it. See
   [status](docs/design/status.md#windows-native-renderer).
+- Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
+  offers Save note and Export in the editor's File menu.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or
@@ -199,6 +204,9 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
+- On Windows, GPU screens can opt into a single-file drop target for an existing
+  import action. Gallery's Files screen uses the same streamed import for a drop
+  and for the Open button.
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.
