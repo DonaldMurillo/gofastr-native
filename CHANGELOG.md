@@ -20,6 +20,10 @@ This repository holds two Go modules, tagged separately:
   single postal address when a provider supports it. Go apps can query
   `contacts/v1` for the `single-phone`, `single-email`, `single-postal`,
   and `session` operations. See [contacts](docs/contacts-services.md).
+- Native Android apps can opt into Google Play Billing for non-consumable
+  one-time products. Use `play-billing-libraries` to prepare the dependencies
+  and pass `--play-billing-config` and `--play-billing-libraries` when building.
+  See [in-app purchases](docs/iap.md).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
