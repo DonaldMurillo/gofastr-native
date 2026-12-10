@@ -78,6 +78,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
+- [Status-bar icons](#status-bar-appearance) can follow the app theme or use
+  light or dark colors for the current foreground screen.
 - Clipboard writes and rich sharing require an admitted Go action. Sharing uses
   private, randomly named content URIs with temporary grants. Transfer storage is
   capped and old transfers expire after 24 hours. Closing the share sheet does not
@@ -143,6 +145,38 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Status-bar appearance
+
+Native Android advertises `status-bar/v1` with `light-icons`, `dark-icons`,
+and `reset`. Discovery needs no permission or build flag. Use
+`contract.OperationSupport(nativeui.CapabilityStatusBar, string(operation))`
+to decide which controls to show.
+
+Return a `device/statusbar.Request` from an explicit, non-committing action
+and register its service ID in the route's `Services` map.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "status-icons",
+    StatusBar: &statusbar.Request{Operation: statusbar.LightIcons},
+}}, nil
+```
+
+`LightIcons` and `DarkIcons` name the icon color. `Reset` uses the current app
+theme. The continuation receives an ordinary `ServiceResult` with a status.
+`completed` means the renderer applied the window appearance request. An action
+reply whose screen or foreground session has ended settles as `cancelled`
+if its screen still has a live continuation.
+
+The override belongs to the current screen in its Activity window. Android
+restores the latest app theme when the screen changes, the Activity loses
+foreground ownership, or the Activity is destroyed. Reopening a screen or
+returning to the app starts with the app theme. The service updates only the
+status-bar icon appearance. Native Android uses a masked
+`WindowInsetsController` update on API 30 and newer and the decor view's
+status-bar icon flag on API 24 through 29.
+[Android window appearance API](https://developer.android.com/reference/android/view/WindowInsetsController#setSystemBarsAppearance(int,int)) · [Android decor view flag](https://developer.android.com/reference/android/view/View#SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
 
 ## Speech
 

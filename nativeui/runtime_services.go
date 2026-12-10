@@ -38,6 +38,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
+		return
+	}
 	if definition.Speech != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
 		return

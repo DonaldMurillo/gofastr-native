@@ -9,6 +9,13 @@ save outcome unknown. See [calendar events](../../docs/calendar-events.md).
 The main screen shows the available [scanner modes](../../docs/scanner.md).
 On iOS, **Scan selected image** works with camera access disabled.
 
+## Status-bar icons on Android
+
+Open **Status-bar icons** and tap **Use light icons**. Under **More actions**,
+choose **Use dark icons** or **Use app theme**. Change the icons again, then go
+back or switch apps. The status-bar icons should follow the app theme when you
+return. See [status-bar appearance](../../docs/android.md#status-bar-appearance).
+
 ## Calendar simulator build
 
 ```sh

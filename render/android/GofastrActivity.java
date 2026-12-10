@@ -75,7 +75,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private LinearLayout shell, bar, tabs;
     private FrameLayout viewport;
     private Frame current;
-    private boolean destroyed, started, foreground, navigationPending;
+    private boolean destroyed, started, foreground, topResumed, navigationPending;
     private long foregroundGeneration;
     private int watchGeneration;
     private int privacyGeneration;
@@ -83,11 +83,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private String lockedDestination="";
     private AlertDialog presentation;
     private Services services;
+    private StatusBar statusBar;
     final Appearance appearance = new Appearance(this);
 
     @Override public void onCreate(Bundle state) {
         setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        statusBar = new StatusBar(getWindow(), this::dark);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
         services = new Services(this, backend.streamFiles(), state);
@@ -113,6 +115,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
+                caps.put(StatusBar.CAPABILITY, "available");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -134,6 +137,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
                 operations.put("calendar/v1", calendarProviderEnabled()
@@ -218,18 +222,30 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void systemBars() {
         getWindow().setStatusBarColor(background());
         getWindow().setNavigationBarColor(background());
-        int flags = dark() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if(android.os.Build.VERSION.SDK_INT >= 26 && !dark()) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        getWindow().getDecorView().setSystemUiVisibility(flags);
+        statusBar.themeChanged();
+    }
+    String statusBarAppearance(String operation, boolean admittedAction) {
+        return statusBar.run(operation, admittedAction);
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (events != null) events.motionVisibility(foreground && focused);
     }
 
-    @Override protected void onPause() {
+    @Override public void onTopResumedActivityChanged(boolean topResumed) {
+        super.onTopResumedActivityChanged(topResumed);
+        this.topResumed = topResumed;
+        if (!topResumed) endForegroundScreen();
+    }
+
+    private void endForegroundScreen() {
         foregroundGeneration++;
+        statusBar.clearOverride();
+    }
+
+    @Override protected void onPause() {
         foreground=false;
+        endForegroundScreen();
         if (events != null) events.motionVisibility(false);
         stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
@@ -314,6 +330,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override protected void onDestroy() {
         destroyed=true; stopWatch();
+        statusBar.clearOverride();
         if (events != null) events.close();
         if(presentation!=null) presentation.dismiss(); services.dispose();
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
@@ -352,17 +369,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
         hello.put("operations", new JSONObject(operations));
         try {
-            JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
-            JSONObject error = result.optJSONObject("error");
-            if (error != null && "nativeui: invalid capability \"motion/v1\"".equals(error.optString("message"))) {
-                omitMotion(hello);
+            JSONObject result;
+            JSONObject error;
+            // Older bindings can reject either capability first.
+            while (true) {
                 result = command(JSON.object("kind", "hello", "hello", hello));
                 error = result.optJSONObject("error");
+                String message = error == null ? "" : error.optString("message");
+                if (rejectsCapability(hello, message, StatusBar.CAPABILITY)) omitCapability(hello, StatusBar.CAPABILITY);
+                else if (rejectsCapability(hello, message, MotionSensors.CAPABILITY)) omitCapability(hello, MotionSensors.CAPABILITY);
+                else break;
             }
             if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
             // A binding built against an older Go runtime can still render.
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            omitMotion(hello);
+            omitCapability(hello, MotionSensors.CAPABILITY);
+            omitCapability(hello, StatusBar.CAPABILITY);
             if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
             hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
             return command(JSON.object("kind", "hello", "hello", hello));
@@ -370,14 +392,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            omitMotion(hello);
+            omitCapability(hello, MotionSensors.CAPABILITY);
+            omitCapability(hello, StatusBar.CAPABILITY);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
     }
-    private static void omitMotion(JSONObject hello) throws Exception {
-        hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
-        hello.getJSONObject("operations").remove(MotionSensors.CAPABILITY);
+    private static boolean rejectsCapability(JSONObject hello, String message, String capability) throws Exception {
+        return message.equals("nativeui: invalid capability \"" + capability + "\"") && hello.getJSONObject("capabilities").has(capability);
+    }
+    private static void omitCapability(JSONObject hello, String capability) throws Exception {
+        hello.getJSONObject("capabilities").remove(capability);
+        hello.getJSONObject("operations").remove(capability);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));
@@ -438,6 +464,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void close(Frame frame) { frame.dispose(); if(!frame.instance.isEmpty()) retire(frame.instance); }
     private void show(Frame frame) {
         if(frame.retired)return;
+        if(current != frame) endForegroundScreen();
         if(frame.screen.has("protection"))getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         stopWatch();
@@ -610,8 +637,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         if(f.busy || f.retired || destroyed)return;
-        // A pause ends the foreground action's authority to open a sign-in tab.
-        long actionGeneration = foreground && "action".equals(kind) ? foregroundGeneration : -1;
+        // A pause or screen change ends the action's foreground authority.
+        boolean activeWindow = foreground && (android.os.Build.VERSION.SDK_INT < 29 || topResumed);
+        long actionGeneration = activeWindow && "action".equals(kind) ? foregroundGeneration : -1;
         f.busy=true; stopWatch(); toolbar(); main.removeCallbacks(f.checkpointTask);
         String id=UUID.randomUUID().toString(); JSONObject req=request(f,kind); put(req,"requestId",id);
         if(extra!=null) { JSONObject values=req.optJSONObject("values"); for(Map.Entry<String,String> e:extra.entrySet())put(values,e.getKey(),e.getValue()); }

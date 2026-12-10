@@ -213,6 +213,10 @@ public final class Services {
                 if(authentication==null) finish(outcome("failed", "The sign-in request is invalid."));
                 else oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));
             }
+            else if(request.has("statusBar")) {
+                String operation = request.getJSONObject("statusBar").optString("operation");
+                finish(JSON.object("status", host.statusBarAppearance(operation, admittedAction && foreground)));
+            }
             else if(request.has("deviceInfo")) finish(DeviceInfo.snapshot(host,request.getJSONObject("deviceInfo")));
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));

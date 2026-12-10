@@ -70,6 +70,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android OAuth capability declaration")
 	}
 	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
+	statusBar := read("render/android/StatusBar.java")
+	statusBarCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(statusBar)
+	if len(statusBarCapability) != 2 || !strings.Contains(androidHello, `caps.put(StatusBar.CAPABILITY, "available")`) {
+		t.Fatal("could not find the Android status-bar capability declaration")
+	}
+	android[statusBarCapability[1]] = "available"
+	var statusBarOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
+		statusBarOps = append(statusBarOps, match[1])
+	}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -155,6 +165,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			if profile.Name == "android" {
 				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
 					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
+				}
+				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
+					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
 				}
 			}
 			if profile.Name == "uikit" {
