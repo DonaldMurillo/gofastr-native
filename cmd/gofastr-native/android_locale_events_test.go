@@ -5,7 +5,7 @@ import "testing"
 func TestAndroidAppEventRelayWithFakeLocaleChanges(t *testing.T) {
 	sources := androidDeviceEventStubs()
 	sources["LocaleEventChecks.java"] = androidLocaleEventChecks
-	runAndroidAppEventChecks(t, "LocaleEventChecks", []string{"DeviceInfo.java", "DeviceLocale.java"}, sources)
+	runAndroidAppEventChecks(t, "LocaleEventChecks", []string{"DeviceLocale.java"}, sources)
 }
 
 const androidLocaleEventChecks = `package dev.gofastr.nativeui;
@@ -60,7 +60,7 @@ public class LocaleEventChecks {
     }
 
     void read(String language, String zone) throws Exception {
-        JSONObject reply = DeviceInfo.snapshot(context, JSON.object("operation", "locale"));
+        JSONObject reply = DeviceLocale.read(context, JSON.object("operation", "locale"));
         check("completed".equals(reply.optString("status")) && reply.optJSONObject("deviceInfo")
                 .equals(JSON.object("locale", snapshot(language, zone))), "one-shot locale snapshot");
     }
