@@ -83,7 +83,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onCreate(state);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
-        services = new Services(this, backend.streamFiles());
+        services = new Services(this, backend.streamFiles(), state);
         if (incomingSharesEnabled()) captureIncomingShare(getIntent(), state);
         shell = column(); shell.setBackgroundColor(background());
         shell.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -104,7 +104,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "clipboard", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
-                caps.put("browser/v1", "unavailable");
+                caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -125,7 +125,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 operations.put("calendar/v1", calendarProviderEnabled()
-                    ? Arrays.asList("edit", "status", "read", "calendars", "add")
+                    ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
@@ -161,6 +161,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override protected void onStop() {
         appVisible = false;
+        services.stopped();
         if (events != null) events.visibility(false);
         super.onStop();
     }
@@ -196,6 +197,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        services.save(state);
         if(getIntent()!=null && getIntent().hasExtra(IncomingShares.TOKEN)) state.putString(IncomingShares.TOKEN, getIntent().getStringExtra(IncomingShares.TOKEN));
         if(current!=null) { JSONObject protection=current.screen.optJSONObject("protection");state.putString("route",protection==null?current.screen.optString("route"):protection.optString("lockRoute")); }
         checkpoint(current, null); super.onSaveInstanceState(state);
