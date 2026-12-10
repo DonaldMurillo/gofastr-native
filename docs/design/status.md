@@ -2674,6 +2674,13 @@ backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
 
+Native Android advertises [keep-awake](../android.md#keep-awake) through
+`keep-awake/v1`. An explicit service action sets the foreground screen's window
+flag. Releasing the request, replacing the screen, pausing, or destroying the
+activity clears the renderer's flag. Go admission tests, JVM window flag
+checks, and SDK compilation cover the operation. Emulator, physical-device,
+and accessibility acceptance are **NOT RUN**.
+
 [Thermal status](../deviceinfo.md#thermal-status-on-android) is available on
 native Android API 29 and later through `deviceinfo.ReadThermal` and
 `AppEvents.SubscribeThermal`. The listener runs while a visible activity has
