@@ -434,17 +434,21 @@ public final class SnapshotChecks {
 
     private void reminderStore() throws Exception {
         context.notificationPermission = true;
+        JSONObject repeating = schedule("repeat", "2050-11-05");
+        repeating.put("repeat", "every-24-hours");
+        require("failed".equals(Reminders.perform(context, repeating).optString("status")) &&
+                context.alarmManager.scheduled.isEmpty(), "the WebView adapter cannot schedule repeats");
         for (int i = 0; i < 64; i++) {
             JSONObject request = schedule("note-" + i, "2050-11-05");
-            require(ReminderReceiver.schedule(context, request, Reminders.futureTime(request)), "reminder limit");
+            require(ReminderReceiver.scheduleWebView(context, request, Reminders.futureTime(request)), "reminder limit");
         }
         JSONObject existing = schedule("note-0", "2050-11-06");
         long replacement = Reminders.futureTime(existing);
-        require(!ReminderReceiver.schedule(context, schedule("extra", "2050-11-05"), replacement) &&
-                ReminderReceiver.schedule(context, existing, replacement), "capacity allows replacement only");
+        require(!ReminderReceiver.scheduleWebView(context, schedule("extra", "2050-11-05"), replacement) &&
+                ReminderReceiver.scheduleWebView(context, existing, replacement), "capacity allows replacement only");
         context.alarmManager.reject = true;
         try {
-            ReminderReceiver.schedule(context, existing, replacement + 60000);
+            ReminderReceiver.scheduleWebView(context, existing, replacement + 60000);
             throw new AssertionError("alarm failure swallowed");
         } catch (IllegalStateException expected) {
             require(ReminderReceiver.exists(context, "note-0") && context.alarmManager.scheduled.containsValue(replacement),
@@ -452,9 +456,12 @@ public final class SnapshotChecks {
         }
         context.alarmManager.reject = false;
         ReminderReceiver.cancel(context, "note-1");
-        require(ReminderReceiver.schedule(context, schedule("extra", "2050-11-05"), 0), "cancellation releases capacity");
+        require(ReminderReceiver.scheduleWebView(context, schedule("extra", "2050-11-05"), 0), "cancellation releases capacity");
         ReminderReceiver receiver = new ReminderReceiver();
-        receiver.onReceive(context, context.alarms.get("gofastr-reminder://dev.gofastr.test/extra").intent);
+        android.app.PendingIntent extra = context.alarms.values().stream()
+                .filter(alarm -> alarm.intent.getData().getPathSegments().get(0).equals("extra"))
+                .findFirst().orElseThrow();
+        receiver.onReceive(context, extra.intent);
         require(!ReminderReceiver.exists(context, "extra"), "delivery consumes the one-shot entry");
         Intent tap = context.notificationManager.tap.intent;
         require("/note?id=one".equals(ReminderReceiver.tapRoute(context, tap)), "notification tap retains the local route");
