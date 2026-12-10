@@ -82,6 +82,9 @@ const (
 	CapabilityWindowBrightness  Capability = "window-brightness/v1"
 )
 
+// CapabilitySecondaryWindows lets a screen open a declared route in another window.
+const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
+
 // Support distinguishes a service from an explicitly disclosed fallback.
 type Support string
 
@@ -243,7 +246,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityListReorder:   true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
-	CapabilityScreenOrientation: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
+	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }

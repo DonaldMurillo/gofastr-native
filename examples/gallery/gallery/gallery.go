@@ -260,7 +260,11 @@ var tabs = []nativeui.Tab{
 func tabRoot(path, id, title, prompt string, rows []nativeui.Row, called func(string)) nativeui.Route {
 	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(path + " screen")
-		return nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}, nil
+		screen := nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}
+		if path == Root {
+			screen.Actions = []nativeui.Action{{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}}
+		}
+		return screen, nil
 	}}
 }
 
@@ -437,12 +441,12 @@ func documentRoute(demo *state, called func(string)) nativeui.Route {
 func draftRoute(called func(string)) nativeui.Route {
 	return nativeui.Route{Path: "/gallery/draft", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called("/gallery/draft screen")
-		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Type, then go back to see the leave prompt. Discard clears the local draft.",
+		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Edit the draft, then leave the form to see the draft choices.",
 			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityDrafts, AllowFallback: true}},
 			Actions:  []nativeui.Action{{ID: "finish", Label: "Finish", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Draft: &nativeui.Draft{Key: "gallery-draft", Changed: "Draft saved on this device.", Restored: "Restored your local draft.", BackLabel: "Back",
 				Title: "Keep this draft?", Message: "Your text is stored only on this device.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"},
-				Fields: []nativeui.Field{{Key: "draft-text", Label: "Draft", Placeholder: "Type something, then go back", Kind: "multiline", Style: "body"}}}}, nil
+				Fields: []nativeui.Field{{Key: "draft-text", Label: "Draft", Placeholder: "Type a draft", Kind: "multiline", Style: "body"}}}}, nil
 	}, Actions: map[string]nativeui.Handle{"finish": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		called("/gallery/draft finish")
 		return nativeui.Result{ClearDraft: true, Announcement: "Draft cleared. Nothing else was stored."}, nil
@@ -943,7 +947,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityTable, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilitySecondaryWindows, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityTable, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

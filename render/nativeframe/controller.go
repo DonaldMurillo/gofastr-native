@@ -4,11 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -48,6 +48,11 @@ type FileSurface interface {
 // StreamFileSurface receives the runtime's opaque transfer ID with each stream.
 type StreamFileSurface interface {
 	StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult))
+}
+
+// WindowSurface opens a declared route in a secondary top-level window.
+type WindowSurface interface {
+	OpenWindow(route string)
 }
 
 // Runner moves backend work off the window's thread. work runs elsewhere;
@@ -219,10 +224,11 @@ type Controller struct {
 	tickets uint64
 	serving uint64
 
-	// startDone closes when the app's Start returns; appStarted is set
-	// first if it succeeded. Both are read by Shutdown.
-	startDone  chan struct{}
-	appStarted atomic.Bool
+	// The workers write appStarted and connected. Shutdown reads them after
+	// calls.Wait, even if the UI thread has stopped accepting replies.
+	appStarted bool
+	connected  string
+	shutdown   bool
 	// calls counts backend calls scheduled and not yet returned, so
 	// Shutdown never stops the app under an accepted action.
 	calls sync.WaitGroup
@@ -247,22 +253,31 @@ func NewController(renderer Renderer, app App, surface Surface, run Runner) *Con
 // opens the root route.
 func (c *Controller) Start(dataDir string) {
 	c.begin("Starting…")
-	c.startDone = make(chan struct{})
 	c.run(func() func() {
 		err := c.app.Start(dataDir)
 		if err == nil {
-			c.appStarted.Store(true)
+			c.appStarted = true
 		}
-		close(c.startDone)
 		if err != nil {
 			return func() { c.startFailed("The app could not start: " + err.Error()) }
 		}
 		root := c.app.Root()
-		return func() { c.hello(root) }
+		return func() { c.hello(root, c.startFailed, func() {}) }
 	})
 }
 
-func (c *Controller) hello(root string) {
+// Connect opens route using an already started app. The controller owns its
+// renderer connection. The caller owns the app lifecycle. Call Start or
+// Connect once per controller.
+func (c *Controller) Connect(route string, ready func(error)) {
+	c.begin("Opening…")
+	c.hello(route, func(message string) {
+		c.finish("")
+		ready(errors.New(message))
+	}, func() { ready(nil) })
+}
+
+func (c *Controller) hello(root string, failed func(string), ready func()) {
 	hello := &nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: c.renderer.Name, Capabilities: maps.Clone(c.renderer.Capabilities)}
 	if c.renderer.MediaComponent != "" {
 		hello.Components = []string{c.renderer.MediaComponent}
@@ -283,7 +298,7 @@ func (c *Controller) hello(root string) {
 	}
 	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-			c.startFailed(message)
+			failed(message)
 			return
 		}
 		c.connection = reply.Connection
@@ -293,7 +308,8 @@ func (c *Controller) hello(root string) {
 			c.started = true
 			c.stack = []*session{s}
 			c.finish("")
-		}, func(message string) { c.startFailed("The first screen could not be shown: " + message) })
+			ready()
+		}, func(message string) { failed("The first screen could not be shown: " + message) })
 	})
 }
 
@@ -307,13 +323,14 @@ func (c *Controller) startFailed(message string) {
 // Started reports whether the first screen is showing.
 func (c *Controller) Started() bool { return c.started }
 
-// Shutdown waits for a Start in progress and for every backend call
-// already scheduled, then runs the app's Stop if Start succeeded. Call it
-// once, after Close lets the window go.
+// Shutdown drains commands and releases a secondary-window renderer's
+// connection. Only a controller that started the app runs Stop. Call it
+// after Close lets the window go.
 func (c *Controller) Shutdown() error {
-	if c.startDone == nil {
+	if c.shutdown {
 		return nil
 	}
+	c.shutdown = true
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
 	}
@@ -323,11 +340,23 @@ func (c *Controller) Shutdown() error {
 	}
 	// A watch can wait for seconds; stopping it ends it in the runtime.
 	c.stopLive()
-	c.calls.Wait()
-	if !c.appStarted.Load() {
-		return nil
+	if c.cancelSearch != nil {
+		c.cancelSearch()
+		c.cancelSearch = nil
 	}
-	return c.app.Stop()
+	c.calls.Wait()
+	var err error
+	if c.connected != "" && c.renderer.Capabilities[nativeui.CapabilitySecondaryWindows] == nativeui.SupportAvailable {
+		reply, callErr := call(c.app, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: c.connected})
+		if message := replyFailure(reply, callErr, "Couldn't release the window's screens."); message != "" {
+			err = errors.New(message)
+		}
+	}
+	c.stack, c.waiting = nil, nil
+	if c.appStarted {
+		err = errors.Join(err, c.app.Stop())
+	}
+	return err
 }
 
 // Busy reports whether a request is in flight.
@@ -649,19 +678,30 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
+	c.CloseWithCancel(proceed, func() {})
+}
+
+// CloseWithCancel also reports when the close was blocked or declined.
+// Text recognition in progress is cancelled first and the close resumes
+// when it ends.
+func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
-		c.waiting = func() { c.Close(proceed) }
+		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
 		return
 	}
-	if c.filePending || c.servicePending {
+	if c.filePending || c.servicePending || c.asking {
+		cancelled()
 		return
 	}
 	if !c.started {
 		proceed()
 		return
 	}
-	c.leaveFrom(0, proceed, c.changed)
+	c.leaveFrom(0, proceed, func() {
+		c.changed()
+		cancelled()
+	})
 }
 
 // Edit records a change to field key of the form at level. A disabled
@@ -793,11 +833,18 @@ type fileStream func(string, nativeui.FileRequest, func(nativeui.FileResult))
 
 func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 	s := c.at(level)
-	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" {
+	if s == nil || c.busy || c.asking || (c.sheetAt >= 0 && level < c.sheetAt) || c.renderer.blocked(s.screen) != "" {
 		return
 	}
 	if rowID == "" {
-		if !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
+		index := slices.IndexFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id })
+		if index < 0 {
+			return
+		}
+		if route := s.screen.Actions[index].WindowRoute; route != "" {
+			if surface, ok := c.surface.(WindowSurface); ok && drop == nil {
+				surface.OpenWindow(route)
+			}
 			return
 		}
 	} else if list := s.screen.List; list == nil || len(list.Sections) == 0 || !slices.ContainsFunc(list.OrderedRows(), func(row nativeui.Row) bool {
@@ -1775,6 +1822,9 @@ func (c *Controller) command(command nativeui.Command, done func(nativeui.Reply,
 		}
 		c.order.Unlock()
 		reply, err := call(c.app, command)
+		if command.Kind == "hello" && err == nil && reply.Error == nil {
+			c.connected = reply.Connection
+		}
 		c.order.Lock()
 		c.serving++
 		c.turn.Broadcast()
