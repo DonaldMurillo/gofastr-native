@@ -89,12 +89,13 @@
     pdf417: 'pdf417', aztec: 'aztec', data_matrix: 'datamatrix',
   }));
   const maxScanBytes = 16 * 1024 * 1024;
+  const maxScanHeaderBytes = 256 * 1024;
   const maxScanSide = 4096;
   const maxScanPixels = 16000000;
   const scanTimeout = 10000;
   let scannerDiscovery;
   const scanInput = () => element('input', '', {
-    type: 'file', accept: 'image/*', 'aria-label': 'Choose image', 'data-gfw-scan-input': '',
+    type: 'file', accept: 'image/png,image/jpeg', 'aria-label': 'Choose image', 'data-gfw-scan-input': '',
   });
   const canSelectImage = input => input.type === 'file' && typeof input.files?.item === 'function' && 'oncancel' in input;
   const discoverScanner = () => scannerDiscovery ||= (async () => {
@@ -363,6 +364,36 @@
       return { value, symbology };
     }
   };
+  const scanDimensionsAllowed = (width, height) => Number.isInteger(width) && Number.isInteger(height) &&
+    width > 0 && height > 0 && width <= maxScanSide && height <= maxScanSide && width * height <= maxScanPixels;
+  const scanImageSize = async file => {
+    const length = Math.min(file.size, maxScanHeaderBytes);
+    const data = new DataView(await file.slice(0, length).arrayBuffer());
+    if (data.byteLength !== length || length < 4) throw new Error('Incomplete image header.');
+    if (length >= 33 && data.getUint32(0) === 0x89504e47 && data.getUint32(4) === 0x0d0a1a0a &&
+        data.getUint32(8) === 13 && data.getUint32(12) === 0x49484452) {
+      return [data.getUint32(16), data.getUint32(20)];
+    }
+    if (data.getUint16(0) === 0xffd8) {
+      let size;
+      let offset = 2;
+      while (offset + 4 <= length && data.getUint8(offset++) === 0xff) {
+        while (offset < length && data.getUint8(offset) === 0xff) offset++;
+        if (offset + 2 >= length) break;
+        const marker = data.getUint8(offset++);
+        if (marker === 0xda && size) return size;
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) break;
+        const segment = data.getUint16(offset);
+        if (segment < 2 || segment > length - offset) break;
+        if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+          if (segment < 8 || size) break;
+          size = [data.getUint16(offset + 5), data.getUint16(offset + 3)];
+        }
+        offset += segment;
+      }
+    }
+    throw new Error('Choose a JPEG or PNG image.');
+  };
   const decodeScan = async view => {
     if (!activeScan(view) || view.started || document.hidden) return;
     const files = view.scanInput.files;
@@ -379,14 +410,20 @@
     view.scanTimer = setTimeout(() => void fail('Image scanning timed out.'), scanTimeout);
     let outcome;
     try {
+      const size = await scanImageSize(file);
+      if (!activeScan(view)) return;
+      if (document.hidden) { cancel(view); return; }
+      if (!scanDimensionsAllowed(...size)) {
+        await fail('Choose an image up to 4096 pixels per side and 16 megapixels.');
+        return;
+      }
       const bitmap = await window.createImageBitmap(file);
       if (!(bitmap instanceof window.ImageBitmap)) throw new Error('Invalid decoded image.');
       if (!activeScan(view)) { bitmap.close(); return; }
       view.scanBitmap = bitmap;
       if (document.hidden) { cancel(view); return; }
       const { width, height } = bitmap;
-      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
-          width > maxScanSide || height > maxScanSide || width * height > maxScanPixels) {
+      if (!scanDimensionsAllowed(width, height)) {
         await fail('Choose an image up to 4096 pixels per side and 16 megapixels.');
         return;
       }

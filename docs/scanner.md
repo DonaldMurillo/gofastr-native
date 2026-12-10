@@ -52,10 +52,11 @@ searches the intersection of the browser's reported formats and the request.
 Live and still-camera modes, and requests with no matching formats, settle as
 `unsupported`.
 
-**Choose image** opens the browser's file picker. The renderer decodes the
-selected file locally, with a 16 MiB file limit and a ten-second scan timeout.
-It checks decoded images against limits of 4096 pixels per side and 16 megapixels
-before passing the bitmap to the barcode detector. It releases the bitmap after
+**Choose image** opens the browser's file picker for PNG and JPEG images.
+The renderer checks the file header for limits of 4096 pixels per side and
+16 megapixels before decoding. It checks the decoded size again before
+detecting barcodes. The file limit is 16 MiB and the whole scan has a
+ten-second timeout. The renderer releases the bitmap after
 settlement and discards late results after page departure. The picker may
 temporarily hide the page. If it returns a selection during that time, scanning
 waits for the page to become visible again. Hiding the page during decoding
