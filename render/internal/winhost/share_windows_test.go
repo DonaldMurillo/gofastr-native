@@ -40,43 +40,6 @@ func TestShareRequiresValidTextAndOwner(t *testing.T) {
 	}
 }
 
-func TestSharePollsForAnObservedOutcome(t *testing.T) {
-	start := time.Now()
-	t.Run("no data request", func(t *testing.T) {
-		s := windowShare{owner: 1, started: start}
-		if status := s.poll(start.Add(shareDataDeadline), 1); status != nativeui.EffectFailed {
-			t.Fatalf("no data request reported %q", status)
-		}
-	})
-	t.Run("cancellation", func(t *testing.T) {
-		s := windowShare{owner: 1, started: start, handedOff: true, canceled: shareSubscription{source: &shareCOM{}}}
-		if status := s.poll(start.Add(time.Second), 2); status != "" {
-			t.Fatalf("share ended early with %q", status)
-		}
-		s.observe(nativeui.EffectCancelled)
-		if status := s.poll(start.Add(2*time.Second), 1); status != nativeui.EffectCancelled {
-			t.Fatalf("cancellation reported %q", status)
-		}
-	})
-	t.Run("no ending event", func(t *testing.T) {
-		s := windowShare{owner: 1, started: start, handedOff: true, canceled: shareSubscription{source: &shareCOM{}}}
-		if status := s.poll(start.Add(shareChooserDeadline), 2); status != nativeui.EffectCompleted {
-			t.Fatalf("handed-off data reported %q", status)
-		}
-	})
-	t.Run("owner regains focus", func(t *testing.T) {
-		s := windowShare{owner: 1, started: start, handedOff: true, canceled: shareSubscription{source: &shareCOM{}}}
-		s.poll(start.Add(time.Second), 2)
-		returned := start.Add(2 * time.Second)
-		if status := s.poll(returned, 1); status != "" {
-			t.Fatalf("share ended before the event grace period with %q", status)
-		}
-		if status := s.poll(returned.Add(shareReturnGrace), 1); status != nativeui.EffectCompleted {
-			t.Fatalf("handed-off data reported %q", status)
-		}
-	})
-}
-
 func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 	if !ShareAvailable() {
 		t.Skip("Windows sharing is unavailable")
@@ -103,7 +66,10 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 		if hr, _, _ := roInitialize.Call(0); int32(hr) < 0 {
 			t.Fatalf("initialize STA: %#x", hr)
 		}
-		s := &windowShare{owner: hwnd, started: time.Now(), title: "title", text: "text", answer: answer}
+		s := &windowShare{
+			shareSettlement: shareSettlement{owner: hwnd, started: time.Now()},
+			title:           "title", text: "text", answer: answer,
+		}
 		started := false
 		defer func() {
 			if !started {

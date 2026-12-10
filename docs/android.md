@@ -55,6 +55,10 @@ WorkManager, AndroidX, or Gradle dependency is added.
 - The [barcode scanner](scanner.md) (`scanner/v1`) is the opt-in
   `extension/barcode` adapter. It reads one code offline from a system camera
   photo or a selected image.
+- [Maps](maps.md) (`gofastr.maps/v1`) use online HTTPS raster tiles when
+  built with `--android-map-config`. The same Go component supports regions,
+  selectable pins and local detail routes on iOS and Android. Use `--location`
+  alongside the map configuration to allow its foreground position indicator.
 - The media library owns its compiled factory. Keyed images and attachment cards
   update without replacing editors. Local audio has play/pause/seek controls and
   releases playback on backgrounding, navigation, or component removal.
@@ -71,9 +75,10 @@ WorkManager, AndroidX, or Gradle dependency is added.
   capped and old transfers expire after 24 hours. Closing the share sheet does not
   prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar
-  permission. Closing it does not confirm saving. Missing apps report
-  unsupported; `status`, `add` and `read` report unsupported.
-  See [calendar events](calendar-events.md) for bounds and acceptance limits.
+  permission and report closure with the save outcome unknown. Build with
+  `--calendar` for authorization status, bounded event reads, writable calendar
+  discovery and direct inserts with provider confirmation. See
+  [calendar events](calendar-events.md) for permissions, bounds and acceptance.
 - Recording requires `--microphone-usage`, then Android permission at the user's
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled

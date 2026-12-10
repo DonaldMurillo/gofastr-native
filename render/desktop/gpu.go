@@ -638,7 +638,7 @@ type keyEvents struct {
 }
 
 func (w *gpuWindow) keyboard() {
-	if w.inputKeys() {
+	if w.inputKeys() || w.handleScreenShortcuts() {
 		return
 	}
 	just := inpututil.IsKeyJustPressed
