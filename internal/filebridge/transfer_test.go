@@ -42,7 +42,7 @@ func TestInterruptedImportDiscardsScratchFile(t *testing.T) {
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 				t.Fatalf("scratch file survived: %v, %v", entries, err)
 			}
-			if _, err := scratch.Stat(); !errors.Is(err, os.ErrClosed) || task.imported != nil {
+			if _, err := scratch.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) || task.imported != nil {
 				t.Fatalf("scratch descriptor survived release: %v", err)
 			}
 		})

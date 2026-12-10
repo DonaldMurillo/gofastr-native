@@ -13,6 +13,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -33,7 +34,7 @@ func TestStreamExportPreservesDestinationUntilComplete(t *testing.T) {
 			}
 			return io.NopCloser(source), nil
 		})
-		status := transferStream(id, path, dir, nil)
+		status := hostfiles.TransferStream(id, path, dir, nil, nil)
 		filebridge.Release(id)
 		want, wantStatus := existing, nativeui.EffectFailed
 		if succeeds {
@@ -64,7 +65,7 @@ func TestStreamImportRejectsUnsuitableInput(t *testing.T) {
 		id := t.Name()
 		checked := 0
 		filebridge.ClaimImport(id, limit, func(string, string) error { checked++; return nil })
-		status := transferStream(id, path, dir, &files.StreamPick{Title: "Import", MaxBytes: limit})
+		status := hostfiles.TransferStream(id, path, dir, &files.StreamPick{Title: "Import", MaxBytes: limit}, nil)
 		filebridge.Release(id)
 		// The size and file type are checked before any metadata is
 		// accepted or a scratch file is opened.
@@ -96,7 +97,7 @@ func TestStreamImportRejectsFileThatChangesSize(t *testing.T) {
 			_, err = file.Write([]byte("more"))
 			return err
 		})
-		status := transferStream(id, path, dir, &files.StreamPick{Title: "Import", MaxBytes: 1 << 20})
+		status := hostfiles.TransferStream(id, path, dir, &files.StreamPick{Title: "Import", MaxBytes: 1 << 20}, nil)
 		handle := task.TakeImport()
 		filebridge.Release(id)
 		if status != nativeui.EffectFailed || handle != nil {
@@ -130,28 +131,13 @@ func TestStreamExportCancelledAtEOFKeepsDestination(t *testing.T) {
 	filebridge.ClaimExport(id, func(context.Context) (io.ReadCloser, error) {
 		return cancelOnClose{Reader: bytes.NewReader([]byte("replacement")), id: id}, nil
 	})
-	status := transferStream(id, path, dir, nil)
+	status := hostfiles.TransferStream(id, path, dir, nil, nil)
 	filebridge.Release(id)
 	if got, err := os.ReadFile(path); status != nativeui.EffectCancelled || err != nil || string(got) != "existing file" {
 		t.Fatalf("cancelled export returned %s and left %q: %v", status, got, err)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("partial export survived: %v, %v", entries, err)
-	}
-}
-
-type failedWriter struct{}
-
-func (failedWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
-
-func TestCopyExportStopsOnWriteError(t *testing.T) {
-	id := t.Name()
-	task := filebridge.ClaimExport(id, func(context.Context) (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(make([]byte, 3*filebridge.ChunkSize))), nil
-	})
-	defer filebridge.Release(id)
-	if err := copyExport(id, failedWriter{}); err == nil || task.ExportReady() {
-		t.Fatalf("export continued after a failed write: %v", err)
 	}
 }
 
