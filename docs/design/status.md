@@ -710,6 +710,19 @@ icon. Native Notes built through the CLI with and without the icon.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
+Win32 advertises `secondary-windows/v1`. Gallery's **Open draft in new
+window** button uses `Action.WindowRoute` to open its draft form in a
+secondary window. Both windows share one Go app lifecycle. Each window
+has its own runtime connection, screen stack, and dialog owner. Closing
+the secondary window ends its connection and leaves the primary
+window open. A draft key can have only one window owner at a time.
+
+A private Windows desktop fixture opened Gallery's secondary window,
+retried the action, and checked the owner handle passed to each file chooser. It
+also checked a failed open, Keep Editing, Keep Draft, draft restoration,
+and app shutdown with a secondary window open. Physical keyboard and
+mouse input, UI Automation, and screen-reader checks were NOT RUN.
+
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
 date and time pickers for `date` and `time` (with a check box when the

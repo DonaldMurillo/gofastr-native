@@ -127,6 +127,9 @@ This repository holds two Go modules, tagged separately:
   [status](docs/design/status.md#windows-native-renderer).
 - Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
   offers Save note and Export in the editor's File menu.
+- Win32 screens can use `Action.WindowRoute` to open a registered route in
+  a secondary window. Gallery's **Open draft in new window** button
+  demonstrates keeping a draft without closing the primary window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or

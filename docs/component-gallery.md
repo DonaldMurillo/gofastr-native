@@ -41,6 +41,11 @@ In the Windows GPU window, drop the exported file from Explorer onto the
 Files pane to run the same import and check the digest again. The pane
 accepts one file up to 64 MiB.
 
+On Win32, run `gofastr-native run --platform windows --renderer native
+--pkg ./examples/gallery/gallerynative`. In **Controls**, choose **Open
+draft in new window**. Enter text in the second window and close it with
+**Keep draft**. Use the same button to reopen the draft.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See

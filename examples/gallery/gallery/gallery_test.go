@@ -193,7 +193,9 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			values["name"] = "Ada"
 		}
 		for _, action := range screen.Actions {
-			attempts = append(attempts, attempt{id: action.ID, form: values})
+			if action.WindowRoute == "" {
+				attempts = append(attempts, attempt{id: action.ID, form: values})
+			}
 		}
 		if screen.List != nil {
 			for _, row := range screen.List.Rows {

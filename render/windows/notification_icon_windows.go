@@ -157,7 +157,7 @@ func (w *window) notificationIconMessage(msg uint32, lparam uintptr) bool {
 func (w *window) notificationIconMenu() {
 	owner := w.dialogOwner()
 	if !isWindowEnabled(owner) {
-		w.activateFromNotificationIcon()
+		w.activate()
 		return
 	}
 	menu, _, _ := createPopupMenu.Call()
@@ -204,7 +204,7 @@ func notificationIconAnchor(hwnd uintptr) point {
 }
 
 func (w *window) notificationIconCommand(choice uintptr) {
-	w.activateFromNotificationIcon()
+	w.activate()
 	// A native dialog over the main window or a sheet must finish before
 	// another close request.
 	if notificationCloseAllowed(choice, isWindowEnabled(w.dialogOwner())) {
@@ -212,7 +212,7 @@ func (w *window) notificationIconCommand(choice uintptr) {
 	}
 }
 
-func (w *window) activateFromNotificationIcon() {
+func (w *window) activate() {
 	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 {
 		showWindow.Call(w.hwnd, 9) // SW_RESTORE
 	} else if visible, _, _ := isWindowVisible.Call(w.hwnd); visible == 0 {

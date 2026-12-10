@@ -57,6 +57,9 @@ const (
 	CapabilitySpeechRecognition Capability = "speech-recognition/v1"
 )
 
+// CapabilitySecondaryWindows lets a screen open a declared route in another window.
+const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
+
 // Support distinguishes a service from an explicitly disclosed fallback.
 type Support string
 
@@ -214,7 +217,8 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySecondaryWindows: true,
+	CapabilitySignInWithApple:  true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
 
 // EffectStatus describes an observed platform outcome, including user cancellation.

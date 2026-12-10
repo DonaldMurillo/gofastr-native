@@ -44,7 +44,7 @@ type Runtime struct {
 	mu                 sync.Mutex
 	mutations          sync.Mutex
 	draftWrites        sync.Mutex
-	draftOwners        map[string]string
+	draftOwners        map[string]draftOwner
 	presentationMu     sync.Mutex
 	presentationOwners map[string]string
 	watchSlots         chan struct{}
@@ -58,6 +58,11 @@ type Runtime struct {
 type runtimeConnection struct {
 	contract Contract
 	used     time.Time
+}
+
+type draftOwner struct {
+	instance, connection string
+	win32                bool
 }
 
 type runtimeSession struct {
@@ -146,7 +151,7 @@ func NewRuntime(app *App, options RuntimeOptions) (*Runtime, error) {
 	if options.MaxSessions < 1 || options.MaxSessions > 4096 || options.IdleTimeout < time.Second {
 		return nil, errors.New("nativeui: invalid runtime limits")
 	}
-	runtime := &Runtime{app: app, options: options, connections: make(map[string]runtimeConnection), sessions: make(map[string]*runtimeSession), draftOwners: make(map[string]string), presentationOwners: make(map[string]string), watchSlots: make(chan struct{}, options.MaxSessions)}
+	runtime := &Runtime{app: app, options: options, connections: make(map[string]runtimeConnection), sessions: make(map[string]*runtimeSession), draftOwners: make(map[string]draftOwner), presentationOwners: make(map[string]string), watchSlots: make(chan struct{}, options.MaxSessions)}
 	if _, err := rand.Read(runtime.traceSalt[:]); err != nil {
 		return nil, errors.New("nativeui: secure diagnostics salt unavailable")
 	}
@@ -242,6 +247,9 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	runtime.mu.Unlock()
 	if !exists {
+		if command.Kind == "disconnect" {
+			return reply
+		}
 		reply.Error = commandFailure("expired", "This renderer connection expired. Reopen the screen; actions were not retried.")
 		return reply
 	}
@@ -266,6 +274,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	if command.Kind == "open" {
 		return runtime.open(ctx, command, connection.contract, reply)
+	}
+	if command.Kind == "disconnect" {
+		reply.Error = runtime.disconnect(command.Connection)
+		return reply
 	}
 	runtime.mu.Lock()
 	session := runtime.sessions[command.Instance]
@@ -300,18 +312,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		if session.active {
 			reply.Error = commandFailure("pending", "Wait for the pending action before closing this screen.")
 		} else {
-			if runtime.options.OnClose != nil {
-				runtime.options.OnClose(session.screen.Route)
-			}
-			session.closed = true
-			runtime.cancelWatch(session)
-			runtime.releasePresentation(session)
-			runtime.releaseFiles(session)
-			runtime.releaseService(session)
-			runtime.releaseDraft(session)
-			if session.screen.Protection != nil {
-				runtime.scrubProtected(session)
-			}
+			runtime.retireSession(session)
 		}
 		return reply
 	}
@@ -413,18 +414,6 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	}
 	reply.Instance = runtimeID()
 	session := &runtimeSession{connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
-	previousOwner := ""
-	rollbackOwner := func() {
-		runtime.draftWrites.Lock()
-		defer runtime.draftWrites.Unlock()
-		if runtime.draftOwners[session.draftKey] == reply.Instance {
-			if previousOwner == "" {
-				delete(runtime.draftOwners, session.draftKey)
-			} else {
-				runtime.draftOwners[session.draftKey] = previousOwner
-			}
-		}
-	}
 	if screen.Form != nil {
 		baseline := make(behavior.Values)
 		for _, field := range screen.Form.Fields {
@@ -438,39 +427,6 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		if screen.Form.Draft != nil {
 			session.draftKey = screen.Form.Draft.Key
 		}
-		if runtime.options.Drafts != nil && session.draftKey != "" {
-			runtime.draftWrites.Lock()
-			draft, found, loadErr := runtime.options.Drafts.Load(ctx, session.draftKey)
-			if loadErr == nil {
-				previousOwner = runtime.draftOwners[session.draftKey]
-				runtime.draftOwners[session.draftKey] = reply.Instance
-			}
-			runtime.draftWrites.Unlock()
-			if loadErr != nil {
-				reply.Error = commandFailure("draft", "Local draft recovery is unavailable. Your saved note has not changed.")
-				return reply
-			}
-			if found {
-				revision := draft.DraftRevision()
-				session.draft, session.draftStored = &revision, true
-			}
-			if found && (draft.Pending || draft.Outcome == behavior.SaveUnknown || !maps.Equal(draft.Current, draft.Baseline)) {
-				current := map[string]string(editorValues(screen, draft.Current))
-				for _, field := range screen.Form.Fields {
-					if field.Disabled {
-						current[field.Key] = field.Value
-					}
-				}
-				draft.Current = behavior.Values(current)
-				session.restoreBaseline = behavior.Values(editorValues(screen, draft.Baseline))
-				if err := session.editor.Restore(draft); err != nil {
-					rollbackOwner()
-					reply.Error = commandFailure("draft", "The local draft could not be restored safely.")
-					return reply
-				}
-				session.restored = true
-			}
-		}
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
@@ -480,10 +436,21 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		return reply
 	}
 	runtime.expire()
+	if _, exists := runtime.connections[command.Connection]; !exists {
+		reply.Instance = ""
+		reply.Error = commandFailure("expired", "This renderer connection is no longer active.")
+		return reply
+	}
 	if len(runtime.sessions) >= runtime.options.MaxSessions {
-		rollbackOwner()
+		reply.Instance = ""
 		reply.Error = commandFailure("busy", "Too many active screens. Close an unused screen before continuing.")
 		return reply
+	}
+	if runtime.options.Drafts != nil && session.draftKey != "" {
+		if failure := runtime.restoreDraft(ctx, session, reply.Instance); failure != nil {
+			reply.Instance, reply.Error = "", failure
+			return reply
+		}
 	}
 	runtime.sessions[reply.Instance] = session
 	for _, previous := range runtime.sessions {
@@ -732,7 +699,7 @@ func (runtime *Runtime) persist(ctx context.Context, session *runtimeSession) (f
 	runtime.draftWrites.Lock()
 	defer runtime.draftWrites.Unlock()
 	snapshot := session.editor.Snapshot()
-	if session.draftKey != "" && runtime.draftOwners[session.draftKey] != snapshot.InstanceID {
+	if session.draftKey != "" && runtime.draftOwners[session.draftKey].instance != snapshot.InstanceID {
 		session.draftStored = false
 		return commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 	}
@@ -741,7 +708,7 @@ func (runtime *Runtime) persist(ctx context.Context, session *runtimeSession) (f
 		snapshot.Dirty = !maps.Equal(snapshot.Current, snapshot.Baseline)
 	}
 	if session.nextDraftKey != "" {
-		if owner := runtime.draftOwners[session.nextDraftKey]; owner != "" && owner != snapshot.InstanceID {
+		if owner := runtime.draftOwners[session.nextDraftKey].instance; owner != "" && owner != snapshot.InstanceID {
 			session.draftStored = false
 			return commandFailure("superseded", "The saved draft belongs to a newer screen. Reopen this editor before making further changes.")
 		}
@@ -749,7 +716,7 @@ func (runtime *Runtime) persist(ctx context.Context, session *runtimeSession) (f
 			session.draftStored = false
 			return draftFailure()
 		}
-		runtime.draftOwners[session.nextDraftKey] = snapshot.InstanceID
+		runtime.draftOwners[session.nextDraftKey] = session.draftOwner(snapshot.InstanceID)
 		if failure := runtime.clearDraftLocked(ctx, session); failure != nil {
 			return failure
 		}
@@ -787,7 +754,7 @@ func (runtime *Runtime) clearDraft(ctx context.Context, session *runtimeSession)
 }
 
 func (runtime *Runtime) clearDraftLocked(ctx context.Context, session *runtimeSession) *ActionError {
-	if runtime.options.Drafts != nil && session.editor != nil && session.draftKey != "" && runtime.draftOwners[session.draftKey] != session.editor.Snapshot().InstanceID {
+	if runtime.options.Drafts != nil && session.editor != nil && session.draftKey != "" && runtime.draftOwners[session.draftKey].instance != session.editor.Snapshot().InstanceID {
 		return commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 	}
 	if runtime.options.Drafts != nil && session.draft != nil {
@@ -819,11 +786,11 @@ func (runtime *Runtime) ownsDraft(session *runtimeSession) bool {
 	defer runtime.draftWrites.Unlock()
 	instance := session.editor.Snapshot().InstanceID
 	if session.nextDraftKey != "" {
-		if owner := runtime.draftOwners[session.nextDraftKey]; owner != "" && owner != instance {
+		if owner := runtime.draftOwners[session.nextDraftKey].instance; owner != "" && owner != instance {
 			return false
 		}
 	}
-	return runtime.draftOwners[session.draftKey] == instance
+	return runtime.draftOwners[session.draftKey].instance == instance
 }
 
 func (runtime *Runtime) releaseDraft(session *runtimeSession) {
@@ -833,7 +800,7 @@ func (runtime *Runtime) releaseDraft(session *runtimeSession) {
 	runtime.draftWrites.Lock()
 	defer runtime.draftWrites.Unlock()
 	for _, key := range []string{session.draftKey, session.nextDraftKey} {
-		if runtime.draftOwners[key] == session.editor.Snapshot().InstanceID {
+		if runtime.draftOwners[key].instance == session.editor.Snapshot().InstanceID {
 			delete(runtime.draftOwners, key)
 		}
 	}
@@ -872,22 +839,17 @@ func (runtime *Runtime) expire() {
 	now := runtime.options.Now()
 	for identifier, session := range runtime.sessions {
 		session.mu.Lock()
-		if !session.active && (session.closed || now.Sub(session.used) > runtime.options.IdleTimeout) {
-			if !session.closed && runtime.options.OnClose != nil {
-				runtime.options.OnClose(session.screen.Route)
-			}
-			session.closed = true
-			runtime.cancelWatch(session)
-			runtime.releasePresentation(session)
-			runtime.releaseFiles(session)
-			runtime.releaseService(session)
-			runtime.releaseDraft(session)
+		idle := session.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(session.used) > runtime.options.IdleTimeout
+		if !session.active && (session.closed || idle) {
+			runtime.retireSession(session)
 			delete(runtime.sessions, identifier)
 		}
 		session.mu.Unlock()
 	}
 	for identifier, connection := range runtime.connections {
-		if now.Sub(connection.used) > runtime.options.IdleTimeout {
+		// Win32 releases its own connections. An idle window can still be
+		// showing a draft or waiting for a system dialog to answer.
+		if connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > runtime.options.IdleTimeout {
 			delete(runtime.connections, identifier)
 			runtime.options.Events.detach(identifier)
 		}

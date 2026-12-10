@@ -261,7 +261,7 @@ func TestWindowStreamImportInterrupted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sheet, err := newTopLevel(w.app, w, instance)
+			sheet, err := newTopLevel(w.app, w, instance, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

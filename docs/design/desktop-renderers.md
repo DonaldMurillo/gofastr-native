@@ -183,6 +183,24 @@ after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
 the window thread, in the order they were made.
 
+### Secondary windows on Win32
+
+Use a screen action with `WindowRoute` to open a registered literal route.
+The action takes no Go handler. Win32 shows it after negotiating
+`secondary-windows/v1`. Other renderers omit the action.
+
+```go
+nativeui.Action{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}
+```
+
+An app can open one secondary window at a time. Invoking the same action
+brings the existing window forward. Each window has its own navigation
+and editor state. If one window owns a draft, the other can open it after
+that owner closes the editor. Closing the secondary window uses its
+normal draft prompt and leaves the app running. Closing the primary
+window closes the secondary through its draft prompt before stopping the
+app. Keep Editing cancels the close.
+
 ### Keyboard shortcuts for screen actions
 
 The Win32 and Windows GPU renderers run named screen actions from an
