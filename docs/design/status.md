@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android repeating reminders
+
+Native Android advertises `repeating-notifications/v1`. A local reminder can
+repeat every 24 hours or 7 days through the existing inexact alarm provider.
+The device resolves the first local date and time. Repeats stay on that fixed
+interval until the app cancels or replaces the identifier. See
+[local reminders](../android.md#local-reminders).
+
+Go checks cover request validation, capability admission and route registration.
+The controlled Java checks cover permission denial, replacement, cancellation,
+obsolete delivery and restore logic. The native renderer compiles against the
+Android SDK and generated Go bindings. Emulator service smoke, device
+scheduling and notification taps, reboot, and accessibility are **NOT RUN**.
+
 ## Android augmented reality
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
