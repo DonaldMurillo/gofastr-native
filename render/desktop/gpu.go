@@ -45,6 +45,7 @@ type gpuWindow struct {
 	text       gpuTextInput
 	previews   previewTextures
 	appMenu    gpuAppMenu
+	tray       gpuNotificationArea
 	drops      fileDropHost
 }
 
@@ -278,6 +279,7 @@ func (w *gpuWindow) refresh() {
 			w.drag = ""
 		}
 	}
+	w.notificationAreaSync()
 }
 
 // closeRequested reports whether the window closes now. A request goes
@@ -310,6 +312,7 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
+			w.notificationAreaClose()
 			w.appMenuClose()
 			w.closeFileDrops()
 			w.accessibilityClose()
@@ -335,6 +338,9 @@ func (w *gpuWindow) Update() (err error) {
 	x, y := ebiten.CursorPositionF()
 	w.pointer(w.deviceScale.logicalPoint(x, y))
 	w.keyboard()
+	if w.err == nil && w.notificationAreaUpdate() {
+		return ebiten.Termination
+	}
 	if w.err == nil && ebiten.IsWindowVisible() {
 		w.accessibilityUpdate()
 		w.appMenuUpdate()
