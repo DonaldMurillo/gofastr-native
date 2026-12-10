@@ -238,8 +238,7 @@ func (w *gpuWindow) accDefaultActions() accActions {
 				if key != w.openChoice {
 					w.openChoice = ""
 				}
-				w.scene.focus = key
-				w.scene.reveal(key)
+				w.scene.request(key)
 			}
 		},
 	}

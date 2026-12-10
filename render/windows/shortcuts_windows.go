@@ -59,6 +59,9 @@ func (w *window) shortcutPane(hwnd uintptr) *pane {
 	if b := w.byHandle[hwnd]; b != nil && w.panes[b.pane].shown {
 		return w.panes[b.pane]
 	}
+	if p, tile := w.gridControl(hwnd); tile != nil && p.shown {
+		return p
+	}
 	for i := range w.frame.Panes {
 		p := w.panes[i]
 		if hwnd == p.list || hwnd == p.search || hwnd == p.text {

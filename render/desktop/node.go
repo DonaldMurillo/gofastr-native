@@ -34,6 +34,7 @@ const (
 	paragraphNode
 	scrollNode
 	mediaNode
+	gridNode
 	progressNode
 )
 
