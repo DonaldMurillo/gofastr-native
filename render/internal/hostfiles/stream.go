@@ -11,6 +11,27 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+// StreamCompletion describes changes observed on the window thread before
+// it reports a stream result. A committed export has replaced its destination.
+type StreamCompletion struct {
+	Committed, OwnerReleased, Interrupted, Cancelled bool
+}
+
+func (completion StreamCompletion) Status(status nativeui.EffectStatus) nativeui.EffectStatus {
+	switch {
+	case completion.Committed:
+		return nativeui.EffectCompleted
+	case completion.OwnerReleased:
+		return nativeui.EffectCancelled
+	case completion.Interrupted:
+		return nativeui.EffectFailed
+	case completion.Cancelled:
+		return nativeui.EffectCancelled
+	default:
+		return status
+	}
+}
+
 // TransferStream copies one file using the runtime's opaque transfer ID.
 // For an export, commit can dispatch the final rename to the window thread.
 func TransferStream(id, path, dir string, pick *files.StreamPick, commit func(func() error) error) nativeui.EffectStatus {

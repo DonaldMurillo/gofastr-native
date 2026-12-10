@@ -89,17 +89,10 @@ func (w *fileWindow) StreamFile(id string, request nativeui.FileRequest, answer 
 			status = task.status
 		}
 	}
-	if !task.committed {
-		switch {
-		case streamsByOwner[owner] != task:
-			status = nativeui.EffectCancelled
-		case dialogInterrupted:
-			status = nativeui.EffectFailed
-		case filebridge.Check(id) != nil:
-			// Cancellation can arrive after the worker finished an import.
-			status = nativeui.EffectCancelled
-		}
-	}
+	status = (hostfiles.StreamCompletion{
+		Committed: task.committed, OwnerReleased: streamsByOwner[owner] != task,
+		Interrupted: dialogInterrupted, Cancelled: filebridge.Check(id) != nil,
+	}).Status(status)
 	if status != nativeui.EffectCompleted && streamsByOwner[owner] == task {
 		releaseStreamFile(owner)
 	}
@@ -151,6 +144,18 @@ func (task *streamTask) stop() {
 	if task.hwnd != 0 {
 		send(task.hwnd, tdmEnableButton, idCancel, 0)
 	}
+}
+
+// cancelClicked keeps the dialog open until the worker finishes. A click
+// after the final rename cannot cancel the export.
+func (task *streamTask) cancelClicked() bool {
+	if task.dismiss {
+		return false
+	}
+	if !task.committed {
+		task.stop()
+	}
+	return true
 }
 
 // replace hands only the final rename back to the window thread, where it
@@ -240,10 +245,7 @@ var streamTaskCallback = windows.NewCallback(func(hwnd, msg, _, _, data uintptr)
 		default:
 		}
 	case tdnButtonClicked:
-		if !task.dismiss {
-			if !task.committed {
-				task.stop()
-			}
+		if task.cancelClicked() {
 			return 1 // S_FALSE keeps the dialog open until the worker cleans up.
 		}
 	}

@@ -220,6 +220,34 @@ func TestWindowStreamExportInterrupted(t *testing.T) {
 	}
 }
 
+func TestStreamCancelAfterRename(t *testing.T) {
+	dir := t.TempDir()
+	source, destination := filepath.Join(dir, "source"), filepath.Join(dir, "destination")
+	if err := os.WriteFile(source, []byte("committed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	task := &streamTask{ctx: ctx, cancel: cancel, commit: make(chan func())}
+	result := make(chan error, 1)
+	go func() { result <- task.replace(func() error { return os.Rename(source, destination) }) }()
+	select {
+	case commit := <-task.commit:
+		commit()
+	case <-time.After(5 * time.Second):
+		t.Fatal("rename did not reach the window thread")
+	}
+	if err := <-result; err != nil || !task.committed {
+		t.Fatalf("rename was not committed: %v", err)
+	}
+	if !task.cancelClicked() || ctx.Err() != nil {
+		t.Fatal("Cancel interrupted an already committed export")
+	}
+	if content, err := os.ReadFile(destination); err != nil || string(content) != "committed" {
+		t.Fatalf("destination = %q, error = %v", content, err)
+	}
+}
+
 func TestWindowStreamImportInterrupted(t *testing.T) {
 	for _, mode := range []string{"cancel", "sheet destroyed in chooser"} {
 		t.Run(mode, func(t *testing.T) {
