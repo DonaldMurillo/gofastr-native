@@ -790,7 +790,8 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 	for pattern, capability := range map[string]string{
 		"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
-		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/lists/reorder": "list-reorder/v1",
+		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1",
+		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1",
 	} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
@@ -805,7 +806,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 }
 
 func TestInspectWindowsFormFieldProfiles(t *testing.T) {
-	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1"} {
+	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1", "secure-text": "secure-text-field/v1"} {
 		if !slices.Contains(inspectFieldKinds, kind) {
 			t.Errorf("%s fields are missing from inspect output", kind)
 		}
@@ -815,6 +816,19 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInspectAppKitSharingProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "appkit" {
+			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text"}) ||
+				profile.Caps["share/v1"] == "available" {
+				t.Fatalf("AppKit should advertise only the typed text share: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AppKit profile")
 }
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {

@@ -53,10 +53,11 @@ const (
 	accWMGetObject = 0x003D
 	accRootObject  = 0xFFFFFFE7 // UiaRootObjectId, (DWORD)-25
 
-	accHROk          = 0
-	accHRNoInterface = 0x80004002
-	accHRElementGone = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
-	accHRFalse       = 1
+	accHROk           = 0
+	accHRNoInterface  = 0x80004002
+	accHRElementGone  = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
+	accHRNotSupported = 0x80040204 // UIA_E_NOTSUPPORTED
+	accHRFalse        = 1
 
 	accProviderServerSide = 2 // ProviderOptions_ServerSideProvider
 
@@ -78,6 +79,7 @@ const (
 	accPropHelp               = 30013
 	accPropIsControl          = 30016
 	accPropIsOffscreen        = 30022
+	accPropItemStatus         = 30026
 	accPropIsContent          = 30017
 	accPropIsPassword         = 30019
 	accPropValue              = 30045
@@ -665,11 +667,15 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			if e.Role == accProgressRole && (old.RangeValue != e.RangeValue || old.Max != e.Max || old.Name != e.Name) {
 				changes = append(changes, change{obj, "progress", old, *e})
 			}
-			if e.Selected && !old.Selected {
-				changes = append(changes, change{obj, "selected", old, *e})
-			}
-			if old.Selected && !e.Selected {
-				changes = append(changes, change{obj, "removed", old, *e})
+			if e.Selected != old.Selected {
+				kind := "removed"
+				switch {
+				case e.Role == accButtonRole:
+					kind = "item status"
+				case e.Selected:
+					kind = "selected"
+				}
+				changes = append(changes, change{obj, kind, old, *e})
 			}
 		}
 	}
@@ -713,6 +719,12 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			c.obj.raiseValueChanged(c.old, c.ne)
 		case "progress":
 			accRaiseProgressChange(c.obj, c.old, c.ne)
+		case "item status":
+			oldV, newV := accVarBSTR(accButtonStatus(c.old.Selected)), accVarBSTR(accButtonStatus(c.ne.Selected))
+			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropItemStatus,
+				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
+			accBSTRFree(uintptr(oldV.Val))
+			accBSTRFree(uintptr(newV.Val))
 		case "selected":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventItemSelected)
 		case "removed":
@@ -821,6 +833,13 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 	return accHROk
 }
 
+func accButtonStatus(selected bool) string {
+	if selected {
+		return "Selected"
+	}
+	return ""
+}
+
 func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer) uintptr {
 	iface := (*accIface)(self)
 	obj := iface.el
@@ -856,12 +875,16 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 	case accPropIsContent:
 		*out = accVarBool(el.Role != accSplitterRole)
 	case accPropIsPassword:
-		*out = accVarBool(false)
+		*out = accVarBool(el.Password)
 	case accPropIsOffscreen:
 		*out = accVarBool(el.Offscreen)
+	case accPropItemStatus:
+		if el.Role == accButtonRole {
+			*out = accVarBSTR(accButtonStatus(el.Selected))
+		}
 	case accPropValue:
-		switch el.Role {
-		case accInputRole, accAreaRole, accComboRole:
+		*out = accVariant{}
+		if !el.Password && (el.Role == accInputRole || el.Role == accAreaRole || el.Role == accComboRole) {
 			*out = accVarBSTR(el.Value)
 		}
 	case accPropReadOnly:
@@ -1296,9 +1319,13 @@ func accCbValueValue(self unsafe.Pointer, pbstr unsafe.Pointer) uintptr {
 	iface := (*accIface)(self)
 	obj := iface.el
 	obj.provider.mu.Lock()
-	value := obj.el.Value
+	el := obj.el
 	obj.provider.mu.Unlock()
-	accStorePtr(pbstr, accBSTRAlloc(value))
+	if el.Password {
+		accStorePtr(pbstr, 0)
+		return accHRNotSupported
+	}
+	accStorePtr(pbstr, accBSTRAlloc(el.Value))
 	return accHROk
 }
 

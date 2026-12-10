@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"image"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func TestGPUScreensListReorderKeyboardAndAccessibility(t *testing.T) {
 	w.scene.layout(image.Pt(1100, 760))
 	screens.controller.OpenTab(1)
 	pane := screens.controller.Frame(true).Panes[0]
-	screens.controller.OpenRow(pane.Level, len(pane.List.Rows)-1)
+	screens.controller.OpenRow(pane.Level, slices.IndexFunc(pane.List.Rows, func(row nativeframe.RowView) bool { return row.ID == "reorder" }))
 	w.refresh()
 	actions := w.accDefaultActions()
 	const rows, note = "pane1-rows", "pane2-field-note"
