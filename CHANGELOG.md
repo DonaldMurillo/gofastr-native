@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Android WebView screens can read `network/v1` status and
+  `deviceinfo/v1` info and battery snapshots. WebView builds accept
+  `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
+  supporting libraries from Google Maven. See
+  [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
@@ -142,6 +147,8 @@ This repository holds two Go modules, tagged separately:
   documents up to 1 MiB. Export leaves the current draft open for editing.
 - Win32 and Windows GPU can send text through the Windows Share chooser.
   The result confirms handoff to the chooser and leaves the editor draft open.
+- Win32 and Windows GPU support numeric form fields with inclusive bounds.
+  Optional blanks stay distinct from zero, and drafts keep partial input.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
@@ -232,6 +239,9 @@ This repository holds two Go modules, tagged separately:
   previews from shared screens and `gofastr.media/v1`, which Notes uses.
   Cards open a preview sheet and return focus when it closes. Files without
   a supported preview still show their name, type and size.
+- Windows GPU screens can preview pages of bounded PDF attachments.
+  Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
+  `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.

@@ -44,6 +44,10 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 		}},
 		nativeui.Route{Path: "/items/new", Screen: editor, Actions: fixture.actions()},
 		nativeui.Route{Path: "/items/{id}", Screen: editor, Actions: fixture.actions()},
+		nativeui.Route{Path: "/numbers", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Numbers", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
+				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "offset", Label: "Offset", Kind: "number", Number: &nativeui.NumberRange{Min: -1, Max: 1}}}}}, nil
+		}, Actions: fixture.actions()},
 		nativeui.Route{Path: "/about", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "About shared screens", Text: "Text <not HTML>\nSecond paragraph", Actions: []nativeui.Action{{ID: "close", Label: "Close", Primary: true}}}, nil
 		}, Actions: map[string]nativeui.Handle{"close": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -110,6 +114,19 @@ func (fixture *fixture) request(t *testing.T, method, path, contentType, accept,
 		t.Fatal(err)
 	}
 	return response.StatusCode, response.Header, string(encoded)
+}
+
+func TestWebViewRefusesNumberFieldsBeforeMountOrLegacySubmit(t *testing.T) {
+	fixture := newFixture(t, mobileui.IOS)
+	status, _, body := fixture.request(t, "GET", "/numbers", "", "text/html", "")
+	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs a numeric field.") || strings.Contains(body, `name="offset"`) {
+		t.Fatalf("numeric field GET: %d %s", status, body)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/numbers","action":"save","values":{"offset":"0"}}`)
+	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+		t.Fatalf("numeric field POST: %d %s, handler called %d times", status, body, fixture.calls)
+	}
 }
 
 func TestSSROwnsGenericScreensAndPartialNavigation(t *testing.T) {

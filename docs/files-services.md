@@ -139,6 +139,29 @@ must resolve to a registered route, whose handler still authorizes access.
 Photos with valid previews use `Screen.Images`; other attachments use file
 cards. Storage alone does not add either representation to a screen.
 
+### PDF previews on Windows
+
+The Windows GPU renderer advertises `pdf-preview/v1`. When
+`nativeui.RendererContract(ctx)` reports it as available, a detail route can
+attach an authorized `files.Document` to `nativeui.FilePreview.PDF`. Supply
+`application/pdf`, 1 MiB or less of content, and the same filename, MIME type,
+and byte count as `FilePreview.File`. The source is the document's bytes. The
+renderer opens no device path or remote URL.
+
+In Notes, add a PDF to a saved note, open its attachment card, then choose
+**Preview PDF**. **Previous page** and **Next page** show one page at a time.
+The Windows decoder uses in-memory streams. It admits page dimensions up to
+16,384 DIPs per edge, requests up to 768 DIPs per edge, and checks that the
+result fits within 2,048 pixels per edge before decoding. The window discards
+pending results when the preview closes or changes. Escape returns to the
+attachment card and retains the note's draft.
+
+If Windows PDF support is unavailable or a page fails to render, the detail
+view shows a message and retains the file actions. Win32 and other renderers
+show file metadata and the existing fallback. Printing, OCR, and document
+scanning are tracked in [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
+The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfdocument.loadfromstreamasync).
+
 ## Renderer and runtime boundary
 
 - `files/v1` advertises compiled support, not a permission grant. UIKit supplies
@@ -179,9 +202,9 @@ add remote executable presentation or upload attachments to a server.
 - **Saved note → More → Add file:** attach a file directly, then see its filename,
   type, and size below the note body. **More → Attachments** opens the full list.
   Opening a card shows its detail screen, export, and removal confirmation.
-- Text attachments show a literal UTF-8 preview, limited to the first 16 KiB at
-  a valid character boundary. Markdown/HTML is not executed. Binary files show
-  metadata and export; export always uses the original stored bytes.
+- Text attachments show literal UTF-8 up to 16 KiB at a valid character boundary.
+  Windows GPU opens PDFs through **Preview PDF**. Export uses the original
+  stored bytes for every file type.
 - Opening Attachments or a file card preserves unsaved note text. Forward
   navigation requires a durably stored draft and no pending/unknown save;
   failure reports a visible error instead of silently refusing navigation.

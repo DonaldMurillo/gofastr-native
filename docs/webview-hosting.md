@@ -28,3 +28,35 @@ The bridge buffers: a bridged request returns its whole body at once, capped
 at 64 MiB. A long-lived stream (SSE) or a large download goes through the
 interception path and `Open`, which hands chunks over as they arrive.
 
+## Android native snapshots
+
+The generated Android WebView host supports these foreground service operations
+when the installed WebView has AndroidX's `WEB_MESSAGE_LISTENER` feature.
+Each operation is negotiated through the existing renderer hello.
+
+| Capability | Operation | Availability |
+| --- | --- | --- |
+| `deviceinfo/v1` | `info` | Package manager available |
+| `deviceinfo/v1` | `battery` | Power service available |
+| `network/v1` | `status` | `--network-status` and a connectivity service |
+
+`--network-status` declares `ACCESS_NETWORK_STATE`. The device and battery
+reads require no permissions. Discovery checks provider availability without
+reading snapshots or requesting permission. The host exposes the same fields
+as the [device](deviceinfo.md) and [network](network-status.md) Go types.
+Contacts and reminders are tracked in [#119](https://github.com/DonaldMurillo/gofastr-native/issues/119).
+
+The AndroidX listener uses the exact app origin. Each callback must come
+from the main frame and carry the challenge issued after that document commits.
+The host admits a read only after Go's `complete` returns the matching opaque
+service ID for that document. Each ID permits one read. Settlement, backgrounding,
+and document replacement fence pending work. Browser clipboard, sharing, audio,
+and file fallbacks continue to use their existing paths.
+[AndroidX listener API](https://developer.android.com/reference/androidx/webkit/WebViewCompat.WebMessageListener)
+
+The CLI downloads pinned AndroidX WebKit 1.7.0 and its dependencies from Google
+Maven, verifies their SHA-256 hashes, and keeps them in the build output's work
+directory. The minimum build SDK is API 33 and the minimum app SDK is API 24.
+The WebView's installed engine determines feature availability at runtime.
+[AndroidX WebKit releases](https://developer.android.com/jetpack/androidx/releases/webkit)
+
