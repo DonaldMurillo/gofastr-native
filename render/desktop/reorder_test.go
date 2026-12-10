@@ -2,11 +2,13 @@ package desktop
 
 import (
 	"image"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -16,6 +18,12 @@ func TestGPUScreensListReorderKeyboardAndAccessibility(t *testing.T) {
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
+	// newScreens grants list reordering only on Windows. The keyboard and
+	// accessibility logic is portable, so the test grants it everywhere.
+	renderer := screensRenderer
+	renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
+	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	if err != nil {
@@ -93,7 +101,45 @@ func TestGPUScreensListReorderKeyboardAndAccessibility(t *testing.T) {
 	if !pack().Selected {
 		t.Fatal("stale index selected a different row")
 	}
+	// A queued focus for Pack also follows its ID, not the stale index,
+	// which now names Plan.
+	actions.Select(rows, 0)
+	actions.SetFocus(note)
+	actions.run(accPending{verb: "focus", key: rows, row: after.Row, rowID: after.RowID})
+	if el := pack(); !el.Focused || !el.Selected {
+		t.Fatalf("stale index focused a different row: %+v", el)
+	}
 	if state, ok := screens.controller.State(2); !ok || !state.Dirty || state.Values["note"] != "Keep these notes" {
 		t.Fatalf("detail draft was lost: %+v", state)
+	}
+}
+
+// A move button names the list it returns focus to, because its own key
+// changes with each move. Another table comes first here, so focus that is
+// lost instead of returned would not land on the list.
+func TestGPUButtonReturnsFocusAfterPress(t *testing.T) {
+	pressed := 0
+	w, err := newGPUWindow(t.Context(), func() View {
+		cell := func(int, int) string { return "Row" }
+		other := VirtualTable("other", Table{Columns: []Column{{Title: "Other"}}, Count: 1, Cell: cell, Select: func(int) {}})
+		rows := VirtualTable("rows", Table{Columns: []Column{{Title: "Steps"}}, Count: 2, Cell: cell, Select: func(int) {}})
+		move := PushButton("move", Button{Label: "Move up", Press: func() { pressed++ }})
+		move.returnFocus = "rows"
+		return View{Content: VStack(8, other, rows, move)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.scene.layout(image.Pt(600, 400))
+	actions := w.accDefaultActions()
+	actions.SetFocus("move")
+	w.handleKeys(keyEvents{enter: true})
+	if pressed != 1 || w.scene.focus != "rows" {
+		t.Fatalf("Enter: pressed %d, focus %q", pressed, w.scene.focus)
+	}
+	actions.SetFocus("move")
+	actions.Invoke("move")
+	if pressed != 2 || w.scene.focus != "rows" {
+		t.Fatalf("Invoke: pressed %d, focus %q", pressed, w.scene.focus)
 	}
 }
