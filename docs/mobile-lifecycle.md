@@ -29,7 +29,8 @@ No state is inferred for desktop or WebView.
 Cancellation discards pending events and closes the subscription's channel.
 Closing `AppEvents` does the same for every subscription. A receive that
 already completed belongs to the caller. See [network status](network-status.md)
-for the Android network subscription and the device-features example.
+and [battery observation](deviceinfo.md#observe-battery-changes-on-android) for
+Android subscriptions.
 
 ## Gate A: UI-independent startup
 
