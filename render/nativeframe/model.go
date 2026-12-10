@@ -49,6 +49,9 @@ type Renderer struct {
 	// Capabilities are what the renderer provides. The runtime refuses
 	// to open a screen that requires anything else.
 	Capabilities map[nativeui.Capability]nativeui.Support
+	// MediaComponent opts into shared media slots and names the compiled
+	// component the renderer can draw using the same controls.
+	MediaComponent string
 }
 
 // Frame is everything the window draws at one moment.
@@ -107,10 +110,11 @@ type PaneView struct {
 	// Primary is set.
 	Primary *ActionView
 	// More holds the actions without an icon, shown in the More menu.
-	More []ActionView
-	List *ListView
-	Form *FormView
-	Text string
+	More  []ActionView
+	List  *ListView
+	Form  *FormView
+	Text  string
+	Media []MediaView
 	// Notice says what part of the screen this window does not draw yet.
 	Notice string
 }
@@ -225,6 +229,10 @@ type OptionView struct {
 
 // MapScreen maps one screen to a pane.
 func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
+	return r.mapScreen(screen, r.mapMedia(screen))
+}
+
+func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView {
 	pane := PaneView{Route: screen.Route, Heading: screen.Title, Prompt: screen.Prompt, LargeTitle: screen.LargeTitle}
 	if reason := r.blocked(screen); reason != "" {
 		pane.Text = reason
@@ -284,7 +292,8 @@ func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
 	if screen.Form != nil {
 		pane.Form = mapForm(*screen.Form)
 	}
-	if len(screen.Components) > 0 || len(screen.Images) > 0 || len(screen.Attachments) > 0 || screen.FilePreview != nil {
+	pane.Media = media.groups
+	if media.omitted {
 		pane.Notice = joinStatus(pane.Notice, "Some content on this screen is not shown in this window yet.")
 	}
 	return pane
@@ -293,6 +302,9 @@ func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
 // blocked explains why a screen cannot be drawn, or returns "".
 func (r Renderer) blocked(screen nativeui.Screen) string {
 	for _, requirement := range screen.Requires {
+		if r.MediaComponent != "" && requirement.Capability == nativeui.Capability(r.MediaComponent) {
+			continue
+		}
 		if r.Capabilities[requirement.Capability] != nativeui.SupportAvailable {
 			return "This screen needs " + string(requirement.Capability) + ", which the " + r.Label + " renderer does not provide yet."
 		}

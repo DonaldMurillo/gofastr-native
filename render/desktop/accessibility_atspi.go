@@ -21,6 +21,7 @@ const (
 	atspiRoleComboBox    uint32 = 11
 	atspiRoleFrame       uint32 = 23
 	atspiRoleLabel       uint32 = 29
+	atspiRoleImage       uint32 = 27
 	atspiRoleList        uint32 = 31
 	atspiRoleListItem    uint32 = 32
 	atspiRoleMenu        uint32 = 33
@@ -141,6 +142,8 @@ func atspiRole(r accRole) uint32 {
 		return atspiRoleMenuItem
 	case accSliderRole:
 		return atspiRoleSlider
+	case accImageRole:
+		return atspiRoleImage
 	}
 	return atspiRoleLabel
 }
@@ -182,6 +185,8 @@ func atspiRoleName(role uint32) string {
 		return "entry"
 	case atspiRoleHeading:
 		return "heading"
+	case atspiRoleImage:
+		return "image"
 	}
 	return "label"
 }

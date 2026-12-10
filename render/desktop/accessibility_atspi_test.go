@@ -95,6 +95,12 @@ func TestATSPIRolesAndStates(t *testing.T) {
 	}
 }
 
+func TestATSPIPreviewImageRole(t *testing.T) {
+	if role := atspiRole(previewImageElement(t).Role); role != 27 || atspiRoleName(role) != "image" {
+		t.Fatalf("AT-SPI preview role = %d (%s)", role, atspiRoleName(role))
+	}
+}
+
 func TestATSPIInterfacesAndActions(t *testing.T) {
 	cases := []struct {
 		e      accElement

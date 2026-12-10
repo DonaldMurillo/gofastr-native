@@ -33,6 +33,7 @@ const (
 	sliderNode
 	paragraphNode
 	scrollNode
+	mediaNode
 )
 
 // Node is a value that describes part of a desktop view. Build a new tree
@@ -48,6 +49,7 @@ type Node struct {
 	ratio    int
 	children []Node
 	value    any
+	card     *mediaCard
 }
 
 // HStack lays out children left to right, with a gap in logical pixels.

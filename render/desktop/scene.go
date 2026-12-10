@@ -63,7 +63,7 @@ func (s *scene) set(root Node) error {
 			scrolled = true
 		}
 		switch node.kind {
-		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode:
+		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode, mediaNode:
 			if node.key == "" {
 				return fmt.Errorf("desktop: interactive nodes require a key")
 			}
@@ -474,6 +474,9 @@ func (p placedNode) tableBounds() (rows, scroll image.Rectangle) {
 
 func (p placedNode) controlBox() image.Rectangle {
 	r := p.box
+	if p.node.card != nil {
+		return r
+	}
 	r.Min.Y += max(0, (r.Dy()-34)/2)
 	r.Max.Y = min(r.Max.Y, r.Min.Y+34)
 	return r

@@ -71,6 +71,7 @@ var (
 )
 
 func (w *gpuWindow) Draw(screen *ebiten.Image) {
+	w.previews.frame++
 	p := gpuPainter{screen: screen, dpiScale: w.deviceScale}
 	screen.Fill(background)
 	for _, item := range w.scene.items {
@@ -94,6 +95,7 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 		w.drawMenuItems(p, item)
 	}
 	w.drawTooltip(p, time.Now())
+	w.previews.releaseHidden()
 	w.drewFrame()
 }
 
@@ -110,6 +112,10 @@ func (w *gpuWindow) drewFrame() {
 func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 	node, box := item.node, item.box
 	focus := node.key != "" && node.key == w.scene.focus
+	if node.card != nil {
+		w.drawMediaCard(p, box, *node.card, focus)
+		return
+	}
 	switch node.kind {
 	case textNode:
 		p.label(box, node.value.(string), w.paintTheme.body, textColor, 2)

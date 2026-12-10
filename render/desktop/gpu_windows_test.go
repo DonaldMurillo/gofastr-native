@@ -31,6 +31,13 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println("IME message pipeline passed: commits, caret moves, cancel, and astral input through the real window")
 	}
+	if os.Getenv("GOFASTR_DESKTOP_MEDIA_TEST") == "1" {
+		if err := testDirectXPreviews(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("DirectX attachment thumbnail and detail painted, accepted input, and restored focus")
+	}
 	os.Exit(m.Run())
 }
 
