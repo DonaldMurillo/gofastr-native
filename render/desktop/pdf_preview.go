@@ -8,10 +8,9 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
-
-var errPDFUnavailable = errors.New("desktop: Windows PDF support is unavailable")
 
 type pdfDecoder func(context.Context, *files.Document, uint32) (image.Image, uint32, error)
 
@@ -107,7 +106,7 @@ func (w *screens) pdfNodes(p nativeframe.PaneView, file *nativeframe.MediaPrevie
 	switch {
 	case preview.cancel != nil:
 		nodes = append(nodes, Text("Loading PDF page…"))
-	case errors.Is(preview.err, errPDFUnavailable):
+	case errors.Is(preview.err, winhost.ErrPDFUnavailable):
 		nodes = append(nodes, Paragraph("PDF preview is unavailable on this Windows installation.").Height(44))
 	case preview.err != nil:
 		nodes = append(nodes, Paragraph("Could not preview this PDF page.").Height(44))
