@@ -9,7 +9,10 @@
 package windows
 
 import (
+	"maps"
+
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -24,18 +27,30 @@ const RendererName = "win32"
 // renderer lists the capabilities this renderer provides. The runtime
 // refuses to open a screen that requires anything else.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", MultiFilePick: true, Capabilities: map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
-	nativeui.CapabilityNumberField:  nativeui.SupportAvailable,
-	nativeui.CapabilitySlider:       nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
-	nativeui.CapabilityFiles:        nativeui.SupportAvailable,
-	nativeui.CapabilityLive:         nativeui.SupportAvailable,
-	nativeui.CapabilityProgress:     nativeui.SupportAvailable,
+	nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+	nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
+	nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
+	nativeui.CapabilitySlider:          nativeui.SupportAvailable,
+	nativeui.CapabilitySectionedList:   nativeui.SupportAvailable,
+	nativeui.CapabilityListReorder:     nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation:    nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:          nativeui.SupportAvailable,
+	nativeui.CapabilityFiles:           nativeui.SupportAvailable,
+	nativeui.CapabilityLive:            nativeui.SupportAvailable,
+	nativeui.CapabilityProgress:        nativeui.SupportAvailable,
 }}
+
+func rendererWithPDF(decode winhost.PDFDecode) nativeframe.Renderer {
+	r := renderer
+	if decode != nil {
+		r.Capabilities = maps.Clone(r.Capabilities)
+		r.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
+	}
+	return r
+}
 
 // Glyphs map nativeui icons to code points shared by Segoe Fluent Icons
 // and Segoe MDL2 Assets.

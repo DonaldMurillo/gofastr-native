@@ -9,22 +9,19 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
-func batteryEventHello(runtime *Runtime, renderer string, lifecycle, observe bool) Reply {
+func deviceEventHello(runtime *Runtime, renderer string, lifecycle bool, operations ...string) Reply {
 	hello := Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
 		Capabilities: map[Capability]Support{
 			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 			CapabilityDeviceInfo: SupportAvailable, CapabilityNetwork: SupportAvailable,
 		},
 		Operations: map[Capability][]string{
-			CapabilityDeviceInfo: {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+			CapabilityDeviceInfo: append([]string{string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)}, operations...),
 			CapabilityNetwork:    {network.Status, network.Observe},
 		},
 	}
 	if lifecycle {
 		hello.Capabilities[CapabilityLifecycle] = SupportAvailable
-	}
-	if observe {
-		hello.Operations[CapabilityDeviceInfo] = append(hello.Operations[CapabilityDeviceInfo], deviceinfo.ObserveBattery)
 	}
 	return runtime.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &hello})
 }
@@ -52,7 +49,11 @@ func TestAppEventsBatteryDiscovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := eventRuntime(t, tc.events, nil)
-			hello := batteryEventHello(runtime, tc.renderer, tc.lifecycle, tc.advertised)
+			var operations []string
+			if tc.advertised {
+				operations = append(operations, deviceinfo.ObserveBattery)
+			}
+			hello := deviceEventHello(runtime, tc.renderer, tc.lifecycle, operations...)
 			if hello.Error != nil {
 				t.Fatal(hello.Error)
 			}
@@ -79,7 +80,7 @@ func TestAppEventsBatteryDemandAndDelivery(t *testing.T) {
 		events := new(AppEvents)
 		defer events.Close()
 		runtime := eventRuntime(t, events, nil)
-		hello := batteryEventHello(runtime, "android", true, true)
+		hello := deviceEventHello(runtime, "android", true, deviceinfo.ObserveBattery)
 		send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
 		interest := Command{Kind: "battery-interest"}
 		watch := func(reply Reply, active bool) uint64 {

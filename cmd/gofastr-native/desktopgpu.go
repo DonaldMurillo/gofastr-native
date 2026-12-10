@@ -49,7 +49,8 @@ func main() {
 		Start:   app.Start,
 		Stop:    app.Stop,
 		Root:    app.Root,
-		Command: app.Command,
+		Command: app.Command,{{if .NotificationAreaIcon}}
+		NotificationAreaIcon: true,{{end}}
 	}))
 }
 `))
@@ -58,10 +59,11 @@ func main() {
 func gpuMainSource(a app, platform string) ([]byte, error) {
 	var out bytes.Buffer
 	err := gpuMain.Execute(&out, map[string]any{
-		"Import":  strconv.Quote(a.PkgPath),
-		"Name":    strconv.Quote(a.Name),
-		"ID":      strconv.Quote(a.ID),
-		"Windows": platform == "windows",
+		"Import":               strconv.Quote(a.PkgPath),
+		"Name":                 strconv.Quote(a.Name),
+		"ID":                   strconv.Quote(a.ID),
+		"Windows":              platform == "windows",
+		"NotificationAreaIcon": platform == "windows" && a.NotificationAreaIcon,
 	})
 	return out.Bytes(), err
 }

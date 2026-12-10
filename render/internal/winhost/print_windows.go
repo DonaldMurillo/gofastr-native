@@ -45,23 +45,7 @@ func PrintAvailable() bool {
 			return false
 		}
 	}
-	// The caller's OS thread may already have an STA. Probe WinRT on an MTA.
-	ready := make(chan error, 1)
-	go func() {
-		ready <- withWindowsPDFThread(func() error {
-			factory, err := windowsPDFFactory()
-			if err != nil {
-				return err
-			}
-			factory.release()
-			options, err := windowsPDFRenderOptions()
-			if err == nil {
-				options.release()
-			}
-			return err
-		})
-	}()
-	return <-ready == nil
+	return PDFAvailable()
 }
 
 // PDFPrinter prepares and submits a PDF on workers. It calls choose and
