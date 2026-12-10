@@ -20,6 +20,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
@@ -95,6 +96,7 @@ func Start(dataDir string) error {
 	}
 	observations.lifecycle, _ = events.SubscribeLifecycle()
 	observations.network, _ = events.SubscribeNetwork()
+	observations.locale, _ = events.SubscribeLocale()
 	screens, runtime, appEvents, stateDir = app, r, events, dataDir
 	return nil
 }
@@ -139,8 +141,10 @@ type deviceObservations struct {
 	mu        sync.Mutex
 	lifecycle <-chan nativeui.LifecycleState
 	network   <-chan network.Result
+	locale    <-chan deviceinfo.Locale
 	phase     nativeui.LifecycleState
 	status    network.Result
+	regional  deviceinfo.Locale
 }
 
 func (o *deviceObservations) text(ctx context.Context) string {
@@ -177,6 +181,22 @@ func networkMessage(result network.Result) string {
 	return fmt.Sprintf("Connected: %t; transport: %s; metered: %t; validated: %s.", result.Connected, result.Transport, result.Metered, validation)
 }
 
+func (o *deviceObservations) localeText() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	select {
+	case snapshot, ok := <-o.locale:
+		if ok {
+			o.regional = snapshot
+		}
+	default:
+	}
+	if o.regional.LanguageTag == "" {
+		return "Waiting for language and time zone. Reopen this screen to see the latest update."
+	}
+	return "Last observed settings\n" + snapshotText(deviceinfo.Result{Locale: &o.regional})
+}
+
 func newApp(observations *deviceObservations) (*nativeui.App, error) {
 	var inboxMu sync.Mutex
 	var next *sharein.Item
@@ -201,10 +221,15 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		}
 		return service(nativeui.ServiceRequest{SecureStorage: &r})
 	}
-	respond := func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+	respond := func(_ context.Context, request nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
 		message := "Device result: " + string(result.Status)
 		if result.Status == nativeui.EffectCompleted {
 			switch {
+			case request.Service != nil && request.Service.KeepAwake != nil:
+				message = "Keep-awake released."
+				if request.Service.KeepAwake.Enabled {
+					message = "Keep-awake requested."
+				}
 			case result.Network != nil:
 				message = networkMessage(*result.Network)
 			case result.DeviceInfo != nil:
@@ -306,6 +331,43 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		Actions:  map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})},
 		Services: map[string]nativeui.ServiceRespond{"device": respond},
 	}
+	localeRoute := nativeui.Route{
+		Path: "/features/locale",
+		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			contract, _ := nativeui.RendererContract(ctx)
+			screen := nativeui.Screen{Title: "Language and time zone"}
+			if contract.OperationSupport(nativeui.CapabilityDeviceInfo, deviceinfo.ObserveLocale) == nativeui.SupportAvailable {
+				screen.Text = observations.localeText()
+			}
+			if contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) == nativeui.SupportAvailable {
+				screen.Actions = []nativeui.Action{{ID: "read", Label: "Read current settings", Primary: true}}
+			}
+			return screen, nil
+		},
+		Actions: map[string]nativeui.Handle{"read": service(nativeui.ServiceRequest{
+			DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadLocale},
+		})},
+		Services: map[string]nativeui.ServiceRespond{"device": respond},
+	}
+	device := deviceRoute("/features/device", "Device and battery", "Read a device or battery snapshot without granting a permission.", []nativeui.Action{
+		{ID: "info", Label: "Device info", Primary: true}, {ID: "battery", Label: "Battery"},
+	}, map[string]nativeui.Handle{
+		"info":        service(nativeui.ServiceRequest{DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}}),
+		"battery":     service(nativeui.ServiceRequest{DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}}),
+		"keep-awake":  service(nativeui.ServiceRequest{KeepAwake: &keepawake.Request{Enabled: true}}),
+		"allow-sleep": service(nativeui.ServiceRequest{KeepAwake: &keepawake.Request{Enabled: false}}),
+	})
+	deviceScreen := device.Screen
+	device.Screen = func(ctx context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		screen, err := deviceScreen(ctx, request)
+		if contract, ok := nativeui.RendererContract(ctx); ok && contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set) == nativeui.SupportAvailable {
+			screen.Text += " Keep the display awake until you leave this screen or switch apps."
+			screen.Actions = append(screen.Actions,
+				nativeui.Action{ID: "keep-awake", Label: "Keep screen awake"},
+				nativeui.Action{ID: "allow-sleep", Label: "Allow screen sleep"})
+		}
+		return screen, err
+	}
 	routes := []nativeui.Route{{Path: Root(), Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
 		rows := []nativeui.Row{
 			{ID: "device", Title: "Device and battery", Destination: "/features/device"},
@@ -324,6 +386,9 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		}
 		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
 		if contract, ok := nativeui.RendererContract(ctx); ok {
+			if contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) == nativeui.SupportAvailable {
+				rows = append(rows, nativeui.Row{ID: "locale", Title: "Language and time zone", Destination: localeRoute.Path})
+			}
 			actions = nil
 			for _, action := range []struct{ mode, id, label string }{
 				{scanner.ModeLive, "scan-live", "Scan code"},
@@ -351,12 +416,8 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Scan result", Text: scanMessage}, nil
 		}},
 		networkRoute,
-		deviceRoute("/features/device", "Device and battery", "Read a device or battery snapshot without granting a permission.", []nativeui.Action{
-			{ID: "info", Label: "Device info", Primary: true}, {ID: "battery", Label: "Battery"},
-		}, map[string]nativeui.Handle{
-			"info":    service(nativeui.ServiceRequest{DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}}),
-			"battery": service(nativeui.ServiceRequest{DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}}),
-		}),
+		localeRoute,
+		device,
 		deviceRoute("/features/inbox", "Shared inbox", "Share text or files from another app, then choose Read next. Read does not consume it. Discard removes only the reviewed share.", []nativeui.Action{
 			{ID: "read", Label: "Read next", Primary: true}, {ID: "discard", Label: "Discard reviewed share"},
 		}, map[string]nativeui.Handle{
@@ -493,6 +554,16 @@ func snapshotText(result deviceinfo.Result) string {
 			save = "on"
 		}
 		return fmt.Sprintf("Battery: %s %s (%s), power save %s.", level, battery.State, battery.PowerSource, save)
+	}
+	if locale := result.Locale; locale != nil {
+		language, zone := locale.LanguageTag, locale.TimeZone
+		if language == "und" {
+			language = "unknown"
+		}
+		if zone == "" {
+			zone = "unknown"
+		}
+		return fmt.Sprintf("Language %s. Time zone %s.", language, zone)
 	}
 	return "Device snapshot unavailable."
 }

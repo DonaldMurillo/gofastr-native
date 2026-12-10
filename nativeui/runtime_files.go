@@ -228,7 +228,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			route, _, err = runtime.app.resolve(routeName, values)
 		}
 		if !ownerLost && err == nil {
-			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen)
+			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
 		}
 		if !ownerLost && err == nil {
 			continuation := route.Files[definition.ID]
@@ -240,7 +240,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				response.Handles = slices.Clone(outcome.Handles)
 				effects, err = continuation(ctx, request, response)
 				if err == nil {
-					result, err = runtime.app.result(ctx, route, effects, false)
+					result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
 				}
 			}
 		}

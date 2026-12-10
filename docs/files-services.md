@@ -230,8 +230,43 @@ That confirms job submission to Windows. Final printer delivery is unverified.
 
 In Notes, open a PDF attachment in Windows GPU and choose **More → Print PDF**.
 The open preview, control focus, and note draft remain in place when the job
-outcome is shown. Document scanning and OCR are tracked in
+outcome is shown. Document scanning and PDF OCR are tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
+
+### Local text recognition on Windows
+
+The Windows GPU renderer advertises `ocr/v1` with the `recognize` operation
+when it can create an OCR engine for an installed Windows profile language.
+The check activates the engine without loading an image or asking for permission.
+Use `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize)` to decide
+whether to offer the action. Windows may require package identity for the
+[Windows.Media.Ocr API](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr).
+
+After the user chooses the action, return a service request and register its ID
+in `Route.Services`. The application supplies bytes from one image it has
+already authorized. PNG and JPEG are accepted up to 1 MiB and 2,048 pixels on
+each edge. An image must also fit the Windows recognizer's limit.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "read-image",
+    OCR: &ocr.Request{Operation: ocr.Recognize, Image: document},
+}}, nil
+```
+
+The image stays in memory. Only the admitted operation and its opaque ID cross
+the command JSON boundary. Windows receives decoded pixels and returns plain
+text locally. The continuation receives `ServiceResult.OCR.Text` on completion,
+up to 16 KiB of UTF-8. An empty string means the engine found no text. The
+continuation also receives cancellation, provider-unavailable and failure
+statuses. Cancel or Escape closes the progress dialog and returns focus to the
+previous control. Closing an owner revokes its request and drops late results.
+The renderer preserves the open editor and its draft.
+
+In Gallery, open **Device → Text recognition** and choose **Recognize text**.
+The sample image contains `SAMPLE TEXT`. Camera document scanning, PDF OCR,
+and OCR on other renderers remain outside this operation.
 
 ## Renderer and runtime boundary
 

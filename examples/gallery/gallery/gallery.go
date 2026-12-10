@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -46,6 +47,7 @@ type state struct {
 	saved    map[string]string
 	offset   string
 	revised  bool
+	gain     int
 	version  int
 	progress int32
 	changed  chan struct{}
@@ -65,9 +67,14 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	if err != nil {
 		return nil, err
 	}
+	ocrDemo, err := ocrRoute(called)
+	if err != nil {
+		return nil, err
+	}
 	controls := append([]nativeui.Row{
 		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
 		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
+		{ID: "slider", Title: "Slider", Subtitle: "Adjust gain in 3 dB steps", Destination: "/gallery/slider"},
 	}, platformControlRows()...)
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
@@ -76,10 +83,13 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			nativeui.Row{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
 			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
 			nativeui.Row{ID: "rich-text", Title: "Rich text", Subtitle: "Read a notice with bold emphasis", Destination: "/gallery/rich-text"},
+			nativeui.Row{ID: "secure-text", Title: "Secure text field", Subtitle: "Masked input omitted from drafts", Destination: "/gallery/secure-text"},
 		), called),
 		fieldsRoute(demo, called),
 		numberRoute(demo, called),
 		progressRoute(demo, called),
+		secureTextRoute(called),
+		sliderRoute(demo, called),
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
@@ -90,6 +100,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			{ID: "select", Title: "Selection", Subtitle: "Pick up to three rows", Destination: "/lists/select"},
 			{ID: "empty", Title: "Empty list", Destination: "/lists/empty"},
 			{ID: "live", Title: "Live list", Subtitle: "Refreshes when Go data changes", Destination: "/lists/live"},
+			{ID: "sections", Title: "Sectioned list", Subtitle: "Select tasks across sections", Destination: "/lists/sections"},
 		}, called),
 		browseRoute(called),
 		{Path: "/lists/rows/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
@@ -107,6 +118,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Empty list", List: &nativeui.List{Empty: "Nothing here yet.\nThis list is empty on purpose.", Rows: []nativeui.Row{}}}, nil
 		}},
 		liveRoute(demo, called),
+		sectionedRoute(called),
 		tabRoot("/feedback", "feedback", "Feedback", "Presentations, effects, text and images.", feedbackRows(), called),
 		presentRoute(called),
 		{Path: "/feedback/effects", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -131,9 +143,11 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		tabRoot("/device", "device", "Device", "Device contracts. The capability matrix shows what this renderer advertised.", []nativeui.Row{
 			{ID: "capabilities", Title: "Capability matrix", Destination: "/device/capabilities"},
 			{ID: "files", Title: "Files", Subtitle: "Export and import", Icon: nativeui.IconFile, Destination: "/device/files"},
+			{ID: "ocr", Title: "Text recognition", Destination: "/device/ocr"},
 			{ID: "calendar", Title: "Add to calendar", Destination: "/device/calendar"},
 			{ID: "contacts", Title: "Contacts", Subtitle: "Choose one phone number", Destination: "/device/contacts"},
 			{ID: "clipboard", Title: "Clipboard", Destination: "/device/clipboard"},
+			{ID: "brightness", Title: "Window brightness", Destination: "/device/brightness"},
 			{ID: "share-text", Title: "System share", Destination: "/device/share-text"},
 			{ID: "protected", Title: "Protected screen", Destination: "/device/protected"},
 			{ID: "more", Title: "More device features", Destination: "/device/more"},
@@ -143,10 +157,11 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Capability matrix", Text: Matrix(ctx)}, nil
 		}},
 		filesRoute(called),
+		brightnessRoute(),
+		ocrDemo,
 		serviceRoute("/device/calendar", "Add to calendar", "Opens an editable one-hour event. Closing the editor does not confirm a save.", "calendar", "Add to calendar", nativeui.CapabilityCalendar, nativeui.ServiceRequest{ID: "calendar", Calendar: &calendar.Request{Operation: calendar.Edit}}, called),
 		contactsRoute(demo),
-		serviceRoute("/device/clipboard", "Clipboard", "Copies a fixed sentence to the clipboard. The result shows the status the OS reported.", "copy", "Copy text",
-			nativeui.CapabilityClipboard, nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "Copied from the GoFastr gallery."}}, called),
+		clipboardRoute(called),
 		serviceRoute("/device/share-text", "System share", "Opens the system share sheet with a fixed sentence.", "share", "Share text",
 			nativeui.CapabilitySharing, nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{Title: "Gallery", Text: "Shared from the GoFastr gallery."}}, called),
 		{Path: "/device/protected", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -165,6 +180,36 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	}
 	routes = append(routes, navigationRoutes(called)...)
 	return platformApp(routes)
+}
+
+func brightnessRoute() nativeui.Route {
+	return nativeui.Route{
+		Path: "/device/brightness",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title:    "Window brightness",
+				Text:     "Set this window to 40% brightness. Reset restores the previous brightness. Leaving this screen also resets it.",
+				Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityWindowBrightness}},
+				Actions: []nativeui.Action{
+					{ID: "reset-brightness", Label: "Reset", Leading: true},
+					{ID: "set-brightness", Label: "Set to 40%", Primary: true},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"set-brightness": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "brightness", Brightness: &brightness.Request{Operation: brightness.Set, Percent: new(40)}}}, nil
+			},
+			"reset-brightness": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "brightness", Brightness: &brightness.Request{Operation: brightness.Reset}}}, nil
+			},
+		},
+		Services: map[string]nativeui.ServiceRespond{
+			"brightness": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+				return nativeui.Result{Announcement: result.Message}, nil
+			},
+		},
+	}
 }
 
 func contactsRoute(demo *state) nativeui.Route {
@@ -306,6 +351,54 @@ func richTextRoute(demo *state, called func(string)) nativeui.Route {
 		demo.revised = !demo.revised
 		demo.mu.Unlock()
 		return nativeui.Result{}, nil
+	}}}
+}
+
+func secureTextRoute(called func(string)) nativeui.Route {
+	const route = "/gallery/secure-text"
+	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		return nativeui.Screen{Title: "Secure text field", Prompt: "Type blue kite to try the masked field. A draft keeps only the note.", Requires: editor(),
+			Actions: []nativeui.Action{{ID: "submit", Label: "Submit", Primary: true, Commit: true}},
+			Form: &nativeui.Form{Fields: []nativeui.Field{
+				{Key: "sample", Label: "Sample text", Kind: nativeui.FieldSecureText, Required: true},
+				{Key: "note", Label: "Note", Kind: "text"},
+			}, Draft: &nativeui.Draft{Key: "gallery-secure-text", Changed: "Draft saved on this device.", Restored: "Restored your note draft.",
+				Title: "Keep this draft?", Message: "Only the note can be restored.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"}}}, nil
+	}, Actions: map[string]nativeui.Handle{"submit": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		called(route + " submit")
+		if request.Values["sample"] != "blue kite" {
+			return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Check the sample text.", Fields: map[string]string{"sample": "Type blue kite."}}
+		}
+		return nativeui.Result{Announcement: "Sample received."}, nil
+	}}}
+}
+
+func sliderRoute(demo *state, called func(string)) nativeui.Route {
+	const route = "/gallery/slider"
+	gainRange := nativeui.SliderRange{NumberRange: nativeui.NumberRange{Min: -12, Max: 12}, Step: 3}
+	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		demo.mu.Lock()
+		gain := demo.gain
+		demo.mu.Unlock()
+		return nativeui.Screen{Title: "Slider", Prompt: "Adjust gain from -12 to 12 dB in 3 dB steps.", Requires: editor(),
+			Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
+			Form: &nativeui.Form{Fields: []nativeui.Field{
+				{Key: "gain", Label: "Gain (dB)", Kind: "slider", Value: strconv.Itoa(gain), Slider: &gainRange},
+				{Key: "reference", Label: "Reference gain (dB)", Kind: "slider", Value: "0", Disabled: true, Slider: &gainRange},
+			}, Draft: &nativeui.Draft{Key: "gallery-slider", Changed: "Draft saved on this device.", Restored: "Restored your gain draft.",
+				Title: "Keep this draft?", Message: "Your gain has unsaved changes.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"}}}, nil
+	}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		called(route + " save")
+		gain, err := gainRange.Parse(request.Values["gain"])
+		if err != nil {
+			return nativeui.Result{}, err
+		}
+		demo.mu.Lock()
+		demo.gain = gain
+		demo.mu.Unlock()
+		return nativeui.Result{Saved: &nativeui.SavedState{Route: route}, Announcement: "Gain saved in memory."}, nil
 	}}}
 }
 
@@ -732,6 +825,33 @@ func mediaType(value string) string {
 	return kind + "/" + subtype
 }
 
+func clipboardRoute(called func(string)) nativeui.Route {
+	const path = "/device/clipboard"
+	route := serviceRoute(path, "Clipboard", "Copy text puts a sample sentence on the clipboard.", "copy", "Copy text",
+		nativeui.CapabilityClipboard, nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "Copied from the GoFastr gallery."}}, called)
+	screen := route.Screen
+	route.Screen = func(ctx context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		result, err := screen(ctx, request)
+		if contract, ok := nativeui.RendererContract(ctx); ok && contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead) == nativeui.SupportAvailable {
+			result.Actions = append(result.Actions, nativeui.Action{ID: "read", Label: "Read clipboard", Leading: true})
+			result.Text += " Read clipboard reports the number of UTF-8 bytes in the text."
+		}
+		return result, err
+	}
+	route.Actions["read"] = func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		called(path + " read")
+		return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "read-clipboard", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}}}, nil
+	}
+	route.Services["read-clipboard"] = func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+		called(path + " read-clipboard-result")
+		if result.Status == nativeui.EffectCompleted {
+			return nativeui.Result{Announcement: fmt.Sprintf("Read %d bytes of clipboard text.", len(result.Clipboard.Text))}, nil
+		}
+		return nativeui.Result{Announcement: "Could not read clipboard text."}, nil
+	}
+	return route
+}
+
 func serviceRoute(path, title, text, action, label string, capability nativeui.Capability, request nativeui.ServiceRequest, called func(string)) nativeui.Route {
 	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(path + " screen")
@@ -778,11 +898,11 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
-	nativeui.CapabilityCalendar, nativeui.CapabilityAR}
+	nativeui.CapabilityCalendar, nativeui.CapabilityAR, nativeui.CapabilityOCR, nativeui.CapabilityWindowBrightness}
 
 func demoImages() ([]nativeui.Image, error) {
 	draw := func(pixel func(x, y int) color.Color) ([]byte, error) {

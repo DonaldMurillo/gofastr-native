@@ -1,9 +1,9 @@
 # Typed device services and bounded live reads
 
-Implemented November 5, 2026. This is the Go request/transport contract, not
-evidence of real microphone, notification-provider, share-provider or physical
-device acceptance. Native Android remains deferred. No production dependency
-was added. Existing files/photos and legacy `share/v1` remain compatible.
+The Go request and transport contract dates to November 5, 2026. Platform
+behavior and device checks are documented in the
+[implementation status](status.md). Existing files/photos and legacy
+`share/v1` remain compatible.
 
 ## Public API
 
@@ -102,7 +102,8 @@ schedule a one-shot reminder. See [Android local reminders](../android.md#local-
 
 ### Reading clipboard text
 
-AppKit, Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
+AppKit, Win32, Windows GPU, and native Android advertise `read` and `write` for
+`clipboard/v1` when the clipboard service is available. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -127,12 +128,26 @@ returns a failure without a text result. Clipboard contention, unreadable
 data and text over the byte limit also return failures. A missing window
 returns `unsupported`.
 
+Native Android checks for the system clipboard service during discovery.
+Reading requires an explicit action from the current, resumed screen in a
+focused window. If the screen changes or loses focus while the action is
+pending, the host cancels the read. The Android host reads the primary clip
+once and accepts one `text/plain` item with directly supplied text. URI and
+intent items, multiple items, missing text, NUL, malformed Unicode and text
+over 64 KiB return a failure with no clipboard content. An empty string in a
+plain-text item completes successfully. Android can deny access or return no
+clip under its clipboard policy. See [Android clipboard access](../android.md#clipboard).
+
 The renderer leaves the editor and its draft in place. Clipboard text travels
 only in the typed outcome. Keep it out of logs, status messages and automatic
 saves. A lost acknowledgement can be checked with `complete` using the
 service-result request ID. The renderer reports when it cannot confirm the
 result and does not read the clipboard again during recovery. The ordinary
 editor Paste command still inserts text with the editor's existing behavior.
+
+In Gallery, open **Device → Clipboard**, choose **Copy text**, then **Read
+clipboard**. The result displays the byte count. The read action appears
+when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
@@ -165,6 +180,31 @@ memory and invalid or oversized PNGs return `failed`. Recovery uses the
 observed outcome and current draft without reopening the clipboard. Keep
 image bytes out of status messages, diagnostic logs and automatic saves.
 
+### Sharing files on Windows
+
+Use `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles)`
+with the contract from `nativeui.RendererContract(ctx)` to discover the
+Windows file-sharing operation. Return a `ServiceRequest` with a `Share`
+request containing the admitted `files.Document` values from an explicit
+action. The request can include text and a title. Register its ID in
+`Route.Services` to receive the outcome.
+
+Win32 and GPU use the originating HWND to open Windows Share. The host
+validates the request and Windows filenames, writes private temporary
+copies, and opens each copy as a `StorageFile`. It supplies just those files
+to the chooser via read-only `DataPackage.SetStorageItems`. See Microsoft's
+[desktop Share contract](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/integrate-sharesheet-send),
+[StorageFile lookup](https://learn.microsoft.com/en-us/uwp/api/windows.storage.storagefile.getfilefrompathasync),
+[storage item package API](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.datapackage.setstorageitems),
+and [filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
+
+A completed outcome means Windows received the package for its chooser.
+Delivery is unconfirmed. The host removes staged copies if it observes
+cancellation before settlement or if the provider fails. After handoff,
+the copies can stay for 15 minutes so the chooser or target can read them
+after the action settles. A later file share clears expired copies if the
+process exited before cleanup.
+
 ### AppKit clipboard and external links
 
 Register a `Route.Services` continuation and return a `ServiceRequest` from
@@ -188,6 +228,41 @@ The continuation receives the original action target and the latest editor
 values. Keep clipboard text in the typed result and use a plain announcement
 for status. An outcome-only continuation keeps the mounted controls and their
 selection. The standard Edit menu continues to use AppKit's responder chain.
+
+### AppKit text sharing
+
+Check `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareText)`
+before offering a Share action. Register its `Route.Services` continuation
+and return `ServiceRequest{ID: "share", Share: &sharing.Request{Title: title, Text: text}}`
+from the action. Text must be nonempty UTF-8 without NUL and fit in 64 KiB.
+The optional title is at most 200 UTF-8 bytes without control characters.
+AppKit sends one plain-text item to the system chooser and sets the chosen
+provider's subject when a title is supplied. Providers decide how to use it.
+
+The runtime admits the request on `complete` for the explicit action.
+The renderer opens the chooser from the originating pane of the foreground
+window or app sheet. AppKit advertises `text` under `sharing/v1`; attachment
+requests and requests from continuations are refused before admission.
+
+`EffectCompleted` confirms AppKit's provider handoff callback. Recipient
+delivery remains unconfirmed. Chooser dismissal, a provider reporting user
+cancellation and loss of the originating window or sheet return
+`EffectCancelled`. A provider error or an unconfirmed handoff after 30 seconds
+returns `EffectFailed`. Each result contains a status and a plain message.
+
+The Go continuation receives the admitted action values in
+`request.ServiceValues` and the current validated values in `request.Values`.
+If newer form edits fail validation, the continuation uses the admitted values
+and the editor keeps the newer draft. A changed target outside the form still
+returns `conflict`, and this fallback applies only to sharing: clipboard and
+open-URL results with an invalid form still fail validation. An outcome-only
+continuation keeps the
+mounted editor, its selection and focus. The host can retransmit the same
+result once if its acknowledgement is lost. The runtime uses the result
+identity to return the prior observation without rerunning the continuation.
+The owner can lose key-window status while the provider runs, so the adapter
+checks foreground status before opening and tracks window or sheet loss
+through settlement.
 
 ### Foreground ownership and recovery
 
