@@ -123,15 +123,18 @@ public final class MapPresentationTest {
         MapPresentation.Route same = new MapPresentation.Route("trail", line(10, 179.8, 10, -179.9));
         map.update(null, pins, same, false, events::add);
         check(view.route == original && view.routes == 1, "unchanged route redrew");
-        MapPresentation.Route edited = new MapPresentation.Route("trail", line(10, 179.8, 11, -178));
+        MapPresentation.Route edited = new MapPresentation.Route("trail", line(10, 179.8, 11, -179.9));
         map.update(null, pins, edited, false, events::add);
-        check(view.route == edited && view.routes == 2, "changed route geometry was ignored");
-        MapPresentation.Route replacement = new MapPresentation.Route("replacement", edited.line);
+        check(view.route == edited && view.routes == 2, "latitude-only change was ignored");
+        MapPresentation.Route rerouted = new MapPresentation.Route("trail", line(10, 179.8, 11, -178));
+        map.update(null, pins, rerouted, false, events::add);
+        check(view.route == rerouted && view.routes == 3, "longitude-only change was ignored");
+        MapPresentation.Route replacement = new MapPresentation.Route("replacement", rerouted.line);
         map.update(null, pins, replacement, false, events::add);
-        check(view.route == replacement && view.routes == 3, "route ID change was ignored");
+        check(view.route == replacement && view.routes == 4, "route ID change was ignored");
 
         map.update(null, pins, null, false, events::add);
-        check(view.route == null && view.routes == 4, "omitted route remained drawn");
+        check(view.route == null && view.routes == 5, "omitted route remained drawn");
         check(view.cameras == 1 && view.markers.get("trail") == marker && view.selected == pin,
                 "route updates reset the camera or pin selection");
         view.open.run();
@@ -252,6 +255,9 @@ public final class MapPresentationTest {
         List<float[]> zoomed = segments(line(0, -45, 0, 45), world / 2 - 100, world / 2 - 50, world, 200);
         check(zoomed.size() == 1, "route with both endpoints offscreen was lost");
         segment(zoomed.get(0), -4, 50, 204, 50);
+        List<float[]> vertical = segments(line(45, 0, -45, 0), world / 2 - 100, world / 2 - 50, world, 200);
+        check(vertical.size() == 1, "vertical route with both endpoints offscreen was lost");
+        segment(vertical.get(0), 100, -4, 100, 104);
     }
 
     public static void main(String[] args) {
