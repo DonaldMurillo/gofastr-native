@@ -585,6 +585,90 @@ test('Android contact requests outside the discovered single-phone mode settle a
   }
 });
 
+test('Android reminders invoke only the negotiated, Go-admitted operation after confirmation', async () => {
+  for (const [operation, result, departure] of [
+    ['status', { status: 'completed', identifier: 'note', permission: 'denied' }],
+    ['cancel', { status: 'completed', identifier: 'note' }],
+    ['schedule', { status: 'completed', identifier: 'note', permission: 'authorized' }],
+    ['schedule', { status: 'denied', identifier: 'note', permission: 'denied' }],
+    ['schedule', { status: 'cancelled' }],
+    ['schedule', { status: 'completed', identifier: 'note' }, 'pagehide'],
+    ['schedule', { status: 'completed', identifier: 'note' }, 'replaced'],
+  ]) {
+    const calls = [];
+    let actionId;
+    const fixture = await connected(async command => {
+      if (command.kind === 'action') { actionId = command.requestId; return { response: {} }; }
+      if (command.kind === 'complete' && command.requestId === actionId) {
+        const notification = { operation, identifier: 'note' };
+        if (operation === 'schedule') Object.assign(notification, { title: 'Saved note', date: '2050-11-05', time: '08:15', route: '/' });
+        return { serviceId: 'go-reminder-id', response: { service: request('notification', notification) } };
+      }
+      return { response: {} };
+    }, { setup({ window }) {
+      window.top = window;
+      window.__gofastrAndroidSnapshotDocument = 'reminder-document';
+      window.__gofastrAndroidSnapshots = { postMessage(wire) {
+        const message = JSON.parse(wire);
+        calls.push(message);
+        if (message[2] === 'capabilities') queueMicrotask(() => this.onmessage({ data: JSON.stringify({
+          id: message[1], result: { 'notifications/v1': ['status', 'schedule', 'cancel', 'repeat', 'schedule'] }
+        }) }));
+      } };
+    } });
+    const { hello } = fixture.commands[0];
+    assert.deepEqual(hello.operations, { 'notifications/v1': ['status', 'schedule', 'cancel'] });
+    assert.equal(hello.capabilities['notifications/v1'], 'available');
+    const dialog = await fixture.launch();
+    assert.deepEqual(calls, [['reminder-document', 1, 'capabilities']], 'admission does not run the reminder');
+    const perform = dialog.querySelector('[data-gfw-service-perform]');
+    perform.click(); perform.click(); await flush();
+    assert.deepEqual(calls.slice(1), [['reminder-document', 2, 'reminder-' + operation, 'go-reminder-id']]);
+    const channel = fixture.window.__gofastrAndroidSnapshots;
+    const deliver = payload => channel.onmessage({ data: JSON.stringify({ id: 2, ...payload }) });
+    if (operation === 'schedule') {
+      deliver({ started: true });
+      fixture.document.hidden = true;
+      fixture.document.dispatchEvent({ type: 'visibilitychange' });
+      await flush();
+      assert.equal(fixture.tick(2000), false, 'permission prompt can outlast an ordinary bridge request');
+      assert.ok([...fixture.timers.values()].some(timer => timer.delay === 65000), 'permission wait has a deadline');
+      assert.ok(!fixture.commands.some(command => command.kind === 'service-result'));
+    }
+    if (departure === 'pagehide') fixture.window.dispatchEvent({ type: 'pagehide' });
+    if (departure === 'replaced') fixture.window.__gofastrAndroidSnapshotDocument = 'new-document';
+    deliver({ result });
+    deliver({ result });
+    await flush();
+    const outcomes = fixture.commands.filter(command => command.kind === 'service-result');
+    assert.deepEqual(outcomes.map(command => command.serviceResult), departure ? [] : [result]);
+  }
+});
+
+test('Android reminder availability does not enable unlisted operations', async () => {
+  const calls = [];
+  const fixture = harness({ setup({ window }) {
+    window.top = window;
+    window.__gofastrAndroidSnapshotDocument = 'reminder-document';
+    window.__gofastrAndroidSnapshots = { postMessage(wire) {
+      const [, id, operation] = JSON.parse(wire);
+      calls.push(operation);
+      queueMicrotask(() => this.onmessage({ data: JSON.stringify({
+        id, result: { 'notifications/v1': ['status', 'repeat'] }
+      }) }));
+    } };
+  } });
+  assert.deepEqual(plain(await fixture.adapter.operations()), { 'notifications/v1': ['status'] });
+  for (const operation of ['schedule', 'cancel', 'repeat']) {
+    let observed;
+    fixture.open(request('notification', { operation, identifier: 'note' }), async outcome => { observed = outcome; }, operation)
+      .querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(observed.status, 'unsupported');
+  }
+  assert.deepEqual(calls, ['capabilities']);
+});
+
 test('Android discovery waits for document commit and each denied, absent or cancelled operation settles without replay', async () => {
   const messages = [];
   const fixture = harness({ setup({ window }) {

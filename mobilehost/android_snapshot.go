@@ -7,13 +7,15 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 type bridgeSnapshot struct {
-	Document  string `json:"document"`
-	ServiceID string `json:"serviceId"`
-	Operation string `json:"operation,omitempty"`
+	Document     string                 `json:"document"`
+	ServiceID    string                 `json:"serviceId"`
+	Operation    string                 `json:"operation,omitempty"`
+	Notification *notifications.Request `json:"notification,omitempty"`
 }
 
 func androidSnapshotCommand(in BridgeRequest, header http.Header, body []byte, response *FetchResponse) *bridgeSnapshot {
@@ -60,6 +62,10 @@ func androidSnapshotCommand(in BridgeRequest, header http.Header, body []byte, r
 		case service.Contacts != nil && !service.Contacts.Multiple &&
 			len(service.Contacts.Fields) == 1 && service.Contacts.Fields[0] == contacts.Phone:
 			snapshot.Operation = "contact-phone"
+		case service.Notification != nil && (service.Notification.Operation == notifications.Status ||
+			service.Notification.Operation == notifications.Schedule || service.Notification.Operation == notifications.Cancel):
+			snapshot.Operation = "reminder-" + service.Notification.Operation
+			snapshot.Notification = service.Notification
 		default:
 			return nil
 		}
