@@ -33,7 +33,7 @@ func (w *window) pdfPrinter(ctx context.Context, choose func(uintptr, uint32) (w
 		owner := w.dialogOwner()
 		target := windowsByHandle[owner]
 		print := winhost.PDFPrinter(ctx, w.runner, &w.printWorkers, func(count uint32) (winhost.SubmitPDF, nativeui.EffectStatus) {
-			if target == nil || w.closing || target.closing || w.dialogOwner() != owner || windowsByHandle[owner] != target {
+			if !printOwnerCurrent(owner, w.dialogOwner(), target, windowsByHandle[owner], w.closing, target != nil && target.closing) {
 				return nil, nativeui.EffectCancelled
 			}
 			focus := focused()
