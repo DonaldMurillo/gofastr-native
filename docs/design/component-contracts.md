@@ -34,10 +34,13 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   app menu bar. A `MenuGroup` has a `Label` and ordered `Entries []MenuEntry`.
   Each `MenuEntry` has an `ActionID` and a menu `Label`. A renderer can show
   these entries alongside its usual action controls.
+- `nativeui.Screen.NotificationAreaMenu []MenuEntry` supplies up to 32 entries
+  in order for an opt-in Windows notification-area icon. Each entry names a
+  distinct action declared by the same screen and uses a plain-text label.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
-`fullSwipe`, `tabs`, `activeTab`, `appMenu`, and `actionId`. Existing presentation selection wire fields
+`fullSwipe`, `tabs`, `activeTab`, `appMenu`, `notificationAreaMenu`, and `actionId`. Existing presentation selection wire fields
 remain present; consumers should ignore fields they do not use.
 
 ## Definition and input validation

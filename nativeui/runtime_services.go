@@ -21,25 +21,11 @@ type runtimeService struct {
 
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
 	definition := record.response.Service
-	if definition == nil {
+	if definition == nil && record.serviceID == "" {
 		return
 	}
 	reply.Response.Service = nil
 	if reply.Error != nil {
-		return
-	}
-	if definition.Speech != nil && session.contract.Renderer != "android" {
-		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
-		return
-	}
-	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
-		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
-		return
-	}
-	if definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardRead &&
-		session.contract.OperationSupport(CapabilityClipboard, sharing.ClipboardRead) == SupportUnavailable {
-		// Older hosts treat every clipboard request as a write, including empty text.
-		reply.Error = commandFailure("unsupported", "This window cannot read the clipboard.")
 		return
 	}
 	if record.serviceID != "" {
@@ -47,6 +33,36 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.ServiceID, reply.Response.Service = record.serviceID, cloneService(&session.service.definition)
 		}
 		return
+	}
+	if definition.Print != nil && session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
+		return
+	}
+	if definition.Speech != nil && session.contract.Renderer != "android" {
+		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
+		return
+	}
+	if definition.BackgroundJob != nil && session.contract.Renderer != "android" {
+		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
+		return
+	}
+	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
+		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
+		return
+	}
+	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
+		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
+			// Older hosts treat every clipboard request as a text write.
+			message := "This window cannot read the clipboard."
+			switch clipboard.Operation {
+			case sharing.ClipboardReadImage:
+				message = "This window cannot read clipboard images."
+			case sharing.ClipboardWriteImage:
+				message = "This window cannot copy images to the clipboard."
+			}
+			reply.Error = commandFailure("unsupported", message)
+			return
+		}
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
@@ -85,6 +101,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
+	if definition.Print != nil {
+		// The active task owns the PDF until it settles.
+		record.response.Service = nil
+	}
 }
 
 func (runtime *Runtime) releaseService(session *runtimeSession) {
@@ -100,7 +120,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
 		return reply
 	}
-	// Validate clipboard text before encoding it for the result fingerprint.
+	// Validate clipboard content before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
 	if content := command.ServiceResult.Clipboard; content != nil {
 		if err := content.Validate(); err != nil {
@@ -176,6 +196,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			var result Result
 			request.Service, request.ServiceValues = cloneService(&definition), maps.Clone(pending.values)
 			result, err = continuation(ctx, request, outcome)
+			if err == nil && definition.Print != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
+				err = errors.New("nativeui: print results cannot change the draft or open another task")
+			}
 			if err == nil && outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft) {
 				err = errors.New("nativeui: an unsuccessful service cannot commit editor state")
 			}
@@ -183,7 +206,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, screen.Form)
+				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
 		}
 	}
