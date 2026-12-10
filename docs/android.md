@@ -88,9 +88,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   from timing out while that screen is in the foreground.
 - [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
   for a foreground scan of advertised service UUIDs on Android 12+.
-- [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
-  availability independently. A visible activity observes a sensor only while
-  Go has an active subscription for it. No build flag or permission is required.
+- [Foreground motion sensors](motion.md) advertise accelerometer, gyroscope,
+  compass, and barometer availability independently under `motion/v1`. A
+  resumed, focused activity observes a sensor only while Go has an active
+  subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
 - [App window brightness](#app-window-brightness) is a temporary override for
