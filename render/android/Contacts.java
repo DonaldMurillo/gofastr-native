@@ -68,6 +68,10 @@ final class Contacts {
         return modes;
     }
 
+    static boolean supportsSinglePhone(Context context) {
+        return supportsSession(context, new Intent(PICK_SESSION)) || legacyPicker(context, Field.PHONE) != null;
+    }
+
     private static boolean supportsSession(Context context, Intent intent) {
         return Build.VERSION.SDK_INT >= SESSION_API && context.getPackageManager().resolveActivity(
             intent, PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY) != null;
@@ -155,7 +159,7 @@ final class Contacts {
                 Intent legacy = legacyPicker(host, pick.legacy);
                 if (legacy != null && launch(legacy, pick)) return;
             }
-            settle.accept(Services.outcome("unsupported", "No picker supports this contact request."));
+            settle.accept(JSON.object("status", "unsupported", "message", "No picker supports this contact request."));
         } catch (SecurityException e) {
             settle.accept(denied());
         } catch (RuntimeException e) {
@@ -206,7 +210,7 @@ final class Contacts {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return denied();
 
             try (ContentProviderClient provider = host.getContentResolver().acquireUnstableContentProviderClient(uri)) {
-                if (provider == null) return Services.outcome("unsupported", "The selected contacts provider is unavailable.");
+                if (provider == null) return JSON.object("status", "unsupported", "message", "The selected contacts provider is unavailable.");
                 JSONObject selection = pick.legacy == null
                     ? readSession(host, provider, uri, pick)
                     : readLegacy(host, provider, uri, pick.legacy);
@@ -215,7 +219,7 @@ final class Contacts {
         } catch (SecurityException e) {
             return denied();
         } catch (UnsupportedOperationException e) {
-            return Services.outcome("unsupported", "The contacts provider cannot share this selection.");
+            return JSON.object("status", "unsupported", "message", "The contacts provider cannot share this selection.");
         } catch (Exception e) {
             // Provider exceptions may contain contact values or private URIs.
             return failed();
@@ -229,11 +233,11 @@ final class Contacts {
     }
 
     private static JSONObject denied() {
-        return Services.outcome("denied", "Access to the selected contacts was denied.");
+        return JSON.object("status", "denied", "message", "Access to the selected contacts was denied.");
     }
 
     private static JSONObject failed() {
-        return Services.outcome("failed", "The selected contacts could not be read.");
+        return JSON.object("status", "failed", "message", "The selected contacts could not be read.");
     }
 
     private static String text(String value, int maximum) throws IOException {
