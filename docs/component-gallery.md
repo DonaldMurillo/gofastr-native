@@ -57,6 +57,7 @@ The root has four tabs.
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -78,7 +79,7 @@ The root has four tabs.
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
 
-A screen whose requirement the renderer lacks is refused before any handler runs. Under the `webview` profile of `gofastr-native inspect`, `/device/protected`, `/device/clipboard` and `/device/share-text` are refused for privacy, clipboard and sharing. `TestInspectGalleryUnderSyntheticProfiles` checks this.
+A screen whose requirement the renderer lacks is refused before any action handler runs. The `webview` profile of `gofastr-native inspect` refuses the protected, clipboard, share text, number field, and slider screens. `TestInspectGalleryUnderSyntheticProfiles` checks these refusals and the two Windows profiles that open the slider.
 
 ## Tests
 

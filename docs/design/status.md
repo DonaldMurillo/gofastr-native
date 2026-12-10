@@ -965,6 +965,26 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Sliders
+
+Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+The Gallery has a gain slider and a disabled reference. Win32 uses a native
+trackbar with a UI Automation provider that reports the range in app units.
+Windows GPU uses its existing slider and exposes the same value and step
+through RangeValue.
+
+The two Windows CLI builds succeeded. The hidden Win32 Gallery fixture sent
+keyboard messages and used a UI Automation client to read the label, bounds,
+step, and value and to set the gain. The GPU fixture exercised keyboard input
+and the RangeValue provider without opening a window. Both restored a draft
+and saved the current value through the Gallery action. Shared tests checked
+validation and refusal of fallback support. The two Windows synthetic
+profiles opened the slider. Other profiles refused it. Headless WebView
+Gallery refused the page in both phone layouts. The in-process Gallery test
+also checked the legacy POST refusal.
+Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
+and screen-reader speech are **NOT RUN**.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the
