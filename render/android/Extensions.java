@@ -20,6 +20,8 @@ public final class Extensions {
     }
     /** A "component" extension: one keyed, read-only view per component snapshot. */
     public interface ComponentFactory extends Factory {
+        /** Optional operations under this component's capability. Main thread; never prompts. */
+        default List<String> operations(ExtensionHost host) { return Collections.emptyList(); }
         /** Builds the view for payload. emit sends a declared opaque event key; it never takes a URL. */
         Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception;
     }
@@ -75,10 +77,17 @@ public final class Extensions {
     }
     public static synchronized Map<String,List<String>> supportedOperations(ExtensionHost host) {
         Map<String,List<String>> result = new LinkedHashMap<>();
-        for (Factory factory: factories.values()) {
-            if (!(factory instanceof ServiceFactory)) continue;
-            for (Map.Entry<String,List<String>> entry: ((ServiceFactory)factory).supportedOperations(host).entrySet()) {
-                if (service(host, entry.getKey()) == factory) result.put(entry.getKey(), entry.getValue());
+        for (Map.Entry<String,Factory> installed: factories.entrySet()) {
+            String name = installed.getKey();
+            Factory factory = installed.getValue();
+            if (factory instanceof ComponentFactory && "available".equals(factory.capabilities(host).get(name))) {
+                List<String> operations = ((ComponentFactory)factory).operations(host);
+                if (!operations.isEmpty()) result.put(name, operations);
+            }
+            if (factory instanceof ServiceFactory) {
+                for (Map.Entry<String,List<String>> entry: ((ServiceFactory)factory).supportedOperations(host).entrySet()) {
+                    if (service(host, entry.getKey()) == factory) result.put(entry.getKey(), entry.getValue());
+                }
             }
         }
         return result;
