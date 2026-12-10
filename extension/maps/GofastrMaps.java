@@ -22,6 +22,7 @@ import dev.gofastr.nativeui.ExtensionHost;
 import dev.gofastr.nativeui.Extensions;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -45,7 +46,11 @@ public final class GofastrMaps implements Extensions.ComponentFactory {
     }
 
     @Override public Map<String, String> capabilities(ExtensionHost host) {
-        return java.util.Collections.singletonMap(CAPABILITY, provider == null ? "unavailable" : "available");
+        return Collections.singletonMap(CAPABILITY, provider == null ? "unavailable" : "available");
+    }
+
+    @Override public List<String> operations(ExtensionHost host) {
+        return Collections.singletonList("route-overlay");
     }
 
     @Override public Extensions.Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws JSONException {
@@ -126,7 +131,20 @@ public final class GofastrMaps implements Extensions.ComponentFactory {
                 }
             }
             if (region == null && pins.isEmpty()) throw new JSONException("Map requires a region or pins");
-            presentation.update(region, pins, payload.optBoolean("showsUserLocation"), emit);
+            presentation.update(region, pins, route(payload.optJSONObject("route")), payload.optBoolean("showsUserLocation"), emit);
+        }
+
+        private static MapPresentation.Route route(JSONObject value) throws JSONException {
+            if (value == null) return null;
+            JSONArray points = value.getJSONArray("points");
+            double[] x = new double[points.length()];
+            double[] y = new double[points.length()];
+            for (int i = 0; i < points.length(); i++) {
+                JSONObject point = points.getJSONObject(i);
+                x[i] = MapViewport.easting(point.getDouble("longitude"));
+                y[i] = MapViewport.northing(point.getDouble("latitude"));
+            }
+            return new MapPresentation.Route(value.getString("id"), new MapViewport.Polyline(x, y));
         }
 
         private static String text(JSONObject payload, String key) {
@@ -139,6 +157,7 @@ public final class GofastrMaps implements Extensions.ComponentFactory {
         @Override public void camera(MapViewport.Region region) { map.region(region); }
         @Override public void pin(MapPresentation.Pin pin, Runnable select) { map.pin(pin, select); }
         @Override public void removePin(String id) { map.removePin(id); }
+        @Override public void route(MapPresentation.Route route) { map.route(route == null ? null : route.line); }
 
         @Override public void selection(MapPresentation.Pin pin, Runnable open) {
             map.select(pin);
