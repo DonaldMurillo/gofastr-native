@@ -120,8 +120,9 @@ func inspectProfiles() []inspectProfile {
 	}
 	for _, renderer := range []string{"appkit", "win32", "gtk", "gpu"} {
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
-		// The windows on render/nativeframe watch live lists; AppKit does not yet.
-		if renderer != "appkit" {
+		if renderer == "appkit" {
+			setSupport(caps, "available", "files")
+		} else {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: renderer, Renderer: renderer, Caps: caps}
