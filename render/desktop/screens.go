@@ -311,7 +311,12 @@ func (w *screens) build() View {
 			focus = w.refocus(frame, content)
 		}
 	}
-	return View{Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops}
+	return View{
+		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
+		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
+			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
+		},
+	}
 }
 
 // refocus is where the focus goes when a resize changes the layout and
