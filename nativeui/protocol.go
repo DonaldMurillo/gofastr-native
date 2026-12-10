@@ -72,6 +72,9 @@ const (
 // CapabilityRepeatingNotifications supports opt-in schedules with a fixed repeat interval.
 const CapabilityRepeatingNotifications Capability = "repeating-notifications/v1"
 
+// CapabilityNotificationActions supports bounded action buttons on local reminders.
+const CapabilityNotificationActions Capability = "notification-actions/v1"
+
 // CapabilityScreenOrientation allows the foreground screen to request an app orientation.
 const CapabilityScreenOrientation Capability = "screen-orientation/v1"
 
@@ -240,7 +243,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityListReorder:   true,
-	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,

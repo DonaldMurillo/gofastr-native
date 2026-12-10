@@ -45,3 +45,414 @@ func TestAndroidReminderProvider(t *testing.T) {
 	source = strings.Replace(source, "        // Permission result", androidJavaSection(t, string(services), "        if((code!=CAMERA", "\n    }"), 1)
 	runAndroidJavaFixture(t, "ReminderProviderFixture", source)
 }
+
+func TestAndroidNotificationActionIntentDelivery(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := renderandroid.Sources.ReadFile("ReminderReceiver.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activitySrc := string(activity)
+	onCreatePending := androidJavaSection(t, activitySrc, "        pendingRoute = state != null", "\n        lifecycle.execute")
+	onNewIntent := androidJavaSection(t, activitySrc, "    @Override protected void onNewIntent(Intent intent) {", "    private void captureIncomingShare(")
+	routeFrom := androidJavaSection(t, activitySrc, "    private String routeFrom(Intent intent) {", "    @Override protected void onDestroy()")
+	_, receiverBody, found := strings.Cut(string(receiver), "public final class ReminderReceiver")
+	if !found {
+		t.Fatal("missing Android reminder receiver")
+	}
+
+	source := `
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+class NotificationActionActivityChecks {
+    static final String ID = "notes:one";
+
+    static class Manifest {
+        static class permission { static final String POST_NOTIFICATIONS = "post-notifications"; }
+    }
+    static class Build { static class VERSION { static final int SDK_INT = 34; } }
+    static class Log { static void e(String tag, String text, Exception e) { throw new AssertionError(text, e); } }
+    static class android {
+        static class R { static class drawable { static final int ic_popup_reminder = 1; } }
+        static class net {
+            static class Uri extends NotificationActionActivityChecks.Uri {
+                Uri(List<String> path, String scheme, String authority) { super(path, scheme, authority); }
+            }
+        }
+    }
+    static class BroadcastReceiver { public void onReceive(Context context, Intent intent) {} }
+    static class Bundle {
+        final Map<String, String> strings = new HashMap<>();
+        boolean containsKey(String key) { return strings.containsKey(key); }
+        String getString(String key, String fallback) { return strings.getOrDefault(key, fallback); }
+    }
+    static class Context {
+        static final int MODE_PRIVATE = 0;
+        static final String ALARM_SERVICE = "alarm", NOTIFICATION_SERVICE = "notification";
+        final SharedPreferences prefs = new SharedPreferences();
+        final AlarmManager alarms = new AlarmManager();
+        final NotificationManager notifications = new NotificationManager();
+        final Map<List<String>, PendingIntent> broadcasts = new HashMap<>();
+        Object getSystemService(String service) { return ALARM_SERVICE.equals(service) ? alarms : notifications; }
+        String getPackageName() { return "dev.gofastr.notes"; }
+        PackageManager getPackageManager() { return new PackageManager(); }
+        SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
+    }
+    static class Activity extends Context {
+        Intent currentIntent;
+        Intent getIntent() { return currentIntent; }
+        void setIntent(Intent intent) { currentIntent = intent; }
+        protected void onNewIntent(Intent intent) {}
+    }
+    static class PackageManager {
+        Intent getLaunchIntentForPackage(String pkg) { return new Intent("launch"); }
+    }
+    static class SharedPreferences {
+        final Map<String, String> values = new HashMap<>();
+        Map<String, ?> getAll() { return new HashMap<>(values); }
+        boolean contains(String id) { return values.containsKey(id); }
+        String getString(String id, String fallback) { return values.getOrDefault(id, fallback); }
+        Editor edit() { return new Editor(); }
+        class Editor {
+            String id, value;
+            Editor putString(String key, String text) { id = key; value = text; return this; }
+            boolean commit() {
+                if (value == null) values.remove(id);
+                else values.put(id, value);
+                return true;
+            }
+        }
+    }
+    static class Uri {
+        final List<String> path;
+        final String scheme, authority;
+        Uri(List<String> path, String scheme, String authority) {
+            this.path = List.copyOf(path);
+            this.scheme = scheme;
+            this.authority = authority;
+        }
+        List<String> getPathSegments() { return path; }
+        String getScheme() { return scheme; }
+        String getAuthority() { return authority; }
+        String getHost() { return authority; }
+        String getFragment() { return null; }
+        String getEncodedPath() { return ""; }
+        String getEncodedQuery() { return null; }
+        static class Builder {
+            final List<String> path = new ArrayList<>();
+            String scheme, authority;
+            Builder authority(String value) { authority = value; return this; }
+            Builder scheme(String value) { scheme = value; return this; }
+            Builder appendPath(String value) { path.add(value); return this; }
+            Uri build() { return new android.net.Uri(path, scheme, authority); }
+        }
+    }
+    static class Intent {
+        static final String ACTION_VIEW = "view", ACTION_BOOT_COMPLETED = "boot", ACTION_MY_PACKAGE_REPLACED = "update";
+        static final int FLAG_ACTIVITY_NEW_TASK = 1, FLAG_ACTIVITY_SINGLE_TOP = 2, FLAG_ACTIVITY_CLEAR_TOP = 4;
+        String action;
+        Uri data;
+        final Map<String, Object> extras = new HashMap<>();
+        Intent(String action) { this.action = action; }
+        Intent(Context context, Class<?> receiver) {}
+        Intent setAction(String value) { action = value; return this; }
+        Intent setData(Uri value) { data = value; return this; }
+        Intent setFlags(int value) { return this; }
+        Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
+        String getAction() { return action; }
+        android.net.Uri getData() { return (android.net.Uri) data; }
+        boolean getBooleanExtra(String key, boolean fallback) { return (boolean) extras.getOrDefault(key, fallback); }
+        String getStringExtra(String key) { return (String) extras.get(key); }
+    }
+    static class PendingIntent {
+        static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4;
+        final Context context;
+        final int requestCode;
+        final Intent intent;
+        PendingIntent(Context context, int requestCode, Intent intent) {
+            this.context = context; this.requestCode = requestCode; this.intent = intent;
+        }
+        static PendingIntent getBroadcast(Context context, int code, Intent intent, int flags) {
+            List<String> key = intent.data.path;
+            if ((flags & FLAG_NO_CREATE) != 0) return context.broadcasts.get(key);
+            return context.broadcasts.computeIfAbsent(key, ignored -> new PendingIntent(context, code, intent));
+        }
+        static PendingIntent getActivity(Context context, int code, Intent intent, int flags) {
+            return new PendingIntent(context, code, intent);
+        }
+        void cancel() { context.broadcasts.remove(intent.data.path); }
+    }
+    static class AlarmManager {
+        static final int RTC_WAKEUP = 0;
+        PendingIntent last;
+        void setAndAllowWhileIdle(int type, long when, PendingIntent intent) { last = intent; }
+        void cancel(PendingIntent intent) {}
+    }
+    static class NotificationManager {
+        static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
+        Notification last;
+        final List<String> cancelled = new ArrayList<>();
+        boolean areNotificationsEnabled() { return true; }
+        NotificationChannel getNotificationChannel(String id) { return null; }
+        void createNotificationChannel(NotificationChannel channel) {}
+        void cancel(String id, int number) { cancelled.add(id + ":" + number); }
+        void notify(String id, int number, Notification n) { last = n; }
+    }
+    static class NotificationChannel {
+        NotificationChannel(String id, String name, int importance) {}
+        int getImportance() { return NotificationManager.IMPORTANCE_DEFAULT; }
+    }
+    static class Icon {}
+    static class Notification {
+        PendingIntent tap;
+        final List<Action> actions = new ArrayList<>();
+        static class BigTextStyle { BigTextStyle bigText(String value) { return this; } }
+        static class Action {
+            final CharSequence title;
+            final PendingIntent actionIntent;
+            Action(CharSequence title, PendingIntent actionIntent) { this.title = title; this.actionIntent = actionIntent; }
+            static class Builder {
+                final CharSequence title;
+                final PendingIntent intent;
+                Builder(Icon icon, CharSequence title, PendingIntent intent) { this.title = title; this.intent = intent; }
+                Action build() { return new Action(title, intent); }
+            }
+        }
+        static class Builder {
+            final Notification value = new Notification();
+            Builder(Context c) {}
+            Builder(Context c, String channel) {}
+            Builder setSmallIcon(int icon) { return this; }
+            Builder setContentTitle(String title) { return this; }
+            Builder setContentText(String body) { return this; }
+            Builder setStyle(BigTextStyle style) { return this; }
+            Builder setAutoCancel(boolean cancel) { return this; }
+            Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+            Builder addAction(Action action) { value.actions.add(action); return this; }
+            Notification build() { return value; }
+        }
+    }
+    static class JSONArray {
+        final List<Object> items = new ArrayList<>();
+        JSONArray put(Object value) { items.add(value); return this; }
+        int length() { return items.size(); }
+        JSONObject optJSONObject(int index) {
+            if (index < 0 || index >= items.size()) return null;
+            Object item = items.get(index);
+            return item instanceof JSONObject ? (JSONObject) item : null;
+        }
+    }
+    static class JSONObject {
+        static final List<Map<String, Object>> encoded = new ArrayList<>();
+        final Map<String, Object> values;
+        JSONObject() { values = new HashMap<>(); }
+        JSONObject(String text) { values = new HashMap<>(encoded.get(Integer.parseInt(text))); }
+        JSONObject put(String key, Object value) { values.put(key, value); return this; }
+        boolean has(String key) { return values.containsKey(key); }
+        Object opt(String key) { return values.get(key); }
+        JSONArray optJSONArray(String key) {
+            Object v = values.get(key);
+            return v instanceof JSONArray ? (JSONArray) v : null;
+        }
+        String optString(String key) { return String.valueOf(values.getOrDefault(key, "")); }
+        String getString(String key) { return (String) values.get(key); }
+        long getLong(String key) { return (long) values.get(key); }
+        @Override public String toString() {
+            encoded.add(new HashMap<>(values));
+            return String.valueOf(encoded.size() - 1);
+        }
+    }
+    static class JSON {
+        static JSONObject copy(JSONObject value) { return new JSONObject(value.toString()); }
+        static JSONArray array(JSONObject object, String key) {
+            JSONArray array = object == null ? null : object.optJSONArray(key);
+            return array == null ? new JSONArray() : array;
+        }
+        static JSONObject object(Object... pairs) {
+            JSONObject object = new JSONObject();
+            for (int i = 0; i < pairs.length; i += 2) object.put((String) pairs[i], pairs[i + 1]);
+            return object;
+        }
+    }
+    static class WebLinks {
+        static String route(String url, List<String> hosts) { return ""; }
+    }
+
+    static final class ReminderReceiver` + receiverBody + `
+
+    static final class HarnessActivity extends Activity {
+        static class Services { boolean isOAuthCallback(Intent intent) { return false; } }
+        final Services services = new Services();
+        Object current;
+        String pendingRoute = "";
+        final List<String> navigated = new ArrayList<>();
+        boolean incomingSharesEnabled() { return false; }
+        void captureIncomingShare(Intent intent, Bundle state) {}
+        String urlScheme() { return ""; }
+        List<String> appLinkHosts() { return Collections.emptyList(); }
+        void navigate(String route) { navigated.add(route); }
+        void coldLaunch(Bundle state, Intent launchIntent) {
+            setIntent(launchIntent);
+` + onCreatePending + `
+        }
+` + onNewIntent + routeFrom + `
+    }
+
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) throws Exception {
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        HarnessActivity activity = new HarnessActivity();
+        JSONArray actions = new JSONArray()
+            .put(JSON.object("id", "open", "label", "Open", "route", "/notes/one"))
+            .put(JSON.object("id", "snooze", "label", "Snooze", "route", "/notes/one?action=snooze"));
+        JSONObject req = JSON.object("operation", "schedule", "identifier", ID, "title", "Reminder",
+            "route", "/notes/one", "date", "2100-01-01", "time", "10:15", "actions", actions);
+        long when = ReminderReceiver.firstTime(req, 0);
+        ReminderReceiver.schedule(activity, req, when);
+        ReminderReceiver.receive(activity, activity.alarms.last.intent, when);
+        Notification posted = activity.notifications.last;
+        check(posted != null && posted.actions.size() == 2, "expected 2 posted actions");
+        Intent snoozeIntent = posted.actions.get(1).actionIntent.intent;
+
+        // Cold launch (onCreate) sets pendingRoute and cancels the tapped notification.
+        activity.coldLaunch(null, snoozeIntent);
+        check("/notes/one?action=snooze".equals(activity.pendingRoute), "cold launch route: " + activity.pendingRoute);
+        check(activity.navigated.isEmpty(), "cold launch must queue pendingRoute before root opens");
+        check(activity.notifications.cancelled.equals(List.of(ID + ":1")), "cold launch did not cancel notification");
+
+        // Activity recreation with saved state restores the saved route without re-consuming the action intent.
+        activity.notifications.cancelled.clear();
+        Bundle saved = new Bundle();
+        saved.strings.put("route", "/notes/saved");
+        activity.coldLaunch(saved, snoozeIntent);
+        check("/notes/saved".equals(activity.pendingRoute) && activity.notifications.cancelled.isEmpty(),
+            "saved instance state re-consumed launch intent");
+
+        // Warm launch while starting (current == null) updates pendingRoute and cancels notification.
+        activity.pendingRoute = "";
+        activity.onNewIntent(posted.actions.get(0).actionIntent.intent);
+        check("/notes/one".equals(activity.pendingRoute) && activity.navigated.isEmpty()
+            && activity.notifications.cancelled.equals(List.of(ID + ":1")), "starting onNewIntent failed");
+
+        // Warm launch while running (current != null) routes through guarded navigate() and cancels notification.
+        activity.notifications.cancelled.clear();
+        activity.pendingRoute = "";
+        activity.current = new Object();
+        activity.onNewIntent(snoozeIntent);
+        check(activity.navigated.equals(List.of("/notes/one?action=snooze")), "running onNewIntent did not navigate");
+        check(activity.pendingRoute.isEmpty(), "running onNewIntent unexpectedly queued pendingRoute");
+        check(activity.notifications.cancelled.equals(List.of(ID + ":1")), "running onNewIntent did not cancel notification");
+
+        // Spoofed intent with wrong scheme or invalid route does not navigate or cancel notifications.
+        activity.notifications.cancelled.clear();
+        activity.navigated.clear();
+        Intent spoofed = new Intent(Intent.ACTION_VIEW)
+            .setData(new Uri.Builder().scheme("https").authority("unlisted.example.org").appendPath("x").build())
+            .putExtra("gofastr.reminder", true).putExtra("route", "/features/secure");
+        activity.onNewIntent(spoofed);
+        check(activity.navigated.isEmpty() && activity.notifications.cancelled.isEmpty(), "spoofed intent was accepted");
+    }
+}
+`
+	runAndroidJavaFixture(t, "NotificationActionActivityChecks", source)
+}
+
+func TestAndroidNotificationActionsHelloFallback(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := androidJavaSection(t, string(activity), "private JSONObject connect(", "    private JSONObject request(")
+	runAndroidJavaFixture(t, "NotificationActionsHelloChecks", `
+import java.util.*;
+
+class NotificationActionsHelloChecks {
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
+    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
+    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class JSONObject extends LinkedHashMap<String,Object> {
+        JSONObject() {}
+        JSONObject(Map<String,?> values) { super(values); }
+        boolean has(String key) { return containsKey(key); }
+        JSONObject getJSONObject(String key) { return (JSONObject) get(key); }
+        JSONObject optJSONObject(String key) { return getJSONObject(key); }
+        String optString(String key) { return (String) get(key); }
+    }
+    static class JSONArray extends ArrayList<String> {
+        JSONArray(List<String> values) { super(values); }
+    }
+    static class JSON {
+        static JSONObject object(Object... fields) {
+            JSONObject result = new JSONObject();
+            for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+            return result;
+        }
+    }
+
+    final String mode;
+    int calls;
+    NotificationActionsHelloChecks(String mode) { this.mode = mode; }
+
+    JSONObject command(JSONObject request) throws Exception {
+        calls++;
+        JSONObject hello = request.getJSONObject("hello");
+        if ("no-operations".equals(mode) && hello.has("operations")) throw new Exception("nativeui: invalid command");
+        JSONObject caps = hello.getJSONObject("capabilities");
+        if ("always-reject-actions".equals(mode)) return invalid("notification-actions/v1");
+        if ("no-actions".equals(mode) && caps.has("notification-actions/v1")) return invalid("notification-actions/v1");
+        if ("no-lifecycle".equals(mode) && caps.has("lifecycle/v1")) return invalid("lifecycle/v1");
+        return hello;
+    }
+
+    static JSONObject invalid(String capability) {
+        return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"" + capability + "\""));
+    }
+
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    JSONObject run() throws Exception {
+        return connect(
+            Map.of("notifications/v1", "available", "repeating-notifications/v1", "available",
+                "notification-actions/v1", "available", "lifecycle/v1", "available"),
+            Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery"))
+        );
+    }
+
+    public static void main(String[] args) throws Exception {
+        NotificationActionsHelloChecks modern = new NotificationActionsHelloChecks("modern");
+        JSONObject rModern = modern.run();
+        check(modern.calls == 1 && rModern.getJSONObject("capabilities").has("notification-actions/v1"), "modern hello");
+
+        NotificationActionsHelloChecks noActions = new NotificationActionsHelloChecks("no-actions");
+        JSONObject rNoActions = noActions.run();
+        check(noActions.calls == 2 && !rNoActions.getJSONObject("capabilities").has("notification-actions/v1")
+            && rNoActions.getJSONObject("capabilities").has("notifications/v1"), "legacy fallback without notification-actions/v1");
+
+        NotificationActionsHelloChecks loopGuard = new NotificationActionsHelloChecks("always-reject-actions");
+        JSONObject rLoop = loopGuard.run();
+        check(loopGuard.calls == 2 && rLoop.has("error"), "fallback loop did not terminate");
+
+        NotificationActionsHelloChecks noLifecycle = new NotificationActionsHelloChecks("no-lifecycle");
+        JSONObject rNoLifecycle = noLifecycle.run();
+        check(noLifecycle.calls == 2 && !rNoLifecycle.getJSONObject("capabilities").has("notification-actions/v1")
+            && !rNoLifecycle.getJSONObject("capabilities").has("lifecycle/v1"), "lifecycle fallback kept notification-actions/v1");
+
+        NotificationActionsHelloChecks noOps = new NotificationActionsHelloChecks("no-operations");
+        JSONObject rNoOps = noOps.run();
+        check(noOps.calls == 2 && !rNoOps.getJSONObject("capabilities").has("notification-actions/v1")
+            && !rNoOps.has("operations"), "legacy no-operations fallback kept notification-actions/v1");
+    }
+    `+connect+"\n}")
+}
