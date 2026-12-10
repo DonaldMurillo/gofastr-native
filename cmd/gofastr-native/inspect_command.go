@@ -116,6 +116,7 @@ func inspectProfiles() []inspectProfile {
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityCalendar):   {string(calendar.Edit)},
+			string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite},
 			string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},

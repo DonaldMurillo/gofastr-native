@@ -144,6 +144,7 @@ func admitService(t *testing.T, runtime *Runtime, command Command) Reply {
 }
 
 func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
+	clipboardText := strings.Repeat("😃", sharing.MaxTextBytes/4)
 	definitions := map[string]ServiceRequest{
 		"network":   {ID: "device", Network: &network.Request{Operation: network.Status}},
 		"calendar":  {ID: "device", Calendar: &calendar.Request{Operation: calendar.Edit, Event: &calendar.Event{Title: "Event", Start: time.Unix(1000, 0), End: time.Unix(2000, 0)}}},
@@ -168,7 +169,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 			renderer = "android"
 		}
 		if name == "read" {
-			renderer, clipboardOperations = "win32", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
+			renderer, clipboardOperations = "android", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
 		}
 		for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
 			t.Run(name+"/"+string(status), func(t *testing.T) {
@@ -181,7 +182,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					if name == "recognize" && status == EffectCompleted && outcome.Transcript != "Recognized speech" {
 						t.Error("continuation lost the transcript")
 					}
-					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != "Clipboard sample") {
+					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != clipboardText) {
 						t.Error("continuation lost the clipboard text")
 					}
 					if name == "oauth" && status == EffectCompleted && (outcome.Authentication == nil ||
@@ -209,7 +210,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					command.ServiceResult.Transcript = "Recognized speech"
 				}
 				if name == "read" && status == EffectCompleted {
-					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: "Clipboard sample"}
+					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: clipboardText}
 				}
 				if name == "oauth" && status == EffectCompleted {
 					command.ServiceResult.Authentication = &authentication.Result{AuthorizationCode: "fixture-code", State: "late-state"}
