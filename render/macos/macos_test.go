@@ -201,13 +201,15 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + menuChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter()
 try checkShareWiring(in: filesTemp)
+try checkMenuLogic()
+try checkMenuWiring(in: filesTemp)
 print("ok")
 `
 
