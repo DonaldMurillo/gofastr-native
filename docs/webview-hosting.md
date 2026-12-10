@@ -39,19 +39,23 @@ Each operation is negotiated through the existing renderer hello.
 | `deviceinfo/v1` | `info` | Package manager available |
 | `deviceinfo/v1` | `battery` | Power service available |
 | `network/v1` | `status` | `--network-status` and a connectivity service |
+| `contacts/v1` | `single-phone` | System Contact Picker or legacy phone row picker |
 
 `--network-status` declares `ACCESS_NETWORK_STATE`. The device and battery
 reads require no permissions. Discovery checks provider availability without
 reading snapshots or requesting permission. The host exposes the same fields
 as the [device](deviceinfo.md) and [network](network-status.md) Go types.
-Contacts and reminders are tracked in [#119](https://github.com/DonaldMurillo/gofastr-native/issues/119).
+The [contact picker](contacts-services.md) reads the selected contact through
+the temporary URI grant. The manifest declares picker visibility queries and
+omits broad contact permissions.
 
 The AndroidX listener uses the exact app origin. Each callback must come
 from the main frame and carry the challenge issued after that document commits.
-The host admits a read only after Go's `complete` returns the matching opaque
-service ID for that document. Each ID permits one read. Settlement, backgrounding,
-and document replacement fence pending work. Browser clipboard, sharing, audio,
-and file fallbacks continue to use their existing paths.
+The host starts an operation only after Go's `complete` returns the matching
+opaque service ID for that document. Each ID permits one operation.
+Backgrounding cancels pending snapshots. A contact pick can continue while
+the Android picker covers the activity. The host checks the document again
+on return and drops results for a replaced document.
 [AndroidX listener API](https://developer.android.com/reference/androidx/webkit/WebViewCompat.WebMessageListener)
 
 The CLI downloads pinned AndroidX WebKit 1.7.0 and its dependencies from Google
