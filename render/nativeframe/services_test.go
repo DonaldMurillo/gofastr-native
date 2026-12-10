@@ -376,9 +376,27 @@ func TestServiceSettlementAfterInvalidEdit(t *testing.T) {
 func TestServiceRejectsInvalidRequestsBeforeHandlers(t *testing.T) {
 	unreachable := func(value string) bool { t.Errorf("platform received %q", value); return true }
 	services := DesktopServices{WriteClipboard: unreachable, OpenURL: unreachable,
-		ShareText: func(_, text string, _ func(nativeui.EffectStatus)) { t.Errorf("platform received %d bytes", len(text)) },
+		ShareText:  func(_, text string, _ func(nativeui.EffectStatus)) { t.Errorf("platform received %d bytes", len(text)) },
+		ShareFiles: func(sharing.Request, func(nativeui.EffectStatus)) { t.Error("platform received an invalid file share") },
 	}
-	for _, request := range []nativeui.ServiceRequest{
+	file := files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("text")}
+	tooMany := make([]files.Document, sharing.MaxFiles+1)
+	for i := range tooMany {
+		tooMany[i] = file
+	}
+	full := file
+	full.Data = make([]byte, sharing.MaxBytes)
+	invalidShares := [][]files.Document{tooMany, {full, file}}
+	for _, name := range []string{".", "..", "../a.txt", "..\\a.txt", "bad\x00name"} {
+		doc := file
+		doc.Name = name
+		invalidShares = append(invalidShares, []files.Document{doc})
+	}
+	badMedia := file
+	badMedia.MediaType = "invalid"
+	invalidShares = append(invalidShares, []files.Document{badMedia})
+
+	requests := []nativeui.ServiceRequest{
 		{ID: "open", OpenURL: &links.Open{URL: "file:///example"}},
 		{ID: "open", OpenURL: &links.Open{URL: "https://example.org/path\\other"}},
 		{ID: "open", OpenURL: &links.Open{URL: "https://user@example.org"}},
@@ -387,7 +405,11 @@ func TestServiceRejectsInvalidRequestsBeforeHandlers(t *testing.T) {
 		{ID: "share", Share: &sharing.Request{Text: "bad\x00text"}},
 		{ID: "share", Share: &sharing.Request{Text: strings.Repeat("x", sharing.MaxTextBytes+1)}},
 		{ID: "share", Share: &sharing.Request{Text: "text", Title: strings.Repeat("x", 201)}},
-	} {
+	}
+	for _, documents := range invalidShares {
+		requests = append(requests, nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{Files: documents}})
+	}
+	for _, request := range requests {
 		services.perform(request, func(outcome nativeui.ServiceResult) {
 			if outcome.Status != nativeui.EffectFailed {
 				t.Errorf("invalid service reported %+v", outcome)
