@@ -1,0 +1,17 @@
+package winhost
+
+import "testing"
+
+func TestServicesRequireValidURLAndWindowOwner(t *testing.T) {
+	owners := 0
+	services := Services(func(run func(uintptr)) {
+		owners++
+		run(0)
+	})
+	if services.OpenURL("file:///example") || owners != 0 {
+		t.Fatal("the invalid URL reached the window thread")
+	}
+	if services.OpenURL("https://example.org/") || services.WriteClipboard("text") || owners != 2 {
+		t.Fatalf("unexpected result with no HWND, used the window thread %d times", owners)
+	}
+}
