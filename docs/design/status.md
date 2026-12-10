@@ -2370,9 +2370,9 @@ Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
-requests on native Android without permissions or opt-in flags. The devicefeatures
-demo displays both snapshots. iOS and WebView return unsupported and do not
-advertise support. Android 14 emulator acceptance compared model/API with system
+requests on native Android and UIKit without permissions or opt-in flags. The
+devicefeatures demo displays both snapshots. WebView reports unsupported.
+Android 14 emulator acceptance compared model/API with system
 properties and displayed an injected 42% AC-charging battery snapshot.
 Physical-device acceptance is NOT RUN.
 
@@ -2437,6 +2437,13 @@ device-features demo reads the latest event alongside its existing snapshot
 action. Go and mocked Android provider tests cover delivery and cancellation.
 Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
 accessibility acceptance for these subscriptions are **NOT RUN**.
+
+Native Android also advertises `deviceinfo.ObserveBattery` when the Go runtime
+owns app events. `AppEvents.SubscribeBattery` reports typed snapshots and
+distinct changes in the foreground. Its receiver is released on last unsubscribe,
+backgrounding, activity destruction or host loss. Go and JVM tests cover
+discovery, ordering and teardown. Emulator, physical battery and accessibility
+acceptance for battery observation are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both

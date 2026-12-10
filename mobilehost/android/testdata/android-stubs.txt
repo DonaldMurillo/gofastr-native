@@ -18,6 +18,12 @@ public class Activity extends Context {
     public final ArrayDeque<Runnable> callbacks = new ArrayDeque<>();
     public void runOnUiThread(Runnable task) { callbacks.add(task); }
 }
+--- android/content/BroadcastReceiver.java
+package android.content;
+public abstract class BroadcastReceiver {
+    public abstract void onReceive(Context context, Intent intent);
+    public boolean isInitialStickyBroadcast() { return false; }
+}
 --- android/content/Context.java
 package android.content;
 import android.content.pm.PackageManager;
@@ -34,10 +40,13 @@ public class Context {
     public Object getSystemService(String name) { return name.equals(CONNECTIVITY_SERVICE) ? network : power; }
     public PackageManager getPackageManager() { return packages; }
     public String getPackageName() { return "dev.gofastr.test"; }
-    public Intent registerReceiver(Object receiver, IntentFilter filter) {
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
         if (receiver != null) throw new AssertionError("registered a receiver");
         batteryReads++;
         return battery;
+    }
+    public void unregisterReceiver(BroadcastReceiver receiver) {
+        throw new AssertionError("unregistered a receiver");
     }
     public int checkSelfPermission(String name) { permissionChecks++; return networkPermission ? 0 : -1; }
 }
@@ -47,6 +56,7 @@ import android.os.BatteryManager;
 public class Intent {
     public org.json.JSONObject pickerResult;
     public static final String ACTION_BATTERY_CHANGED = "battery";
+    public String getAction() { return ACTION_BATTERY_CHANGED; }
     public int getIntExtra(String key, int fallback) {
         if (key.equals(BatteryManager.EXTRA_LEVEL)) return 42;
         if (key.equals(BatteryManager.EXTRA_SCALE)) return 100;
@@ -57,7 +67,10 @@ public class Intent {
 }
 --- android/content/IntentFilter.java
 package android.content;
-public class IntentFilter { public IntentFilter(String action) {} }
+public class IntentFilter {
+    public IntentFilter(String action) {}
+    public void addAction(String action) {}
+}
 --- android/content/pm/PackageManager.java
 package android.content.pm;
 public class PackageManager {
@@ -124,7 +137,10 @@ public class Build {
 }
 --- android/os/PowerManager.java
 package android.os;
-public class PowerManager { public boolean isPowerSaveMode() { return true; } }
+public class PowerManager {
+    public static final String ACTION_POWER_SAVE_MODE_CHANGED = "android.os.action.POWER_SAVE_MODE_CHANGED";
+    public boolean isPowerSaveMode() { return true; }
+}
 --- android/os/SystemClock.java
 package android.os;
 public class SystemClock {
