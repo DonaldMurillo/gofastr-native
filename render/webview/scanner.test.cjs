@@ -341,6 +341,41 @@ test('losing a live scan releases the preview immediately and discards in-flight
   }
 });
 
+test('a live scan stops the camera when its preview leaves the dialog or the dialog closes', async () => {
+  for (const [name, interrupt, settle] of [
+    ['preview removed from an open dialog', (fixture, dialog) => {
+      dialog.querySelector(livePreview).remove();
+      fixture.mutate();
+      assert.equal(dialog.open, true);
+    }],
+    ['dialog closed by page script', (_, dialog) => {
+      dialog.close();
+      dialog.dispatchEvent({ type: 'close' });
+    }],
+    // A close event is delivered as a later task; detection that resolves first must not settle a result.
+    ['dialog closed before its close event', (_, dialog) => dialog.close(), true],
+  ]) {
+    const pending = deferred();
+    const fixture = fixtureWith((value, calls) => { camera(value, calls); calls.codes = pending.promise; });
+    const dialog = await fixture.openScan({ mode: 'live' });
+    const video = dialog.querySelector(livePreview);
+    liveClick(dialog);
+    await flush();
+    assert.equal(fixture.calls.detect.length, 1, name);
+    interrupt(fixture, dialog);
+    pending.resolve([{ format: 'qr_code', rawValue: 'stale' }]);
+    if (settle) await flush();
+    assert.ok(fixture.calls.tracks.every(track => track.stops === 1), name);
+    assert.equal(video.srcObject, null, name);
+    await flush();
+    assert.deepEqual(fixture.outcomes.map(outcome => outcome.status), ['cancelled'], name);
+    assert.equal(fixture.outcomes[0].scan, undefined, name);
+    assert.equal(fixture.calls.detect.length, 1, name);
+    assert.equal(fixture.timers.size, 0, name);
+    assert.equal(fixture.window.__gofastr_foreground.has(), false, name);
+  }
+});
+
 test('barcode values use shared symbology names and byte limits', async () => {
   const fixture = fixtureWith((_, calls) => {
     calls.formats.push('upc_a');
