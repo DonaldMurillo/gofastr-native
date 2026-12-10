@@ -1,5 +1,30 @@
 package macos
 
+import (
+	"strings"
+	"testing"
+)
+
+func TestFileStreamChecksCopyLengthAndCommitState(t *testing.T) {
+	source, err := Sources.ReadFile("GofastrMacFileStreams.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct{ name, body string }{
+		{"cancel only while copying", "guard state == .copying else { return false }"},
+		{"enter commit before rename", "state = .committing\n            }\n            guard rename(temporary, destination.path) == 0"},
+		{"use the actual cancellation state at settlement", "let outcome = stream.isCancelled ? .cancelled : outcome"},
+		{"reject a larger source before forwarding the chunk", "guard data.count <= remaining else { throw MacFileAccess.Failure.invalid }\n                try bridge.writeImport"},
+		{"require the original size before finishing the import", "guard remaining == 0 else { throw MacFileAccess.Failure.invalid }\n        }\n        try check()\n        try bridge.finishImport"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			if !strings.Contains(string(source), check.body) {
+				t.Fatal("missing AppKit stream guard")
+			}
+		})
+	}
+}
+
 // A real AppKit window owns the progress sheet. Fixture chooser answers and
 // binary callbacks make cancellation and ownership changes deterministic.
 const streamFileChecks = `
@@ -27,14 +52,25 @@ func checkFileStreams(in dir: URL) throws {
                 log.record(["kind": "blocked", "id": id])
                 expect(interrupted.wait(timeout: .now() + 5) == .success, "owner loss cancels the import worker")
             }
+            if imported.count == data.count && (id == "opaque-open-4" || id == "opaque-open-5") {
+                let source = try FileHandle(forWritingTo: destination)
+                defer { try? source.close() }
+                if id == "opaque-open-4" {
+                    try source.truncate(atOffset: UInt64(chunkSize))
+                } else {
+                    try source.seekToEnd()
+                    try source.write(contentsOf: Data([42]))
+                }
+            }
         },
         finishImport: { id in
+            log.record(["kind": "finishedImport", "id": id])
             expect(id == "opaque-open-1" && imported == bytes, "the imported snapshot matches every exported byte")
         },
         readExport: { id in
             expect(!Thread.isMainThread && id.hasPrefix("opaque-save-"), "export opens on a worker with the admitted ID")
             let offset = positions[id, default: 0]
-            if offset != 0 && id != "opaque-save-1" {
+            if offset != 0 && id != "opaque-save-1" && id != "opaque-save-after-commit" {
                 if id == "opaque-save-2" {
                     log.record(["kind": "blocked", "id": id])
                     expect(interrupted.wait(timeout: .now() + 5) == .success, "Cancel unblocks the export source")
@@ -187,5 +223,48 @@ func checkFileStreams(in dir: URL) throws {
     outcome("opaque-open-3", "cancelled", "owner")
     expect(log.matching("blocked").count == 2, "a cancelled chooser never starts copying")
     host.endSheet(remaining)
+
+    for number in [4, 5] {
+        try bytes.write(to: destination)
+        let changing = open()
+        select(.OK)
+        let id = "opaque-open-\(number)"
+        awaitUI("a changed source fails and releases its admission") {
+            contains(changing.contentView!, id + " settled") &&
+                log.matching("release").contains { $0["id"] as? String == id }
+        }
+        outcome(id, "failed", "owner")
+        expect(!log.matching("finishedImport").contains { $0["id"] as? String == id },
+            "a changed source never finishes the import")
+        expect(imported.count <= bytes.count, "the import forwards no bytes beyond the original size")
+        host.endSheet(changing)
+    }
+
+    try previous.write(to: destination)
+    let id = "opaque-save-after-commit"
+    let stream = MacFileStream(streams, id: id, directory: dir.path)
+    let settle = DispatchSemaphore(value: 0)
+    var lateOutcome: MacFileOutcome?
+    let task = MacFileStreamTask(stream: stream, picker: NSSavePanel(), owner: host,
+                                 worker: DispatchQueue(label: "test.file.commit"), title: "Export") { url in
+        let result = try stream.write(to: url)
+        log.record(["kind": "committed", "id": id])
+        expect(settle.wait(timeout: .now() + 5) == .success, "the fixture clicks Cancel before settlement")
+        return result
+    } done: { outcome in
+        stream.discard()
+        lateOutcome = outcome
+    }
+    task.selected(.OK, destination)
+    awaitUI("the rename succeeds while the copy sheet is still open") {
+        host.attachedSheet != nil && log.matching("committed").contains { $0["id"] as? String == id }
+    }
+    button(in: host.attachedSheet!.contentView!)!.performClick(nil)
+    settle.signal()
+    awaitUI("the committed export reports its result") { lateOutcome != nil }
+    expect(lateOutcome == .saved && !stream.isCancelled, "Cancel after commit reports the completed export")
+    expect(try Data(contentsOf: destination) == bytes, "Cancel after commit leaves the replaced bytes in place")
+    expect(!log.matching("cancel").contains { $0["id"] as? String == id } &&
+        log.matching("release").contains { $0["id"] as? String == id }, "the completed transfer is released without cancellation")
 }
 `
