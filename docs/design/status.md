@@ -661,6 +661,17 @@ copies bytes on a worker and reports the result through the runtime.
 Paths stay in the host. Save As installs the completed export after the
 source and temporary file close.
 
+Win32 also advertises the `drop` operation. `Screen.FileDropAction` opts
+the front pane or open modal sheet into a client-area drop of one file. The
+declared import action receives the current draft values. The window or
+sheet owns the same cancellable copy dialog used by Open. Gallery's Files
+pane uses its existing streamed import and accepts files up to 64 MiB.
+Win32 message fixtures checked drop registration, handle release, split
+pane and sheet ownership, stale revisions, size limits, cancellation,
+scratch cleanup, and draft and focus preservation. Manual Explorer drag
+and drop, real keyboard input, and assistive technology acceptance for
+file drops were NOT RUN.
+
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
 with Escape. Save As wrote the current draft, and the editor still marked it
@@ -680,6 +691,17 @@ HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
+
+Win32 and Windows GPU also advertise `read-image` and `write-image` for
+`clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
+read or copy the registered Windows `PNG` format, up to 1 MiB and 2048 pixels
+per side. Other clipboard formats are outside the image operation's support.
+Windows fixtures checked PNG transfer with local memory, missing formats,
+invalid data, busy access, foreground denial and owner loss. The controller
+test kept the current draft and settled an image read once after an
+acknowledgement was lost. Live clipboard and cross-application round trips,
+hardware acceptance, screen-reader checks and other-platform runtime
+acceptance for clipboard images: NOT RUN.
 
 On supported Windows systems, Win32 and GPU advertise `text` for
 `sharing/v1`. An explicit action hands bounded text and its optional title
@@ -1619,7 +1641,7 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window advertises clipboard reading and writing
+- On Windows, the GPU window advertises text and PNG clipboard reading and writing
   and external HTTP(S) handoff, plus text sharing when the chooser is available.
   It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
   service protocol as Win32. GPU screen tests with simulated handlers
@@ -2384,9 +2406,9 @@ Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
-requests on native Android without permissions or opt-in flags. The devicefeatures
-demo displays both snapshots. iOS and WebView return unsupported and do not
-advertise support. Android 14 emulator acceptance compared model/API with system
+requests on native Android and UIKit without permissions or opt-in flags. The
+devicefeatures demo displays both snapshots. WebView reports unsupported.
+Android 14 emulator acceptance compared model/API with system
 properties and displayed an injected 42% AC-charging battery snapshot.
 Physical-device acceptance is NOT RUN.
 
@@ -2419,6 +2441,15 @@ identifiers and its own Go API, passed forced runs on an Android 14 x86-64
 emulator, including one in a service-only process after `am kill` and schedule
 persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
+
+[Named background jobs](../background-refresh.md#named-jobs-on-android) use a
+separate native Android opt-in. Go contract tests and a controlled JVM scheduler
+fixture cover independent status, replacement, cancellation, constraints,
+stale delivery, restored scheduler records and legacy refresh compatibility.
+The named JobService compiles against the Android SDK and generated Go
+bindings. Android runtime, reboot, timing and accessibility acceptance are
+NOT RUN for named jobs.
+
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
@@ -2451,6 +2482,13 @@ device-features demo reads the latest event alongside its existing snapshot
 action. Go and mocked Android provider tests cover delivery and cancellation.
 Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
 accessibility acceptance for these subscriptions are **NOT RUN**.
+
+Native Android also advertises `deviceinfo.ObserveBattery` when the Go runtime
+owns app events. `AppEvents.SubscribeBattery` reports typed snapshots and
+distinct changes in the foreground. Its receiver is released on last unsubscribe,
+backgrounding, activity destruction or host loss. Go and JVM tests cover
+discovery, ordering and teardown. Emulator, physical battery and accessibility
+acceptance for battery observation are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both

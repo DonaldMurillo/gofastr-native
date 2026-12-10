@@ -15,7 +15,9 @@ import (
 func TestScreenServiceActions(t *testing.T) {
 	services := platformServices(nil)
 	windows := runtime.GOOS == "windows"
-	if (services.ReadClipboard != nil) != windows || (services.WriteClipboard != nil) != windows || (services.OpenURL != nil) != windows {
+	if (services.ReadClipboard != nil) != windows || (services.WriteClipboard != nil) != windows ||
+		(services.ReadClipboardImage != nil) != windows || (services.WriteClipboardImage != nil) != windows ||
+		(services.OpenURL != nil) != windows {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
 	}
 
