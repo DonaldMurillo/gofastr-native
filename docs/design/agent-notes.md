@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-10 - AppKit clipboard and URL settlement
+- Scope: AppKit typed clipboard and external links.
+- Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.
+- Approach: use the opaque ID from `complete`, keep the originating row or selection and current editor values, and recover with the service-result request ID. Preserve focus by keeping outcome-only continuations on the mounted pane.
+- Evidence: `GOWORK=off go test ./render/macos/...` checks a named pasteboard, controlled link handoff, a dismissed owner and a lost acknowledgement. See [AppKit verification](status.md#macos-native-renderer-appkit).
+- Next time: use a named pasteboard and a controlled URL handler for tests. Verify the pasteboard bytes directly because AppKit's string accessor removes an initial UTF-8 BOM.
+- Status: active.
+
 ## 2026-12-10 - AppKit streamed file ownership
 - Scope: AppKit file panels, cancellation and settlement.
 - Trigger: the picker returns before the worker closes its files, and the owning app sheet can end during the copy.
