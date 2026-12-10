@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Android 17 supports choosing names or multiple contacts with phone, email,
+  postal address, and organization fields. Older Android versions can pick a
+  single postal address when a provider supports it. Go apps can query
+  `contacts/v1` for the `single-phone`, `single-email`, `single-postal`,
+  and `session` operations. See [contacts](docs/contacts-services.md).
 - Native Android apps can opt in to named one-shot and periodic jobs with
   independent schedule status and cancellation. Jobs can require a network
   connection, an unmetered connection, or charging. See
@@ -126,6 +131,8 @@ This repository holds two Go modules, tagged separately:
   `Command` in place of `Render` and `Dispatch`.
 - The Win32 renderer opens Windows Open and Save As dialogs for `files/v1`
   documents up to 1 MiB. Export leaves the current draft open for editing.
+- Win32 and Windows GPU can send text through the Windows Share chooser.
+  The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
@@ -223,6 +230,9 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
+- On Windows, GPU screens can opt into a single-file drop target for an existing
+  import action. Gallery's Files screen uses the same streamed import for a drop
+  and for the Open button.
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.

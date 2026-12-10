@@ -4,4 +4,4 @@ package desktop
 
 import "github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 
-func platformServices() nativeframe.DesktopServices { return nativeframe.DesktopServices{} }
+func platformServices(func(func())) nativeframe.DesktopServices { return nativeframe.DesktopServices{} }

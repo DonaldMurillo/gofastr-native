@@ -33,6 +33,10 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 		answer(nativeui.FileResult{Status: status})
 		return
 	}
+	w.streamSelectedFile(id, path, request, answer)
+}
+
+func (w *screens) streamSelectedFile(id, path string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 	title := "Exporting file"
 	if request.StreamPick != nil {
 		title = "Importing file"

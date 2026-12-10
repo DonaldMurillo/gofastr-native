@@ -4,14 +4,16 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 func TestScreenServiceActions(t *testing.T) {
-	services := platformServices()
+	services := platformServices(nil)
 	windows := runtime.GOOS == "windows"
 	if (services.WriteClipboard != nil) != windows || (services.OpenURL != nil) != windows {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
@@ -19,11 +21,20 @@ func TestScreenServiceActions(t *testing.T) {
 
 	f := framefixture.NewServices(t)
 	app := nativeframe.App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
-	h := &screensHarness{t: t, w: newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil)}
+	h := &screensHarness{t: t}
+	h.w = newScreens(app, t.TempDir(), func(work func() func()) { work()() }, func(_ time.Duration, run func()) func() bool {
+		h.timers = append(h.timers, run)
+		return func() bool { return true }
+	}, nil)
 	var writes, urls []string
+	var shares []sharing.Request
 	h.w.services = nativeframe.DesktopServices{
 		WriteClipboard: func(text string) bool { writes = append(writes, text); return true },
 		OpenURL:        func(url string) bool { urls = append(urls, url); return true },
+		ShareText: func(title, text string, answer func(nativeui.EffectStatus)) {
+			shares = append(shares, sharing.Request{Title: title, Text: text})
+			answer(nativeui.EffectCompleted)
+		},
 	}
 	h.refresh()
 	initial, _ := h.w.controller.State(0)
@@ -51,6 +62,16 @@ func TestScreenServiceActions(t *testing.T) {
 	state, _ := h.w.controller.State(0)
 	if !state.Dirty || state.Instance != initial.Instance || state.Values["url"] != url || state.Values["body"] != "" {
 		t.Fatalf("editor after services: %+v", state)
+	}
+	h.typeInto("pane0-field-body", "draft to share")
+	h.press("pane0-do-share")
+	if len(shares) != 1 || shares[0].Title != "Editor text" || shares[0].Text != "draft to share" || len(f.Calls) != 3 ||
+		h.status() != "Text handed to the share chooser. Delivery is unconfirmed." {
+		t.Fatalf("shares %+v, status %q, continuations %d, frame %+v", shares, h.status(), len(f.Calls), h.w.controller.Frame(true))
+	}
+	state, _ = h.w.controller.State(0)
+	if !state.Dirty || state.Instance != initial.Instance || state.Values["body"] != "draft to share" {
+		t.Fatalf("editor after sharing: %+v", state)
 	}
 	if err := h.w.controller.Shutdown(); err != nil {
 		t.Fatal(err)
