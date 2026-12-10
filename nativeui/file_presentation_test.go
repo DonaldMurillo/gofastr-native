@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 )
 
 func TestFilePresentationMetadata(t *testing.T) {
@@ -42,5 +44,45 @@ func TestFilePreviewBounds(t *testing.T) {
 		if err := validateFilePreview(FilePreview{File: file, Text: text}); err == nil {
 			t.Fatalf("accepted invalid preview of %d bytes", len(text))
 		}
+	}
+}
+
+func TestPDFPreviewMatchesDocument(t *testing.T) {
+	pdf := files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4")}
+	file := Attachment{ID: "sample", Name: pdf.Name, MediaType: pdf.MediaType, Size: len(pdf.Data), Destination: "/files/sample"}
+	if err := validateFilePreview(FilePreview{File: file, PDF: &pdf}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*FilePreview)
+	}{
+		{"different name", func(p *FilePreview) { p.PDF.Name = "elsewhere.pdf" }},
+		{"different MIME type", func(p *FilePreview) { p.File.MediaType = "text/plain" }},
+		{"non-PDF MIME type", func(p *FilePreview) {
+			p.File.MediaType, p.PDF.MediaType = "image/png", "image/png"
+		}},
+		{"different length", func(p *FilePreview) { p.File.Size++ }},
+		{"oversized", func(p *FilePreview) {
+			p.PDF.Data = make([]byte, files.MaxBytes+1)
+			p.File.Size = len(p.PDF.Data)
+		}},
+		{"empty", func(p *FilePreview) {
+			p.PDF.Data, p.File.Size = nil, 0
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := pdf
+			preview := FilePreview{File: file, PDF: &document}
+			test.change(&preview)
+			if err := validateFilePreview(preview); err == nil || err.Error() != "nativeui: invalid PDF preview document" {
+				t.Fatalf("got %v, want invalid PDF document", err)
+			}
+		})
+	}
+	decoder := json.NewDecoder(strings.NewReader(`{"pdf":{"path":"sample.pdf","url":"https://example.invalid/sample.pdf"}}`))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(new(FilePreview)) == nil {
+		t.Error("accepted a path or URL as a PDF source")
 	}
 }

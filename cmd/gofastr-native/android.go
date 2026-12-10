@@ -267,6 +267,12 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", err
 	}
+	var webViewJars []string
+	if a.Renderer != "native" && a.HostTemplate == "" {
+		if webViewJars, err = prepareAndroidWebViewLibraries(r, androidWork); err != nil {
+			return "", err
+		}
+	}
 	manifest := filepath.Join(androidWork, "AndroidManifest.xml")
 	if err := r.do("generate AndroidManifest.xml", func() error {
 		return writeRendered("templates/android/AndroidManifest.xml.tmpl", manifest, a)
@@ -277,7 +283,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", err
 	}
-	if a.ARCoreAAR != "" || a.PushConfig != "" || a.PlayBillingConfig != "" {
+	if a.ARCoreAAR != "" || a.PushConfig != "" || a.PlayBillingConfig != "" || len(webViewJars) != 0 {
 		resourceArgs = append(resourceArgs, "--auto-add-overlay")
 		libraryResources, err := libraries.resourceArgs(r, sdk)
 		if err != nil {
@@ -300,6 +306,14 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 			}
 			resourceArgs = append(resourceArgs, pushResources...)
 		}
+		if len(webViewJars) != 0 {
+			webViewResources, err := compileAndroidWebViewResources(r, sdk, androidWork)
+			if err != nil {
+				return "", err
+			}
+			resourceArgs = append(resourceArgs, webViewResources...)
+			packages = append(packages, "androidx.core")
+		}
 		rSources, stableIDs, err := linkAndroidLibraryResources(r, sdk, a, androidWork, manifest, resourceArgs, packages)
 		if err != nil {
 			return "", err
@@ -307,7 +321,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		resourceArgs = append(resourceArgs, "--stable-ids", stableIDs)
 		sources = append(sources, rSources...)
 	}
-	libraryJars := append(libraries.jars, arcoreJars...)
+	libraryJars := append(append(libraries.jars, arcoreJars...), webViewJars...)
 	classpath := append([]string{sdk.androidJar, classesJar}, libraryJars...)
 	classes := filepath.Join(work, "android", "classes")
 	if err := r.do("clear old classes", func() error { return os.RemoveAll(classes) }); err != nil {

@@ -82,7 +82,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
 
-	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "...serviceCapabilities"))
+	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
 	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))
 	files := regexp.MustCompile(`capability: '(available|fallback|unavailable)'`).FindStringSubmatch(read("render/webview/files.js"))
 	if len(files) != 2 {
@@ -117,6 +117,10 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		declarations[renderer] = facts
 	}
 	declarations["windows-gpu"] = maps.Clone(declarations["gpu"])
+	windowsGPU := block(read("render/desktop/screens.go"), `if runtime.GOOS == "windows" {`, "}")
+	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
+		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
+	}
 	for capability := range windowsOperations {
 		declarations["win32"][capability] = "available"
 		declarations["windows-gpu"][capability] = "available"
