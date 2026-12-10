@@ -19,7 +19,7 @@ func TestScreenServiceActions(t *testing.T) {
 
 	f := framefixture.NewServices(t)
 	app := nativeframe.App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
-	h := &screensHarness{t: t, w: newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil)}
+	h := &screensHarness{t: t, w: newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)}
 	var writes, urls []string
 	h.w.services = nativeframe.DesktopServices{
 		WriteClipboard: func(text string) bool { writes = append(writes, text); return true },

@@ -161,7 +161,7 @@ func TestStreamFileReportsLateCancel(t *testing.T) {
 		}
 		w := newScreens(nativeframe.App{}, dir, run, nil, func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
 			return path, nativeui.EffectCompleted
-		})
+		}, nil)
 		var got []nativeui.EffectStatus
 		w.StreamFile(id, nativeui.FileRequest{StreamPick: &files.StreamPick{Title: "Import", MaxBytes: 16}}, func(result nativeui.FileResult) {
 			got = append(got, result.Status)
@@ -202,7 +202,7 @@ func TestStreamFileProgressCancelStopsTransfer(t *testing.T) {
 	}
 	w = newScreens(nativeframe.App{}, dir, run, nil, func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
 		return path, nativeui.EffectCompleted
-	})
+	}, nil)
 	var got []nativeui.EffectStatus
 	w.StreamFile(id, nativeui.FileRequest{StreamPick: &files.StreamPick{Title: "Import", MaxBytes: 16}}, func(result nativeui.FileResult) {
 		got = append(got, result.Status)
@@ -237,7 +237,7 @@ func TestStreamFileDismissedChooserCopiesNothing(t *testing.T) {
 		run := func(work func() func()) { ran = true; work()() }
 		w := newScreens(nativeframe.App{}, dir, run, nil, func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
 			return "", nativeui.EffectCancelled
-		})
+		}, nil)
 		var got []nativeui.EffectStatus
 		w.StreamFile(id, request, func(result nativeui.FileResult) { got = append(got, result.Status) })
 		w.fileWorkers.Wait()

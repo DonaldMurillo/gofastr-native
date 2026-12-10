@@ -131,7 +131,7 @@ func TestScreensAttachmentCardsKeepTheEditor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil)
+			w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
 			t.Cleanup(func() { _ = w.controller.Shutdown() })
 			window, err := newGPUWindow(t.Context(), w.view)
 			if err != nil {

@@ -8,10 +8,36 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
+
+func TestMapMediaRequiresPDFPreviewCapability(t *testing.T) {
+	pdf := files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4")}
+	screen := nativeui.Screen{Route: "/", FilePreview: &nativeui.FilePreview{
+		File: nativeui.Attachment{ID: "sample", Name: pdf.Name, MediaType: pdf.MediaType, Size: len(pdf.Data)},
+		PDF:  &pdf,
+	}}
+	for _, support := range []nativeui.Support{"", nativeui.SupportAvailable} {
+		renderer := Renderer{MediaComponent: media.Name, Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityPDFPreview: support,
+		}}
+		pane := renderer.MapScreen(screen)
+		if len(pane.Media) != 1 || pane.Media[0].Preview == nil {
+			t.Fatal("preview metadata disappeared")
+		}
+		got := pane.Media[0].Preview
+		if support == nativeui.SupportAvailable {
+			if got.PDF != &pdf || got.Notice != "" {
+				t.Fatalf("PDF capability did not expose the document: %+v", got)
+			}
+		} else if got.PDF != nil || got.Notice == "" {
+			t.Fatalf("expected PDF fallback without the document: %+v", got)
+		}
+	}
+}
 
 func TestMapScreenReportsOmittedMedia(t *testing.T) {
 	for _, test := range []struct {

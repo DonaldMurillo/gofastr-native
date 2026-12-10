@@ -1,27 +1,16 @@
 package desktop
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
-	"math"
 	"runtime"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"golang.org/x/sys/windows"
-)
-
-const (
-	pdfTargetEdge = 768      // DIPs requested from WinRT before display scaling
-	pdfPageEdge   = 2048     // physical pixels, checked before PNG decoding
-	pdfSourceEdge = 16384    // DIPs, before rasterization
-	pdfPNGBytes   = 17 << 20 // enough for a 2048 by 2048 RGBA PNG plus framing
 )
 
 var (
@@ -44,8 +33,8 @@ var (
 func platformPDFDecoder() pdfDecoder { return decodeWindowsPDF }
 
 func decodeWindowsPDF(ctx context.Context, file *files.Document, index uint32) (image.Image, uint32, error) {
-	if file == nil || file.Validate() != nil || file.MediaType != "application/pdf" || !bytes.HasPrefix(file.Data, []byte("%PDF-")) {
-		return nil, 0, errors.New("invalid PDF document")
+	if err := validatePDFDocument(file); err != nil {
+		return nil, 0, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -119,12 +108,10 @@ func renderPDFPage(ctx context.Context, page *pdfCOM) (image.Image, error) {
 	if err := page.call(10, uintptr(unsafe.Pointer(&size))); err != nil { // IPdfPage.Size
 		return nil, err
 	}
-	w, h := float64(size.width), float64(size.height)
-	if !(w > 0 && h > 0 && w <= pdfSourceEdge && h <= pdfSourceEdge) {
-		return nil, errors.New("PDF page dimensions are out of bounds")
+	width, height, err := pdfRasterDimensions(float64(size.width), float64(size.height))
+	if err != nil {
+		return nil, err
 	}
-	scale := min(1, pdfTargetEdge/max(w, h))
-	width, height := max(1, uint32(math.Round(w*scale))), max(1, uint32(math.Round(h*scale)))
 	name, err := pdfClass("Windows.Data.Pdf.PdfPageRenderOptions")
 	if err != nil {
 		return nil, err
@@ -171,29 +158,19 @@ func readPDFBitmap(stream, output *pdfCOM) (image.Image, error) {
 	if err := output.call(6, uintptr(unsafe.Pointer(&size))); err != nil { // IRandomAccessStream.Size
 		return nil, err
 	}
-	if size == 0 || size > pdfPNGBytes {
-		return nil, errors.New("PDF bitmap size is out of bounds")
-	}
-	if err := stream.rewind(); err != nil {
-		return nil, err
-	}
-	data := make([]byte, size)
-	var read uint32
-	if err := stream.call(3, uintptr(unsafe.Pointer(&data[0])), uintptr(size), uintptr(unsafe.Pointer(&read))); err != nil { // IStream.Read
-		return nil, err
-	}
-	if uint64(read) != size {
-		return nil, errors.New("incomplete PDF bitmap")
-	}
-	// Windows.Data.Pdf emits PNG by default. Check its dimensions before decoding.
-	info, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("invalid PDF bitmap: %w", err)
-	}
-	if info.Width < 1 || info.Height < 1 || info.Width > pdfPageEdge || info.Height > pdfPageEdge {
-		return nil, fmt.Errorf("PDF bitmap dimensions %dx%d are out of bounds", info.Width, info.Height)
-	}
-	return png.Decode(bytes.NewReader(data))
+	return readPDFRaster(size, func(data []byte) error {
+		if err := stream.rewind(); err != nil {
+			return err
+		}
+		var read uint32
+		if err := stream.call(3, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&read))); err != nil { // IStream.Read
+			return err
+		}
+		if uint64(read) != size {
+			return errors.New("incomplete PDF bitmap")
+		}
+		return nil
+	})
 }
 
 // pdfCOM is the Windows SDK COM/WinRT interface layout. Method numbers below
@@ -231,24 +208,16 @@ func (p *pdfCOM) await(ctx context.Context, result ...uintptr) error {
 		return err
 	}
 	defer info.release()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
+	err = waitForPDF(ctx, func() (bool, error) {
 		var status int32
-		if err := info.call(7, uintptr(unsafe.Pointer(&status))); err != nil { // IAsyncInfo.Status
-			return err
-		}
-		if status != 0 { // AsyncStatus.Started
-			defer info.call(10)         // IAsyncInfo.Close
-			return p.call(8, result...) // IAsyncOperation<T> or IAsyncAction.GetResults
-		}
-		select {
-		case <-ctx.Done():
-			_ = info.call(9) // IAsyncInfo.Cancel
-			return ctx.Err()
-		case <-ticker.C:
-		}
+		err := info.call(7, uintptr(unsafe.Pointer(&status))) // IAsyncInfo.Status
+		return status != 0, err                               // AsyncStatus.Started
+	}, func() { _ = info.call(9) }) // IAsyncInfo.Cancel
+	if err != nil {
+		return err
 	}
+	defer info.call(10)         // IAsyncInfo.Close
+	return p.call(8, result...) // IAsyncOperation<T> or IAsyncAction.GetResults
 }
 
 func pdfClass(class string) (uintptr, error) {
