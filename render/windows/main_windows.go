@@ -59,7 +59,10 @@ func Run(app App) error {
 
 func (w *window) bindController(dir string) {
 	w.files = &fileWindow{window: w, dataDir: dir}
-	r := renderer
+	if winhost.PDFAvailable() {
+		w.pdf.decode = winhost.DecodePDF
+	}
+	r := rendererWithPDF(w.pdf.decode)
 	if w.panes[0].richText == 0 {
 		r.Capabilities = maps.Clone(r.Capabilities)
 		delete(r.Capabilities, nativeui.CapabilityRichText)

@@ -1,4 +1,4 @@
-package desktop
+package winhost
 
 import (
 	"context"
@@ -8,15 +8,16 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 )
 
 func TestWindowsPDFDecoder(t *testing.T) {
-	doc := &files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: pdfFixture(1536, 768)}
+	doc := &files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: fixtures.TwoPagePDF(1536, 768)}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for index, want := range []color.RGBA{{R: 255, A: 255}, {B: 255, A: 255}} {
-		bitmap, count, err := decodeWindowsPDF(ctx, doc, uint32(index))
-		if errors.Is(err, errPDFUnavailable) {
+		bitmap, count, err := DecodePDF(ctx, doc, uint32(index))
+		if errors.Is(err, ErrPDFUnavailable) {
 			t.Skip(err)
 		}
 		if err != nil || count != 2 {
@@ -31,23 +32,23 @@ func TestWindowsPDFDecoder(t *testing.T) {
 			t.Fatalf("page %d center = %v, want %v", index, got, want)
 		}
 	}
-	if _, _, err := decodeWindowsPDF(ctx, doc, 2); err == nil {
+	if _, _, err := DecodePDF(ctx, doc, 2); err == nil {
 		t.Error("accepted a nonexistent page")
 	}
 	for name, data := range map[string][]byte{
 		"not PDF":   []byte("not a PDF"),
 		"corrupt":   []byte("%PDF-1.4\ninvalid objects\n%%EOF\n"),
 		"oversize":  append([]byte("%PDF-"), make([]byte, files.MaxBytes)...),
-		"huge page": pdfFixture(20000, 100),
+		"huge page": fixtures.TwoPagePDF(20000, 100),
 	} {
 		doc.Data = data
-		if _, _, err := decodeWindowsPDF(ctx, doc, 0); err == nil {
+		if _, _, err := DecodePDF(ctx, doc, 0); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
-	doc.Data = pdfFixture(300, 300)
+	doc.Data = fixtures.TwoPagePDF(300, 300)
 	cancel()
-	if _, _, err := decodeWindowsPDF(ctx, doc, 0); !errors.Is(err, context.Canceled) {
+	if _, _, err := DecodePDF(ctx, doc, 0); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled decode = %v", err)
 	}
 }

@@ -1,12 +1,14 @@
-package desktop
+package winhost
 
 import (
 	"bytes"
 	"context"
+	"sync"
 	"testing"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"golang.org/x/sys/windows"
 )
@@ -27,10 +29,10 @@ func TestWindowsPrintDialogLayout(t *testing.T) {
 }
 
 func TestWindowsPDFPrinterWithControlledChooser(t *testing.T) {
-	if !windowsPrintAvailable() {
+	if !PrintAvailable() {
 		t.Skip("Windows PDF or print API unavailable")
 	}
-	valid := pdfFixture(500, 250)
+	valid := fixtures.TwoPagePDF(500, 250)
 	for _, example := range []struct {
 		name    string
 		data    []byte
@@ -40,7 +42,7 @@ func TestWindowsPDFPrinterWithControlledChooser(t *testing.T) {
 	}{
 		{"wrong signature", []byte("not a PDF"), "", nil, nativeui.EffectFailed},
 		{"unparseable PDF", []byte("%PDF-1.4\ninvalid objects\n%%EOF\n"), "", nil, nativeui.EffectFailed},
-		{"oversized page", pdfFixture(20000, 300), "", nil, nativeui.EffectFailed},
+		{"oversized page", fixtures.TwoPagePDF(20000, 300), "", nil, nativeui.EffectFailed},
 		{"cancel chooser", valid, nativeui.EffectCancelled, nil, nativeui.EffectCancelled},
 		{"unavailable chooser", valid, nativeui.EffectUnsupported, nil, nativeui.EffectUnsupported},
 		{"cancel submission", valid, nativeui.EffectCompleted, gdiPrintError(0, windows.ERROR_PRINT_CANCELLED), nativeui.EffectCancelled},
@@ -49,9 +51,10 @@ func TestWindowsPDFPrinterWithControlledChooser(t *testing.T) {
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			var queue []func() func()
-			w := &screens{run: func(work func() func()) { queue = append(queue, work) }}
+			var workers sync.WaitGroup
+			run := func(work func() func()) { queue = append(queue, work) }
 			chooseCalls, submitCalls := 0, 0
-			printer := w.pdfPrinter(t.Context(), inspectPrintPDF, func(count uint32) (submitPDF, nativeui.EffectStatus) {
+			printer := PDFPrinter(t.Context(), run, &workers, func(count uint32) (SubmitPDF, nativeui.EffectStatus) {
 				chooseCalls++
 				if count != 2 || example.choice == "" {
 					t.Fatalf("unexpected chooser for %d pages", count)

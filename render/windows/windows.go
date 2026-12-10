@@ -9,7 +9,10 @@
 package windows
 
 import (
+	"maps"
+
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -40,6 +43,15 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", MultiF
 	nativeui.CapabilityLive:            nativeui.SupportAvailable,
 	nativeui.CapabilityProgress:        nativeui.SupportAvailable,
 }}
+
+func rendererWithPDF(decode winhost.PDFDecode) nativeframe.Renderer {
+	r := renderer
+	if decode != nil {
+		r.Capabilities = maps.Clone(r.Capabilities)
+		r.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
+	}
+	return r
+}
 
 // Glyphs map nativeui icons to code points shared by Segoe Fluent Icons
 // and Segoe MDL2 Assets.

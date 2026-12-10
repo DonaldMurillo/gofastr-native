@@ -1,16 +1,17 @@
-package desktop
+package winhost
 
 import (
 	"context"
 	"image"
 	"image/draw"
 	"math"
+	"sync"
 	"syscall"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
-	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"golang.org/x/sys/windows"
 )
 
@@ -25,66 +26,45 @@ const (
 
 var (
 	printDlgEx     = windows.NewLazySystemDLL("comdlg32.dll").NewProc("PrintDlgExW")
-	printFree      = kernel32.NewProc("GlobalFree")
-	printDeleteDC  = gdi32.NewProc("DeleteDC")
-	printGetCaps   = gdi32.NewProc("GetDeviceCaps")
-	printStartDoc  = gdi32.NewProc("StartDocW")
-	printStartPage = gdi32.NewProc("StartPage")
-	printStretch   = gdi32.NewProc("StretchDIBits")
-	printEndPage   = gdi32.NewProc("EndPage")
-	printEndDoc    = gdi32.NewProc("EndDoc")
-	printAbortDoc  = gdi32.NewProc("AbortDoc")
+	printGDI       = windows.NewLazySystemDLL("gdi32.dll")
+	printDeleteDC  = printGDI.NewProc("DeleteDC")
+	printGetCaps   = printGDI.NewProc("GetDeviceCaps")
+	printStartDoc  = printGDI.NewProc("StartDocW")
+	printStartPage = printGDI.NewProc("StartPage")
+	printStretch   = printGDI.NewProc("StretchDIBits")
+	printEndPage   = printGDI.NewProc("EndPage")
+	printEndDoc    = printGDI.NewProc("EndDoc")
+	printAbortDoc  = printGDI.NewProc("AbortDoc")
 )
 
-// windowsPrintAvailable checks the local APIs. Printer selection belongs to
+// PrintAvailable checks the local APIs. Printer selection belongs to
 // the dialog and may change after the window starts.
-func windowsPrintAvailable() bool {
-	for _, proc := range []*windows.LazyProc{printDlgEx, printFree, printDeleteDC, printGetCaps, printStartDoc, printStartPage, printStretch, printEndPage, printEndDoc, printAbortDoc} {
+func PrintAvailable() bool {
+	for _, proc := range []*windows.LazyProc{printDlgEx, globalFree, printDeleteDC, printGetCaps, printStartDoc, printStartPage, printStretch, printEndPage, printEndDoc, printAbortDoc} {
 		if proc.Find() != nil {
 			return false
 		}
 	}
-	// The caller's OS thread may already have an STA. Probe WinRT on an MTA.
-	ready := make(chan error, 1)
-	go func() {
-		ready <- withWindowsPDFThread(func() error {
-			factory, err := windowsPDFFactory()
-			if err != nil {
-				return err
-			}
-			factory.release()
-			options, err := windowsPDFRenderOptions()
-			if err == nil {
-				options.release()
-			}
-			return err
-		})
-	}()
-	return <-ready == nil
+	return PDFAvailable()
 }
 
-func (w *screens) platformPDFPrinter(ctx context.Context) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
-	if !windowsPrintAvailable() {
-		return nil
+// PDFPrinter prepares and submits a PDF on workers. It calls choose and
+// answers on the controller thread, after validating the snapshot.
+func PDFPrinter(ctx context.Context, run nativeframe.Runner, workers *sync.WaitGroup, choose func(uint32) (SubmitPDF, nativeui.EffectStatus)) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
+	return pdfPrinter(ctx, run, workers, inspectPrintPDF, choose)
+}
+
+// ChoosePDFPrinter opens the Windows print dialog on the owner's thread.
+// A returned SubmitPDF must run once, even when the context was cancelled.
+func ChoosePDFPrinter(owner uintptr, count uint32) (SubmitPDF, nativeui.EffectStatus) {
+	job, status := chooseWindowsPrinter(owner, count)
+	if status != nativeui.EffectCompleted {
+		return nil, status
 	}
-	return w.pdfPrinter(ctx, inspectPrintPDF, func(count uint32) (submitPDF, nativeui.EffectStatus) {
-		var job windowsPrintJob
-		status := nativeui.EffectUnsupported
-		ebiten.RunOnMainThread(func() {
-			if ctx.Err() != nil {
-				status = nativeui.EffectCancelled
-				return
-			}
-			job, status = chooseWindowsPrinter(findGPUWindow(), count)
-		})
-		if status != nativeui.EffectCompleted {
-			return nil, status
-		}
-		return func(ctx context.Context, file *files.Document) error {
-			defer printDeleteDC.Call(job.dc)
-			return submitWindowsPDF(ctx, job, file)
-		}, nativeui.EffectCompleted
-	})
+	return func(ctx context.Context, file *files.Document) error {
+		defer printDeleteDC.Call(job.dc)
+		return submitWindowsPDF(ctx, job, file)
+	}, status
 }
 
 func inspectPrintPDF(ctx context.Context, file *files.Document) (count uint32, err error) {
@@ -128,10 +108,10 @@ func chooseWindowsPrinter(owner uintptr, pageCount uint32) (windowsPrintJob, nat
 	dialog.size = uint32(unsafe.Sizeof(dialog))
 	hr, _, _ := printDlgEx.Call(uintptr(unsafe.Pointer(&dialog)))
 	if dialog.devMode != 0 {
-		defer printFree.Call(dialog.devMode)
+		defer globalFree.Call(dialog.devMode)
 	}
 	if dialog.devNames != 0 {
-		defer printFree.Call(dialog.devNames)
+		defer globalFree.Call(dialog.devNames)
 	}
 	job, status := printSelection(hr, dialog, pages, pageCount)
 	if job.dc == 0 && dialog.dc != 0 {
