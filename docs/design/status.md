@@ -618,7 +618,7 @@ own process. This is steps 1 to 3 of the
 The controller and the screen mapping it draws are in `render/nativeframe`,
 which has no Win32 calls; its tests run on every operating system. After
 the move there, `go vet` for Windows passed and the Windows test binary
-compiled on macOS. The window tests on Windows are NOT RUN since the move.
+compiled on macOS. The window tests ran on Windows for the file-dialog change.
 
 The window has a navigation pane for `Tabs` and a heading and prompt for
 each screen. Actions with an icon are icon buttons: Segoe Fluent Icons, or
@@ -631,9 +631,22 @@ navigation pane. A narrower window pushes screens, and Back, Alt+Left, the
 Browser Back key and the mouse back button return. Every screen opens
 through the runtime's command protocol: `hello` names the renderer `win32`
 and offers navigation, editor, drafts, announcements, presentations and
-sheets. Actions follow push, sheet, pop, dismiss and the announcement. A
-result that needs sharing, files or a device service reports that this
-window cannot do it yet.
+sheets. Actions follow push, sheet, pop, dismiss and the announcement.
+Sharing and device-service requests are reported as unavailable.
+
+Win32 advertises `files/v1` for documents up to 1 MiB. An app action opens
+the system Open or Save As dialog, owned by the active window or sheet.
+The host reads or writes the selected file off the window thread and reports
+success, cancellation or failure through the runtime. Paths stay in the
+host. Streamed file requests are reported as unavailable.
+
+On Windows 10, Native Notes built with `--renderer native` imported one
+text file through Open and reported cancellation when Open was dismissed
+with Escape. Save As wrote the current draft, and the editor still marked it
+unsaved. After Keep Draft and a relaunch, the list showed the original saved
+note and reopening it restored the edited body. The window regression also
+checks oversized imports, destination errors, and a lost import reply.
+Screen-reader acceptance and dialogs opened from a sheet were NOT RUN.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and

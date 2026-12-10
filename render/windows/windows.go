@@ -30,6 +30,7 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", Capabi
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+	nativeui.CapabilityFiles:        nativeui.SupportAvailable,
 	nativeui.CapabilityLive:         nativeui.SupportAvailable,
 }}
 

@@ -122,6 +122,9 @@ func inspectProfiles() []inspectProfile {
 		if renderer != "appkit" {
 			setSupport(caps, "available", "live")
 		}
+		if renderer == "win32" {
+			setSupport(caps, "available", "files")
+		}
 		profiles = append(profiles, inspectProfile{Name: renderer, Renderer: renderer, Caps: caps})
 	}
 	return profiles

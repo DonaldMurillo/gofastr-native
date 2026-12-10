@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -101,7 +102,9 @@ type window struct {
 	// ask, when set, answers leave prompts instead of a task dialog.
 	ask func(nativeframe.LeavePrompt) string
 	// present, when set, answers presentations instead of a dialog.
-	present                      func(nativeframe.PresentView) (string, []string)
+	present func(nativeframe.PresentView) (string, []string)
+	// chooseFile, when set, selects a path instead of opening the system dialog.
+	chooseFile                   func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
 	dpi                          int
 	fonts                        fonts
 	colors                       palette
