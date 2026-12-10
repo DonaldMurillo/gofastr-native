@@ -105,6 +105,29 @@ type List struct {
 	Selection         *Selection `json:"selection,omitempty"`
 	Paging            *Paging    `json:"paging,omitempty"`
 	Rows              []Row      `json:"rows"`
+	// Sections replaces Rows. The renderer displays sections and their rows
+	// in slice order and omits headers for empty sections.
+	Sections []ListSection `json:"sections,omitempty"`
+}
+
+// ListSection groups rows under a plain-text heading. IDs are stable and
+// unique within the list. Row IDs are stable and unique across all sections.
+type ListSection struct {
+	ID     string `json:"id"`
+	Header string `json:"header"`
+	Rows   []Row  `json:"rows"`
+}
+
+// OrderedRows returns the list's rows in display order, without headings.
+func (list List) OrderedRows() []Row {
+	if len(list.Sections) == 0 {
+		return list.Rows
+	}
+	var rows []Row
+	for _, section := range list.Sections {
+		rows = append(rows, section.Rows...)
+	}
+	return rows
 }
 
 type Paging struct {
@@ -165,6 +188,9 @@ type Field struct {
 	// Number is required for a field of kind "number". It defines the
 	// inclusive bounds and parses values from the form's string map.
 	Number *NumberRange `json:"number,omitempty"`
+	// Slider is required for a field of kind "slider". Value is a selectable
+	// integer in decimal notation, including when the field is disabled.
+	Slider *SliderRange `json:"slider,omitempty"`
 }
 
 type Option struct {

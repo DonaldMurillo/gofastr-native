@@ -57,20 +57,33 @@ func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.Desk
 			return outcome
 		}
 	}
-	if ShareAvailable() {
-		services.ShareText = func(title, text string, answer func(nativeui.EffectStatus)) {
-			if (sharing.Request{Title: title, Text: text}).Validate() != nil {
+	textShare, fileShare := shareSupport()
+	if textShare {
+		share := func(request sharing.Request, answer func(nativeui.EffectStatus)) {
+			if request.Validate() != nil || !validShareFilenames(request.Files) {
 				answer(nativeui.EffectFailed)
 				return
 			}
 			status := nativeui.EffectFailed
 			withOwner(func(hwnd uintptr) {
-				status = showTextShare(hwnd, title, text, func(outcome nativeui.EffectStatus) {
+				status = showShare(hwnd, request, func(outcome nativeui.EffectStatus) {
 					post(func() { answer(outcome) })
 				})
 			})
 			if status != "" {
 				answer(status)
+			}
+		}
+		services.ShareText = func(title, text string, answer func(nativeui.EffectStatus)) {
+			share(sharing.Request{Title: title, Text: text}, answer)
+		}
+		if fileShare {
+			services.ShareFiles = func(request sharing.Request, answer func(nativeui.EffectStatus)) {
+				if len(request.Files) == 0 {
+					answer(nativeui.EffectFailed)
+					return
+				}
+				share(request, answer)
 			}
 		}
 	}

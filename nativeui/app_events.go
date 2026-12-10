@@ -27,6 +27,7 @@ type AppEvents struct {
 	network   latestEvent[network.Result]
 	battery   latestEvent[deviceinfo.Battery]
 	locale    latestEvent[deviceinfo.Locale]
+	thermal   latestEvent[deviceinfo.Thermal]
 	motion    motionEvents
 }
 
@@ -84,6 +85,24 @@ func subscribeObservation[T comparable](events *AppEvents, stream *latestEvent[T
 	}
 }
 
+// SubscribeThermal receives an initial thermal snapshot and distinct changes
+// while a supporting native Android renderer is in the foreground. A slow
+// reader receives the newest pending snapshot. Observation restarts with a
+// fresh snapshot after backgrounding. Cancel discards pending snapshots and
+// closes the channel. Cancel is safe to call twice.
+func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.thermal.subscribe(events.closed)
+	events.updateDemand(nil)
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.thermal.cancel(ch)
+		events.updateDemand(nil)
+	}
+}
+
 // Close cancels all subscriptions and releases the attached native event
 // sources. It is safe to call twice. A new startup uses a new AppEvents.
 func (events *AppEvents) Close() {
@@ -101,6 +120,9 @@ func (events *AppEvents) Close() {
 	}
 	for ch := range events.locale.subscribers {
 		events.locale.cancel(ch)
+	}
+	for ch := range events.thermal.subscribers {
+		events.thermal.cancel(ch)
 	}
 	events.motion.close()
 	for _, source := range events.sources {
@@ -156,17 +178,20 @@ func (event *latestEvent[T]) cancel(ch chan T) {
 	close(ch)
 }
 
-func (event *latestEvent[T]) forget() {
-	event.known = false
-	for ch := range event.subscribers {
-		discardPending(ch)
-	}
-}
-
 func discardPending[T any](ch chan T) {
 	select {
 	case <-ch:
 	default:
+	}
+}
+
+func (event *latestEvent[T]) clearPending() {
+	if !event.known {
+		return
+	}
+	event.known = false
+	for ch := range event.subscribers {
+		discardPending(ch)
 	}
 }
 
@@ -175,6 +200,7 @@ type appEventSource struct {
 	network *appEventWatch
 	battery *appEventWatch
 	locale  *appEventWatch
+	thermal *appEventWatch
 	motion  *motionSource
 }
 
@@ -197,6 +223,9 @@ func (source *appEventSource) close() {
 	}
 	if source.locale != nil {
 		close(source.locale.changed)
+	}
+	if source.thermal != nil {
+		close(source.thermal.changed)
 	}
 }
 
@@ -223,6 +252,9 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveLocale) == SupportAvailable {
 			source.locale = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable {
+			source.thermal = newAppEventWatch()
 		}
 	}
 	events.sources[id] = source
@@ -262,21 +294,25 @@ func (events *AppEvents) updateLifecycle() {
 }
 
 func (events *AppEvents) updateDemand(transition *appEventSource) {
-	var observingNetwork, observingBattery, observingLocale bool
+	var observingNetwork, observingBattery, observingThermal, observingLocale bool
 	for _, source := range events.sources {
 		visible := source.phase == Foreground
 		observingNetwork = source.network.update(visible && len(events.network.subscribers) > 0, source == transition) || observingNetwork
 		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
+		observingThermal = source.thermal.update(visible && len(events.thermal.subscribers) > 0, source == transition) || observingThermal
 		observingLocale = source.locale.update(visible && len(events.locale.subscribers) > 0, source == transition) || observingLocale
 	}
 	if !observingNetwork {
 		events.network.known = false
 	}
-	if !observingBattery && events.battery.known {
-		events.battery.forget()
+	if !observingBattery {
+		events.battery.clearPending()
 	}
-	if !observingLocale && events.locale.known {
-		events.locale.forget()
+	if !observingThermal {
+		events.thermal.clearPending()
+	}
+	if !observingLocale {
+		events.locale.clearPending()
 	}
 }
 
@@ -298,7 +334,7 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 		return reply
 	}
 	switch command.Kind {
-	case "network-interest", "battery-interest", "locale-interest":
+	case "network-interest", "battery-interest", "thermal-interest", "locale-interest":
 		return events.interest(ctx, command, reply)
 	}
 	events.mu.Lock()
@@ -343,6 +379,17 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		events.battery.publish(*command.BatteryChange)
+	case "thermal-change":
+		if !source.thermal.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This thermal observation has ended.")
+			return reply
+		}
+		request := deviceinfo.Request{Operation: deviceinfo.ReadThermal}
+		if request.Accept(deviceinfo.Result{Thermal: command.ThermalChange}) != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid thermal snapshot.")
+			return reply
+		}
+		events.thermal.publish(*command.ThermalChange)
 	case "locale-change":
 		if !source.locale.accepts(command.EventGeneration) {
 			reply.Error = commandFailure("stale", "This locale observation has ended.")
@@ -372,15 +419,17 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 		reply.Error = commandFailure("expired", "This app event source is closed.")
 		return reply
 	}
-	observation, name, unsupported := source.network, "network", "Network changes are unavailable."
+	observation, name, unavailable := source.network, "network", "Network changes are unavailable."
 	switch command.Kind {
 	case "battery-interest":
-		observation, name, unsupported = source.battery, "battery", "Battery changes are unavailable."
+		observation, name, unavailable = source.battery, "battery", "Battery changes are unavailable."
+	case "thermal-interest":
+		observation, name, unavailable = source.thermal, "thermal", "Thermal changes are unavailable."
 	case "locale-interest":
-		observation, name, unsupported = source.locale, "locale", "Locale changes are unavailable."
+		observation, name, unavailable = source.locale, "locale", "Locale changes are unavailable."
 	}
 	if observation == nil {
-		reply.Error = commandFailure("unsupported", unsupported)
+		reply.Error = commandFailure("unsupported", unavailable)
 		return reply
 	}
 	if command.EventGeneration == observation.watch.Generation {
@@ -408,6 +457,9 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 	case "battery-interest":
 		watch := BatteryWatch(observation.watch)
 		reply.BatteryWatch = &watch
+	case "thermal-interest":
+		watch := ThermalWatch(observation.watch)
+		reply.ThermalWatch = &watch
 	case "locale-interest":
 		watch := LocaleWatch(observation.watch)
 		reply.LocaleWatch = &watch
