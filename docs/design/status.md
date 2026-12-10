@@ -629,11 +629,9 @@ secondary text color. `Text` shows as read-only text. A list whose rows open scr
 screen when the window is at least 840 effective pixels wide beside the
 navigation pane. A narrower window pushes screens, and Back, Alt+Left, the
 Browser Back key and the mouse back button return. Every screen opens
-through the runtime's command protocol: `hello` names the renderer `win32`
+through the runtime's command protocol. `hello` names the renderer `win32`
 and offers navigation, editor, drafts, announcements, presentations and
 sheets. Actions follow push, sheet, pop, dismiss and the announcement.
-Sharing and device-service requests are reported as unavailable.
-
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -652,6 +650,18 @@ and exported 1,375,015 bytes with matching SHA-256 hashes, kept the
 sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
+
+Win32 also advertises `write` for `clipboard/v1` and `open` for
+`open-url/v1`. An explicit action can copy Unicode text, clear the
+clipboard with empty text, or hand a validated HTTP(S) URL to Windows.
+The Go service continuation receives the outcome and the current editor
+values. A successful URL result reports that Windows accepted the handoff.
+System sharing is unavailable in this window.
+
+Tests drove a hidden Win32 window with simulated clipboard and URL
+handlers. They checked the status after success and failure and verified
+that both actions kept the open editor and its draft. Actual clipboard
+writes, browser handoff and screen-reader checks for these actions: NOT RUN.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -951,12 +961,19 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
+AppKit advertises `files/v1` for bounded documents. Actions open a
+single-file Open or Save As panel on the initiating window or app sheet.
+File I/O runs off the UI thread, enforces the requested pick limit and
+the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
+the draft open. Streamed files and attachment previews are unavailable
+in AppKit. See [typed file services](../files-services.md).
+
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
 sheet. A search or filter change keeps the selected rows that are still
 listed (iOS clears the selection). An option list is not scrolled, so a
 presentation with many options grows tall, and a chosen radio button
-cannot be cleared. File, service and share results, and `protection`, are
+cannot be cleared. Service and share results, and `protection`, are
 not handled yet.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
@@ -1016,6 +1033,19 @@ was approved, while the next screen opens, is checkpointed into the
 draft before the form closes. Both races last as long as one in-process
 call, so they were not produced in the running app; the unsaved-changes
 prompt, Keep Editing and Discard were checked again after the change.
+
+File actions were checked on Apple silicon with macOS 27.2.1 and the
+macOS 27.2 SDK. The ad-hoc-signed Notes app opened the native panels
+through Import note and Export. Escape cancelled both panels. An
+oversized document reported failure and the next Open imported one
+UTF-8 note. Save As wrote the expected Markdown bytes from the unsaved
+editor. Keep Draft on quit restored that same buffer after relaunch.
+A separate app using the standard native build opened both panels as
+children of its app sheet and wrote the expected export bytes.
+The Swift SDK test covers transfer limits, provider error mapping,
+duplicate callbacks and settlement after a lost acknowledgement.
+File-action VoiceOver, full keyboard-only navigation, cloud-provider
+transfers and Intel runtime checks were NOT RUN.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -1419,6 +1449,13 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
+- On Windows, the GPU window also advertises clipboard writing and
+  external HTTP(S) handoff. It calls the Windows APIs on the GPU window's
+  owning thread and sends the outcome through the same Go service protocol
+  as Win32. GPU screen tests with simulated handlers checked clear, handoff,
+  rejection of an invalid URL, and retention of the open draft. Actual
+  clipboard access and browser handoff in the GPU window: NOT RUN. The
+  macOS and Linux GPU hosts leave these typed operations unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and

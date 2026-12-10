@@ -80,8 +80,9 @@ func (w *fileWindow) StreamFile(id string, request nativeui.FileRequest, answer 
 			}()
 		}
 		task.show(owner, w.app.Name, title)
-		dialogInterrupted = !task.dismiss
-		if dialogInterrupted {
+		if !task.dismiss {
+			// A dialog that closes after Cancel still reports cancellation.
+			dialogInterrupted = ctx.Err() == nil
 			task.stop()
 		}
 		if task.start == nil {
