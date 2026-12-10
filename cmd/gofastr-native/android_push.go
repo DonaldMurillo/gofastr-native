@@ -21,15 +21,15 @@ import (
 	"time"
 )
 
-func (l pushLibrary) file() string { return l.group + "_" + l.name + "-" + l.version + "." + l.ext }
+func (l mavenArtifact) file() string { return l.group + "_" + l.name + "-" + l.version + "." + l.ext }
 
-func (l pushLibrary) url() string {
+func (l mavenArtifact) url() string {
 	return string(l.repo) + strings.ReplaceAll(l.group, ".", "/") + "/" + l.name + "/" + l.version + "/" + l.name + "-" + l.version + "." + l.ext
 }
 
 // proprietary reports whether the artifact is under the Android Software
 // Development Kit License rather than an open-source license.
-func (l pushLibrary) proprietary() bool {
+func (l mavenArtifact) proprietary() bool {
 	return strings.HasPrefix(l.group, "com.google.firebase") || strings.HasPrefix(l.group, "com.google.android.gms") || strings.HasPrefix(l.group, "com.google.android.datatransport")
 }
 
@@ -68,13 +68,17 @@ func pushLibrariesCommand(ctx context.Context, args []string, stdout, stderr io.
 }
 
 func fetchPushLibraries(ctx context.Context, dir string, stdout io.Writer) error {
+	return fetchAndroidLibraries(ctx, dir, stdout, pushLibraries)
+}
+
+func fetchAndroidLibraries(ctx context.Context, dir string, stdout io.Writer, libraries []mavenArtifact) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
-	for _, library := range pushLibraries {
+	for _, library := range libraries {
 		dst := filepath.Join(dir, library.file())
-		if verifyPushLibrary(dst, library) == nil {
+		if verifyAndroidLibrary(dst, library) == nil {
 			continue
 		}
 		fmt.Fprintln(stdout, "download", library.url())
@@ -104,13 +108,13 @@ func fetchPushLibraries(ctx context.Context, dir string, stdout io.Writer) error
 	return nil
 }
 
-func verifyPushLibrary(file string, library pushLibrary) error {
+func verifyAndroidLibrary(file string, library mavenArtifact) error {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return err
 	}
 	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != library.sha256 {
-		return fmt.Errorf("%s does not match the pinned SHA-256; run gofastr-native push-libraries again", file)
+		return fmt.Errorf("%s does not match the pinned SHA-256", file)
 	}
 	return nil
 }
@@ -200,8 +204,8 @@ func preparePushLibraries(r *runner, a *app, dir string) (pushBuild, error) {
 		}
 		for _, library := range pushLibraries {
 			file := filepath.Join(a.PushLibraries, library.file())
-			if err := verifyPushLibrary(file, library); err != nil {
-				return err
+			if err := verifyAndroidLibrary(file, library); err != nil {
+				return fmt.Errorf("%w; run gofastr-native push-libraries again", err)
 			}
 			if library.ext == "jar" {
 				build.jars = append(build.jars, file)

@@ -16,10 +16,12 @@ import android.webkit.PermissionRequest;
 import java.util.ArrayList;
 import java.util.List;
 {{end}}import android.content.Intent;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Base64;
 import android.util.Log;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebMessage;
@@ -44,6 +46,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import dev.gofastr.nativeui.WebViewServices;
 import {{.JavaPkg}}.{{.JavaClass}};
 import {{.JavaPkg}}.Response;
 import {{.JavaPkg}}.Stream;
@@ -55,6 +58,7 @@ public final class MainActivity extends Activity {
 
     private WebView web;
     private volatile boolean destroyed;
+    private WebViewServices services;
     private ValueCallback<Uri[]> fileChoice;
 {{if or .WebViewCamera .WebViewMicrophone .WebViewGeolocation}}    // At most one page request of each kind waits for the Android dialog.
     private PermissionRequest mediaRequest;
@@ -75,6 +79,7 @@ public final class MainActivity extends Activity {
 {{end}}{{if .Debuggable}}        // chrome://inspect on the desktop attaches DevTools.
         WebView.setWebContentsDebuggingEnabled(true);
 {{end}}        web.setWebViewClient(new GoClient());
+        services = WebViewServices.attach(web, this, ORIGIN, {{.NetworkStatus}});
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileChoice != null) fileChoice.onReceiveValue(null);
@@ -108,9 +113,20 @@ public final class MainActivity extends Activity {
         }).start();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (services != null) services.resume();
+    }
+
+    @Override protected void onPause() {
+        if (services != null) services.pause();
+        super.onPause();
+    }
+
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (services != null) services.close();
         if (fileChoice != null) { fileChoice.onReceiveValue(null); fileChoice = null; }
         bridgeThreads.shutdownNow();
         try {
@@ -207,6 +223,18 @@ public final class MainActivity extends Activity {
     }
 
     private final class GoClient extends WebViewClient {
+        @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            if (services != null) services.navigationStarted();
+        }
+
+        @Override public void onPageCommitVisible(WebView view, String url) {
+            if (services != null) services.navigationCommitted(url);
+        }
+
+        @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (request.isForMainFrame() && services != null) services.navigationStarted();
+        }
+
         // Runs on a WebView background thread: a blocking call into Go is
         // fine here.
         @Override
@@ -301,6 +329,12 @@ public final class MainActivity extends Activity {
     private String answer(String reply) {
         try {
             JSONObject r = new JSONObject(reply);
+            JSONObject snapshot = r.optJSONObject("androidSnapshot");
+            if (snapshot != null) {
+                if (services != null) services.observeGoReply(snapshot);
+                r.remove("androidSnapshot");
+                reply = r.toString();
+            }
             if (!r.optBoolean("navigate") || r.has("error")) {
                 return reply;
             }
@@ -315,6 +349,7 @@ public final class MainActivity extends Activity {
             }
             String mime = type.split(";")[0].trim();
             String body = new String(Base64.decode(r.optString("body", ""), Base64.DEFAULT), StandardCharsets.UTF_8);
+            if (services != null) services.navigationStarted();
             web.loadDataWithBaseURL(url, body, mime, "utf-8", url);
             JSONObject out = new JSONObject();
             out.put("id", r.optString("id"));

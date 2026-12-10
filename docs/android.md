@@ -320,7 +320,8 @@ camera/microphone, cloud document providers, notification delivery/reboot/taps,
 TalkBack, hardware IME/composition, and recipient delivery require separate device
 testing. Native Android does not implement PDF/Office rendering or cloud sync.
 The WebView keeps its existing disclosed browser fallbacks. Its Android shell
-now opens system file choosers; it does not advertise native Android services.
+opens system file choosers and offers [foreground network, device and battery
+snapshots](webview-hosting.md#android-native-snapshots).
 A library whose `webview` adapter lists `permissions` (`camera`,
 `geolocation`) adds those Android permissions to a WebView build, and the
 shell answers the page's matching requests once Android grants them.

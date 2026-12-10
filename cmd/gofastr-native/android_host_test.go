@@ -276,11 +276,15 @@ func TestCaptureWebViewShellGrantsDeclaredFeatures(t *testing.T) {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)
 	}
 	directory := t.TempDir()
-	path := filepath.Join(directory, "dev", "gofastr", "capturewebview", "MainActivity.java")
-	if err := writeSource(path, activity); err != nil {
+	r := &runner{ctx: context.Background(), out: io.Discard}
+	sources, err := prepareAndroidHost(r, a, directory)
+	if err != nil {
 		t.Fatal(err)
 	}
-	sources := []string{path}
+	libraries, err := prepareAndroidWebViewLibraries(r, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixture, err := os.ReadFile(filepath.Join("testdata", "androidstubs.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +304,8 @@ func TestCaptureWebViewShellGrantsDeclaredFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{"--release", "11", "-encoding", "UTF-8", "-classpath", sdk.androidJar, "-d", filepath.Join(directory, "classes")}, append(sources, java...)...)
+	classpath := strings.Join(append([]string{sdk.androidJar}, libraries...), string(os.PathListSeparator))
+	args := append([]string{"--release", "11", "-encoding", "UTF-8", "-classpath", classpath, "-d", filepath.Join(directory, "classes")}, append(sources, java...)...)
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("WebView shell SDK compile: %v\n%s", err, output)
 	}

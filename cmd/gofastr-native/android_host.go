@@ -23,7 +23,11 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	}
 	sources := []string{activity}
 	if a.Renderer != "native" {
-		return sources, nil
+		if a.HostTemplate != "" {
+			return sources, nil
+		}
+		webViewSources, err := prepareAndroidWebViewSources(r, dir)
+		return append(sources, webViewSources...), err
 	}
 	if a.BackgroundRefresh {
 		service := filepath.Join(filepath.Dir(activity), "BackgroundService.java")
