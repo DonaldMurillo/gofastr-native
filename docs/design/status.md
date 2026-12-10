@@ -2507,6 +2507,14 @@ backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
 
+[Locale and time zone](../deviceinfo.md#observe-locale-and-time-zone-changes-on-android)
+snapshots are available on native Android through `deviceinfo.ReadLocale`.
+`AppEvents.SubscribeLocale` receives snapshots when a visible activity has Go
+subscribers. Go and JVM tests cover change delivery, unknown values, duplicate
+suppression and teardown. The renderer compiles against the Android SDK and
+generated Go bindings. The Android 14 emulator exited before boot. Emulator
+services smoke, physical-device and accessibility checks are **NOT RUN**.
+
 [Foreground motion sensors](../motion.md) provide typed accelerometer and
 gyroscope samples on native Android. Hardware discovery is independent for
 each sensor. Go and executable JVM checks with a fake sensor provider cover

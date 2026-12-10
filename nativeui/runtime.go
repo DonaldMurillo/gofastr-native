@@ -232,13 +232,14 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Connection = runtimeID()
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		if !reply.AppEvents || contract.Renderer != "android" {
-			if operations := contract.Operations[CapabilityDeviceInfo]; slices.Contains(operations, deviceinfo.ObserveBattery) {
-				operations = slices.DeleteFunc(operations, func(operation string) bool { return operation == deviceinfo.ObserveBattery })
-				if len(operations) == 0 {
-					delete(contract.Operations, CapabilityDeviceInfo)
-				} else {
-					contract.Operations[CapabilityDeviceInfo] = operations
-				}
+			operations := slices.DeleteFunc(contract.Operations[CapabilityDeviceInfo], func(operation string) bool {
+				return operation == deviceinfo.ObserveBattery || operation == deviceinfo.ObserveLocale ||
+					(contract.Renderer != "android" && operation == string(deviceinfo.ReadLocale))
+			})
+			if len(operations) == 0 {
+				delete(contract.Operations, CapabilityDeviceInfo)
+			} else {
+				contract.Operations[CapabilityDeviceInfo] = operations
 			}
 		}
 		negotiated := contract.clone()
@@ -258,7 +259,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	switch command.Kind {
-	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change", "events-close":
+	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change", "locale-interest", "locale-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)

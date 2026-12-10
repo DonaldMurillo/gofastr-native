@@ -144,8 +144,12 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 		Capabilities: map[nativeui.Capability]nativeui.Support{
 			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
 			nativeui.CapabilityLifecycle: nativeui.SupportAvailable, nativeui.CapabilityNetwork: nativeui.SupportAvailable,
+			nativeui.CapabilityDeviceInfo: nativeui.SupportAvailable,
 		},
-		Operations: map[nativeui.Capability][]string{nativeui.CapabilityNetwork: {network.Status, network.Observe}},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityNetwork:    {network.Status, network.Observe},
+			nativeui.CapabilityDeviceInfo: {string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale},
+		},
 	}})
 	if !hello.AppEvents {
 		t.Fatal("Start did not attach the event owner")
@@ -160,6 +164,29 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 	reply := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/network"})
 	if reply.Screen == nil || !strings.Contains(reply.Screen.Text, "foreground") || !strings.Contains(reply.Screen.Text, "transport: wifi") {
 		t.Fatalf("network screen missed lifecycle or provider status: %+v", reply.Screen)
+	}
+	localeWatch := send(nativeui.Command{Kind: "locale-interest", Connection: hello.Connection}).LocaleWatch
+	if localeWatch == nil || !localeWatch.Active {
+		t.Fatal("Start did not subscribe to locale settings")
+	}
+	snapshot := deviceinfo.Locale{LanguageTag: "fr-CA", TimeZone: "America/Toronto"}
+	send(nativeui.Command{Kind: "locale-change", Connection: hello.Connection, EventGeneration: localeWatch.Generation, LocaleChange: &snapshot})
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/locale"})
+	if !strings.Contains(opened.Screen.Text, "Language fr-CA. Time zone America/Toronto.") {
+		t.Fatalf("locale screen missed the observation: %+v", opened.Screen)
+	}
+	read := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "read", RequestID: "read"}
+	send(read)
+	read.Kind = "complete"
+	shown := send(read)
+	if shown.ServiceID == "" || shown.Response == nil || shown.Response.Service == nil ||
+		shown.Response.Service.DeviceInfo == nil || shown.Response.Service.DeviceInfo.Operation != deviceinfo.ReadLocale {
+		t.Fatalf("locale read was not admitted: %+v", shown)
+	}
+	read.Kind, read.RequestID, read.ServiceID, read.Revision = "service-result", "observed", shown.ServiceID, 2
+	read.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &snapshot}}
+	if got := send(read).Response.Announcement; got != "Language fr-CA. Time zone America/Toronto." {
+		t.Fatalf("one-shot locale read = %q", got)
 	}
 	if err := Stop(); err != nil {
 		t.Fatal(err)
@@ -183,6 +210,7 @@ func TestDeviceSnapshotText(t *testing.T) {
 		{deviceinfo.Result{Info: &deviceinfo.Info{}}, "app unknown"},
 		{deviceinfo.Result{Battery: &deviceinfo.Battery{LevelKnown: true, Level: 42, State: deviceinfo.Charging, PowerSource: deviceinfo.AC}}, "Battery: 42% charging (ac), power save off."},
 		{deviceinfo.Result{Battery: &deviceinfo.Battery{State: deviceinfo.UnknownState, PowerSource: deviceinfo.UnknownSource, PowerSave: true}}, "Battery: unknown unknown (unknown), power save on."},
+		{deviceinfo.Result{Locale: &deviceinfo.Locale{LanguageTag: "und"}}, "Language unknown. Time zone unknown."},
 		{deviceinfo.Result{}, "Device snapshot unavailable."},
 	} {
 		if got := snapshotText(test.result); !strings.Contains(got, test.want) {
