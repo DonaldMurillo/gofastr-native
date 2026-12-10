@@ -73,7 +73,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
 		providerOps = append(providerOps, match[1])
 	}
-	if want := []string{"edit", "status", "read", "calendars", "add"}; !slices.Equal(providerOps, want) {
+	if want := []string{"edit", "status", "read", "calendars", "add", "update", "delete"}; !slices.Equal(providerOps, want) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
 

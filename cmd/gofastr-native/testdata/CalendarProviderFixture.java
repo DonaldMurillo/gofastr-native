@@ -58,6 +58,15 @@ class CalendarProviderFixture {
             "event", JSON.object("title", "Meeting", "start", start, "end", end,
                 "allDay", allDay, "location", "Office", "notes", "Bring a draft"));
     }
+    static JSONObject update(String id, String destination, boolean allDay) {
+        JSONObject request = add(destination, allDay);
+        request.values.put("operation", "update");
+        request.values.put("identifier", id);
+        return request;
+    }
+    static JSONObject delete(String id) {
+        return JSON.object("operation", "delete", "identifier", id);
+    }
     static final JSONObject CALENDARS_REQUEST = JSON.object("operation", "calendars");
     static final JSONObject READ_REQUEST = read("2026-03-08T00:00:00Z", "2026-03-09T00:00:00Z", 0);
     static final long FROM = 1772928000000L, DAY = 86400000L, TO = FROM + DAY;
@@ -144,6 +153,8 @@ class CalendarProviderFixture {
         result("unsupported");
         calendar(READ_REQUEST);
         result("unsupported");
+        calendar(delete(EVENT_ID + "42"));
+        result("unsupported");
         check(host.prompts == 0, "disabled provider request prompted");
     }
 
@@ -167,7 +178,7 @@ class CalendarProviderFixture {
         JSONObject allDay = events.get(2);
         check(allDay.optString("start").equals("2026-03-08T00:00:00.000Z")
             && allDay.optString("end").equals("2026-03-09T00:00:00.000Z")
-            && allDay.getBoolean("allDay") && !allDay.values.containsKey("canModify"), "all-day result " + allDay);
+            && allDay.getBoolean("allDay") && !allDay.getBoolean("canModify"), "all-day result " + allDay);
 
         calendar(read("2026-03-08T00:00:00.000000001Z", "2026-03-08T00:00:00.000000002Z", 1));
         drain();
@@ -277,6 +288,201 @@ class CalendarProviderFixture {
         }
     }
 
+    void mutationPermissions() throws Exception {
+        Provider p = host.provider;
+        p.event(42, 7, 700);
+        JSONObject change = update(EVENT_ID + "42", "", false);
+        calendar(change);
+        check(host.requested.equals(List.of(READ, WRITE)), "update must request both missing grants");
+        host.grants.add(READ);
+        calendar.permissionsResult(new int[]{0, -1});
+        result("denied");
+        JSONObject remove = delete(EVENT_ID + "42");
+        calendar(remove);
+        check(host.requested.equals(List.of(WRITE)), "delete must request only the missing grant");
+        calendar.permissionsResult(new int[0]);
+        result("cancelled");
+        check(p.queries == 0 && p.batches == 0, "denied or interrupted mutation reached the provider");
+        calendar(change);
+        host.grants.add(WRITE);
+        calendar.permissionsResult(new int[]{0});
+        calendar.permissionsResult(new int[]{0});
+        check(outcomes.isEmpty() && p.batches == 0, "mutation ran on the UI thread");
+        drain();
+        check(completed().optString("identifier").equals(EVENT_ID + "42") && p.batches == 1,
+            "grant did not lead to a single confirmed update");
+        host.grants.remove(READ);
+        calendar(remove);
+        check(host.requested.equals(List.of(READ)), "write-only grant must not bypass event checks");
+        calendar.dispose();
+        calendar.permissionsResult(new int[]{0});
+        drain();
+        check(outcomes.isEmpty() && p.batches == 1, "late permission result reached the provider");
+    }
+
+    void mutationEligibility() throws Exception {
+        host.grants.addAll(List.of(READ, WRITE));
+        Provider p = host.provider;
+        p.event(42, 7, 500);
+        p.event(43, 8, 200);
+        p.event(44, 7, 700).put(Events.IS_ORGANIZER, 0);
+        p.event(45, 7, 700).put(Events.RRULE, "FREQ=DAILY");
+        p.event(46, 7, 700).put(Events.ORIGINAL_ID, 45);
+        p.event(47, 7, 700).put(Events.RDATE, "20260308");
+        p.event(48, 7, 700).put(Events.ORIGINAL_SYNC_ID, "remote");
+        p.event(49, 7, 700).put(Events.ORIGINAL_INSTANCE_TIME, FROM);
+        p.event(50, 7, 700).put(Events.EXDATE, "20260309");
+        p.event(51, 7, 700).put(Events.EXRULE, "FREQ=DAILY");
+        p.event(52, 7, 700).put(Events.DELETED, 1);
+        p.event(53, 7, 700).put(Events.STATUS, Events.STATUS_CANCELED);
+        ContentValues guest = p.event(54, 7, 700);
+        guest.put(Events.IS_ORGANIZER, 0);
+        guest.put(Events.GUESTS_CAN_MODIFY, 1);
+        for (long id = 42; id <= 54; id++) p.instances.add(row(id, FROM, TO, 0, "Event " + id, null, null));
+        p.instances.add(row(45L, FROM + 1, TO, 0, "Another occurrence", null, null));
+        calendar(READ_REQUEST);
+        drain();
+        JSONArray events = completed().array("events");
+        check(events.size() == 14, "read lost occurrences");
+        for (JSONObject event : events) {
+            String id = event.optString("identifier");
+            check(event.getBoolean("canModify") == (id.equals(EVENT_ID + "42") || id.equals(EVENT_ID + "54")),
+                "wrong editability for " + event);
+        }
+        check(events.get(3).optString("identifier").equals(events.get(13).optString("identifier")),
+            "recurring occurrences lost their stable shared identifier");
+        for (long id = 43; id <= 53; id++) {
+            calendar(update(EVENT_ID + id, "", false));
+            drain();
+            result("failed");
+            calendar(delete(EVENT_ID + id));
+            drain();
+            result("failed");
+        }
+        calendar(delete(EVENT_ID + "404"));
+        drain();
+        result("failed");
+        calendar(update(EVENT_ID + "42", CALENDAR_ID + "8", false));
+        drain();
+        result("unsupported");
+        check(p.batches == 0, "invalid source or a calendar change triggered a write");
+    }
+
+    void confirmedMutations() throws Exception {
+        host.grants.addAll(List.of(READ, WRITE));
+        Provider p = host.provider;
+        ContentValues stored = p.event(42, 7, 700);
+        stored.put(Events.EVENT_TIMEZONE, "Asia/Tokyo");
+        stored.put("unrelated", "preserve");
+        String id = EVENT_ID + "42";
+        calendar(update(id, "", false));
+        drain();
+        check(completed().values.equals(Map.of("identifier", id)), "timed update changed its identifier");
+        check(stored.get(Events.DTSTART).equals(FROM + 7 * 3600000) && stored.get(Events.DTEND).equals(FROM + 8 * 3600000)
+            && stored.get(Events.EVENT_TIMEZONE).equals("Asia/Tokyo") && stored.get("unrelated").equals("preserve"),
+            "timed update changed unrelated data or lost the supplied instants");
+        calendar(update(id, CALENDAR_ID + "7", true));
+        drain();
+        check(completed().optString("identifier").equals(id), "all-day update changed its identifier");
+        check(stored.get(Events.CALENDAR_ID).equals(7L) && stored.get(Events.DTSTART).equals(FROM)
+            && stored.get(Events.DTEND).equals(TO) && stored.get(Events.ALL_DAY).equals(1)
+            && stored.get(Events.EVENT_TIMEZONE).equals("UTC") && stored.get(Events.EVENT_END_TIMEZONE).equals("UTC")
+            && stored.get(Events.TITLE).equals("Meeting") && stored.get(Events.EVENT_LOCATION).equals("Office")
+            && stored.get(Events.DESCRIPTION).equals("Bring a draft"), "all-day replacement fields were wrong");
+        calendar(update(id, "", false));
+        drain();
+        completed();
+        check(stored.get(Events.ALL_DAY).equals(0) && stored.get(Events.EVENT_TIMEZONE).equals(TimeZone.getDefault().getID()),
+            "timed conversion kept all-day timezone");
+        calendar(delete(id));
+        drain();
+        check(completed().values.isEmpty() && !p.events.containsKey(42L), "delete did not return an empty calendar result");
+        calendar(delete(id));
+        drain();
+        result("failed");
+        check(p.batches == 4 && p.inserts == 0 && p.lastCursor.closed, "mutation retried, inserted a row or leaked a cursor");
+    }
+
+    void rejectsInvalidMutations() throws Exception {
+        for (String id : List.of("", EVENT_ID + "0", EVENT_ID + "042", EVENT_ID + "9223372036854775808",
+                CALENDAR_ID + "42", "content://com.android.calendar/events/42")) {
+            rejects(delete(id));
+        }
+        rejects(update(EVENT_ID + "42", EVENT_ID + "7", false));
+        for (String[] invalid : new String[][]{
+                {"title", " "}, {"title", "\u00e9".repeat(101)}, {"location", "x".repeat(201)},
+                {"notes", "x".repeat(2001)}, {"notes", "one\ntwo"},
+                {"start", "2026-03-08T00:01:00Z"}, {"end", "2026-03-09T00:01:00Z"},
+                {"end", "2026-03-08T00:00:00-08:00"}, {"end", "10000-03-09T00:00:00Z"}}) {
+            JSONObject request = update(EVENT_ID + "42", "", true);
+            request.getJSONObject("event").values.put(invalid[0], invalid[1]);
+            rejects(request);
+        }
+        JSONObject reversed = update(EVENT_ID + "42", "", false);
+        reversed.getJSONObject("event").values.put("end", "2026-03-08T08:59:59.999999999+02:00");
+        rejects(reversed);
+        check(host.prompts == 0 && host.provider.queries == 0 && outcomes.isEmpty(), "invalid request accessed the provider");
+    }
+
+    void rejects(JSONObject request) throws Exception {
+        try { calendar(request); throw new AssertionError("accepted invalid mutation " + request); }
+        catch (IllegalArgumentException expected) {}
+    }
+
+    void mutationFailures() throws Exception {
+        Provider p = host.provider;
+        ContentValues stored = p.event(42, 7, 700);
+        JSONObject change = update(EVENT_ID + "42", "", false);
+        JSONObject remove = delete(EVENT_ID + "42");
+        host.providerAvailable = false;
+        calendar(change);
+        result("unsupported");
+        check(host.prompts == 0, "unavailable provider prompted");
+        host.providerAvailable = true;
+        host.grants.addAll(List.of(READ, WRITE));
+        for (String unavailable : List.of("absent", "null cursor")) {
+            p.failure = unavailable;
+            calendar(remove);
+            drain();
+            result("unsupported");
+        }
+        for (String failure : List.of("denied", "remote exception", "zero count", "multiple count",
+                "short result", "null result", "wrong guard count", "null count", "expected count")) {
+            p.failure = failure;
+            int batches = p.batches;
+            for (JSONObject request : List.of(change, remove)) {
+                calendar(request);
+                drain();
+                result(failure.equals("denied") ? "denied" : "failed");
+            }
+            check(p.batches == batches + 2, "unconfirmed operation retried");
+        }
+        p.failure = "";
+        p.beforeBatch = () -> stored.put(Events.RRULE, "FREQ=DAILY");
+        calendar(remove);
+        drain();
+        result("failed");
+        check(p.events.get(42L) == stored, "event became recurring before delete");
+        stored.remove(Events.RRULE);
+        p.beforeBatch = () -> stored.put(Calendars.CALENDAR_ACCESS_LEVEL, 200);
+        calendar(change);
+        drain();
+        result("failed");
+        check(!stored.containsKey(Events.TITLE), "event became read-only before update");
+        stored.put(Calendars.CALENDAR_ACCESS_LEVEL, 700);
+        int batches = p.batches;
+        p.afterEventQuery = calendar::dispose;
+        calendar(change);
+        drain();
+        check(p.batches == batches && outcomes.isEmpty() && p.lastCursor.closed, "disposed preflight reached the mutation");
+        p.afterEventQuery = () -> {};
+        calendar(remove);
+        host.workers.remove().run();
+        calendar.dispose();
+        drain();
+        check(p.batches == batches + 1 && outcomes.isEmpty(), "disposed task delivered a late completion");
+    }
+
     void providerFailures() throws Exception {
         host.providerAvailable = false;
         status("notDetermined");
@@ -314,6 +520,11 @@ class CalendarProviderFixture {
         new CalendarProviderFixture().destinationsAndInsert();
         new CalendarProviderFixture().rejectsInvalidAllDayEvents();
         new CalendarProviderFixture().providerFailures();
+        new CalendarProviderFixture().mutationPermissions();
+        new CalendarProviderFixture().mutationEligibility();
+        new CalendarProviderFixture().confirmedMutations();
+        new CalendarProviderFixture().rejectsInvalidMutations();
+        new CalendarProviderFixture().mutationFailures();
     }
 
     static Object[] row(Object... values) { return values; }
@@ -352,6 +563,7 @@ class CalendarProviderFixture {
         void throwIfCanceled() { if (cancelled) throw new OperationCanceledException(); }
     }
     static class OperationCanceledException extends RuntimeException {}
+    static class OperationApplicationException extends Exception {}
     static class RemoteException extends Exception {}
     static class Tasks extends ArrayDeque<Runnable> {
         void execute(Runnable task) { add(task); }
@@ -396,6 +608,31 @@ class CalendarProviderFixture {
         Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
     }
     static class ContentValues extends HashMap<String, Object> {}
+    static class ContentProviderResult {
+        final Integer count;
+        ContentProviderResult(Integer count) { this.count = count; }
+    }
+    static class ContentProviderOperation {
+        final String kind;
+        final Uri uri;
+        final ContentValues values = new ContentValues();
+        String where;
+        String[] args;
+        int expected;
+        ContentProviderOperation(String kind, Uri uri) { this.kind = kind; this.uri = uri; }
+        static Builder newAssertQuery(Uri uri) { return new Builder("assert", uri); }
+        static Builder newUpdate(Uri uri) { return new Builder("update", uri); }
+        static Builder newDelete(Uri uri) { return new Builder("delete", uri); }
+        static class Builder {
+            final ContentProviderOperation operation;
+            Builder(String kind, Uri uri) { operation = new ContentProviderOperation(kind, uri); }
+            Builder withSelection(String where, String[] args) { operation.where = where; operation.args = args; return this; }
+            Builder withExpectedCount(int count) { operation.expected = count; return this; }
+            Builder withValue(String key, Object value) { operation.values.put(key, value); return this; }
+            Builder withValues(ContentValues values) { operation.values.putAll(values); return this; }
+            ContentProviderOperation build() { return operation; }
+        }
+    }
     static class ContentResolver {
         final Provider provider;
         ContentResolver(Provider provider) { this.provider = provider; }
@@ -411,15 +648,43 @@ class CalendarProviderFixture {
             return provider.query(uri, projection, where, args, sort);
         }
         Uri insert(Uri uri, ContentValues values) throws RemoteException { return provider.insert(uri, values); }
+        ContentProviderResult[] applyBatch(ArrayList<ContentProviderOperation> batch)
+                throws RemoteException, OperationApplicationException { return provider.applyBatch(batch); }
         public void close() {}
     }
     static class Provider {
+        static final List<String> ACCESS_COLUMNS = List.of("calendar_id", "calendar_access_level", "deleted", "eventStatus",
+            "isOrganizer", "guestsCanModify", "original_id", "original_sync_id", "originalInstanceTime",
+            "rrule", "rdate", "exrule", "exdate");
+        static final List<String> TARGET_COLUMNS = List.of("_id", "allDay");
+        static final List<String> INSTANCE_COLUMNS = List.of("event_id", "begin", "end", "allDay", "title",
+            "eventLocation", "description");
         final List<Object[]> calendars = new ArrayList<>(), instances = new ArrayList<>();
-        int queries, inserts;
+        final Map<Long, ContentValues> events = new HashMap<>();
+        int queries, inserts, batches;
         String failure = "", selected;
         List<Long> range;
         Cursor lastCursor;
         ContentValues lastValues;
+        Runnable beforeBatch = () -> {}, afterEventQuery = () -> {};
+
+        ContentValues event(long id, long calendar, int access) {
+            ContentValues row = new ContentValues();
+            row.put(Events._ID, id);
+            row.put(Events.CALENDAR_ID, calendar);
+            row.put(Events.ALL_DAY, 0);
+            row.put(Events.IS_ORGANIZER, 1);
+            row.put(Calendars.CALENDAR_ACCESS_LEVEL, access);
+            events.put(id, row);
+            return row;
+        }
+
+        void checkProjection(String[] columns, List<String> prefix) {
+            List<String> expected = new ArrayList<>(prefix);
+            expected.addAll(ACCESS_COLUMNS);
+            check(Arrays.asList(columns).equals(expected), "unexpected calendar projection " + Arrays.toString(columns));
+        }
+
         Cursor query(Uri uri, String[] columns, String where, String[] args, String sort) {
             queries++;
             if (failure.equals("null cursor")) return null;
@@ -431,17 +696,35 @@ class CalendarProviderFixture {
                 selected = args.length == 2 ? args[1] : "";
                 check(selected.isEmpty() == !where.contains("_id = ?"), "destination must be a bound parameter");
                 // Return all rows so tests also exercise the adapter's ACL and ID checks.
-                return lastCursor = new Cursor(calendars);
+                return lastCursor = new Cursor(columns, calendars);
+            }
+            if (uri.equals(Events.CONTENT_URI)) {
+                checkProjection(columns, TARGET_COLUMNS);
+                check(where.equals("_id = ?") && args.length == 1 && sort == null, "unscoped event lookup");
+                ContentValues event = events.get(Long.parseLong(args[0]));
+                List<Object[]> rows = event == null ? List.of()
+                    : Collections.singletonList(Arrays.stream(columns).map(event::get).toArray());
+                lastCursor = new Cursor(columns, rows);
+                afterEventQuery.run();
+                return lastCursor;
             }
             String[] path = uri.value.split("/");
             check(uri.value.startsWith(Instances.CONTENT_URI.value + "/") && path.length == 7, "unbounded query: " + uri.value);
             range = List.of(Long.parseLong(path[5]), Long.parseLong(path[6]));
-            check(Arrays.equals(columns, new String[]{"event_id", "begin", "end", "allDay", "title", "eventLocation", "description"}),
-                "queried extra event data");
+            checkProjection(columns, INSTANCE_COLUMNS);
             check(where.contains("visible = 1") && where.contains("calendar_access_level >= ?")
                 && where.contains("eventStatus != ?") && Arrays.equals(args, new String[]{"200", "2"})
                 && sort.equals("begin ASC, event_id ASC"), "missing instance filter or ordering");
-            return lastCursor = new Cursor(instances);
+            List<Object[]> projected = new ArrayList<>();
+            for (Object[] instance : instances) {
+                ContentValues event = events.get((Long) instance[0]);
+                Object[] row = Arrays.copyOf(instance, columns.length);
+                if (event != null) {
+                    for (int i = instance.length; i < columns.length; i++) row[i] = event.get(columns[i]);
+                }
+                projected.add(row);
+            }
+            return lastCursor = new Cursor(columns, projected);
         }
         Uri insert(Uri uri, ContentValues values) throws RemoteException {
             check(uri.equals(Events.CONTENT_URI), "insert outside the events collection");
@@ -455,18 +738,63 @@ class CalendarProviderFixture {
                 default: return ContentUris.withAppendedId(uri, 42);
             }
         }
+
+        ContentProviderResult[] applyBatch(ArrayList<ContentProviderOperation> batch)
+                throws RemoteException, OperationApplicationException {
+            batches++;
+            check(batch.size() == 2, "expected a guard and one mutation");
+            ContentProviderOperation guard = batch.get(0), write = batch.get(1);
+            check(guard.kind.equals("assert") && guard.uri.equals(Events.CONTENT_URI)
+                && guard.where.equals("_id = ?") && guard.args.length == 1 && guard.expected == 1, "unscoped guard");
+            long id = Long.parseLong(guard.args[0]);
+            check(write.uri.equals(ContentUris.withAppendedId(Events.CONTENT_URI, id)) && write.expected == 1
+                && (write.kind.equals("update") || write.kind.equals("delete")), "unscoped event mutation");
+            Set<String> checked = new HashSet<>(TARGET_COLUMNS);
+            checked.addAll(ACCESS_COLUMNS);
+            check(guard.values.keySet().equals(checked), "guard missed event eligibility columns");
+            check(!write.values.containsKey(Events.CALENDAR_ID), "mutation tried to move the event");
+            beforeBatch.run();
+            beforeBatch = () -> {};
+            ContentValues stored = events.get(id);
+            if (stored == null || !guard.values.entrySet().stream()
+                    .allMatch(e -> Objects.equals(e.getValue(), Objects.toString(stored.get(e.getKey()), null)))) {
+                throw new OperationApplicationException();
+            }
+            ContentProviderResult one = new ContentProviderResult(1);
+            switch (failure) {
+                case "denied": throw new SecurityException();
+                case "remote exception": throw new RemoteException();
+                case "expected count": throw new OperationApplicationException();
+                case "zero count": return new ContentProviderResult[]{one, new ContentProviderResult(0)};
+                case "multiple count": return new ContentProviderResult[]{one, new ContentProviderResult(2)};
+                case "wrong guard count": return new ContentProviderResult[]{new ContentProviderResult(0), one};
+                case "short result": return new ContentProviderResult[]{one};
+                case "null result": return null;
+                case "null count": return new ContentProviderResult[]{one, new ContentProviderResult(null)};
+                default:
+                    if (write.kind.equals("delete")) events.remove(id);
+                    else stored.putAll(write.values);
+                    return new ContentProviderResult[]{one, one};
+            }
+        }
     }
     static class Cursor implements AutoCloseable {
+        final List<String> columns;
         final List<Object[]> rows;
         int visited;
         boolean closed;
-        Cursor(List<Object[]> rows) { this.rows = rows; }
+        Cursor(String[] columns, List<Object[]> rows) { this.columns = Arrays.asList(columns); this.rows = rows; }
         boolean moveToNext() { if (visited == rows.size()) return false; visited++; return true; }
+        int getColumnIndexOrThrow(String column) {
+            int index = columns.indexOf(column);
+            check(index >= 0, "missing cursor column " + column);
+            return index;
+        }
         Object value(int column) { return rows.get(visited - 1)[column]; }
         boolean isNull(int column) { return value(column) == null; }
-        long getLong(int column) { return ((Number) value(column)).longValue(); }
-        int getInt(int column) { return ((Number) value(column)).intValue(); }
-        String getString(int column) { return (String) value(column); }
+        long getLong(int column) { return isNull(column) ? 0 : ((Number) value(column)).longValue(); }
+        int getInt(int column) { return isNull(column) ? 0 : ((Number) value(column)).intValue(); }
+        String getString(int column) { return Objects.toString(value(column), null); }
         public void close() { closed = true; }
     }
     static class Uri {
@@ -492,9 +820,12 @@ class CalendarProviderFixture {
     }
     static class Events {
         static final Uri CONTENT_URI = new Uri("content://com.android.calendar/events");
-        static final String TITLE = "title", EVENT_LOCATION = "eventLocation", DESCRIPTION = "description",
+        static final String _ID = "_id", TITLE = "title", EVENT_LOCATION = "eventLocation", DESCRIPTION = "description",
             DTSTART = "dtstart", DTEND = "dtend", ALL_DAY = "allDay", EVENT_TIMEZONE = "eventTimezone",
-            CALENDAR_ID = "calendar_id", STATUS = "eventStatus";
+            EVENT_END_TIMEZONE = "eventEndTimezone", CALENDAR_ID = "calendar_id", STATUS = "eventStatus",
+            DELETED = "deleted", IS_ORGANIZER = "isOrganizer", GUESTS_CAN_MODIFY = "guestsCanModify",
+            RRULE = "rrule", RDATE = "rdate", EXRULE = "exrule", EXDATE = "exdate", ORIGINAL_ID = "original_id",
+            ORIGINAL_SYNC_ID = "original_sync_id", ORIGINAL_INSTANCE_TIME = "originalInstanceTime";
         static final int STATUS_CANCELED = 2;
     }
     static class Instances extends Events {
