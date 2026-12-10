@@ -129,20 +129,41 @@ func New(store *Store) (*nativeui.App, error) {
 	if store == nil {
 		return nil, errors.New("screens: a store is required")
 	}
-	editorActions := map[string]nativeui.Handle{"save": save(store), "delete": remove(store)}
+	openDocs := func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "docs", Browser: &browser.Request{URL: "https://github.com/DonaldMurillo/gofastr-native", ReaderMode: true}}}, nil
+	}
+	editorActions := map[string]nativeui.Handle{"save": save(store), "delete": remove(store), "docs": openDocs}
+	editorServices := map[string]nativeui.ServiceRespond{"docs": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+		return nativeui.Result{Announcement: browserMessage(result)}, nil
+	}}
 	return nativeui.Build(nativeui.Config{Root: Root, Plugins: Plugins, Routes: []nativeui.Route{
 		nativeui.Route{Path: Root, Screen: list(store), Actions: map[string]nativeui.Handle{"new": push("/items/new"), "about": push("/about")}},
-		nativeui.Route{Path: "/items/new", Screen: editor(store), Actions: editorActions},
-		nativeui.Route{Path: "/items/{id}", Screen: editor(store), Actions: editorActions},
-		nativeui.Route{Path: "/about", Screen: about, Actions: map[string]nativeui.Handle{"docs": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "docs", Browser: &browser.Request{URL: "https://github.com/DonaldMurillo/gofastr-native", ReaderMode: true}}}, nil
-		}}, Services: map[string]nativeui.ServiceRespond{"docs": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+		nativeui.Route{Path: "/items/new", Screen: editor(store), Actions: editorActions, Services: editorServices},
+		nativeui.Route{Path: "/items/{id}", Screen: editor(store), Actions: editorActions, Services: editorServices},
+		nativeui.Route{Path: "/about", Screen: about, Actions: map[string]nativeui.Handle{"docs": openDocs}, Services: map[string]nativeui.ServiceRespond{"docs": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
 			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/docs/" + string(result.Status)}}, nil
 		}}},
 		nativeui.Route{Path: "/docs/{status}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
-			return nativeui.Screen{Title: "Browser " + request.Params["status"], Text: "The in-app browser has closed."}, nil
+			status := nativeui.EffectStatus(request.Params["status"])
+			return nativeui.Screen{Title: "Browser " + string(status), Text: browserMessage(nativeui.ServiceResult{Status: status})}, nil
 		}},
 	}})
+}
+
+func browserMessage(result nativeui.ServiceResult) string {
+	if result.Message != "" {
+		return result.Message
+	}
+	switch result.Status {
+	case nativeui.EffectCompleted:
+		return "Browser closed."
+	case nativeui.EffectCancelled:
+		return "Browsing cancelled."
+	case nativeui.EffectUnsupported:
+		return "The in-app browser is unavailable."
+	default:
+		return "The in-app browser could not open."
+	}
 }
 
 func list(store *Store) nativeui.Render {
@@ -183,6 +204,7 @@ func editor(store *Store) nativeui.Render {
 			title, status, key = "Item", "Saved on this device", draftPrefix+id
 			actions = append(actions, nativeui.Action{ID: "delete", Label: "Delete item", Commit: true})
 		}
+		actions = append(actions, nativeui.Action{ID: "docs", Label: "Open docs"})
 		return nativeui.Screen{Title: title, Actions: actions, Form: &nativeui.Form{Status: status,
 			Fields: []nativeui.Field{
 				{Key: "title", Label: "Title", Placeholder: "Title", Value: item.Title, Kind: "text", Style: "title", Required: true},
