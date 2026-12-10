@@ -3,6 +3,8 @@ package desktop
 import (
 	"image"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 func dialogTree(confirming *bool) Node {
@@ -147,7 +149,7 @@ func TestDialogPanelBoxCentersAndClamps(t *testing.T) {
 		Text("Body"),
 		HStack(8, Node{}, PushButton("ok-confirm", Button{Label: "OK"}).Width(120)).Height(34),
 	).Padding(18)
-	if got := naturalHeight(panel); got != 44+28+34+2*10+2*18 {
+	if got := naturalHeight(panel, 380); got != 44+28+34+2*10+2*18 {
 		t.Fatalf("naturalHeight = %d", got)
 	}
 	node := Node{kind: dialogNode, value: Dialog{}, children: []Node{{}, panel}}
@@ -164,6 +166,30 @@ func TestDialogPanelBoxCentersAndClamps(t *testing.T) {
 	}
 	if !small.In(image.Rect(0, 0, 100, 80)) {
 		t.Fatal("the clamped panel leaves the window")
+	}
+}
+
+func TestDialogReservesSpaceForGrid(t *testing.T) {
+	grid := Node{kind: gridNode, value: screenGrid{list: &nativeframe.ListView{
+		Grid: &nativeframe.GridView{Columns: 2},
+		Rows: []nativeframe.RowView{{ID: "first"}, {ID: "second"}, {ID: "last"}},
+	}}, children: []Node{
+		PushButton("first", Button{Label: "First"}),
+		PushButton("second", Button{Label: "Second"}),
+		PushButton("last", Button{Label: "Last"}),
+	}}
+	var s scene
+	if err := s.set(DialogLayer("sheet", Dialog{Title: "Grid", Cancel: "Close",
+		Content: Scroll("grid-scroll", grid)}, Text("Base"))); err != nil {
+		t.Fatal(err)
+	}
+	s.layout(image.Pt(800, 600))
+	first, firstShown := s.find("first")
+	last, lastShown := s.find("last")
+	if !firstShown || !lastShown || first.clip.Empty() || last.clip.Empty() ||
+		!first.box.In(first.clip) || !last.box.In(last.clip) || first.box.Min.Y >= last.box.Min.Y {
+		t.Fatalf("grid tiles do not fit inside the dialog scroll area: first %v in %v, last %v in %v",
+			first.box, first.clip, last.box, last.clip)
 	}
 }
 
