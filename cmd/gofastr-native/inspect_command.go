@@ -157,7 +157,7 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
@@ -775,7 +775,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 			if outline == nil {
 				continue
 			}
-			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "components", "progress", "none"}) ||
+			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "none"}) ||
 				!tokens(outline.ActionIDs, inspectToken.MatchString) || !tokens(outline.RowActionIDs, inspectToken.MatchString) ||
 				!tokens(outline.Destinations, inspectPattern) || len(outline.ComponentNames) != 0 && !registry {
 				return false

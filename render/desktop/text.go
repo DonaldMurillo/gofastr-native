@@ -21,6 +21,7 @@ type textBuffer struct {
 	multiline bool
 	wrapWidth int // the width lines were wrapped to; 0 when not wrapped
 	wrapFace  any // the face lines were measured in
+	wrapBold  []textRun
 	// scrollAt is where the top line in view began before the lines
 	// were counted again, so wrapping keeps that text at the top.
 	scrollAt            int
@@ -96,10 +97,10 @@ func (b *textBuffer) index(value string) {
 
 // wrap breaks each line wider than width into lines that fit, measured by
 // measure, after the last space that fits or, in a word wider than the
-// line, between characters. It does nothing when the value, width and face
-// are those it last wrapped for.
-func (b *textBuffer) wrap(width int, face any, measure func(string) float64) {
-	if width <= 0 || (b.wrapWidth == width && b.wrapFace == face) {
+// line, between characters. It does nothing when the value, width, face and
+// style ranges are those it last wrapped for.
+func (b *textBuffer) wrap(width int, face any, bold []textRun, measure func(start, end int) float64) {
+	if width <= 0 || (b.wrapWidth == width && b.wrapFace == face && slices.Equal(b.wrapBold, bold)) {
 		return
 	}
 	if b.wrapWidth != 0 && b.scrollLine < len(b.lines) {
@@ -118,7 +119,7 @@ func (b *textBuffer) wrap(width int, face any, measure func(string) float64) {
 			hi = hard[i+1] - 1
 		}
 		b.lines, b.soft = append(b.lines, lo), append(b.soft, false)
-		fits := func(stop int) bool { return measure(b.value[lo:b.stops[stop]]) <= float64(width) }
+		fits := func(stop int) bool { return measure(lo, b.stops[stop]) <= float64(width) }
 		for lo < hi {
 			// The stops after lo up to hi: the last one that fits ends the
 			// line. Probing 1, 2, 4… stops ahead, then searching between
@@ -155,7 +156,7 @@ func (b *textBuffer) wrap(width int, face any, measure func(string) float64) {
 			b.lines, b.soft = append(b.lines, lo), append(b.soft, true)
 		}
 	}
-	b.wrapWidth, b.wrapFace = width, face
+	b.wrapWidth, b.wrapFace, b.wrapBold = width, face, bold
 	b.cursor, b.anchor = b.boundary(b.cursor), b.boundary(b.anchor)
 	b.scrollLine = max(0, b.line(b.boundary(b.scrollAt)))
 }

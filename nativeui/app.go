@@ -454,6 +454,10 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			}
 		}
 	}
+	if screen.RichText != nil {
+		screen.RichText = slices.Clone(screen.RichText)
+		screen.requireAvailable(CapabilityRichText)
+	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)
 	}
@@ -605,6 +609,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	}
 	if screen.Text != "" {
 		content++
+	}
+	if screen.RichText != nil {
+		content++
+		if err := screen.RichText.validate(); err != nil {
+			return definitionPart("rich-text", err)
+		}
 	}
 	if screen.FilePreview != nil {
 		content++
