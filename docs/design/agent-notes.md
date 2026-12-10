@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-10 - AppKit media preview ownership
+- Scope: AppKit attachments, sheets, and editor focus.
+- Trigger: a component attachment opens while its source editor owns a draft and may itself be in an app sheet.
+- Approach: attach the preview to the source window, keep its pane mounted, and update its media through `render-media` on the existing instance.
+- Evidence: `GOWORK=off go test ./render/macos` checks native button activation, a nested preview, stale opens, and focus and draft retention.
+- Next time: recover the field editor's owning control before restoring its text selection and test native accessibility press separately from a click.
+- Status: active.
+
 ## 2026-12-09 - AppKit bounded file panels
 - Scope: AppKit, file providers and editor drafts.
 - Trigger: the chooser can return before file I/O and settlement finish. A provider's coordination can also block on a non-regular item.

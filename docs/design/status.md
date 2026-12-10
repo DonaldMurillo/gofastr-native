@@ -665,7 +665,19 @@ clipboard text, clear the clipboard with empty text, or hand a validated
 HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
-the handoff. System sharing is unavailable in this window.
+the handoff.
+
+On supported Windows systems, Win32 and GPU advertise `text` for
+`sharing/v1`. An explicit action hands bounded text and its optional title
+to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
+sheet is open. GPU sheets and panes use the GPU window's HWND. Requests
+with attachments receive an unsupported result.
+
+Windows can report cancellation through the share package. A completed
+result confirms that the chooser received the text. Delivery is unconfirmed.
+If the chooser gave no ending event, the window settles the handoff when
+focus returns or after a wait of up to 30 seconds. The open editor keeps
+its draft through settlement.
 
 Tests drove a hidden Win32 window with simulated clipboard and URL
 handlers. The read delivered text to the continuation, showed a status
@@ -673,6 +685,14 @@ without its contents, and kept the editor and draft. Shared controller
 tests covered missing and empty text, access failures, oversized data
 and lost results. Live clipboard access, browser handoff, hardware
 acceptance and screen-reader checks for these actions: NOT RUN.
+
+The Gallery's Device > System share > Share text action opened the Windows
+10 Share chooser in both CLI-built renderers. Both showed the handoff
+message when the chooser gave no ending event. Host tests exercised
+cancellation and failure, owner loss, invalid input, repeated invocation
+and release of the WinRT delegate. Chooser dismissal, actual recipient
+delivery, modal sheet sharing and hardware and accessibility checks for
+sharing: NOT RUN.
 
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
@@ -993,9 +1013,10 @@ Keep Editing and Discard words, as a window sheet; a form without a draft
 offers only Keep Editing and Discard. An edit made while a save runs is
 kept: the result is read again for the newest buffer. Forms work in either
 column, including an app whose root screen is a form. A saved new item stays
-open beside the list and is selected there. File previews, images,
-attachments and extension components are not drawn yet; a screen with
-them says so.
+open beside the list and is selected there. Direct screen attachments,
+JPEGs, and file previews are drawn in a scrollable media section.
+AppKit also negotiates the `gofastr.media/v1` adapter used by Notes.
+Other component types display an unavailable notice.
 
 A list's search is a toolbar search field over the list, read again 0.3 s
 after typing stops; the field keeps its text and focus while the list
@@ -1025,8 +1046,19 @@ AppKit advertises `files/v1` for bounded documents. Actions open a
 single-file Open or Save As panel on the initiating window or app sheet.
 File I/O runs off the UI thread, enforces the requested pick limit and
 the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
-the draft open. Streamed files and attachment previews are unavailable
-in AppKit. See [typed file services](../files-services.md).
+the draft open. See [typed file services](../files-services.md).
+
+An attachment card or linked thumbnail opens its registered Go screen
+in a sheet owned by the main window or the initiating app sheet. A
+dirty editor checkpoints before the open. If typing advances while the
+open is in flight, the preview is retired and the editor stays active.
+Closing the preview preserves the source editor, its text selection,
+and the selected list row. Actions on the preview use the regular Go
+command flow. A media refresh updates the source pane without opening
+its editor again. File previews present bounded JPEG data, up to 16 KiB
+of selectable plain text, or file metadata with an unavailable message.
+Quick Look, streamed transfers, playback, and share and clipboard
+services remain unavailable in AppKit.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1086,6 +1118,18 @@ on its row after a reload, and a leave reply that arrives after more
 typing keeping the form open. Go tests check that a macOS build is refused
 on other hosts, that the xcframework must hold exactly one macOS slice,
 and that `run --screenshot` is refused.
+
+The AppKit media fixture exercises attachment cards, JPEG bounds and
+dimensions, component event matching, plain-text and PDF fallback,
+stale activation, and the Go action and media refresh path. It checks
+that Escape closes an owned preview, including one over an app sheet,
+and that the source view, list selection, editor focus and draft
+survive. The CLI-built Notes app was also exercised on an Apple silicon
+Mac (macOS 27.2.1) through the accessibility API with an isolated data
+directory. The Markdown preview exposed literal, read-only source, a photo
+opened as an image, and a PDF showed its metadata and unavailable message.
+Closing the previews kept the selected note, unsaved body and editor focus.
+Physical keyboard and VoiceOver acceptance are NOT RUN.
 
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave
@@ -1513,8 +1557,8 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
 - On Windows, the GPU window advertises clipboard reading and writing
-  and external HTTP(S) handoff. It calls the Windows APIs on the GPU
-  window's owning thread and sends the outcome through the same Go
+  and external HTTP(S) handoff, plus text sharing when the chooser is available.
+  It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
   service protocol as Win32. GPU screen tests with simulated handlers
   checked read, clear, handoff, rejection of an invalid URL and retention
   of the open draft. Live clipboard access, browser handoff, hardware
@@ -1558,6 +1602,18 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
   The macOS and Linux GPU hosts report file requests as unavailable.
+- The Windows GPU host advertises `files/v1` operation `drop`.
+  `Screen.FileDropAction` names a declared non-commit action that returns
+  `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
+  runs that action at its displayed revision. Its Open button still
+  opens the picker. The stream uses the request's byte limit and file
+  policy. The selected path stays in the host.
+  Gallery's Device > Files pane accepts one file up to 64 MiB.
+  A normal CLI Windows GPU build of Gallery passed. A hidden Win32 window
+  fixture checked native message delivery to either split pane and to a
+  modal sheet, stale targets, invalid inputs, cancellation, and cleanup.
+  Interactive Explorer drag and drop, accessibility checks for file drop,
+  and non-Windows runtime checks for this change were NOT RUN.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
   used for a screen's text. `Dialog.Focus` names the control a dialog
   focuses when it opens: the keep-or-discard question opens on Keep
@@ -2606,12 +2662,17 @@ with requested fields only; its native and WebView hosts reuse the service
 runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
-Android uses the system phone or email row picker without `READ_CONTACTS` and
-serves single selection of one `phone` or `email` field; other requests,
-including Notes' **Pick contacts**, settle as `unsupported`. The display name
-arrives in `GivenName`. Gallery's Device tab has a **Choose contact** demo.
-An Android 15 arm64 emulator run passed phone selection and display, Back
-cancellation and reopening, using a local Gallery build with the iOS-only map
-screen stubbed out. Email selection, denied access, physical devices and
-accessibility: NOT RUN. The Android WebView renderer does not advertise
-`contacts/v1`.
+The native Android renderer supports names-only, single, and multiple picks
+through the Android 17 Contact Picker. The session can return any requested
+combination of phone, email, postal and organization data. The older row
+picker can return a single phone number, email address or postal address when
+the matching picker resolves. Neither picker requires `READ_CONTACTS`.
+Discovery reports the modes available on the device. Gallery's Device tab has
+a **Choose contact** demo. Android WebView does not advertise `contacts/v1`.
+
+Synthetic picker and provider tests passed, along with SDK 36 compilation and
+packaging against generated Go bindings. An earlier Android 15 arm64 run
+verified the original phone picker, Back cancellation and reopening.
+Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
+exited before coming online, and no Android 17 system image was installed.
+Physical device and accessibility acceptance are NOT RUN.

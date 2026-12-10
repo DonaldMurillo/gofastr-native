@@ -29,6 +29,11 @@ type Screen struct {
 	Live        *Live                 `json:"live,omitempty"`
 	Components  []extension.Component `json:"components,omitempty"`
 	Protection  *ScreenProtection     `json:"protection,omitempty"`
+	// FileDropAction opts the pane into single-file drops on renderers with
+	// files/v1 drop support. Name a declared non-commit action that returns
+	// a StreamPick. Commit imported content in the file continuation. The
+	// action's button still opens the file picker.
+	FileDropAction string `json:"fileDropAction,omitempty"`
 }
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app

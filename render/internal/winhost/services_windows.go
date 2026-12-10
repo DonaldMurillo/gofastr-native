@@ -12,8 +12,9 @@ import (
 
 // Services runs each operation on the owning window's thread. withOwner
 // synchronously supplies that window's HWND, or zero if it is unavailable.
-func Services(withOwner func(func(uintptr))) nativeframe.DesktopServices {
-	return nativeframe.DesktopServices{
+// post returns asynchronous outcomes to the controller's thread.
+func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.DesktopServices {
+	services := nativeframe.DesktopServices{
 		ReadClipboard: func() nativeui.ServiceResult {
 			var text string
 			err := errClipboardOwner
@@ -43,6 +44,24 @@ func Services(withOwner func(func(uintptr))) nativeframe.DesktopServices {
 			return ok
 		},
 	}
+	if ShareAvailable() {
+		services.ShareText = func(title, text string, answer func(nativeui.EffectStatus)) {
+			if (sharing.Request{Title: title, Text: text}).Validate() != nil {
+				answer(nativeui.EffectFailed)
+				return
+			}
+			status := nativeui.EffectFailed
+			withOwner(func(hwnd uintptr) {
+				status = showTextShare(hwnd, title, text, func(outcome nativeui.EffectStatus) {
+					post(func() { answer(outcome) })
+				})
+			})
+			if status != "" {
+				answer(status)
+			}
+		}
+	}
+	return services
 }
 
 // openURL hands an already validated HTTP(S) URL to the Windows handler.

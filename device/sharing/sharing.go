@@ -18,6 +18,8 @@ const (
 	ClipboardWrite = "write"
 	// ClipboardRead is the operation advertised for an explicit clipboard text read.
 	ClipboardRead = "read"
+	// ShareText is the operation advertised for sharing text with an optional title.
+	ShareText = "text"
 )
 
 // Request contains transfer values, never arbitrary OS paths or remote URLs.

@@ -134,10 +134,11 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText},
 			}
 		}
 		profiles = append(profiles, profile)

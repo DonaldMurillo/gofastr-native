@@ -27,6 +27,7 @@ func TestWindowServiceActions(t *testing.T) {
 	var writes, urls []string
 	var reads int
 	const sample = "clipboard sample"
+	var shares []sharing.Request
 	w.services = nativeframe.DesktopServices{
 		ReadClipboard: func() nativeui.ServiceResult {
 			reads++
@@ -34,6 +35,10 @@ func TestWindowServiceActions(t *testing.T) {
 		},
 		WriteClipboard: func(text string) bool { writes = append(writes, text); return true },
 		OpenURL:        func(url string) bool { urls = append(urls, url); return false },
+		ShareText: func(title, text string, answer func(nativeui.EffectStatus)) {
+			shares = append(shares, sharing.Request{Title: title, Text: text})
+			answer(nativeui.EffectCancelled)
+		},
 	}
 	w.controller = nativeframe.NewController(renderer, app, w, w.runner)
 	w.controller.Start(t.TempDir())
@@ -53,8 +58,8 @@ func TestWindowServiceActions(t *testing.T) {
 	if !slices.Equal(writes, []string{draft}) || windowText(w.status) != "Copied to the clipboard." {
 		t.Fatalf("clipboard writes %q, status %q", writes, windowText(w.status))
 	}
-	if len(p.commands) != 2 || p.commands[0].action != "open" || p.commands[1].action != "read" {
-		t.Fatal("the Open Link or Read Clipboard action is missing")
+	if len(p.commands) != 3 || p.commands[0].action != "open" || p.commands[1].action != "read" || p.commands[2].action != "share" {
+		t.Fatal("the Open Link, Read Clipboard or Share text action is missing")
 	}
 	click(w, w.hwnd, p.commands[0])
 	pump(t, w)
@@ -70,6 +75,12 @@ func TestWindowServiceActions(t *testing.T) {
 	if reads != 1 || len(f.Calls) != 3 || f.Calls[2].Outcome.Clipboard == nil ||
 		f.Calls[2].Outcome.Clipboard.Text != sample || windowText(w.status) != "Read text from the clipboard." {
 		t.Fatal("the clipboard read did not settle through the Win32 window")
+	}
+	click(w, w.hwnd, p.commands[2])
+	pump(t, w)
+	if len(shares) != 1 || shares[0].Title != "Editor text" || shares[0].Text != draft || len(f.Calls) != 4 ||
+		f.Calls[3].Outcome.Status != nativeui.EffectCancelled || windowText(w.status) != "Sharing cancelled." {
+		t.Fatalf("shares %+v, status %q, continuations %d", shares, windowText(w.status), len(f.Calls))
 	}
 	state, _ := w.controller.State(0)
 	if state.Instance != initial.Instance || !state.Dirty || state.Values["body"] != draft || control(t, p, "body") != body || windowText(body) != draft {
