@@ -236,6 +236,10 @@ This repository holds two Go modules, tagged separately:
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
+- Win32 and Windows GPU support Move up and Move down on opted-in shared
+  lists. Go validates adjacent moves by stable row ID. The moved row keeps
+  selection and focus, and an open detail keeps its draft. See
+  [list reordering](docs/design/component-contracts.md#list-reordering).
 - Win32 and Windows GPU support `nativeui.FieldSecureText` through
   `secure-text-field/v1`. Other renderers refuse these forms. Secure values
   stay out of drafts and checkpoints, and a successful action clears the input.
