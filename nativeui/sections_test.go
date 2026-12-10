@@ -73,7 +73,7 @@ func TestSectionedListDefinitionValidation(t *testing.T) {
 		{"duplicate row across sections", func(l *nativeui.List) { l.Sections[2].Rows[1].ID = "a" }},
 		{"unkeyed row", func(l *nativeui.List) {
 			l.Selection = nil
-			l.Sections = []nativeui.ListSection{{ID: "first", Header: "First", Rows: []nativeui.Row{{Title: "Unkeyed"}}}}
+			l.Sections = []nativeui.ListSection{{ID: "first", Header: "First", Rows: []nativeui.Row{{Title: "Unkeyed", Destination: "/items"}}}}
 		}},
 		{"invalid destination", func(l *nativeui.List) { l.Sections[2].Rows[0].Destination = "/missing" }},
 	} {
