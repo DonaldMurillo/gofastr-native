@@ -12,7 +12,7 @@ func TestFileSettlementWiring(t *testing.T) {
 	}
 	text := string(source)
 	for _, check := range []struct{ name, body string }{
-		{"rejected import releases its admission", `if case .picked = outcome, error.code == "validation" {
+		{"rejected import releases its admission", `if outcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the
                     // continuation. Release this admission with no payload.
                     return self.fileResult(.failed, id: id, session: session, column: column, values: values)
@@ -325,8 +325,8 @@ let filesTemp = FileManager.default.temporaryDirectory.appendingPathComponent(UU
 try FileManager.default.createDirectory(at: filesTemp, withIntermediateDirectories: false)
 defer { try? FileManager.default.removeItem(at: filesTemp) }
 try checkFilePolicy(in: filesTemp)
-if case .unsupported = try fileDefinition(#"{"id":"stream","streamPick":{"title":"Stream","maxBytes":3}}"#) {} else {
-    expect(false, "stream requests are unsupported")
+if case .streamPick = try fileDefinition(#"{"id":"stream","streamPick":{"title":"Stream","maxBytes":3145728}}"#) {} else {
+    expect(false, "stream picks can exceed the small-file limit")
 }
 if case .invalid = try fileDefinition(#"{"id":"bad","pick":{},"export":{}}"#) {} else {
     expect(false, "ambiguous requests cannot open a panel")

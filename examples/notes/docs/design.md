@@ -45,9 +45,11 @@ text. Its `File` contains authorized metadata, `Caption` provides context,
 belongs in the existing attachment playback contract, not this metadata.
 The normal route/action authorization and destination validation still apply.
 
-Photos use existing `Screen.Images`, and recordings use `Screen.Attachments`.
-No untrusted HTML/Markdown execution or new PDF/Office renderer is introduced.
-Unsupported binary files still have useful metadata and export/share actions.
+Photos use `Screen.Images`, and recordings use `Screen.Attachments`.
+Windows GPU advertises `pdf-preview/v1`. Notes supplies the authorized PDF
+bytes on its attachment detail route for that renderer. **Preview PDF** opens
+one bounded page at a time. Unsupported files show metadata and keep their
+export and share actions.
 
 ## Renderer rules
 

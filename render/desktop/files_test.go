@@ -93,7 +93,7 @@ func TestScreenFileActions(t *testing.T) {
 			h.w.controller.Edit(0, "body", "latest draft")
 		}
 		return selected, nativeui.EffectCompleted
-	})
+	}, nil)
 	h.refresh()
 	initial, _ := h.w.controller.State(0)
 	h.typeInto("pane0-field-body", "draft")
@@ -133,7 +133,7 @@ func TestScreenFileActions(t *testing.T) {
 		fileIDs[cmd.FileID] = true
 	}
 
-	h.w = newScreens(binding, dir, inline, noTimer, nil)
+	h.w = newScreens(binding, dir, inline, noTimer, nil, nil)
 	h.refresh()
 	h.press("pane0-do-import")
 	if h.w.controller.Frame(true).Panes[0].Form.Status != "File access is unavailable in this renderer." || len(results) != len(want) {

@@ -44,6 +44,7 @@ func New() (*nativeui.App, error) { return newApp(nil) }
 type state struct {
 	mu      sync.Mutex
 	saved   map[string]string
+	offset  string
 	version int
 	changed chan struct{}
 }
@@ -62,7 +63,10 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	controls := append([]nativeui.Row{{ID: "fields", Title: "Form fields", Subtitle: "Six field kinds, required, disabled, validation", Destination: "/gallery/fields"}}, platformControlRows()...)
+	controls := append([]nativeui.Row{
+		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
+		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
+	}, platformControlRows()...)
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
 			nativeui.Row{ID: "document", Title: "Document form", Subtitle: "Document style with a details section", Icon: nativeui.IconFile, Destination: "/gallery/document"},
@@ -70,6 +74,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
 		), called),
 		fieldsRoute(demo, called),
+		numberRoute(demo, called),
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
@@ -245,6 +250,29 @@ func fieldsRoute(demo *state, called func(string)) nativeui.Route {
 			return nativeui.Result{Saved: &nativeui.SavedState{Route: "/gallery/fields", Values: values}, Announcement: "Saved in memory."}, nil
 		},
 	}}
+}
+
+func numberRoute(demo *state, called func(string)) nativeui.Route {
+	const route = "/gallery/number"
+	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		demo.mu.Lock()
+		offset := demo.offset
+		demo.mu.Unlock()
+		return nativeui.Screen{Title: "Number field", Prompt: "Enter an offset from -10.5 to 10.5 mm. Leave it blank for no offset.", Requires: editor(),
+			Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
+			Form: &nativeui.Form{Fields: []nativeui.Field{
+				{Key: "offset", Label: "Offset (mm)", Kind: "number", Value: offset, Number: &nativeui.NumberRange{Min: -10.5, Max: 10.5}},
+				{Key: "reference", Label: "Reference (mm)", Kind: "number", Value: "0", Disabled: true, Number: &nativeui.NumberRange{}},
+			}, Draft: &nativeui.Draft{Key: "gallery-number", Changed: "Draft saved on this device.", Restored: "Restored your offset draft.",
+				Title: "Keep this draft?", Message: "Your offset has unsaved changes.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"}}}, nil
+	}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		called(route + " save")
+		demo.mu.Lock()
+		demo.offset = request.Values["offset"]
+		demo.mu.Unlock()
+		return nativeui.Result{Saved: &nativeui.SavedState{Route: route}, Announcement: "Offset saved in memory."}, nil
+	}}}
 }
 
 func documentRoute(demo *state, called func(string)) nativeui.Route {
@@ -697,7 +725,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

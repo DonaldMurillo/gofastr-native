@@ -89,6 +89,17 @@ class AndroidHandoffFixture {
         host.applyMutation(frame, response, JSON.object("serviceId", "edited"), action, 1);
         check(host.applied == 1 && host.failed.contains("edited"), "an edited draft allowed a stale action");
         frame.revision--;
+
+        host.current = new HandoffHostFixture.Frame();
+        host.current.instance = "other-screen";
+        host.applyMutation(frame, response, JSON.object("serviceId", "departed"), action, 1);
+        check(host.applied == 1 && host.failed.contains("departed"), "a departed screen allowed a launch");
+        host.current = frame;
+        host.navigationPending = true;
+        host.applyMutation(frame, response, JSON.object("serviceId", "navigating"), action, 1);
+        check(host.applied == 1 && host.failed.contains("navigating"), "pending navigation allowed a launch");
+        host.navigationPending = false;
+
         host.windowFocused = false;
         host.applyMutation(frame, response, JSON.object("serviceId", "unfocused"), action, 1);
         check(host.applied == 1 && host.failed.contains("unfocused"), "unfocused screen allowed a launch");
@@ -100,8 +111,10 @@ class AndroidHandoffFixture {
 
     private static void olderBindingStillConnects() throws Exception {
         HandoffHost host = new HandoffHost();
-        JSONObject connected = host.connect(Map.of(SystemHandoff.CAPABILITY, "available", "lifecycle/v1", "available", "network/v1", "available"),
-                Map.of(SystemHandoff.CAPABILITY, List.of("dial"), "network/v1", List.of("status", "observe")));
+        JSONObject connected = host.connect(Map.of(SystemHandoff.CAPABILITY, "available", "lifecycle/v1", "available",
+                        "network/v1", "available", "deviceinfo/v1", "available"),
+                Map.of(SystemHandoff.CAPABILITY, List.of("dial"), "network/v1", List.of("status", "observe"),
+                        "deviceinfo/v1", List.of("info", "battery", "observe-battery")));
         check(!connected.has("error") && host.attempts == 3, "older Go binding could not connect");
     }
 
@@ -160,7 +173,7 @@ class HandoffHostFixture {
         boolean retired;
     }
 
-    final Frame current = new Frame();
+    Frame current = new Frame();
     final List<String> failed = new ArrayList<>();
     boolean foreground = true, windowFocused = true, navigationPending;
     int foregroundGeneration, applied, attempts;
@@ -184,7 +197,8 @@ class HandoffHostFixture {
             }
         }
         if (modes.has(SystemHandoff.CAPABILITY) ||
-                !((JSONArray)modes.opt("network/v1")).entries.equals(List.of("status"))) {
+                !((JSONArray)modes.opt("network/v1")).entries.equals(List.of("status")) ||
+                !((JSONArray)modes.opt("deviceinfo/v1")).entries.equals(List.of("info", "battery"))) {
             throw new AssertionError("downgrade kept unsupported operations");
         }
         return JSON.object("connection", "connected");
