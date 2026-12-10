@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
@@ -25,7 +26,7 @@ const ScreensRenderer = "gpu"
 
 // screensRenderer lists what the GPU window provides. The runtime refuses
 // to open a screen that requires anything else.
-var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", Capabilities: map[nativeui.Capability]nativeui.Support{
+var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", MediaComponent: media.Name, Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
@@ -115,9 +116,9 @@ type screens struct {
 	alerts     []string
 	asking     *screensAsk
 	presenting *screensPresent
-	// shown is the key of the screen that last took the focus request: the
-	// sheet's screen, or the last pane's.
-	shown string
+	// Track the last pane and sheet independently so closing a sheet can
+	// restore focus to the same control in its pane.
+	shown, shownSheet string
 	// typed is the search text typed into a list's search box, by the
 	// list's route, until the list shows results for it. A redraw before
 	// then keeps the newer typing.
@@ -367,19 +368,22 @@ func (w *screens) close(proceed func()) {
 // the note was picked from.
 func (w *screens) focusRequest(frame nativeframe.Frame) string {
 	var p nativeframe.PaneView
+	shown := &w.shown
 	switch {
 	case frame.Sheet != nil:
 		p = frame.Sheet.Pane
+		shown = &w.shownSheet
 	case len(frame.Panes) > 0:
+		w.shownSheet = ""
 		p = frame.Panes[len(frame.Panes)-1]
 	default:
 		w.shown = ""
 		return ""
 	}
-	if p.Key == w.shown {
+	if p.Key == *shown {
 		return ""
 	}
-	w.shown = p.Key
+	*shown = p.Key
 	if p.Form == nil {
 		return ""
 	}
@@ -459,10 +463,10 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 }
 
 // scrolls reports whether a screen's content goes in a scroll area: a
-// form, or a list with multiple selection, which draws a check box a row.
+// form, media without a list, or a list drawn as check boxes.
 // A list with single selection is a table, which scrolls its own rows.
 func scrolls(p nativeframe.PaneView) bool {
-	return p.Form != nil || (p.List != nil && p.List.Multiple)
+	return p.Form != nil || (p.List != nil && p.List.Multiple) || (p.List == nil && len(p.Media) > 0)
 }
 
 // actionNodes are a pane's actions as buttons, with the actions that have
@@ -538,6 +542,14 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	}
 	if p.Form != nil {
 		nodes = append(nodes, w.formNodes(p, sheet)...)
+	}
+	if media := w.mediaNodes(p); len(media) != 0 {
+		if !sheet && p.List != nil && !p.List.Multiple {
+			// Keep the list's table and viewport independent of the cards.
+			stack := VStack(8, media...)
+			media = []Node{Scroll(paneKey(p)+"-media-scroll:"+p.Key, stack).Height(min(192, scrollHeight(stack)))}
+		}
+		nodes = append(nodes, media...)
 	}
 	// Without a table, a lone note field or a paragraph to fill the
 	// height, an empty node takes the rest of it.

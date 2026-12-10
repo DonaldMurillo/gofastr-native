@@ -43,6 +43,7 @@ type gpuWindow struct {
 	status     string
 	err        error
 	text       gpuTextInput
+	previews   previewTextures
 }
 
 func run(ctx context.Context, view func() View, updates <-chan struct{}) error {

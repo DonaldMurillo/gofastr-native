@@ -44,6 +44,7 @@ const (
 	accMenuRole
 	accMenuItemRole
 	accSliderRole
+	accImageRole
 )
 
 func (r accRole) selectionContainer() bool { return r == accListRole || r == accTabRole }
@@ -160,6 +161,12 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
+		case mediaNode:
+			role := accTextRole
+			if item.node.card.image != nil {
+				role = accImageRole
+			}
+			add(accElement{Key: item.node.key, Role: role, Name: item.node.card.label(), Enabled: true, Box: item.box, Parent: -1})
 		case sliderNode:
 			r := item.node.value.(Range)
 			add(accElement{

@@ -68,14 +68,32 @@ func validateImages(images []Image) error {
 	}
 	seen := make(map[string]bool, len(images))
 	for _, preview := range images {
-		if preview.ID == "" || preview.Alt == "" || seen[preview.ID] || len(preview.Data) > maxPreviewBytes || preview.Width < 1 || preview.Height < 1 || preview.Width > 1024 || preview.Height > 1024 {
+		if seen[preview.ID] {
 			return errors.New("nativeui: invalid image preview")
 		}
-		config, err := jpeg.DecodeConfig(bytes.NewReader(preview.Data))
-		if err != nil || config.Width != preview.Width || config.Height != preview.Height {
-			return errors.New("nativeui: invalid image preview data")
+		if err := preview.validate(); err != nil {
+			return err
 		}
 		seen[preview.ID] = true
 	}
 	return nil
+}
+
+func (preview Image) validate() error {
+	if preview.ID == "" || preview.Alt == "" || len(preview.Data) > maxPreviewBytes || preview.Width < 1 || preview.Height < 1 || preview.Width > 1024 || preview.Height > 1024 {
+		return errors.New("nativeui: invalid image preview")
+	}
+	config, err := jpeg.DecodeConfig(bytes.NewReader(preview.Data))
+	if err != nil || config.Width != preview.Width || config.Height != preview.Height {
+		return errors.New("nativeui: invalid image preview data")
+	}
+	return nil
+}
+
+// Decode reads the bounded JPEG that NewImage produces.
+func (preview Image) Decode() (image.Image, error) {
+	if err := preview.validate(); err != nil {
+		return nil, err
+	}
+	return jpeg.Decode(bytes.NewReader(preview.Data))
 }

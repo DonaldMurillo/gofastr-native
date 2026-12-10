@@ -186,6 +186,10 @@ This repository holds two Go modules, tagged separately:
   `View.Close` lets the view keep the window open, so closing with
   unsaved changes asks first. See
   [status](docs/design/status.md#nativeui-screens-in-the-gpu-window).
+- The GPU window draws attachment cards, photo thumbnails and plain-text
+  previews from shared screens and `gofastr.media/v1`, which Notes uses.
+  Cards open a preview sheet and return focus when it closes. Files without
+  a supported preview still show their name, type and size.
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
