@@ -147,9 +147,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
+                boolean savePhotos = PhotoLibrary.saveAvailable();
+                if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");
+                else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (savePhotos) operations.put(PhotoLibrary.CAPABILITY, PhotoLibrary.mergeOperations(operations.get(PhotoLibrary.CAPABILITY)));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);

@@ -25,6 +25,30 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android photo-library save
+
+Native Android 10+ (API 29+) advertises `save` under `photos/v1` for explicit,
+bounded JPEG and PNG writes into the device photo library through scoped
+`MediaStore` (`IS_PENDING = 1` -> stream -> `IS_PENDING = 0`) with no broad
+storage permission. Android API 28 and earlier omits `save` and settles as
+`unsupported`. See [saving to the photo library](../photos-services.md#saving-to-the-photo-library)
+and [Android photo-library save](../android.md#saving-to-the-photo-library).
+
+Go tests cover `device/photos.SaveRequest` validation (JPEG/PNG decode, byte
+and dimension bounds, filename sanitization, MIME/extension matching) and
+`SaveResult` acceptance, plus `nativeui` capability/operation negotiation,
+non-committing action gating, continuation refusal (`invalid_request`),
+unsupported renderer refusal, settlement validation, and trace/error payload
+redaction. Controlled JDK 17 JVM fixture tests cover API 29+ vs API 28
+discovery, atomic `IS_PENDING` write/publish, partial-write and publish-failure
+deletion of pending rows, `admittedAction && foreground` gating, corrupt image
+rejection, `Services.run` dispatch, activity `dispose()` cleanup, and
+`GofastrActivity.connect` legacy-hello compatibility. The native Android
+renderer compiled against the Android SDK and generated Go bindings, and the
+synthetic inspect profiles match the renderer declarations. Android emulator
+runtime checks, physical Android gallery verification, and TalkBack checks are
+**NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
