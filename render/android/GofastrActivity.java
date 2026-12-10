@@ -221,11 +221,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(current!=null){
             Frame frame=current;
             frame.recovered=false;
-            if(frame.deferredResponse!=null){
-                JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
-                frame.deferredResponse=null;frame.deferredReply=null;
-                apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null);
-            }
+            if(frame.deferredResponse!=null)applyDeferred(frame);
             if(current!=null)current.resumeComponents();
             if(!frame.busy)watch(frame);
         }
@@ -731,6 +727,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return frame == current && !frame.modal && foreground && hasWindowFocus() && !navigationPending && !isFinishing()
                 ? services.brightness.generation() : WindowBrightness.INELIGIBLE;
     }
+    // A brightness request runs only while the focus period that admitted it lasts.
+    private void applyBrightness(Frame f,JSONObject brightness,String id,long generation) {
+        long admitted = generation == eligibleBrightnessGeneration(f) ? generation : WindowBrightness.INELIGIBLE;
+        services.runBrightness(brightness, admitted, result ->
+                mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result),null,null,null,admitted));
+    }
+    // The pause that deferred this reply ended its brightness focus period.
+    private void applyDeferred(Frame frame) {
+        JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
+        frame.deferredResponse=null;frame.deferredReply=null;
+        apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null);
+    }
     private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration,long generation,boolean brightnessResult,BooleanSupplier clipboardOwner) {
         if(f.retired)return;
         if (brightnessResult && response.has("announcement") &&
@@ -778,11 +786,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
                 services.run(service,admittedAction,f==current?f:null,clipboardOwner,result ->
                     settleService(f,reply.optString("serviceId"),result));
-            } else if (!id.isEmpty()) {
-                long admitted = generation == eligibleBrightnessGeneration(f) ? generation : WindowBrightness.INELIGIBLE;
-                services.runBrightness(brightness, admitted, result ->
-                        mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result),null,null,null,admitted));
-            }
+            } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
         if(nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }

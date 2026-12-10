@@ -46,6 +46,159 @@ func TestAndroidWindowBrightnessWiring(t *testing.T) {
 	}
 }
 
+func TestAndroidWindowBrightnessAdmission(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	services, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct{ source, start, end, call string }{
+		{string(activity), "protected void onResume()", "public void onConfigurationChanged", "if(frame.deferredResponse!=null)applyDeferred(frame);"},
+		{string(activity), "private void apply(Frame f,", "private void settleService(", "} else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);"},
+		{string(services), "    void stopped(){", "\n", "brightness.invalidate();"},
+		{string(services), "    void dispose(){", "\n", "brightness.invalidate();"},
+	} {
+		if !strings.Contains(androidJavaSection(t, check.source, check.start, check.end), check.call) {
+			t.Errorf("%s is missing %s", strings.TrimSpace(check.start), check.call)
+		}
+	}
+	admission := androidJavaSection(t, string(activity), "    private long eligibleBrightnessGeneration(", "    private void apply(Frame f,")
+	runAndroidJavaFixture(t, "BrightnessAdmissionChecks", strings.Replace(androidBrightnessAdmissionFixture, "    // Production brightness admission\n", admission, 1))
+}
+
+// androidBrightnessAdmissionFixture runs the activity's brightness admission
+// methods against plain activity state. Its apply forwards the settled receipt
+// to applyBrightness, as TestAndroidWindowBrightnessAdmission checks the
+// activity does.
+const androidBrightnessAdmissionFixture = `
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+class BrightnessAdmissionChecks {
+    static final class WindowBrightness {
+        static final long INELIGIBLE = -1;
+        long generation;
+        long generation() { return generation; }
+        void invalidate() { generation++; }
+    }
+    static final class JSONObject {
+        final Map<String,Object> fields = new HashMap<>();
+    }
+    static final class JSON {
+        static JSONObject object(Object... pairs) {
+            JSONObject result = new JSONObject();
+            for (int i = 0; i < pairs.length; i += 2) result.fields.put((String) pairs[i], pairs[i + 1]);
+            return result;
+        }
+    }
+    final class Frame {
+        boolean modal;
+        JSONObject deferredResponse, deferredReply;
+    }
+    final class Services {
+        final WindowBrightness brightness = new WindowBrightness();
+        Long admitted;
+        void runBrightness(JSONObject request, long generation, Consumer<JSONObject> callback) {
+            admitted = generation;
+            callback.accept(JSON.object("status", "completed"));
+        }
+    }
+
+    final Services services = new Services();
+    Frame current;
+    boolean foreground = true, focused = true, navigationPending, finishing;
+    Long receipt;
+
+    boolean hasWindowFocus() { return focused; }
+    boolean isFinishing() { return finishing; }
+    void mutate(Frame f, String kind, JSONObject extras, Map<String,String> extra, Runnable accepted, Runnable rejected, Long brightnessReceipt) {
+        receipt = brightnessReceipt;
+    }
+    void apply(Frame f, JSONObject response, JSONObject reply, long actionGeneration, long generation, boolean brightnessResult, BooleanSupplier clipboardOwner) {
+        applyBrightness(f, (JSONObject) response.fields.get("brightness"), "brightness", generation);
+    }
+
+    // Production brightness admission
+
+    public static void main(String[] args) {
+        new BrightnessAdmissionChecks().run();
+    }
+
+    void run() {
+        Frame screen = new Frame(), other = new Frame(), sheet = new Frame();
+        sheet.modal = true;
+        JSONObject set = JSON.object("operation", "set", "percent", 40);
+        services.brightness.generation = 3;
+        current = screen;
+        long visit = services.brightness.generation();
+        check(eligibleBrightnessGeneration(screen) == visit, "the current focused screen was not eligible");
+        ineligible(other, "a screen that is not current");
+        current = sheet;
+        ineligible(sheet, "a modal frame");
+        current = screen;
+        foreground = false;
+        ineligible(screen, "a background activity");
+        foreground = true;
+        focused = false;
+        ineligible(screen, "an activity without window focus");
+        focused = true;
+        navigationPending = true;
+        ineligible(screen, "a screen with navigation pending");
+        navigationPending = false;
+        finishing = true;
+        ineligible(screen, "a finishing activity");
+        finishing = false;
+
+        admitted(screen, set, visit, visit, "the admitting focus period");
+        focused = false;
+        admitted(screen, set, visit, WindowBrightness.INELIGIBLE, "a result after window focus was lost");
+        focused = true;
+        current = other;
+        admitted(screen, set, visit, WindowBrightness.INELIGIBLE, "a result after the screen changed");
+        current = sheet;
+        admitted(sheet, set, visit, WindowBrightness.INELIGIBLE, "a result for a modal frame");
+        current = screen;
+        navigationPending = true;
+        admitted(screen, set, visit, WindowBrightness.INELIGIBLE, "a result during navigation");
+        navigationPending = false;
+        foreground = false;
+        admitted(screen, set, visit, WindowBrightness.INELIGIBLE, "a result in the background");
+        foreground = true;
+        services.brightness.invalidate();
+        admitted(screen, set, visit, WindowBrightness.INELIGIBLE, "a result from an earlier focus period");
+
+        screen.deferredResponse = JSON.object("brightness", set);
+        screen.deferredReply = JSON.object();
+        services.admitted = null;
+        receipt = null;
+        applyDeferred(screen);
+        check(screen.deferredResponse == null && screen.deferredReply == null, "the deferred reply was kept");
+        check(Objects.equals(services.admitted, WindowBrightness.INELIGIBLE) && Objects.equals(receipt, WindowBrightness.INELIGIBLE),
+                "a deferred reply ran with live brightness permission");
+    }
+
+    void ineligible(Frame frame, String name) {
+        check(eligibleBrightnessGeneration(frame) == WindowBrightness.INELIGIBLE, name + " was eligible");
+    }
+
+    void admitted(Frame frame, JSONObject request, long settled, long expected, String name) {
+        services.admitted = null;
+        receipt = null;
+        applyBrightness(frame, request, "brightness", settled);
+        check(Objects.equals(services.admitted, expected) && Objects.equals(receipt, expected),
+                name + " ran with " + services.admitted + " and settled with " + receipt);
+    }
+
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}
+`
+
 const androidBrightnessFixture = `
 import java.util.HashMap;
 import java.util.Map;
