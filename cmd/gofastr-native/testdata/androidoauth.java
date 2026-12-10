@@ -1,5 +1,6 @@
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +10,7 @@ import java.util.function.Consumer;
 class AndroidOAuthFixture {
     private static final String REDIRECT = "dev.example.login://signin/return";
     private static final String AUTHORIZE = "https://example.com/authorize";
+    private static final String CHALLENGE = "A".repeat(43);
 
     private final Activity host = new Activity();
     private final PackageManager packages = host.getPackageManager();
@@ -63,6 +65,22 @@ class AndroidOAuthFixture {
             oauth.open(request, true, results::add);
             expect("failed");
         }
+        String valid = authorize("first");
+        for (String invalid : List.of(
+                valid.replace("&code_challenge=" + CHALLENGE, ""),
+                valid.replace("S256", "plain"),
+                valid.replace(CHALLENGE, "A".repeat(42)),
+                valid.replace(CHALLENGE, "A".repeat(42) + "."),
+                valid.replace("state=first", "state=other"),
+                valid.replace("response_type=code", "response_type=token"),
+                valid.replace(URLEncoder.encode(REDIRECT, StandardCharsets.UTF_8), "other"),
+                valid + "&%73tate=first",
+                valid + "&code_challenge_method=S256")) {
+            JSONObject request = request("first");
+            request.values.put("authorizationURL", invalid);
+            oauth.open(request, true, results::add);
+            expect("failed");
+        }
         check(host.launches == 0, "unadmitted and invalid requests cannot launch");
 
         host.failStart = true;
@@ -77,10 +95,12 @@ class AndroidOAuthFixture {
 
     private void validatedCallback() {
         JSONObject request = request("first+state");
-        request.values.put("authorizationURL", AUTHORIZE.replace("https", "HTTPS"));
+        String authorization = authorize("first+state").replace("https", "HTTPS");
+        request.values.put("authorizationURL", authorization);
         oauth.open(request, true, results::add);
         int code = host.code;
-        check(host.launches == 1 && host.intent.pkg.equals("tabs") && host.intent.uri.value.equals(AUTHORIZE), "OAuth uses the admitted Custom Tab");
+        check(host.launches == 1 && host.intent.pkg.equals("tabs") && host.intent.uri.value.equals(authorization.replace("HTTPS", "https")),
+            "OAuth uses the admitted Custom Tab with its authorization parameters");
         OAuthLogin secondWindow = new OAuthLogin(new Browser(new Activity(), null), REDIRECT);
         secondWindow.open(request("second"), true, results::add);
         expect("failed");
@@ -163,7 +183,13 @@ class AndroidOAuthFixture {
     }
 
     private static JSONObject request(String state) {
-        return JSON.object("operation", "oauth", "authorizationURL", AUTHORIZE, "redirectURI", REDIRECT, "state", state);
+        return JSON.object("operation", "oauth", "authorizationURL", authorize(state), "redirectURI", REDIRECT, "state", state);
+    }
+
+    private static String authorize(String state) {
+        return AUTHORIZE + "?response_type=code&code_challenge_method=S256&code_challenge=" + CHALLENGE
+            + "&redirect_uri=" + URLEncoder.encode(REDIRECT, StandardCharsets.UTF_8)
+            + "&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8);
     }
 
     private static void deliver(String callback) {

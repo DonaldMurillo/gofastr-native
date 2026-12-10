@@ -60,7 +60,7 @@ final class OAuthLogin {
         URI url = token(authorization, 8192) ? WebLinks.parse(authorization, 8192) : null;
         if (url == null || !"https".equalsIgnoreCase(url.getScheme()) || url.getRawFragment() != null
                 || !redirect.toString().equals(request.optString("redirectURI")) || !token(state, MAX_STATE)
-                || !request.optString("nonce").isEmpty()) {
+                || !request.optString("nonce").isEmpty() || !validAuthorizationQuery(url, state)) {
             callback.accept(Services.outcome("failed", "The sign-in request is invalid."));
             return;
         }
@@ -77,6 +77,18 @@ final class OAuthLogin {
             if ("completed".equals(status) || "cancelled".equals(status)) finish(cancelled());
             else finish(outcome);
         });
+    }
+
+    private boolean validAuthorizationQuery(URI url, String state) {
+        String raw = url.getRawQuery();
+        if (raw == null) return false;
+        Map<String, String> parameters = query(raw);
+        if (parameters == null || !"code".equals(parameters.get("response_type"))
+                || !"S256".equals(parameters.get("code_challenge_method"))
+                || !state.equals(parameters.get("state"))
+                || !redirect.toString().equals(parameters.get("redirect_uri"))) return false;
+        String challenge = parameters.get("code_challenge");
+        return challenge != null && challenge.matches("[A-Za-z0-9_-]{43}");
     }
 
     static void receive(Intent intent) {

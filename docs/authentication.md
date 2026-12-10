@@ -71,6 +71,10 @@ fragment in the registered URI.
 The generated manifest gives the callback its own exported activity with a
 scheme, host and path filter. The receiver checks the full route and state
 again before sending the Go continuation the authorization code and state.
+Another app can claim the custom scheme. Use a provider that enforces S256 PKCE
+when exchanging the code. Before opening the tab, the Android renderer checks
+that the URL requests a code with an S256 challenge and that its state and
+redirect URI match the request.
 Malformed redirects, duplicate query parameters and callbacks from an earlier
 attempt are ignored. The receiver exits without opening an app screen.
 See [Android intent data matching](https://developer.android.com/guide/topics/manifest/data-element).

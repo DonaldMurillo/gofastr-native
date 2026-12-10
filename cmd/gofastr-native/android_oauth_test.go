@@ -6,7 +6,33 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
+
+func TestAndroidOAuthActionWiring(t *testing.T) {
+	for file, guards := range map[string][]string{
+		"GofastrActivity.java": {
+			`boolean admittedAction = f==current && actionGeneration==foregroundGeneration;`,
+			`services.run(response.optJSONObject("service"),admittedAction,`,
+			`if (services.isOAuthCallback(intent)) return;`,
+			`services.cancelOAuth();`,
+		},
+		"Services.java": {
+			`oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));`,
+		},
+	} {
+		source, err := renderandroid.Sources.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, guard := range guards {
+			if !bytes.Contains(source, []byte(guard)) {
+				t.Errorf("%s is missing OAuth wiring %q", file, guard)
+			}
+		}
+	}
+}
 
 const testAndroidOAuthRedirect = "dev.example.login://signin/return"
 
