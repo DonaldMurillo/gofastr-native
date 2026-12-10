@@ -647,6 +647,17 @@ copies bytes on a worker and reports the result through the runtime.
 Paths stay in the host. Save As installs the completed export after the
 source and temporary file close.
 
+Win32 also advertises the `drop` operation. `Screen.FileDropAction` opts
+the front pane or open modal sheet into a client-area drop of one file. The
+declared import action receives the current draft values. The window or
+sheet owns the same cancellable copy dialog used by Open. Gallery's Files
+pane uses its existing streamed import and accepts files up to 64 MiB.
+Win32 message fixtures checked drop registration, handle release, split
+pane and sheet ownership, stale revisions, size limits, cancellation,
+scratch cleanup, and draft and focus preservation. Manual Explorer drag
+and drop, real keyboard input, and assistive technology acceptance for
+file drops were NOT RUN.
+
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
 with Escape. Save As wrote the current draft, and the editor still marked it
@@ -666,6 +677,17 @@ HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
+
+Win32 and Windows GPU also advertise `read-image` and `write-image` for
+`clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
+read or copy the registered Windows `PNG` format, up to 1 MiB and 2048 pixels
+per side. Other clipboard formats are outside the image operation's support.
+Windows fixtures checked PNG transfer with local memory, missing formats,
+invalid data, busy access, foreground denial and owner loss. The controller
+test kept the current draft and settled an image read once after an
+acknowledgement was lost. Live clipboard and cross-application round trips,
+hardware acceptance, screen-reader checks and other-platform runtime
+acceptance for clipboard images: NOT RUN.
 
 On supported Windows systems, Win32 and GPU advertise `text` for
 `sharing/v1`. An explicit action hands bounded text and its optional title
@@ -700,13 +722,23 @@ and the window's icon. Open restores or activates the window or its active
 modal dialog. Close follows the main window's draft guard. An approved close
 stops the app and removes the icon.
 
+The active main-window screen can add declared actions through
+`NotificationAreaMenu`. Win32 restores the window before dispatch and uses
+the screen's current editor values. Modal ownership and pending commands
+block screen actions. Changed screens, changed menus, and re-registered
+icons invalidate older selections. Native Notes exposes **Save note** from
+its editor.
+
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
 `TaskbarCreated` message. The shell reported no icon after deletion. A
 private Windows desktop test sent activation callbacks to restore a
 minimized window and exercised Close on a dirty sheet. Keep Editing
 preserved the sheet and its text. Discard closed the app and removed the
-icon. Native Notes built through the CLI with and without the icon.
+icon. Native Notes built through the CLI with and without the icon. A
+private desktop fixture checked the popup's labels, active detail screen,
+submission of live editor text, and rejection after screen, owner, command,
+or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
@@ -1605,7 +1637,7 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window advertises clipboard reading and writing
+- On Windows, the GPU window advertises text and PNG clipboard reading and writing
   and external HTTP(S) handoff, plus text sharing when the chooser is available.
   It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
   service protocol as Win32. GPU screen tests with simulated handlers
@@ -2270,7 +2302,17 @@ Native Android serves the same `scanner/v1` request through the opt-in
 `extension/barcode` adapter. It decodes live camera frames, a still photo or a
 selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
-hardware runs are **NOT RUN**. WebView has no scanner adapter.
+hardware runs are **NOT RUN**.
+
+WebView advertises `scanner/v1` with the `image` operation when the browser
+reports compatible formats and the document has the picker and bitmap APIs.
+The image stays on the device. The Go continuation receives the code and
+format, cancellation, or an explicit failure for a code-free image. The
+Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
+and a controlled barcode detector. Both browsers reported native detection
+unavailable and returned `unsupported`. Native barcode decoding, WebView2,
+WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
+are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2405,6 +2447,15 @@ identifiers and its own Go API, passed forced runs on an Android 14 x86-64
 emulator, including one in a service-only process after `am kill` and schedule
 persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
+
+[Named background jobs](../background-refresh.md#named-jobs-on-android) use a
+separate native Android opt-in. Go contract tests and a controlled JVM scheduler
+fixture cover independent status, replacement, cancellation, constraints,
+stale delivery, restored scheduler records and legacy refresh compatibility.
+The named JobService compiles against the Android SDK and generated Go
+bindings. Android runtime, reboot, timing and accessibility acceptance are
+NOT RUN for named jobs.
+
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
@@ -2444,6 +2495,14 @@ distinct changes in the foreground. Its receiver is released on last unsubscribe
 backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
+
+[Foreground motion sensors](../motion.md) provide typed accelerometer and
+gyroscope samples on native Android. Hardware discovery is independent for
+each sensor. Go and executable JVM checks with a fake sensor provider cover
+independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
+loss and late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. The Android 14 emulator exited before boot. Emulator services smoke,
+physical-device sensor and accessibility checks are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
