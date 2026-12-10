@@ -321,6 +321,9 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		}
 		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
 		if contract, ok := nativeui.RendererContract(ctx); ok {
+			if _, ok := contract.Capabilities[nativeui.CapabilitySystemHandoff]; ok {
+				rows = append(rows, nativeui.Row{ID: "handoff", Title: "Composers and dialer", Destination: "/features/handoff"})
+			}
 			actions = nil
 			for _, action := range []struct{ mode, id, label string }{
 				{scanner.ModeLive, "scan-live", "Scan code"},
@@ -348,6 +351,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Scan result", Text: scanMessage}, nil
 		}},
 		networkRoute,
+		handoffRoute(),
 		deviceRoute("/features/device", "Device and battery", "Read a device or battery snapshot without granting a permission.", []nativeui.Action{
 			{ID: "info", Label: "Device info", Primary: true}, {ID: "battery", Label: "Battery"},
 		}, map[string]nativeui.Handle{

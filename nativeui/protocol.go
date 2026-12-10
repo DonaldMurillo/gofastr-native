@@ -33,6 +33,7 @@ const (
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
 	CapabilityOpenURL         Capability = "open-url/v1"
+	CapabilitySystemHandoff   Capability = "system-handoff/v1"
 	CapabilityAudio           Capability = "audio/v1"
 	CapabilityLive            Capability = "live/v1"
 	CapabilityIncomingShares  Capability = "incoming-shares/v1"
@@ -214,7 +215,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilitySystemHandoff: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
 
 // EffectStatus describes an observed platform outcome, including user cancellation.

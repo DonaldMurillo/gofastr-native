@@ -2700,3 +2700,20 @@ verified the original phone picker, Back cancellation and reopening.
 Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
 exited before coming online, and no Android 17 system image was installed.
 Physical device and accessibility acceptance are NOT RUN.
+
+## Android composers and dialer
+
+Native Android advertises installed handlers individually as `mail`, `sms`,
+and `dial` under `system-handoff/v1`. An explicit Go screen action opens
+the corresponding system app with bounded prefill. The renderer settles
+the launch once with the Go service ID. `completed` records Android accepting
+the launch. Sending, placing a call, and dismissing the system app remain
+outside the reported outcome.
+
+Go tests cover validation, owner and draft settlement, and stale results.
+Controlled JVM tests cover intent encoding, foreground changes, duplicate
+replies, missing providers, and denied launches. Manifest tests verify the narrow visibility
+queries and absence of call and SMS permissions. The renderer compiles against
+the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
+because the Android 14 emulator exited before coming online. Installed
+provider, physical-device, and accessibility acceptance are NOT RUN.
