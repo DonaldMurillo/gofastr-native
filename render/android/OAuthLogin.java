@@ -58,7 +58,7 @@ final class OAuthLogin {
         String authorization = request.optString("authorizationURL");
         String state = request.optString("state");
         URI url = token(authorization, 8192) ? WebLinks.parse(authorization, 8192) : null;
-        if (url == null || !"https".equals(url.getScheme()) || url.getRawFragment() != null
+        if (url == null || !"https".equalsIgnoreCase(url.getScheme()) || url.getRawFragment() != null
                 || !redirect.toString().equals(request.optString("redirectURI")) || !token(state, MAX_STATE)
                 || !request.optString("nonce").isEmpty()) {
             callback.accept(Services.outcome("failed", "The sign-in request is invalid."));

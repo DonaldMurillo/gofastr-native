@@ -28,10 +28,11 @@ Generate a fresh nonce for each attempt. This API sends the nonce supplied
 by your app as-is. It does not request name or email scopes.
 
 For OAuth, supply `Operation: authentication.OAuth`, an HTTPS
-`AuthorizationURL`, a custom-scheme `RedirectURI`, and a fresh unpredictable
-`State`. Build the URL with the provider's client ID, exact redirect URI,
-`response_type=code`, the same state, and an S256 PKCE challenge. Keep the original PKCE verifier for
-the exchange. The adapter validates the callback scheme, host, path and
+`AuthorizationURL` with an ASCII or punycode host on Android, a custom-scheme
+`RedirectURI`, and a fresh unpredictable `State`. Build the URL with the
+provider's client ID, exact redirect URI, `response_type=code`, the same state,
+and an S256 PKCE challenge. Keep the original PKCE verifier for the exchange.
+The adapter validates the callback scheme, host, path and
 state, and returns only the authorization code and state. It does not
 exchange tokens, support implicit flows or HTTPS callbacks, or assume a
 provider-specific login endpoint. On iOS, set `PreferEphemeralSession` to
