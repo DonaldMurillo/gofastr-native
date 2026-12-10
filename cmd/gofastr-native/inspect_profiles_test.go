@@ -57,12 +57,19 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	android := make(map[string]string)
 	activity := read("render/android/GofastrActivity.java")
-	androidHello := block(activity, "Map<String,String> caps =", "caps.putAll(")
+	androidHello := block(activity, "Map<String,String> caps =", "Map<String,List<String>> operations =")
 	for _, match := range regexp.MustCompile(`"([a-z]+)"`).FindAllStringSubmatch(block(androidHello, "new String[]{", "}"), -1) {
 		android[match[1]+"/v1"] = "available"
 	}
 	for _, match := range regexp.MustCompile(`caps\.put\("([a-z-]+/v1)",\s*(?:"(available|fallback|unavailable)")?`).FindAllStringSubmatch(androidHello, -1) {
 		android[match[1]] = match[2]
+	}
+	if strings.Contains(androidHello, "caps.put(BluetoothLE.CAPABILITY,") {
+		bluetooth := regexp.MustCompile(`CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/BluetoothLE.java"))
+		if len(bluetooth) != 2 {
+			t.Fatal("could not find the Android Bluetooth LE capability declaration")
+		}
+		android[bluetooth[1]] = ""
 	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
 	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
@@ -113,6 +120,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
+			operations = windowsGPUOperations
+		} else if match[1] == "CapabilityOCR" {
 			operations = windowsGPUOperations
 		}
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
