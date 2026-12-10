@@ -16,6 +16,7 @@ type ServiceSurface interface {
 // DesktopServices performs admitted device requests on the window thread.
 // A nil handler means the window cannot perform that operation.
 type DesktopServices struct {
+	ReadClipboard  func() nativeui.ServiceResult
 	WriteClipboard func(text string) bool
 	OpenURL        func(url string) bool
 	// ShareText answers on the controller's thread. Completed means the system
@@ -32,7 +33,10 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 			hello.Capabilities = make(map[nativeui.Capability]nativeui.Support)
 		}
 		hello.Capabilities[capability] = nativeui.SupportAvailable
-		hello.Operations[capability] = []string{operation}
+		hello.Operations[capability] = append(hello.Operations[capability], operation)
+	}
+	if services.ReadClipboard != nil {
+		add(nativeui.CapabilityClipboard, sharing.ClipboardRead)
 	}
 	if services.WriteClipboard != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWrite)
@@ -51,6 +55,20 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		return
 	}
 	switch {
+	case request.Clipboard != nil && request.Clipboard.Operation == sharing.ClipboardRead:
+		if services.ReadClipboard != nil {
+			outcome := services.ReadClipboard()
+			if outcome.Status == nativeui.EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Validate() != nil) {
+				answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard returned invalid text."})
+				return
+			}
+			if outcome.Status != nativeui.EffectCompleted {
+				outcome.Clipboard = nil
+			}
+			answer(outcome)
+		} else {
+			answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: unsupportedEffect(nativeui.Result{Service: &request})})
+		}
 	case request.Share != nil:
 		share := request.Share
 		switch {

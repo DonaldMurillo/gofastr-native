@@ -203,7 +203,7 @@ Android native remains deferred. All imports are Apple system frameworks.
 ### In-app browser
 
 `device/browser.Request` is carried by `ServiceRequest.Browser` and negotiated
-as `browser/v1`. UIKit advertises it as available; Android and WebView report
+as `browser/v1`. UIKit advertises it as available. WebView reports
 unavailable. URLs must be absolute HTTP/HTTPS, at most 2048 UTF-8 bytes, with a
 host, no credentials, whitespace or control characters. `ReaderMode` requests
 Reader when available. `DismissLabel` is `done` (the default), `close` or `cancel`.

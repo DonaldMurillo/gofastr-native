@@ -1,7 +1,8 @@
-// Package sharing describes bounded user-initiated sharing and clipboard writes.
+// Package sharing describes bounded user-initiated sharing and clipboard operations.
 package sharing
 
 import (
+	jsonv2 "encoding/json/v2"
 	"errors"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -15,6 +16,8 @@ const (
 
 	// ClipboardWrite is the operation advertised for an explicit clipboard write.
 	ClipboardWrite = "write"
+	// ClipboardRead is the operation advertised for an explicit clipboard text read.
+	ClipboardRead = "read"
 	// ShareText is the operation advertised for sharing text with an optional title.
 	ShareText = "text"
 )
@@ -26,8 +29,15 @@ type Request struct {
 	Files []files.Document `json:"files,omitempty"`
 }
 
-// Clipboard is write-only and must be admitted by an explicit user action.
+// Clipboard must be admitted by an explicit user action. An omitted operation
+// is a legacy write. A read leaves Text empty.
 type Clipboard struct {
+	Operation string `json:"operation,omitempty"`
+	Text      string `json:"text"`
+}
+
+// ClipboardResult carries text from a completed read. Empty text is a valid result.
+type ClipboardResult struct {
 	Text string `json:"text"`
 }
 
@@ -49,14 +59,38 @@ func (request Request) Validate() error {
 	return nil
 }
 
-// Validate bounds an explicit clipboard write; empty text intentionally clears it.
+// Validate checks the operation and bounds its text. An empty write clears the clipboard.
 func (clipboard Clipboard) Validate() error {
-	if !validText(clipboard.Text) {
-		return errors.New("sharing: clipboard text must be valid UTF-8 and at most 64 KiB")
+	switch clipboard.Operation {
+	case "", ClipboardWrite:
+		return (ClipboardResult{Text: clipboard.Text}).Validate()
+	case ClipboardRead:
+		if clipboard.Text != "" {
+			return errors.New("sharing: a clipboard read cannot include text")
+		}
+		return nil
+	default:
+		return errors.New("sharing: unknown clipboard operation")
+	}
+}
+
+// Validate requires valid UTF-8 without NUL bytes and at most 64 KiB.
+func (result ClipboardResult) Validate() error {
+	if !uitext.NoNUL(result.Text, MaxTextBytes) {
+		return errors.New("sharing: clipboard text must be valid UTF-8 without NUL bytes and at most 64 KiB")
 	}
 	return nil
 }
 
-func validText(text string) bool {
-	return uitext.NoNUL(text, MaxTextBytes)
+// UnmarshalJSON requires a text field and rejects malformed Unicode before
+// the legacy JSON decoder can replace it with U+FFFD.
+func (result *ClipboardResult) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Text *string `json:"text"`
+	}
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil || wire.Text == nil {
+		return errors.New("sharing: a clipboard result requires UTF-8 text")
+	}
+	result.Text = *wire.Text
+	return nil
 }

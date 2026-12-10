@@ -92,6 +92,9 @@ type ServiceResult struct {
 	// checked by the library's AcceptService. Decode it with the library's
 	// typed helper.
 	Extension string `json:"extension,omitempty"`
+
+	// Clipboard is present only after a completed read.
+	Clipboard *sharing.ClipboardResult `json:"clipboard,omitempty"`
 }
 
 // ServiceRespond receives every validated outcome, including cancellation.
@@ -224,6 +227,10 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected background job content")
 	}
+	clipboardRead := request.Clipboard != nil && request.Clipboard.Operation == sharing.ClipboardRead
+	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: only a completed clipboard read may return text")
+	}
 	if outcome.Transcript != "" && (request.Speech == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only successful speech recognition may return a transcript")
 	}
@@ -273,6 +280,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	switch outcome.Status {
 	case EffectCompleted:
+		if clipboardRead {
+			if outcome.Clipboard == nil {
+				return errors.New("nativeui: a completed clipboard read requires text")
+			}
+			if err := outcome.Clipboard.Validate(); err != nil {
+				return err
+			}
+		}
 		if request.Extension != nil && outcome.Extension == "" {
 			return errors.New("nativeui: a completed service extension must return a result")
 		}

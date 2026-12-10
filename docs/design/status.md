@@ -659,11 +659,13 @@ sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
 
-Win32 also advertises `write` for `clipboard/v1` and `open` for
-`open-url/v1`. An explicit action can copy Unicode text, clear the
-clipboard with empty text, or hand a validated HTTP(S) URL to Windows.
-The Go service continuation receives the outcome and the current editor
-values. A successful URL result reports that Windows accepted the handoff.
+Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
+`open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
+clipboard text, clear the clipboard with empty text, or hand a validated
+HTTP(S) URL to Windows. Clipboard reads use the originating window or
+sheet. The Go service continuation receives the outcome and current
+editor values. A successful URL result reports that Windows accepted
+the handoff.
 
 On supported Windows systems, Win32 and GPU advertise `text` for
 `sharing/v1`. An explicit action hands bounded text and its optional title
@@ -678,9 +680,11 @@ focus returns or after a wait of up to 30 seconds. The open editor keeps
 its draft through settlement.
 
 Tests drove a hidden Win32 window with simulated clipboard and URL
-handlers. They checked the status after success and failure and verified
-that both actions kept the open editor and its draft. Actual clipboard
-writes, browser handoff and screen-reader checks for these actions: NOT RUN.
+handlers. The read delivered text to the continuation, showed a status
+without its contents, and kept the editor and draft. Shared controller
+tests covered missing and empty text, access failures, oversized data
+and lost results. Live clipboard access, browser handoff, hardware
+acceptance and screen-reader checks for these actions: NOT RUN.
 
 The Gallery's Device > System share > Share text action opened the Windows
 10 Share chooser in both CLI-built renderers. Both showed the handoff
@@ -1552,13 +1556,13 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window also advertises clipboard writing and
-  external HTTP(S) handoff, plus text sharing when the chooser is available.
-  It calls the Windows APIs on the GPU window's
-  owning thread and sends the outcome through the same Go service protocol
-  as Win32. GPU screen tests with simulated handlers checked clear, handoff,
-  rejection of an invalid URL, and retention of the open draft. Actual
-  clipboard access and browser handoff in the GPU window: NOT RUN. The
+- On Windows, the GPU window advertises clipboard reading and writing
+  and external HTTP(S) handoff, plus text sharing when the chooser is available.
+  It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
+  service protocol as Win32. GPU screen tests with simulated handlers
+  checked read, clear, handoff, rejection of an invalid URL and retention
+  of the open draft. Live clipboard access, browser handoff, hardware
+  acceptance and screen-reader checks for these actions: NOT RUN. The
   macOS and Linux GPU hosts leave these typed operations unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
@@ -2175,8 +2179,22 @@ camera permission UX, the retry when the app becomes active and VoiceOver remain
 NOT RUN.
 
 The typed `browser/v1` service opens SFSafariViewController in native iOS,
-with optional Reader mode and dismiss label. Starter includes About → Open docs
-and a returned-status screen. Android and WebView advertise unavailable.
+with optional Reader mode and dismiss label. Native Android uses an installed
+[Custom Tabs provider](../android.md#in-app-browsing) and reports availability
+from package-manager queries. Starter offers **Open docs** in About and from
+the item editor. Android OAuth sign-in remains open in [#111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
+WebView advertises the browser service as unavailable.
+
+On Android, executable Java tests with a fake package manager and activity cover
+provider discovery, URL rejection, unavailable providers, backgrounding,
+cancellation and stale or duplicate results. The Starter Go protocol test
+checks that the draft and editor survive the browser continuation. The renderer
+compiles against the Android SDK and generated Go bindings. The signed Starter
+APK contains the Custom Tabs service query and declares minimum API 24. Android
+browser runtime, the on-device services smoke test, physical-device and
+TalkBack acceptance are NOT RUN. The emulator did not boot because its
+installed binary rejected `-no-metrics`.
+
 Go validation and Swift wire checks pass. The opt-in XCTest UI test passed three
 consecutive runs on iOS 26.5: it verifies Safari presentation, Done dismissal and
 the Go completed continuation screen. The test waits for hittable Safari chrome
@@ -2226,11 +2244,13 @@ Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
 closure with the save outcome unknown. Native Android builds with `--calendar`
 also offer permission status, bounded occurrence reads, writable calendar
-selection and provider inserts that return an event identifier. The generated
-host compiles against the SDK and Go bindings, and controlled provider tests
-exercise grants, reads, selection, insert results and failure paths. Current
-Android calendar runtime acceptance, physical device checks and accessibility
-are NOT RUN. WebView reports unsupported. See
+selection and confirmed provider inserts. They can update and delete eligible
+nonrecurring events in their current calendars. The generated host compiles
+against the SDK and Go bindings. Controlled provider tests cover permission
+grants and denial, event eligibility, single-row mutation confirmation and
+activity disposal. The Android 14 emulator exited before boot on two attempts.
+Current Android calendar runtime acceptance, physical device checks and
+accessibility are NOT RUN. WebView reports unsupported. See
 [calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
@@ -2632,11 +2652,11 @@ it has been checked under Xvfb with software OpenGL (see
 
 The opt-in [iOS calendar adapter](../calendar-events.md) supports prefilled
 system editing, status, add/read, writable destination listing and
-update/delete for modifiable nonrecurring events. Android advertises
-`edit`. Go and Swift contract checks cover operation discovery and editor
-outcomes. An earlier iPhone 17 simulator run on iOS 26.5 covered direct add,
-status and read with pregranted access. Runtime acceptance for the new
-calendar operations, permission prompts and hardware is **NOT RUN**.
+update/delete for modifiable nonrecurring events. Go and Swift contract checks
+cover operation discovery and editor outcomes. An earlier iPhone 17 simulator
+run on iOS 26.5 covered direct add, status and read with pregranted access.
+Runtime acceptance for the new calendar operations, permission prompts and
+hardware is **NOT RUN**.
 
 UIKit advertises [selected-image scanning](../scanner.md) and adds live
 scanning when a camera and purpose text are configured. The compiled Android
