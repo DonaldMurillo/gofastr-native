@@ -8,8 +8,12 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 
 - `nativeui.Field` adds `Required bool`, `Disabled bool`, and `Options []Option`.
   `Option` has `Value string`, `Label string`, and `Disabled bool`. Field kinds
-  are `text`, `multiline`, `toggle`, `select`, `date`, and `time`. Any mixture and
+  are `text`, `multiline`, `toggle`, `select`, `date`, `time`, and `number`. Any mixture and
   order is supported, including multiple multiline fields before other controls.
+  Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
+  `number` contains numeric `min` and `max` bounds. Go automatically adds a
+  strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
+  Negotiated renderers without that capability refuse these screens.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Selection` already served presentations. Its existing
@@ -71,9 +75,33 @@ editor/draft, without starting a save or invoking the handler.
 
 Invalid submitted controls, selection IDs, and row targets return
 `*nativeui.ActionError{Code: "validation", Fields: ...}`. Direct Dispatch errors
-also wrap `ErrInvalidValues`; Runtime exposes safe message/field data, not causes.
+also wrap `ErrInvalidValues`. Runtime exposes safe message and field data.
 Application errors preserve their existing wrapping chain through Dispatch.
-Unknown undeclared actions do not run, even if registered on the route.
+Only declared actions can run, even if the route registers other actions.
+
+### Numeric form fields
+
+Set both inclusive `float64` bounds in `NumberRange{Min: -10.5, Max: 10.5}`.
+Equal bounds are allowed, including `NumberRange{}` for a zero-only field.
+Go rejects missing, non-finite, or inverted bounds and invalid field defaults.
+
+A value has up to 512 bytes. Use ASCII digits, an optional leading minus, and
+a period followed by digits for the decimal fraction. For example, `-1.50`
+and `0` are valid. Whitespace, grouping separators, plus signs, and exponents
+are invalid. Go rounds to `float64` before checking the bounds. Overflow and
+nonzero values that round to zero fail validation.
+
+`n, present, err := bounds.Parse(request.Values["offset"])` gives the typed
+value. An optional empty value returns `present == false` with no error.
+`"0"` returns zero with `present == true`. Form values and drafts retain the
+exact string, including trailing zeros and partial edits such as `-1.`. The
+action rejects a partial value. The person can correct it or, for an optional
+field, clear it.
+
+Number fields are available in forms. Collection filters use the existing
+field kinds. The legacy WebView page and POST path report numeric forms as
+unavailable. `RenderJSON` exposes the field and its requirement to definition
+consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
 
 ## Collection values and pure behavior
 
