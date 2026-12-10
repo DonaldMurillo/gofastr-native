@@ -952,9 +952,16 @@ func continuationValues(session *runtimeSession, action string, original, submit
 	if values["row"] != original["row"] {
 		return nil, invalidComponents(map[string]string{"row": "The presented row target cannot change."})
 	}
-	if session.screen.List != nil && session.screen.List.Selection != nil {
-		selection := session.screen.List.Selection
-		selected, err := behavior.DecodeSelection(values[selection.Key], listRows(*session.screen.List), selection.Maximum)
+	var selection *Selection
+	var rows map[string]bool
+	switch {
+	case session.screen.List != nil && session.screen.List.Selection != nil:
+		selection, rows = session.screen.List.Selection, listRows(*session.screen.List)
+	case session.screen.Table != nil && session.screen.Table.Selection != nil:
+		selection, rows = session.screen.Table.Selection, tableRows(*session.screen.Table)
+	}
+	if selection != nil {
+		selected, err := behavior.DecodeSelection(values[selection.Key], rows, selection.Maximum)
 		if err != nil {
 			return nil, invalidComponents(map[string]string{selection.Key: err.Error()})
 		}

@@ -59,7 +59,7 @@ func (r accRole) selectionItem() bool      { return r == accRowRole || r == accT
 type accElement struct {
 	Key       string // scene node key; the owning table's key for rows
 	Row       int    // -1 for controls, >= 0 for indexed children
-	RowID     string // identity independent of the index for reorderable rows
+	RowID     string // stable identity for a shared table row or a reorderable list row
 	Role      accRole
 	Name      string
 	Value     string // committed field text, selected option, or row cells
@@ -167,7 +167,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		case buttonNode:
 			b := item.node.value.(Button)
 			add(accElement{
-				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Key: item.node.key, Role: accButtonRole, Name: firstNonEmpty(item.node.accessName, b.Label),
 				Help:      firstNonEmpty(item.gridHelp(), item.node.help),
 				Selected:  item.node.listSelected,
 				Enabled:   b.Press != nil && !b.Disabled,
@@ -286,35 +286,54 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			for c := range t.Columns {
 				columns[c] = t.Columns[c].Title
 			}
+			name := strings.Join(columns, ", ")
+			screen := item.node.table
+			if screen != nil {
+				name = screen.name
+			}
 			table := add(accElement{
 				Key: item.node.key, Role: accListRole,
-				Name:      strings.Join(columns, ", "),
+				Name:      name,
 				Enabled:   item.focusable(),
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 			rows, _ := item.tableBounds()
 			height := t.rowHeight()
 			visible := rows.Dy() / height
-			for r := 0; r < visible && item.state.viewport.top+r < t.Count; r++ {
-				row := item.state.viewport.top + r
+			top := item.state.viewport.top
+			start, end := top, min(t.Count, top+visible)
+			if screen != nil {
+				start, end = 0, t.Count
+			}
+			for row := start; row < end; row++ {
+				r := row - top
 				text := t.rowText(row)
 				var rowID string
 				var focused bool
 				if item.node.rowID != nil {
 					rowID = item.node.rowID(row)
-					focused = row == t.Selected && s.focus == item.node.key
+					focused = screen == nil && row == t.Selected && s.focus == item.node.key
 					if focused {
 						snap.Elements[table].Focused = false
 					}
 				}
-				add(accElement{
+				element := accElement{
 					Key: item.node.key, Row: row, RowID: rowID, Role: accRowRole,
 					Name: text, Value: text,
-					Enabled: t.Select != nil, Selected: row == t.Selected,
+					Enabled: item.canSelectRow(row), Selected: row == t.Selected,
 					Focusable: rowID != "" && t.Select != nil, Focused: focused,
 					Box:    image.Rect(rows.Min.X, rows.Min.Y+r*height, rows.Max.X, rows.Min.Y+(r+1)*height),
 					Parent: table,
-				})
+				}
+				if screen != nil {
+					element.Focusable = element.Enabled
+					element.Offscreen = r < 0 || r >= visible
+					element.Focused = !element.Offscreen && element.Selected && s.focus == item.node.key
+					if element.Focused {
+						snap.Elements[table].Focused = false
+					}
+				}
+				add(element)
 			}
 		case detailNode:
 			d := item.node.value.(Detail)

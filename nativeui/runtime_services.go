@@ -76,7 +76,12 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
 			return
 		}
-		if len(share.Files) != 0 || session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
+		if len(share.Files) != 0 {
+			if session.contract.OperationSupport(CapabilitySharing, sharing.ShareFiles) != SupportAvailable {
+				reply.Error = commandFailure("unsupported", "AppKit file sharing is unavailable for this request.")
+				return
+			}
+		} else if session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "AppKit text sharing is unavailable for this request.")
 			return
 		}
@@ -180,7 +185,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || definition.SavePhoto != nil {
+	if definition.Print != nil || definition.SavePhoto != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
 		// The active task owns the binary payload until it settles.
 		record.response.Service = nil
 	}

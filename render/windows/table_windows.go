@@ -1,0 +1,218 @@
+package windows
+
+import (
+	"runtime"
+	"slices"
+	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
+
+const (
+	lvmDeleteColumn = lvmFirst + 28
+	lvmSetTextColor = lvmFirst + 36
+	lvmSetItemText  = lvmFirst + 116
+	lvnItemChanging = -100
+)
+
+type tableHeader struct {
+	id     string
+	hwnd   uintptr
+	button *button
+}
+
+func (w *window) updateTable(p *pane, old *nativeframe.TableView, reset bool) {
+	table := p.view.Table
+	visible(p.table, table != nil)
+	if table == nil {
+		// Keep the controls for the next table, including their column count.
+		for _, header := range p.tableHeaders {
+			visible(header.hwnd, false)
+		}
+		return
+	}
+	columnsChanged := old == nil || !slices.Equal(old.Columns, table.Columns)
+	if columnsChanged {
+		w.tableColumns(p, table)
+	}
+	for i, col := range table.Columns {
+		header := p.tableHeaders[i]
+		if header.button != nil {
+			label, name := table.Header(col)
+			if header.button.label != label || old == nil {
+				w.relabel(header.button, label)
+				w.access.setName(header.hwnd, name)
+				notifyWinEvent.Call(0x800c, header.hwnd, 0xfffffffc, 0) // EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT, CHILDID_SELF
+			}
+		}
+		visible(header.hwnd, true)
+	}
+	w.access.setName(p.table, p.view.Heading)
+	setIfChanged(p.empty, table.Empty)
+	visible(p.empty, len(table.Rows) == 0)
+
+	focusRow := tableRowIndex(p.table, lvisFocused)
+	dataChanged := columnsChanged || !slices.EqualFunc(old.Rows, table.Rows, sameTableRow)
+	if dataChanged {
+		if !reset && old != nil && focusRow >= 0 && focusRow < len(old.Rows) {
+			focusRow = table.Index(old.Rows[focusRow].ID)
+		}
+		send(p.table, lvmDeleteAllItems, 0, 0)
+		for i, row := range table.Rows {
+			for col, text := range row.Cells {
+				if col == 0 && row.Disabled {
+					text += " (unavailable)"
+				}
+				item := listItem{Mask: lvifText, Index: int32(i), Column: int32(col), Text: wide(text)}
+				if col == 0 {
+					sendPtr(p.table, lvmInsertItem, 0, unsafe.Pointer(&item))
+				} else {
+					sendPtr(p.table, lvmSetItemText, uintptr(i), unsafe.Pointer(&item))
+				}
+				runtime.KeepAlive(item.Text)
+			}
+		}
+	}
+	if dataChanged || reset {
+		if reset || focusRow < 0 || focusRow >= len(table.Rows) {
+			focusRow = max(0, table.Selected)
+		}
+		if focusRow < len(table.Rows) {
+			item := listItem{State: lvisFocused, StateMask: lvisFocused}
+			sendPtr(p.table, lvmSetItemState, uintptr(focusRow), unsafe.Pointer(&item))
+			send(p.table, lvmEnsureVisible, uintptr(focusRow), 0)
+		}
+	}
+	if tableRowIndex(p.table, lvisSelected) != table.Selected {
+		clear := listItem{StateMask: lvisSelected}
+		sendPtr(p.table, lvmSetItemState, ^uintptr(0), unsafe.Pointer(&clear))
+		if table.Selected >= 0 {
+			item := listItem{State: lvisSelected, StateMask: lvisSelected}
+			sendPtr(p.table, lvmSetItemState, uintptr(table.Selected), unsafe.Pointer(&item))
+		}
+	}
+}
+
+func sameTableRow(a, b nativeui.TableRow) bool {
+	return a.ID == b.ID && a.Disabled == b.Disabled && slices.Equal(a.Cells, b.Cells)
+}
+
+func (w *window) tableColumns(p *pane, table *nativeframe.TableView) {
+	old := p.tableHeaders
+	p.tableHeaders = nil
+	for range old {
+		send(p.table, lvmDeleteColumn, 0, 0)
+	}
+	after := p.list
+	for i, col := range table.Columns {
+		column := listColumn{Mask: 0x6, Text: wide(col.Label)} // LVCF_WIDTH | LVCF_TEXT
+		sendPtr(p.table, lvmInsertColumn, uintptr(i), unsafe.Pointer(&column))
+		runtime.KeepAlive(column.Text)
+		header := tableHeader{id: col.ID}
+		for j, existing := range old {
+			if existing.id == col.ID && (existing.button != nil) == (col.Sort != "") {
+				header, old[j] = existing, tableHeader{}
+				break
+			}
+		}
+		if header.hwnd == 0 {
+			if col.Sort == "" {
+				header.hwnd = w.create("STATIC", ssNoPrefix|ssEndEllipsis, col.Label)
+			} else {
+				header.button = w.newButton(kindTableSort, 0, "", p.index, col.ID)
+				header.hwnd = header.button.hwnd
+			}
+		}
+		if header.button == nil {
+			setIfChanged(header.hwnd, col.Label)
+		}
+		setWindowPos.Call(header.hwnd, after, 0, 0, 0, 0, 0x1|0x2|0x10) // NOSIZE | NOMOVE | NOACTIVATE
+		after = header.hwnd
+		p.tableHeaders = append(p.tableHeaders, header)
+	}
+	for _, header := range old {
+		if header.button != nil {
+			w.access.clear(header.hwnd)
+			w.removeButton(header.button)
+		} else if header.hwnd != 0 {
+			destroyWindow.Call(header.hwnd)
+		}
+	}
+}
+
+func (w *window) layoutTable(p *pane, left, y, width, bottom int) {
+	height := w.px(buttonEP)
+	body := y + height + w.px(tightEP)
+	if len(p.view.Table.Rows) == 0 {
+		line := w.lineHeight(w.fonts.body)
+		move(p.empty, left, body, width, line)
+		body += line
+	}
+	move(p.table, left, body, width, bottom-body)
+	x, remaining := left, clientRect(p.table).width()
+	for i, header := range p.tableHeaders {
+		share := remaining / (len(p.tableHeaders) - i)
+		move(header.hwnd, x, y, share, height)
+		send(p.table, lvmSetColumnWidth, uintptr(i), uintptr(share))
+		x, remaining = x+share, remaining-share
+	}
+}
+
+func tableRowIndex(hwnd uintptr, state uint32) int {
+	return int(int32(send(hwnd, lvmGetNextItem, ^uintptr(0), uintptr(state))))
+}
+
+func (w *window) paneOfTable(hwnd uintptr) *pane {
+	for _, p := range w.panes {
+		if p != nil && p.table == hwnd && p.shown && p.view.Table != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+func (w *window) tableNotify(p *pane, code int32, lparam uintptr) uintptr {
+	if w.reconciling {
+		return 0
+	}
+	switch code {
+	case lvnItemChanging, lvnItemChanged:
+		change := *(**listChange)(unsafe.Pointer(&lparam))
+		if change.Changed&lvifState == 0 || (change.NewState^change.OldState)&lvisSelected == 0 {
+			return 0
+		}
+		row := int(change.Item)
+		if code == lvnItemChanging && change.NewState&lvisSelected != 0 &&
+			row >= 0 && row < len(p.view.Table.Rows) && p.view.Table.Rows[row].Disabled {
+			return 1
+		}
+		if code == lvnItemChanged && !p.tableSelecting {
+			p.tableSelecting = true
+			key := p.view.Key
+			w.post(func() {
+				p.tableSelecting = false
+				if !p.shown || p.view.Key != key || p.view.Table == nil {
+					return
+				}
+				id := ""
+				if i := tableRowIndex(p.table, lvisSelected); i >= 0 && i < len(p.view.Table.Rows) {
+					id = p.view.Table.Rows[i].ID
+				}
+				if !w.act().SelectTableRow(p.view.Level, key, id) {
+					w.Changed()
+				}
+			})
+		}
+	case lvnItemActivate:
+		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
+		w.openTableRow(p, int(activate.Item))
+	}
+	return 0
+}
+
+func (w *window) openTableRow(p *pane, row int) {
+	if row >= 0 && row < len(p.view.Table.Rows) {
+		w.act().OpenTableRow(p.view.Level, p.view.Key, p.view.Table.Rows[row].ID)
+	}
+}

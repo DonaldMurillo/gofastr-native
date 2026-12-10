@@ -85,9 +85,9 @@ type session struct {
 	// destination is the route of that row. Rows can move when the list
 	// is read again, so row is found again from it.
 	destination string
-	// rowID identifies the row that opened this detail when the parent list
-	// is sectioned, reorderable or a grid, including when two tiles open the
-	// same route.
+	// rowID identifies the row that opened this detail when the parent is a
+	// table, or a list that is sectioned, reorderable or a grid, including
+	// when two tiles open the same route.
 	// selectedID is this list's selection when it supports reordering.
 	rowID, selectedID string
 	// Grid focus belongs to the collection session.
@@ -114,9 +114,9 @@ type session struct {
 	pending map[string]string
 	// loading is set while Load More reads the next page.
 	loading bool
-	// picked are the selected row IDs of a list with multiple selection,
-	// sorted.
-	picked []string
+	// picked contains sorted row IDs. A table keeps at most one.
+	picked     []string
+	tableOrder nativeui.TableOrder
 	// opened is the controller's count of opened screens when this one
 	// opened. The runtime ends live reads of every screen opened before
 	// the newest.
@@ -137,6 +137,8 @@ type secureInput struct {
 }
 
 func (s *session) isForm() bool { return s.screen.Form != nil }
+
+func (s *session) key() string { return fmt.Sprint(s.paneSerial) }
 
 // dirty reports unsaved edits, typed or restored from a draft.
 func (s *session) dirty() bool {
@@ -421,7 +423,7 @@ func (c *Controller) Frame(wide bool) Frame {
 		if picked := len(top.picked); picked > 1 {
 			frame.Placeholder = fmt.Sprintf("%d items selected", picked)
 		}
-	case wide && n >= 2 && c.navigable(c.stack[n-2].screen):
+	case wide && n >= 2 && c.detailParent(c.stack[n-2].screen, top):
 		frame.Panes = []PaneView{c.pane(n-2, top.row), c.pane(n-1, -1)}
 		frame.Panes[1].CanGoBack = false
 	default:
@@ -453,9 +455,9 @@ func (c *Controller) mainLen() int {
 
 func (c *Controller) pane(level, selected int) PaneView {
 	s := c.stack[level]
-	pane := c.renderer.mapScreen(s.screen, s.media)
+	pane := c.renderer.mapScreen(s.screen, s.media, s.tableOrder, s.picked)
 	pane.Level = level
-	pane.Key = fmt.Sprint(s.paneSerial)
+	pane.Key = s.key()
 	pane.CanGoBack = level > 0
 	if c.fileDrop && !c.busy && !c.asking && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
@@ -517,10 +519,16 @@ func (c *Controller) pane(level, selected int) PaneView {
 	return pane
 }
 
-// navigable reports whether a screen's list opens screens of its own, so
+// navigable reports whether a screen's collection opens details, so
 // it can sit beside them in master-detail.
 func (c *Controller) navigable(screen nativeui.Screen) bool {
-	if screen.List == nil || screen.Form != nil || c.renderer.blocked(screen) != "" {
+	if c.renderer.blocked(screen) != "" {
+		return false
+	}
+	if table := screen.Table; table != nil && c.renderer.Capabilities[nativeui.CapabilityTable] == nativeui.SupportAvailable {
+		return slices.ContainsFunc(table.Rows, func(row nativeui.TableRow) bool { return !row.Disabled && row.Destination != "" })
+	}
+	if screen.List == nil || screen.Form != nil {
 		return false
 	}
 	for _, row := range screen.List.OrderedRows() {
@@ -529,6 +537,12 @@ func (c *Controller) navigable(screen nativeui.Screen) bool {
 		}
 	}
 	return false
+}
+
+// A table refresh can remove its last navigable row while its editor
+// remains open. Keep both panes until the person leaves the editor.
+func (c *Controller) detailParent(parent nativeui.Screen, detail *session) bool {
+	return c.navigable(parent) || parent.Table != nil && detail.rowID != "" && c.renderer.blocked(parent) == ""
 }
 
 // rowFor is the index of the row on s that opens route, or -1.
@@ -589,7 +603,14 @@ func (c *Controller) OpenRow(level, index int) {
 	if c.renderer.blocked(s.screen) != "" {
 		return
 	}
-	if len(c.stack) == level+2 && c.stack[level+1].row == index {
+	c.openRow(level, s, index, rowID, row.Destination)
+}
+
+// openRow opens destination above level. A list row is found by index and
+// a table row (index -1) by ID.
+func (c *Controller) openRow(level int, s *session, index int, id, destination string) {
+	if above := c.at(level + 1); len(c.stack) == level+2 &&
+		(index >= 0 && above.row == index || index < 0 && above.rowID == id && above.destination == destination) {
 		return // already open
 	}
 	serial := s.serial
@@ -599,9 +620,8 @@ func (c *Controller) OpenRow(level, index int) {
 			return
 		}
 		c.begin("Opening…")
-		c.open(row.Destination, nil, func(fresh *session) {
-			fresh.row, fresh.destination = index, row.Destination
-			fresh.rowID = rowID
+		c.open(destination, nil, func(fresh *session) {
+			fresh.row, fresh.rowID, fresh.destination = index, id, destination
 			c.replaceAbove(level, serial, fresh)
 			c.finish("")
 		}, c.openFailed)
@@ -847,8 +867,8 @@ func (c *Controller) runAction(s *session, id string, extra map[string]string, d
 		values = make(map[string]string)
 	}
 	maps.Copy(values, extra)
-	if s.screen.List != nil && s.screen.List.Selection != nil {
-		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
+	if selection := selectionFor(s.screen); selection != nil {
+		values[selection.Key] = encodeSelection(s.picked)
 	}
 	var secure map[string]secureInput
 	if drop == nil {
@@ -1230,7 +1250,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			// Beside a list, a saved item stays open as the item it now
 			// is, with its row selected. The list is checked once it is
 			// read again: the first item saved gives an empty list a row.
-			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.stack[target].screen.List != nil {
+			if saved := response.Saved; saved != nil && c.sheetAt < 0 && (c.stack[target].screen.List != nil || c.stack[target].screen.Table != nil) {
 				c.reloadShowing(saved.Route, target)
 				return
 			}
@@ -1266,8 +1286,21 @@ func (c *Controller) reloadShowing(saved string, level int) {
 			// In a list with multiple selection, one picked row is the
 			// row that is open, as picking one opens it. Several picked
 			// rows stay picked.
-			if list := parent.screen.List; list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
+			if list := parent.screen.List; list != nil && list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
 				parent.picked = []string{list.OrderedRows()[fresh.row].ID}
+			}
+			if table := parent.screen.Table; table != nil {
+				match := func(row nativeui.TableRow) bool { return !row.Disabled && row.Destination == saved }
+				at := slices.IndexFunc(table.Rows, func(row nativeui.TableRow) bool {
+					return match(row) && slices.Contains(parent.picked, row.ID)
+				})
+				if at < 0 {
+					at = slices.IndexFunc(table.Rows, match)
+				}
+				if at >= 0 {
+					fresh.rowID = table.Rows[at].ID
+					parent.picked = []string{fresh.rowID}
+				}
 			}
 			c.replaceAbove(level, serial, fresh)
 			c.finish(c.status)
@@ -1414,6 +1447,7 @@ func (c *Controller) adopt(old, fresh *session) {
 	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
 		fresh.selectedID = old.selectedID
 	}
+	adoptTable(old, fresh)
 	if fresh.screen.List != nil && fresh.screen.List.Grid != nil && old.screen.List != nil && old.screen.List.Grid != nil {
 		fresh.gridKey, fresh.gridFocus = old.gridKey, old.gridFocus
 	}
@@ -1541,7 +1575,7 @@ func (c *Controller) reload(then func()) {
 		// A list is read again with its query and page; its selection
 		// is kept here and carried over.
 		values := old.screen.Values
-		if old.screen.List != nil {
+		if old.screen.List != nil || old.screen.Table != nil {
 			values = queryValues(old.screen, values)
 		}
 		c.open(old.screen.Route, values, func(fresh *session) {
@@ -1758,9 +1792,8 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
 		}
-		if list := reply.Screen.List; list != nil && list.Selection != nil {
-			fresh.picked = slices.Sorted(slices.Values(list.Selection.Selected))
-		}
+		fresh.picked = initialSelection(*reply.Screen)
+		fresh.tableOrder = initialTableOrder(*reply.Screen)
 		done(fresh)
 	})
 }

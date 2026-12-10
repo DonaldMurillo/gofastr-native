@@ -209,11 +209,14 @@ This repository holds two Go modules, tagged separately:
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
-- AppKit advertises `sharing/v1` `text`. An explicit action can open the
-  system sharing chooser with one plain-text item and an optional subject,
-  anchored to the originating window or sheet. Attachments and shares from
-  continuations are refused. See
-  [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing).
+- AppKit advertises `sharing/v1` `text` and `files`. An explicit action can
+  open the system sharing chooser with plain text (up to 64 KiB), up to four
+  bounded documents (1 MiB combined), or both, with an optional subject,
+  anchored to the originating window or sheet. Shared files are validated,
+  staged in private temporary files, and removed on completion, cancellation,
+  failure, timeout or owner loss. Shares from continuations are refused. See
+  [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing) and
+  [AppKit file sharing](docs/design/device-services.md#appkit-file-sharing).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
@@ -251,6 +254,9 @@ This repository holds two Go modules, tagged separately:
   Tiles reflow on resize and keep focus and selection by row ID as rows move.
 - Win32 and Windows GPU support read-only `Screen.RichText` with literal text
   and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
+- Win32 and Windows GPU support [shared sortable tables](docs/design/component-contracts.md#sortable-tables)
+  with text and integer columns. Selection follows the row ID when the table
+  is sorted or refreshed, and an open detail keeps its draft.
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
