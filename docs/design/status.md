@@ -648,6 +648,22 @@ note and reopening it restored the edited body. The window regression also
 checks oversized imports, destination errors, and a lost import reply.
 Screen-reader acceptance and dialogs opened from a sheet were NOT RUN.
 
+Win32 apps can opt into a notification-area icon with `windows.App` or
+`--notification-area-icon`. The shell receives the app name for its tooltip
+and the window's icon. Open restores or activates the window or its active
+modal dialog. Close follows the main window's draft guard. An approved close
+stops the app and removes the icon.
+
+Windows tests checked the shell data layout and add failure. A live shell
+probe found the icon after registration and after a synthetic
+`TaskbarCreated` message. The shell reported no icon after deletion. A
+private Windows desktop test sent activation callbacks to restore a
+minimized window and exercised Close on a dirty sheet. Keep Editing
+preserved the sheet and its text. Discard closed the app and removed the
+icon. Native Notes built through the CLI with and without the icon.
+Interactive notification-area clicks and menus, Explorer restart,
+keyboard input, UI Automation, and screen-reader checks were NOT RUN.
+
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
 date and time pickers for `date` and `time` (with a check box when the
