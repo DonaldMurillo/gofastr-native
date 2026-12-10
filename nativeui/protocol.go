@@ -19,8 +19,10 @@ const (
 	CapabilityNavigation      Capability = "navigation/v1"
 	CapabilityEditor          Capability = "editor/v1"
 	CapabilityNumberField     Capability = "number-field/v1"
+	CapabilitySecureTextField Capability = "secure-text-field/v1"
 	CapabilitySectionedList   Capability = "sectioned-list/v1"
 	CapabilitySlider          Capability = "slider/v1"
+	CapabilityListReorder     Capability = "list-reorder/v1"
 	CapabilityDrafts          Capability = "drafts/v1"
 	CapabilityShare           Capability = "share/v1"
 	CapabilityHaptics         Capability = "haptics/v1"
@@ -66,6 +68,9 @@ const (
 
 // CapabilityRepeatingNotifications supports opt-in schedules with a fixed repeat interval.
 const CapabilityRepeatingNotifications Capability = "repeating-notifications/v1"
+
+// CapabilityScreenOrientation allows the foreground screen to request an app orientation.
+const CapabilityScreenOrientation Capability = "screen-orientation/v1"
 
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
@@ -231,9 +236,10 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityListReorder:   true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityScanner: true,
-	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
+	CapabilityScreenOrientation: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }

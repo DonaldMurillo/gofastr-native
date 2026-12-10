@@ -19,6 +19,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android supports explicit plain-text clipboard reads up to 64 KiB
   from a focused screen. Gallery's **Device → Clipboard** demonstrates the
   typed result. See [Android clipboard access](docs/android.md#clipboard).
+- Native Android screens can request portrait, landscape, or restoration of the
+  previous [app orientation preference](docs/android.md#app-orientation).
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
@@ -232,6 +234,14 @@ This repository holds two Go modules, tagged separately:
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
+- Win32 and Windows GPU support Move up and Move down on opted-in shared
+  lists. Go validates adjacent moves by stable row ID. The moved row keeps
+  selection and focus, and an open detail keeps its draft. See
+  [list reordering](docs/design/component-contracts.md#list-reordering).
+- Win32 and Windows GPU support `nativeui.FieldSecureText` through
+  `secure-text-field/v1`. Other renderers refuse these forms. Secure values
+  stay out of drafts and checkpoints, and a successful action clears the input.
+  Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - Win32 supports `files/v1` multi-file import with the `multi-import` operation.
@@ -363,11 +373,11 @@ This repository holds two Go modules, tagged separately:
   images up to 1 MiB and 2048 pixels per side. Apps can discover image
   operations separately from text. See
   [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images).
-- Native Windows apps can opt into a notification-area icon with
+- Win32 and Windows GPU apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
-  close through the app's existing draft and dialog checks.
-- Win32 screens can add declared actions to the notification-area icon's
-  menu through `Screen.NotificationAreaMenu`. Notes offers Save note.
+  close through the app's existing draft and dialog checks. Screens can add
+  actions to the menu through `Screen.NotificationAreaMenu`. Notes offers
+  Save note.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens

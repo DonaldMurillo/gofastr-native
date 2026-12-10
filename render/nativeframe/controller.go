@@ -63,7 +63,10 @@ type session struct {
 	media    screenMedia
 	editor   *nativeui.EditorState
 	values   map[string]string
-	// revision goes up on every edit; the runtime rejects commands older
+	// secure holds live input outside editor state, checkpoints and drafts.
+	secure         map[string]secureInput
+	secureRevision uint64
+	// revision goes up on every ordinary edit; the runtime rejects commands older
 	// than the newest it has seen.
 	revision uint64
 	// changed marks edits the runtime has not acknowledged.
@@ -75,7 +78,10 @@ type session struct {
 	// destination is the route of that row. Rows can move when the list
 	// is read again, so row is found again from it.
 	destination string
-	rowID       string // stable key when the parent is sectioned
+	// rowID identifies the row that opened this detail when the parent list
+	// is sectioned or reorderable.
+	// selectedID is this list's selection when it supports reordering.
+	rowID, selectedID string
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -114,6 +120,11 @@ type session struct {
 	liveRetries   int
 }
 
+type secureInput struct {
+	value    string
+	revision uint64
+}
+
 func (s *session) isForm() bool { return s.screen.Form != nil }
 
 // dirty reports unsaved edits, typed or restored from a draft.
@@ -137,7 +148,9 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 		return values
 	}
 	for _, field := range screen.Form.Fields {
-		values[field.Key] = field.Value
+		if field.Kind != nativeui.FieldSecureText {
+			values[field.Key] = field.Value
+		}
 	}
 	if editor != nil {
 		for key, value := range editor.Values {
@@ -298,6 +311,7 @@ func (c *Controller) Shutdown() error {
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
+		s.secure = nil
 	}
 	// A watch can wait for seconds; stopping it ends it in the runtime.
 	c.stopLive()
@@ -417,6 +431,13 @@ func (c *Controller) pane(level, selected int) PaneView {
 		}
 		list.Selected = selected
 		list.Loading = s.loading
+		if list.Reorder {
+			list.Selected = rowIndex(s.screen.List, s.selectedID)
+			if c.reorderList(level) == s {
+				list.MoveUp = s.moveTarget(level, -1)
+				list.MoveDown = s.moveTarget(level, 1)
+			}
+		}
 		// The query being typed shows instead of the opened one.
 		if list.Search != nil {
 			if value, ok := s.pending[list.Search.Key]; ok {
@@ -446,7 +467,9 @@ func (c *Controller) pane(level, selected int) PaneView {
 		pane.Form.Status = formStatus(*s.screen.Form, editor, s.changed, s.message)
 		for i := range pane.Form.Fields {
 			field := &pane.Form.Fields[i]
-			if value, ok := s.values[field.Key]; ok {
+			if field.Kind == nativeui.FieldSecureText {
+				field.Value = s.secure[field.Key].value
+			} else if value, ok := s.values[field.Key]; ok {
 				field.Value = value
 			}
 			field.Error = s.errors[field.Key]
@@ -507,7 +530,7 @@ func (c *Controller) OpenRow(level, index int) {
 		return
 	}
 	var rowID string
-	if len(s.screen.List.Sections) != 0 {
+	if len(s.screen.List.Sections) != 0 || c.renderer.reorders(s.screen.List) {
 		rowID = row.ID
 	}
 	if c.busy {
@@ -616,12 +639,29 @@ func (c *Controller) Close(proceed func()) {
 // may still list one that was the value when the form opened.
 func (c *Controller) Edit(level int, key string, value string) {
 	s := c.at(level)
-	if s == nil || !s.isForm() {
+	if s == nil || s.closed || !s.isForm() {
 		return
 	}
 	fields := s.screen.Form.Fields
 	i := slices.IndexFunc(fields, func(f nativeui.Field) bool { return f.Key == key })
-	if i < 0 || fields[i].Disabled {
+	if i < 0 || fields[i].Disabled || fields[i].ReadOnly {
+		return
+	}
+	if fields[i].Kind == nativeui.FieldSecureText {
+		if s.secure[key].value != value {
+			s.secureRevision++
+			if value == "" {
+				delete(s.secure, key)
+			} else {
+				if s.secure == nil {
+					s.secure = make(map[string]secureInput)
+				}
+				s.secure[key] = secureInput{value: value, revision: s.secureRevision}
+			}
+			delete(s.errors, key)
+			s.message = ""
+			c.changed()
+		}
 		return
 	}
 	if fields[i].Kind == "select" && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
@@ -735,21 +775,34 @@ func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 	}) {
 		return
 	}
+	var extra map[string]string
+	if rowID != "" {
+		extra = map[string]string{"row": rowID}
+	}
+	c.runAction(s, id, extra, drop)
+}
+
+func (c *Controller) runAction(s *session, id string, extra map[string]string, drop fileStream) {
 	s.stopCheckpoint()
 	request := requestID()
 	values := maps.Clone(s.values)
+	if values == nil && len(extra) != 0 {
+		values = make(map[string]string)
+	}
+	maps.Copy(values, extra)
 	if s.screen.List != nil && s.screen.List.Selection != nil {
 		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
 	}
-	if rowID != "" {
-		if values == nil {
-			values = make(map[string]string)
-		}
-		values["row"] = rowID
+	var secure map[string]secureInput
+	if drop == nil {
+		secure = maps.Clone(s.secure)
 	}
 	c.begin("Working…")
 	c.send(s, "action", func(command *nativeui.Command) {
 		command.RequestID, command.Action, command.Values = request, id, maps.Clone(values)
+		for key, input := range secure {
+			command.Values[key] = input.value
+		}
 		command.FileDrop = drop != nil
 	}, func(reply nativeui.Reply, err error) {
 		switch {
@@ -763,6 +816,18 @@ func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 			}
 			c.report(s, reply.Error)
 		default:
+			if reply.Error == nil {
+				version := s.version
+				for key, value := range secure {
+					if s.secure[key] == value {
+						delete(s.secure, key)
+						s.version++
+					}
+				}
+				if s.version != version {
+					c.changed()
+				}
+			}
 			c.complete(request, s, 1, values, "", drop, false)
 		}
 	})
@@ -845,6 +910,12 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			s.editor = reply.Editor
 		}
 		if reply.Error != nil {
+			if s.screen.List != nil && s.screen.List.ReorderAction != "" && (values["moveBefore"] != "" || values["moveAfter"] != "") &&
+				(reply.Error.Code == "conflict" || reply.Error.Code == "forbidden" || reply.Error.Code == "not_found") {
+				c.status = reply.Error.Message
+				c.reload(nil)
+				return
+			}
 			if settlingService && reply.Error.Code == "pending" {
 				c.report(s, &nativeui.ActionError{Code: "unknown", Message: serviceUnconfirmed})
 				return
@@ -1283,6 +1354,9 @@ func (c *Controller) requery(s *session) {
 // rows, finds its row again.
 func (c *Controller) adopt(old, fresh *session) {
 	fresh.row, fresh.destination, fresh.rowID, fresh.listKey = old.row, old.destination, old.rowID, old.listKey
+	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
+		fresh.selectedID = old.selectedID
+	}
 	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
 		fresh.picked = nil
 		for _, row := range list.OrderedRows() {
@@ -1594,6 +1668,7 @@ func (c *Controller) closeSession(s *session) {
 		return
 	}
 	s.closed = true
+	s.secure = nil
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()

@@ -163,10 +163,10 @@ func (app *App) DispatchJSON(ctx context.Context, destination, action, valuesJSO
 // Dispatch invokes a registered action directly and validates its effects.
 // Errors preserve the application's original wrapping chain.
 func (app *App) Dispatch(ctx context.Context, destination, action string, values map[string]string) (Response, error) {
-	return app.dispatch(ctx, destination, action, values, nil)
+	return app.dispatch(ctx, destination, action, values, nil, true)
 }
 
-func (app *App) dispatch(ctx context.Context, destination, action string, values map[string]string, previous *Screen) (Response, error) {
+func (app *App) dispatch(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Response, error) {
 	route, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Response{}, err
@@ -178,7 +178,7 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 		}
 		return Response{}, fmt.Errorf("%w %q", ErrUnknownAction, action)
 	}
-	screen, request, err := app.actionRequest(ctx, destination, action, request.Values, previous)
+	screen, request, err := app.actionRequest(ctx, destination, action, request.Values, previous, submitSecure)
 	if err != nil {
 		return Response{}, err
 	}
@@ -186,11 +186,18 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 	if err != nil {
 		return Response{}, err
 	}
+	if screen.isReorderAction(action) && result != (Result{Announcement: result.Announcement}) {
+		return Response{}, errors.New("nativeui: list reorder can only return an announcement")
+	}
 	if result.Saved != nil && screen.Form != nil {
 		saved := *result.Saved
 		saved.Values = map[string]string(editorValues(screen, request.Values))
 		for key, value := range result.Saved.Values {
 			saved.Values[key] = value
+		}
+		omitSecureValues(screen, saved.Values)
+		if previous != nil {
+			omitSecureValues(*previous, saved.Values)
 		}
 		result.Saved = &saved
 	}
@@ -200,6 +207,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: printing requires a non-committing action")
 		}
 	}
+	if result.Service != nil && result.Service.Orientation != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: orientation requires a non-committing action")
+		}
+	}
 	form := screen.Form
 	if previous != nil {
 		form = previous.Form
@@ -207,7 +220,7 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 	return app.result(ctx, route, result, form, true)
 }
 
-func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen) (Screen, Request, error) {
+func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
 	_, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Screen{}, Request{}, err
@@ -220,7 +233,10 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	if err != nil {
 		return Screen{}, Request{}, err
 	}
-	request.Values, _, err = submittedComponents(screen, action, request.Values)
+	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
+		return Screen{}, Request{}, unavailableAction(action)
+	}
+	request.Values, _, err = submittedComponents(screen, action, request.Values, submitSecure)
 	if previous != nil && errors.Is(err, ErrUnknownAction) {
 		err = unavailableAction(action)
 	}
@@ -234,7 +250,9 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	if baseline != nil {
 		request.Baseline = make(map[string]string)
 		for _, field := range baseline.Fields {
-			request.Baseline[field.Key] = field.Value
+			if field.Kind != FieldSecureText {
+				request.Baseline[field.Key] = field.Value
+			}
 		}
 	}
 	return screen, request, err
@@ -263,6 +281,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 		if result.Service.Print != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: printing requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
 		}
 		if result.Service.Notification != nil && result.Service.Notification.Route != "" {
 			if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
@@ -392,7 +413,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	}
 	if screen.List != nil {
 		for _, row := range screen.List.OrderedRows() {
-			if row.Destination == "" && (row.Disabled || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
+			if row.Destination == "" && (row.Disabled || screen.List.ReorderAction != "" || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
 				continue
 			}
 			if _, err := app.Resolve(row.Destination); err != nil {
@@ -415,6 +436,14 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	}
 	if screen.List != nil && len(screen.List.Sections) != 0 {
 		screen.requireAvailable(CapabilitySectionedList)
+	}
+	if screen.Form != nil && slices.ContainsFunc(screen.Form.Fields, func(field Field) bool { return field.Kind == FieldSecureText }) {
+		screen.requireAvailable(CapabilitySecureTextField)
+		for _, field := range screen.Form.Fields {
+			if _, supplied := screen.Values[field.Key]; field.Kind == FieldSecureText && supplied {
+				return Screen{}, invalidComponents(map[string]string{field.Key: "Submit this field with an action."})
+			}
+		}
 	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)
@@ -544,6 +573,13 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if err := validateList(*screen.List, actions); err != nil {
 			return definitionPart("list", err)
 		}
+		if screen.List.ReorderAction != "" {
+			for _, key := range []string{"row", "moveBefore", "moveAfter"} {
+				if _, exists := screen.Values[key]; exists {
+					return definitionPart("list", errors.New("nativeui: reserved list reorder value"))
+				}
+			}
+		}
 	}
 	if screen.Form != nil {
 		content++
@@ -583,6 +619,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	for _, action := range screen.Actions {
 		if !behavior.SafeToken(action.ID) || action.Label == "" || actions[action.ID] == nil || seen[action.ID] {
 			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
+		}
+		if screen.List != nil && action.ID == screen.List.ReorderAction {
+			return definitionPart("actions", errors.New("nativeui: list reorder action cannot be a screen action"))
 		}
 		if action.Icon != "" && knownIcon(action.Icon) == "" {
 			return definitionPart("actions", errors.New("nativeui: unsupported action icon"))

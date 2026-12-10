@@ -129,6 +129,31 @@ field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
 consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
 
+### Secure text fields
+
+Use `Field{Key: "sample", Label: "Sample text", Kind: FieldSecureText}`
+in a form. A secure text field starts empty and takes one line of UTF-8
+text. `Required` rejects empty or whitespace-only input. Submission preserves
+the exact text, including leading and trailing spaces. A disabled field is
+unavailable, and a read-only field can take focus. Both refuse edits.
+
+Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
+mask committed text, allow keyboard paste and block copy, cut and reveal.
+Windows GPU takes direct keyboard characters without opening an input-method
+composition session. Other renderers refuse the form. The accessibility
+element identifies the input as a password field and omits its value.
+
+Enter the value again when reopening the form. An explicit action receives
+the value in `Request.Values`. The renderer clears the input when Go accepts
+the action. If settlement later reports an unknown outcome, the input stays
+empty. The value stays out of checkpoints, saved baselines, drafts,
+inspection, traces, file-drop actions, and file, service or presentation
+continuations. A draft still recovers the
+other fields. Keep submitted values out of application logs, returned
+messages and any application storage that should exclude them. Masking
+changes the display. The live control and submitted request hold plaintext
+in process memory.
+
 ### Sliders
 
 Use `Kind: "slider"` in a form and give the field a selectable initial
@@ -183,6 +208,28 @@ opens the route with `Paging.Next`; the application's screen function returns
 accumulated rows. Stable IDs remain selectable across those accumulated rows.
 Adapters/application query transitions use `WithQuery` semantics; Go rejects
 mutations that attempt to bypass that transition with a stale query/selection.
+
+### List reordering
+
+An ordinary list can set `List.ReorderAction` to the ID of a registered Go
+handler reserved for moves. Each row needs a unique, stable ID. Use this
+option on a list without search, filters, paging or multiple selection.
+Win32 and Windows GPU advertise `list-reorder/v1`. A screen can require
+that capability when reordering is essential to the task.
+
+Move up submits `row` and `moveBefore`. Move down submits `row` and
+`moveAfter`. Both values are row IDs. The second identifies the adjacent
+row the move will cross. The runtime checks the displayed order and
+rerenders in Go to check the current order before it calls the handler.
+Either row being missing or disabled, or the neighbor having changed,
+refuses the move. First and last rows can only move toward the list's
+interior.
+
+The handler owns the write. Check adjacency and record access again inside
+the transaction that updates the order. Return an optional announcement
+and render the updated order on the next open. The Gallery's
+[`reorderRoutes`](../../examples/gallery/gallery/reorder.go) uses a lock
+to demonstrate the same check with in-memory state.
 
 ## Authorization and retained actions
 

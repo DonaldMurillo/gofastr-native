@@ -1086,6 +1086,28 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Secure text fields
+
+Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
+and block copy, cut and reveal. The field starts empty on each open, and a
+successful action clears the submitted value. Drafts recover ordinary
+fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
+and the Gallery's **Secure text field**.
+
+Both regular Windows Gallery builds passed. The private-desktop Win32 test
+checked the password style and native UI Automation value protection. Only
+that Windows-only test covers the read-only style and the message filter
+that blocks copy, cut, the context menu and reveal. The portable GPU tests
+cover masking, copy and cut protection, the accessibility snapshot and
+refusal to start a composition session. They also run the keyboard loop
+with a stand-in keyboard and input method: typed characters and editing keys
+reach a focused secure field without a composer update, both on a fresh
+window and after an ordinary field left its composer behind. A Windows-only
+provider test checks UI Automation password properties. Portable controller and runtime tests cover action admission,
+clearing, draft recovery, checkpoints, file drops, and file and service
+continuations. Manual clipboard, keyboard, input-method and screen-reader
+checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
+
 ### Sliders
 
 Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
@@ -1105,6 +1127,25 @@ Gallery refused the page in both phone layouts. The in-process Gallery test
 also checked the legacy POST refusal.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
+
+### List reordering
+
+Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
+list sends adjacent moves through a registered Go action. It keeps the
+moved row selected by ID and restores focus to that row. An open detail
+keeps its draft. While an action or presentation runs, a leave question
+is open, a sheet covers the list or the screen is blocked, the list offers
+no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+
+Both Windows CLI builds succeeded. Portable tests covered boundary,
+disabled, stale and unavailable moves, moves while other work is pending
+and the move announcement, and verified that the original detail session
+kept its edits. Win32 tests checked button text, disabled state, Enter
+activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
+checked the button and row semantics, and verified stable row identity
+and focus return after a move. Manual keyboard and pointer
+checks, external UI Automation clients and screen-reader speech are
+**NOT RUN**.
 
 ### Live updates
 
@@ -1772,6 +1813,19 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   scaling kept the client and framebuffer sizes and editor focus through
   menu attachment, selection and removal. Interactive GPU menu use, GPU
   hardware and assistive technology acceptance: NOT RUN.
+- Windows GPU apps can use `nativeframe.App.NotificationAreaIcon` or
+  `--notification-area-icon` to show the same [notification-area menu as
+  Win32](#windows-native-renderer). Open restores the window or focuses its
+  native dialog. Close uses the GPU window's draft guard.
+  `Screen.NotificationAreaMenu` uses the active main-window pane and its live
+  field values. A modal sheet, prompt or pending command blocks authored
+  actions. The renderer drops stale choices if the pane, menu, owner or icon
+  registration changes before dispatch. Private Windows desktop tests checked
+  restore, live draft submission, guarded close, stale selections, and icon
+  cleanup after a synthetic `TaskbarCreated` message and window destruction.
+  Notes built through the normal GPU CLI with the flag enabled. Interactive
+  tray clicks and keyboard use, an actual Explorer restart, GPU hardware,
+  UI Automation, screen readers and other platform runs were NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -2737,6 +2791,15 @@ independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
 loss and late callbacks. The renderer compiles against the Android SDK and generated Go
 bindings. The Android 14 emulator exited before boot. Emulator services smoke,
 physical-device sensor and accessibility checks are **NOT RUN**.
+
+[App orientation](../android.md#app-orientation) is available through a
+foreground screen action on native Android. Go and JVM tests cover discovery,
+admission, continuation limits, activity eligibility, release on pause, screen
+change, loss of top-resumed state and destroy, restoring the previous
+preference, and rejecting stale replies.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator rotation, editor focus
+and services smoke, physical-device and accessibility checks are **NOT RUN**.
 
 [App window brightness](../android.md#app-window-brightness) supports typed set
 and reset on native Android. Go and JVM tests cover operation admission,
