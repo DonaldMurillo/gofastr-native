@@ -13,9 +13,13 @@ This repository holds two Go modules, tagged separately:
 #### Added
 
 - Native Android screens can prefill the system email composer, SMS composer,
-  or dialer. Go apps can discover each
-  operation through `system-handoff/v1`. See
+  or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
+- Android WebView screens can read `network/v1` status and
+  `deviceinfo/v1` info and battery snapshots. WebView builds accept
+  `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
+  supporting libraries from Google Maven. See
+  [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).

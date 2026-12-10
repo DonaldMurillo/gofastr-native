@@ -1,0 +1,220 @@
+Controlled platform doubles used by SnapshotChecks. The SDK compilation
+and APK build separately check the Android and AndroidX method signatures.
+--- android/Manifest.java
+package android;
+public final class Manifest {
+    public static final class permission {
+        public static final String ACCESS_NETWORK_STATE = "android.permission.ACCESS_NETWORK_STATE";
+    }
+}
+--- android/content/Context.java
+package android.content;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.os.PowerManager;
+public class Context {
+    public static final String CONNECTIVITY_SERVICE = "connectivity", POWER_SERVICE = "power";
+    public ConnectivityManager network = new ConnectivityManager();
+    public PowerManager power = new PowerManager();
+    public PackageManager packages = new PackageManager();
+    public Intent battery = new Intent();
+    public boolean networkPermission = true;
+    public int batteryReads, permissionChecks;
+    public Object getSystemService(String name) { return name.equals(CONNECTIVITY_SERVICE) ? network : power; }
+    public PackageManager getPackageManager() { return packages; }
+    public String getPackageName() { return "dev.gofastr.test"; }
+    public Intent registerReceiver(Object receiver, IntentFilter filter) {
+        if (receiver != null) throw new AssertionError("registered a receiver");
+        batteryReads++;
+        return battery;
+    }
+    public int checkSelfPermission(String name) { permissionChecks++; return networkPermission ? 0 : -1; }
+}
+--- android/content/Intent.java
+package android.content;
+import android.os.BatteryManager;
+public class Intent {
+    public static final String ACTION_BATTERY_CHANGED = "battery";
+    public int getIntExtra(String key, int fallback) {
+        if (key.equals(BatteryManager.EXTRA_LEVEL)) return 42;
+        if (key.equals(BatteryManager.EXTRA_SCALE)) return 100;
+        if (key.equals(BatteryManager.EXTRA_STATUS)) return BatteryManager.BATTERY_STATUS_CHARGING;
+        if (key.equals(BatteryManager.EXTRA_PLUGGED)) return BatteryManager.BATTERY_PLUGGED_USB;
+        return fallback;
+    }
+}
+--- android/content/IntentFilter.java
+package android.content;
+public class IntentFilter { public IntentFilter(String action) {} }
+--- android/content/pm/PackageManager.java
+package android.content.pm;
+public class PackageManager {
+    public static final int PERMISSION_GRANTED = 0;
+    public int reads;
+    public PackageInfo getPackageInfo(String name, int flags) { reads++; return new PackageInfo(); }
+}
+--- android/content/pm/PackageInfo.java
+package android.content.pm;
+public class PackageInfo { public String versionName = "1.2"; }
+--- android/net/Uri.java
+package android.net;
+public class Uri {
+    private final java.net.URI uri;
+    private Uri(String value) { uri = java.net.URI.create(value); }
+    public static Uri parse(String value) { return new Uri(value); }
+    public String getScheme() { return uri.getScheme(); }
+    public String getHost() { return uri.getHost(); }
+    public String getUserInfo() { return uri.getUserInfo(); }
+    public int getPort() { return uri.getPort(); }
+    public String toString() { return uri.toString(); }
+}
+--- android/net/ConnectivityManager.java
+package android.net;
+public class ConnectivityManager {
+    public int reads;
+    public boolean connected = true;
+    public Network getActiveNetwork() { reads++; return connected ? new Network() : null; }
+    public NetworkCapabilities getNetworkCapabilities(Network network) { return new NetworkCapabilities(); }
+    public static class NetworkCallback {
+        public void onAvailable(Network network) {}
+        public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {}
+        public void onLost(Network network) {}
+    }
+    public void registerDefaultNetworkCallback(NetworkCallback callback) { throw new AssertionError("registered network observer"); }
+    public void unregisterNetworkCallback(NetworkCallback callback) { throw new AssertionError("unregistered network observer"); }
+}
+--- android/net/Network.java
+package android.net;
+public class Network {}
+--- android/net/NetworkCapabilities.java
+package android.net;
+public class NetworkCapabilities {
+    public static final int TRANSPORT_WIFI=1, TRANSPORT_CELLULAR=2, TRANSPORT_ETHERNET=3, TRANSPORT_VPN=4;
+    public static final int NET_CAPABILITY_NOT_METERED=1, NET_CAPABILITY_VALIDATED=2;
+    public boolean hasTransport(int value) { return value == TRANSPORT_WIFI; }
+    public boolean hasCapability(int value) { return value == NET_CAPABILITY_VALIDATED; }
+}
+--- android/os/BatteryManager.java
+package android.os;
+public class BatteryManager {
+    public static final String EXTRA_LEVEL="level", EXTRA_SCALE="scale", EXTRA_STATUS="status", EXTRA_PLUGGED="plugged";
+    public static final int BATTERY_STATUS_CHARGING=1, BATTERY_STATUS_DISCHARGING=2, BATTERY_STATUS_FULL=3, BATTERY_STATUS_NOT_CHARGING=4;
+    public static final int BATTERY_PLUGGED_AC=1, BATTERY_PLUGGED_USB=2, BATTERY_PLUGGED_WIRELESS=4;
+}
+--- android/os/Build.java
+package android.os;
+public class Build {
+    public static final String MANUFACTURER="Example", MODEL="Snapshot";
+    public static class VERSION {
+        public static final String RELEASE="14";
+        public static final int SDK_INT=34;
+    }
+}
+--- android/os/PowerManager.java
+package android.os;
+public class PowerManager { public boolean isPowerSaveMode() { return true; } }
+--- android/os/SystemClock.java
+package android.os;
+public class SystemClock {
+    public static long time;
+    public static long elapsedRealtime() { return time; }
+}
+--- android/os/Looper.java
+package android.os;
+public class Looper { public static Looper getMainLooper() { return new Looper(); } }
+--- android/os/Handler.java
+package android.os;
+import java.util.ArrayDeque;
+public class Handler {
+    public static final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+    public Handler(Looper looper) {}
+    public boolean post(Runnable task) { return tasks.add(task); }
+    public void removeCallbacks(Runnable task) { tasks.remove(task); }
+    public static void drain() { while (!tasks.isEmpty()) tasks.remove().run(); }
+}
+--- android/util/Log.java
+package android.util;
+public class Log {
+    public static int w(String tag, String message, Throwable cause) { return 0; }
+}
+--- android/webkit/ValueCallback.java
+package android.webkit;
+public interface ValueCallback<T> { void onReceiveValue(T value); }
+--- android/webkit/WebView.java
+package android.webkit;
+public class WebView {
+    public String url, script;
+    public final java.util.ArrayDeque<ValueCallback<String>> checks = new java.util.ArrayDeque<>();
+    public String getUrl() { return url; }
+    public void evaluateJavascript(String script, ValueCallback<String> callback) {
+        if (callback == null) this.script = script;
+        else checks.add(callback);
+    }
+    public void confirm(String visible) { while (!checks.isEmpty()) checks.remove().onReceiveValue(visible); }
+}
+--- androidx/webkit/WebViewFeature.java
+package androidx.webkit;
+public class WebViewFeature {
+    public static final String WEB_MESSAGE_LISTENER = "WEB_MESSAGE_LISTENER";
+    public static boolean supported;
+    public static boolean isFeatureSupported(String feature) { return supported && WEB_MESSAGE_LISTENER.equals(feature); }
+}
+--- androidx/webkit/WebViewCompat.java
+package androidx.webkit;
+import android.net.Uri;
+import android.webkit.WebView;
+import java.util.Set;
+public class WebViewCompat {
+    public interface WebMessageListener {
+        void onPostMessage(WebView view, WebMessageCompat message, Uri origin, boolean mainFrame, JavaScriptReplyProxy reply);
+    }
+    public static WebMessageListener listener;
+    public static Set<String> origins;
+    public static void addWebMessageListener(WebView view, String name, Set<String> allowed, WebMessageListener callback) {
+        listener = callback;
+        origins = allowed;
+    }
+    public static void removeWebMessageListener(WebView view, String name) { listener = null; }
+}
+--- androidx/webkit/WebMessageCompat.java
+package androidx.webkit;
+public class WebMessageCompat {
+    private final String text;
+    private final boolean transferred;
+    public WebMessageCompat(String data, boolean ports) { text = data; transferred = ports; }
+    public Object[] getPorts() { return transferred ? new Object[]{new Object()} : null; }
+    public String getData() { return text; }
+}
+--- androidx/webkit/JavaScriptReplyProxy.java
+package androidx.webkit;
+public class JavaScriptReplyProxy {
+    public final java.util.List<String> replies = new java.util.ArrayList<>();
+    public void postMessage(String reply) { replies.add(reply); }
+}
+--- org/json/JSONObject.java
+package org.json;
+import java.util.LinkedHashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String,Object> fields = new LinkedHashMap<>();
+    public JSONObject() {}
+    public JSONObject(String json) { throw new UnsupportedOperationException(); }
+    public JSONObject(Map<String,String> values) { fields.putAll(values); }
+    public int length() { return fields.size(); }
+    public void put(String name, Object value) { fields.put(name, value); }
+    public String optString(String name) { return String.valueOf(fields.getOrDefault(name, "")); }
+    public String getString(String name) { return (String) fields.get(name); }
+    public JSONObject optJSONObject(String name) { return (JSONObject) fields.get(name); }
+    public JSONArray optJSONArray(String name) { return (JSONArray) fields.get(name); }
+    public java.util.Iterator<String> keys() { return fields.keySet().iterator(); }
+    public Object get(String name) { return fields.get(name); }
+    public static String quote(String value) { return "\"" + value + "\""; }
+    public String toString() { return fields.toString(); }
+}
+--- org/json/JSONArray.java
+package org.json;
+public class JSONArray {
+    private final java.util.List<Object> items = new java.util.ArrayList<>();
+    public void put(Object value) { items.add(value); }
+    public String toString() { return items.toString(); }
+}
