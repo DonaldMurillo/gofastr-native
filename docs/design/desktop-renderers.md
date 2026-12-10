@@ -147,10 +147,11 @@ generated package imports. An app icon is not built yet.
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
-documents. File actions launch a Windows Open or Save As dialog owned by
-the window or its active sheet. The renderer keeps each
-screen's buffer and revision, checkpoints 250 ms after typing stops, and
-sends `leave` before a dirty form closes. Commands run one at a time off
+documents and single-file streams. The active window or sheet owns the
+Windows Open or Save As dialog and the stream's cancellable copy dialog.
+The renderer keeps each screen's buffer and revision, checkpoints 250 ms
+after typing stops, and sends `leave` before a dirty form closes.
+Commands run one at a time off
 the window thread, in the order they were made.
 
 ### Keyboard shortcuts for screen actions
