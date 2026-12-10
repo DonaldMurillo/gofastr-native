@@ -14,6 +14,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
+	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -59,6 +60,53 @@ func demoCommand(t *testing.T) func(nativeui.Command) nativeui.Reply {
 			t.Fatalf("%s: %+v (%v)", command.Kind, reply, err)
 		}
 		return reply
+	}
+}
+
+func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
+	if err := Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	send := demoCommand(t)
+	hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+	}}
+	older := send(nativeui.Command{Kind: "hello", Hello: hello})
+	root := send(nativeui.Command{Kind: "open", Connection: older.Connection, Route: Root()})
+	for _, row := range root.Screen.List.Rows {
+		if row.Destination == statusBarPath {
+			t.Fatal("demo showed the status-bar screen without advertised operations")
+		}
+	}
+	hello.Capabilities[nativeui.CapabilityStatusBar] = nativeui.SupportAvailable
+	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityStatusBar: {string(statusbar.DarkIcons)}}
+	connection := send(nativeui.Command{Kind: "hello", Hello: hello}).Connection
+	root = send(nativeui.Command{Kind: "open", Connection: connection, Route: Root()})
+	visible := false
+	for _, row := range root.Screen.List.Rows {
+		if row.Destination == statusBarPath {
+			visible = true
+		}
+	}
+	if !visible {
+		t.Fatal("demo did not show the status-bar screen")
+	}
+	opened := send(nativeui.Command{Kind: "open", Connection: connection, Route: statusBarPath})
+	if actions := opened.Screen.Actions; len(actions) != 1 || actions[0].ID != string(statusbar.DarkIcons) {
+		t.Fatalf("status-bar actions = %+v", actions)
+	}
+	command := nativeui.Command{Kind: "action", Action: string(statusbar.DarkIcons), RequestID: "icons", Connection: connection, Instance: opened.Instance, Revision: 1}
+	send(command)
+	command.Kind = "complete"
+	admitted := send(command)
+	if admitted.ServiceID == "" || admitted.Response.Service.StatusBar.Operation != statusbar.DarkIcons {
+		t.Fatalf("status-bar service = %+v", admitted)
+	}
+	command.Kind, command.RequestID, command.ServiceID, command.Revision = "service-result", "observed", admitted.ServiceID, 2
+	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+	if result := send(command); result.Response.Announcement != "Set dark status-bar icons." {
+		t.Fatalf("status-bar result = %+v", result.Response)
 	}
 }
 

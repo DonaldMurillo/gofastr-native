@@ -33,6 +33,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharein"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
+	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/device/widgets"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
@@ -56,6 +57,7 @@ type ServiceRequest struct {
 	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
+	StatusBar      *statusbar.Request      `json:"statusBar,omitempty"`
 	Orientation    *orientation.Request    `json:"orientation,omitempty"`
 	IncomingShare  *sharein.Request        `json:"incomingShare,omitempty"`
 	Calendar       *calendar.Request       `json:"calendar,omitempty"`
@@ -118,7 +120,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -185,6 +187,11 @@ func (request ServiceRequest) Validate() error {
 		return request.IAP.Validate()
 	case request.Speech != nil:
 		return request.Speech.Validate()
+	case request.StatusBar != nil:
+		if request.Commit {
+			return errors.New("nativeui: status-bar appearance cannot commit editor state")
+		}
+		return request.StatusBar.Validate()
 	case request.Orientation != nil:
 		if request.Commit {
 			return errors.New("nativeui: orientation cannot commit editor state")
@@ -265,6 +272,8 @@ func (request ServiceRequest) capability() Capability {
 			return CapabilityTextToSpeech
 		}
 		return CapabilitySpeechRecognition
+	case request.StatusBar != nil:
+		return CapabilityStatusBar
 	case request.Extension != nil:
 		return Capability(request.Extension.Name)
 	default:
