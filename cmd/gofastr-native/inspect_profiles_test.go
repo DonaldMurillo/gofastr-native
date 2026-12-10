@@ -65,9 +65,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		android[match[1]] = match[2]
 	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
-	calendarEdit := regexp.MustCompile(`operations\.put\("calendar/v1", Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
-	if len(calendarEdit) != 2 {
+	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
+	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
+	}
+	var providerOps []string
+	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
+		providerOps = append(providerOps, match[1])
+	}
+	if want := []string{"edit", "status", "read", "calendars", "add"}; !slices.Equal(providerOps, want) {
+		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "...serviceCapabilities"))
@@ -112,8 +119,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				return
 			}
 			if profile.Name == "android" {
-				if modes := profile.Operations["calendar/v1"]; len(modes) != 1 || modes[0] != calendarEdit[1] {
-					t.Errorf("calendar operations are %v in the profile and %q in the renderer", modes, calendarEdit[1])
+				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
+					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
 				}
 			}
 			if profile.Name == "uikit" {
