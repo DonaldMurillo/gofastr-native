@@ -23,12 +23,14 @@ type Attachment struct {
 	Audio       *audio.Document `json:"audio,omitempty"`
 }
 
-// FilePreview presents authorized file metadata and an optional bounded plain-text preview.
+// FilePreview presents authorized file metadata and optional bounded preview content.
 type FilePreview struct {
 	File         Attachment `json:"file"`
 	Caption      string     `json:"caption,omitempty"`
 	PreviewTitle string     `json:"previewTitle,omitempty"`
 	Text         string     `json:"text,omitempty"`
+	// PDF contains the authorized local document for renderers advertising PDF previews.
+	PDF *files.Document `json:"pdf,omitempty"`
 }
 
 func validateFilePreview(preview FilePreview) error {
@@ -37,6 +39,12 @@ func validateFilePreview(preview FilePreview) error {
 	}
 	if preview.File.Audio != nil {
 		return errors.New("nativeui: file preview metadata must not contain audio bytes")
+	}
+	if pdf := preview.PDF; pdf != nil {
+		if pdf.Validate() != nil || pdf.MediaType != "application/pdf" || len(pdf.Data) == 0 ||
+			pdf.Name != preview.File.Name || pdf.MediaType != preview.File.MediaType || len(pdf.Data) != preview.File.Size {
+			return errors.New("nativeui: invalid PDF preview document")
+		}
 	}
 	return validateAttachments([]Attachment{preview.File})
 }
