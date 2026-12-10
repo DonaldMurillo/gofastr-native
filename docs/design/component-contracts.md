@@ -117,6 +117,12 @@ the current sort when its column is still sortable and keeps the selected
 ID while that row remains enabled. An open detail's editor and draft stay in
 place when the table is sorted or refreshed.
 
+Screen readers do not get table semantics from Windows GPU. The table is
+exposed as a list whose items read the row's cells joined with `" | "`,
+without column names, and the sort headers are separate buttons. Keep the
+first column descriptive and avoid cells that only make sense with their
+column name. See [status](status.md#sortable-tables).
+
 ### Sectioned lists
 
 Set `List.Sections` and leave `List.Rows` empty. Give each section a stable
