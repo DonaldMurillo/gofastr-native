@@ -164,7 +164,8 @@ func TestListReorderHandlerMayOnlyAnnounce(t *testing.T) {
 		{"nothing", nativeui.Result{}, true},
 		{"navigation", nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/steps"}}, false},
 		{"saved", nativeui.Result{Saved: &nativeui.SavedState{Route: "/steps"}}, false},
-		{"presentation", nativeui.Result{Presentation: &nativeui.Presentation{Kind: "alert", Title: "Moved"}}, false},
+		{"share", nativeui.Result{Share: "Second", Announcement: "Moved"}, false},
+		{"haptic", nativeui.Result{Haptic: "success"}, false},
 		{"clear draft", nativeui.Result{ClearDraft: true, Announcement: "Moved"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
