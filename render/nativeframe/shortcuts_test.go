@@ -25,3 +25,33 @@ func TestShortcutActionUsesCurrentAvailableScreen(t *testing.T) {
 		t.Fatalf("shortcut invoked blocked action %q", got)
 	}
 }
+
+func TestShortcutActionRequiresTheActivePane(t *testing.T) {
+	for _, name := range []string{"asking", "behind sheet", "busy", "closed"} {
+		t.Run(name, func(t *testing.T) {
+			_, c, _ := started(t)
+			c.OpenTab(2)
+			pane := c.Frame(false).Panes[0]
+			if c.ShortcutAction(pane, 'S', false) != "count" || c.ShortcutAction(pane, 'S', true) != "sheet" {
+				t.Fatal("plain and shifted chords must resolve to different actions")
+			}
+			switch name {
+			case "asking":
+				c.asking = true
+			case "behind sheet":
+				c.Action(pane.Level, "sheet")
+				sheet := c.Frame(false).Sheet
+				if sheet == nil || c.ShortcutAction(sheet.Pane, 'S', false) != "done" {
+					t.Fatal("the active sheet should own its shortcut")
+				}
+			case "busy":
+				c.busy = true
+			case "closed":
+				c.at(pane.Level).closed = true
+			}
+			if got := c.ShortcutAction(pane, 'S', false); got != "" {
+				t.Fatalf("blocked shortcut resolved to %q", got)
+			}
+		})
+	}
+}
