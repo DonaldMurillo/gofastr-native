@@ -9,6 +9,8 @@ type viewport struct {
 	top, count int
 	page       int
 	follow     bool
+	pickedRow  string
+	pickedAt   int
 }
 
 func (v *viewport) update(table Table, page int) {
@@ -20,6 +22,20 @@ func (v *viewport) update(table Table, page int) {
 	}
 	v.key, v.count, v.page, v.follow = table.Key, table.Count, page, table.Follow
 	v.scroll(0)
+}
+
+func (v *viewport) updateScreenTable(table Table, page int, screen *screenTable) {
+	id := ""
+	if table.Selected >= 0 {
+		id = screen.Rows[table.Selected].ID
+	}
+	reveal := id != "" && table.Key == v.key && id == v.pickedRow && v.pickedAt != table.Selected &&
+		v.pickedAt >= v.top && v.pickedAt < v.top+v.page
+	v.pickedRow, v.pickedAt = id, table.Selected
+	v.update(table, page)
+	if reveal {
+		v.reveal(table.Selected)
+	}
 }
 
 func (v *viewport) scroll(rows int) {

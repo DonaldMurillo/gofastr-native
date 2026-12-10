@@ -44,14 +44,15 @@ const MatrixFooter = "Advertised by this renderer build. Not proof of device sup
 func New() (*nativeui.App, error) { return newApp(nil) }
 
 type state struct {
-	mu       sync.Mutex
-	saved    map[string]string
-	offset   string
-	revised  bool
-	gain     int
-	version  int
-	progress int32
-	changed  chan struct{}
+	mu           sync.Mutex
+	saved        map[string]string
+	offset       string
+	revised      bool
+	tableRefresh int
+	gain         int
+	version      int
+	progress     int32
+	changed      chan struct{}
 }
 
 // newApp registers every route. onCall, when set, observes each application
@@ -76,6 +77,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
 		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
 		{ID: "slider", Title: "Slider", Subtitle: "Adjust gain in 3 dB steps", Destination: "/gallery/slider"},
+		{ID: "table", Title: "Sortable table", Subtitle: "Sort stock counts or open a row to edit its note", Destination: "/gallery/table"},
 	}, platformControlRows()...)
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
@@ -89,6 +91,8 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		fieldsRoute(demo, called),
 		numberRoute(demo, called),
 		progressRoute(demo, called),
+		tableRoute(demo, called),
+		tableDetailRoute(called),
 		secureTextRoute(called),
 		sliderRoute(demo, called),
 		documentRoute(demo, called),
@@ -943,7 +947,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilitySecondaryWindows, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilitySecondaryWindows, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityTable, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
