@@ -210,6 +210,11 @@ renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
 documents and single-file streams. The active window or sheet owns the
 Windows Open or Save As dialog and the stream's cancellable copy dialog.
+When Windows SAPI5 has an installed voice, both `win32` and Windows `gpu`
+advertise `text-to-speech/v1` with `speak` and run synthesis off the UI
+thread using `SPF_IS_NOT_XML` and `SPF_ASYNC`, purging playback on cancel,
+navigation, modal sheets, window close, or shutdown; `speech-recognition/v1`
+is not advertised. See [foreground speech](../speech.md#windows-win32-and-gpu).
 The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off

@@ -1,8 +1,12 @@
 # Foreground speech
 
-Native iOS and [Android](android.md#speech) support `text-to-speech/v1` and
-`speech-recognition/v1`. Return a `nativeui.ServiceRequest` from an explicit
-action and register a `nativeui.ServiceRespond` for its ID.
+Native iOS, [Android](android.md#speech), and Windows desktop renderers
+(Win32 and Windows GPU) support foreground speech through `device/speech`.
+iOS and Android support `text-to-speech/v1` and `speech-recognition/v1`;
+Windows Win32 and Windows GPU support `text-to-speech/v1` (`speech.Speak`)
+only and leave `speech-recognition/v1` unadvertised. Return a
+`nativeui.ServiceRequest` from an explicit action and register a
+`nativeui.ServiceRespond` for its ID.
 
 ```go
 nativeui.ServiceRequest{ID: "speech", Speech: &speech.Request{
@@ -35,6 +39,41 @@ provider's final transcription reaches Go. The adapter streams audio to
 Apple's speech framework, which may process it online. The app stops the
 microphone or synthesizer on cancellation, interruption, or backgrounding,
 and dismisses the sheet before delivering the outcome.
+
+## Windows (Win32 and GPU)
+
+The Windows Win32 (`render/windows`) and Windows GPU (`render/desktop`)
+renderers implement `text-to-speech/v1` with the `speak` operation through
+pure-Go Windows SAPI5 COM (`ISpVoice`). `speech-recognition/v1`
+(`speech.Recognize`) is not advertised or admitted on Windows.
+
+- **Availability discovery:** At startup, the window probes `ISpVoice` and its
+  default voice token without prompting or speaking, handling existing STA and
+  MTA COM apartments safely. If SAPI5 or a voice is unavailable,
+  `text-to-speech/v1` is not advertised.
+- **Plain-text synthesis:** Playback runs off the UI thread with
+  `SPF_IS_NOT_XML | SPF_ASYNC`, so raw application or user text is never
+  interpreted as SSML/XML or a file path.
+- **Language selection:** An empty `Language` uses the default SAPI5 voice. A
+  non-empty BCP 47 tag is matched best-effort against installed SAPI5 voices
+  (exact language, script, and region first; then language-only or regional
+  fallback within the same base language and compatible script, preferring the
+  default voice on ties). If no installed voice matches, the request settles as
+  `unsupported`.
+- **Foreground ownership and cancellation:** One utterance runs at a time per
+  window. Cancelling playback (Escape on Win32, the Cancel dialog on Windows
+  GPU), navigating away, closing or covering the owning screen with a modal
+  sheet, closing the window, or shutting down immediately purges SAPI5 playback
+  with `SPF_PURGEBEFORESPEAK`. Stale completions from inactive screens settle
+  as `cancelled` without disturbing the current screen, draft, selection, or
+  focus.
+
+Portable Go tests cover request validation, flag sanitization, cancellation and
+purge behavior, voice language matching, runtime admission, controller
+ownership, and GPU dispatch. Windows-only tests cover the real SAPI5 COM probe
+under STA and MTA apartments and controlled Win32 dispatch and close
+cancellation. Audible speaker playback and screen-reader coexistence checks are
+**NOT RUN**.
 
 ## Example and checks
 

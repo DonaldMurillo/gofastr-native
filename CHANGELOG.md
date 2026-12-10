@@ -12,6 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Win32 and Windows GPU renderers support foreground text-to-speech through
+  `text-to-speech/v1` (`speech.Speak`) using pure-Go Windows SAPI5 COM
+  (`ISpVoice`). Spoken text runs off the UI thread with `SPF_IS_NOT_XML` and
+  `SPF_ASYNC`, matches optional BCP 47 `Language` tags against installed SAPI5
+  voices, and purges playback on cancel, navigation, modal sheets, window
+  close, or shutdown. `speech-recognition/v1` remains unadvertised on Windows.
+  See [foreground speech](docs/speech.md#windows-win32-and-gpu).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

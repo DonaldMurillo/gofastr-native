@@ -12,6 +12,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
 
@@ -76,9 +77,18 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
 		return
 	}
-	if definition.Speech != nil && session.contract.Renderer != "android" {
-		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
-		return
+	if request := definition.Speech; request != nil && session.contract.Renderer != "android" {
+		windowsTTS := (session.contract.Renderer == "win32" || session.contract.Renderer == "gpu") &&
+			request.Operation == speech.Speak &&
+			session.contract.OperationSupport(CapabilityTextToSpeech, string(speech.Speak)) == SupportAvailable
+		if !windowsTTS {
+			message := "Speech services require a supporting native renderer."
+			if request.Operation == speech.Speak {
+				message = "Text-to-speech is unavailable in this window."
+			}
+			reply.Error = commandFailure("unsupported", message)
+			return
+		}
 	}
 	if definition.BackgroundJob != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
