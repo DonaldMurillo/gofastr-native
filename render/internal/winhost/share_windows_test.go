@@ -1,6 +1,7 @@
 package winhost
 
 import (
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestShareRequiresValidTextAndOwner(t *testing.T) {
 }
 
 func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
-	if !ShareAvailable() {
+	if supported, _ := shareSupport(); !supported {
 		t.Skip("Windows sharing is unavailable")
 	}
 	runtime.LockOSThread()
@@ -76,13 +77,7 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 				s.close()
 			}
 		}()
-		name := newHString("Windows.ApplicationModel.DataTransfer.DataPackage")
-		defer windowsDeleteString.Call(name)
-		var data *shareCOM
-		activate := combase.NewProc("RoActivateInstance")
-		if hr, _, _ := activate.Call(name, uintptr(unsafe.Pointer(&data))); int32(hr) < 0 || data == nil {
-			t.Fatalf("activate DataPackage: %#x", hr)
-		}
+		data := activateTestSharePackage(t)
 		defer data.release()
 		s.completed = s.watch(data, &iidPackageCompletion, packageAddShareCompleted, iidShareCompleted, nativeui.EffectCompleted)
 		if s.completed.source == nil {
@@ -107,12 +102,21 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 	}
 
 	first := begin(func(status nativeui.EffectStatus) {
-		if status != nativeui.EffectCompleted {
+		if status != nativeui.EffectCancelled {
 			t.Errorf("first share reported %q", status)
 		}
 	})
-	first.finish(nativeui.EffectCompleted)
+	canceledFiles, err := os.MkdirTemp(t.TempDir(), "canceled-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.offeredDir = canceledFiles
+	first.observe(nativeui.EffectCancelled)
+	first.finish(nativeui.EffectCancelled)
 	checkReleased(first)
+	if _, err := os.Stat(canceledFiles); !os.IsNotExist(err) {
+		t.Fatalf("cancelled share kept staged files: %v", err)
+	}
 	seen := 0
 	second := begin(func(status nativeui.EffectStatus) {
 		seen++
@@ -120,11 +124,19 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 			t.Errorf("destroyed owner reported %q", status)
 		}
 	})
+	preparingFiles, err := os.MkdirTemp(t.TempDir(), "preparing-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.preparing = &fileSharePreparation{dir: preparingFiles}
 	if ok, _, err := destroy.Call(hwnd); ok == 0 {
 		t.Fatal(err)
 	}
 	alive = false
 	checkReleased(second)
+	if _, err := os.Stat(preparingFiles); !os.IsNotExist(err) {
+		t.Fatalf("destroyed owner kept pending files: %v", err)
+	}
 	second.finish(nativeui.EffectFailed)
 	if seen != 1 {
 		t.Fatalf("owner destruction answered %d times", seen)

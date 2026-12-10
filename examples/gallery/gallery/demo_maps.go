@@ -9,7 +9,7 @@ import (
 )
 
 func mapRow() nativeui.Row {
-	return nativeui.Row{ID: "map", Title: "Map", Subtitle: "Pins and optional location (iOS and configured Android builds)", Destination: "/gallery/map"}
+	return nativeui.Row{ID: "map", Title: "Map", Subtitle: "Pins and place details", Destination: "/gallery/map"}
 }
 
 func appendMapRoutes(routes []nativeui.Route) []nativeui.Route {

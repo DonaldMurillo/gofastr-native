@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.webkit.WebView;
@@ -27,7 +29,9 @@ public final class WebViewServices {
     private static final String TAG = "gofastr-native";
     private static final String CHANNEL = "__gofastrAndroidSnapshots";
     private static final String CONTACT_PHONE = "contact-phone";
+    private static final String REMINDER = "reminder-";
     private static final long CONFIRM_TIMEOUT_MILLIS = 1500;
+    private static final long PERMISSION_TIMEOUT_MILLIS = 60000;
     // The page sends a fixed tuple of unescaped ASCII strings and a
     // positive integer. Full matching rejects extras and ambiguous JSON.
     private static final Pattern MESSAGE = Pattern.compile(
@@ -38,9 +42,15 @@ public final class WebViewServices {
     private final Snapshots provider;
     private final Activity host;
     private final Contacts contacts;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    // Separate from the shell's 50x requests and the contact picker's 4096+ codes.
+    private int nextPermissionCode = 600;
+    private int permissionCode;
     private Document document;
     private boolean foreground;
     private boolean closed;
+
+    private enum Permission { GRANTED, DENIED, CANCELLED }
 
     private static final class Document {
         String token;
@@ -48,6 +58,7 @@ public final class WebViewServices {
         long lastMessage;
         final Set<String> consumed = new HashSet<>();
         String serviceId, operation;
+        JSONObject notification;
         Pending pending;
     }
 
@@ -55,12 +66,18 @@ public final class WebViewServices {
         final long id;
         final long deadline = SystemClock.elapsedRealtime() + CONFIRM_TIMEOUT_MILLIS;
         final String serviceId, operation;
+        final JSONObject notification;
         boolean picking;
         JSONObject contactResult;
-        Pending(long id, String serviceId, String operation) {
+        long permissionDeadline;
+        Permission permission;
+        boolean checkingPermissionReturn;
+        Runnable permissionTimeout;
+        Pending(long id, String serviceId, String operation, JSONObject notification) {
             this.id = id;
             this.serviceId = serviceId;
             this.operation = operation;
+            this.notification = notification;
         }
     }
 
@@ -101,6 +118,7 @@ public final class WebViewServices {
     }
 
     public void navigationStarted() {
+        if (document != null && document.pending != null) clearPending(document);
         document = null;
         contacts.dispose();
     }
@@ -120,23 +138,29 @@ public final class WebViewServices {
     public void resume() {
         foreground = !closed;
         Document page = document;
-        if (current(page) && page.pending != null && page.pending.contactResult != null)
-            deliverContact(page, page.pending);
+        if (!current(page) || page.pending == null) return;
+        Pending pending = page.pending;
+        if (pending.contactResult != null) deliverContact(page, pending);
+        if (pending.permission != null) finishPermission(page, pending);
     }
 
     public void pause() {
         foreground = false;
         Document page = document;
-        // The system picker itself pauses the Activity.
-        if (current(page) && page.pending != null && !page.pending.picking) {
-            Pending pending = page.pending;
-            page.pending = null;
-            send(page.sender, pending.id, JSON.object("status", "cancelled"));
-        }
+        // The picker and notification permission prompt can pause the Activity.
+        if (current(page) && page.pending != null && !page.pending.picking && page.pending.permissionDeadline == 0)
+            settle(page, JSON.object("status", "cancelled"));
+    }
+
+    public void stop() {
+        Document page = document;
+        if (current(page) && page.pending != null && page.pending.notification != null)
+            settle(page, JSON.object("status", "cancelled"));
     }
 
     public void close() {
         closed = true;
+        permissionCode = 0;
         navigationStarted();
         try { WebViewCompat.removeWebMessageListener(web, CHANNEL); }
         catch (RuntimeException unavailable) { Log.w(TAG, "Could not remove the WebView service listener", unavailable); }
@@ -150,22 +174,28 @@ public final class WebViewServices {
         if (!id.matches("[a-f0-9]{32}")) return;
         String operation = snapshot.optString("operation");
         if (operation.isEmpty()) {
+            page.consumed.add(id);
             if (page.pending != null && id.equals(page.pending.serviceId)) {
-                Pending pending = page.pending;
-                page.pending = null;
-                if (pending.picking) contacts.dispose();
-                send(page.sender, pending.id, JSON.object("status", "cancelled"));
+                if (page.pending.picking) contacts.dispose();
+                settle(page, JSON.object("status", "cancelled"));
             }
             if (id.equals(page.serviceId)) {
-                page.consumed.add(id);
                 page.serviceId = null;
                 page.operation = null;
+                page.notification = null;
             }
-        } else if (!page.consumed.contains(id) && ("network-status".equals(operation) || "device-info".equals(operation) ||
-                "battery".equals(operation) || CONTACT_PHONE.equals(operation))) {
-            page.serviceId = id;
-            page.operation = operation;
+            return;
         }
+        if (page.consumed.contains(id)) return;
+        JSONObject notification = snapshot.optJSONObject("notification");
+        String reminder = reminderOperation(operation);
+        if (reminder != null) {
+            if (notification == null || !reminder.equals(notification.optString("operation"))) return;
+        } else if (!"network-status".equals(operation) && !"device-info".equals(operation) &&
+                !"battery".equals(operation) && !CONTACT_PHONE.equals(operation)) return;
+        page.serviceId = id;
+        page.operation = operation;
+        page.notification = reminder == null ? null : notification;
     }
 
     void receive(WebView view, Uri source, boolean mainFrame, String message, JavaScriptReplyProxy reply) {
@@ -189,11 +219,13 @@ public final class WebViewServices {
                 !operation.equals(page.operation) || page.consumed.contains(serviceId)) return;
         page.lastMessage = id;
         page.consumed.add(serviceId);
+        JSONObject notification = page.notification;
+        page.notification = null;
         if (!foreground || page.pending != null) {
             send(reply, id, JSON.object("status", foreground ? "failed" : "cancelled"));
             return;
         }
-        Pending pending = new Pending(id, serviceId, operation);
+        Pending pending = new Pending(id, serviceId, operation, notification);
         page.pending = pending;
         // Confirm which document the renderer can execute in now, even if a
         // navigation or visibility callback is still waiting on the UI thread.
@@ -201,8 +233,16 @@ public final class WebViewServices {
             web.evaluateJavascript(documentCheck(page) + " && !document.hidden",
                     result -> complete(page, pending, "true".equals(result)));
         } catch (RuntimeException departed) {
-            page.pending = null;
-            send(reply, id, JSON.object("status", "cancelled"));
+            if (page.pending == pending) settle(page, JSON.object("status", "cancelled"));
+        }
+    }
+
+    private static String reminderOperation(String operation) {
+        switch (operation) {
+            case REMINDER + "status": return "status";
+            case REMINDER + "schedule": return "schedule";
+            case REMINDER + "cancel": return "cancel";
+            default: return null;
         }
     }
 
@@ -214,31 +254,127 @@ public final class WebViewServices {
         if (available("battery")) device.put("battery");
         JSONArray contactModes = new JSONArray();
         if (available(CONTACT_PHONE)) contactModes.put("single-phone");
-        return JSON.object("network/v1", network, "deviceinfo/v1", device, "contacts/v1", contactModes);
+        JSONArray reminders = new JSONArray();
+        for (String operation : new String[]{"status", "schedule", "cancel"}) {
+            if (available(REMINDER + operation)) reminders.put(operation);
+        }
+        return JSON.object("network/v1", network, "deviceinfo/v1", device, "contacts/v1", contactModes,
+                "notifications/v1", reminders);
     }
 
     private boolean available(String operation) {
-        try { return CONTACT_PHONE.equals(operation) ? Contacts.supportsSinglePhone(host) : provider.available(operation); }
+        try {
+            if (CONTACT_PHONE.equals(operation)) return Contacts.supportsSinglePhone(host);
+            String reminder = reminderOperation(operation);
+            return reminder != null ? Reminders.available(host, reminder) : provider.available(operation);
+        }
         catch (RuntimeException unavailable) { return false; }
     }
 
     private void complete(Document page, Pending pending, boolean visibleDocument) {
-        if (!foreground || !current(page) || page.pending != pending || pending.picking) return;
+        if (!foreground || !current(page) || page.pending != pending || pending.picking || pending.permissionDeadline != 0) return;
         JSONObject result;
         try {
             if (!visibleDocument || SystemClock.elapsedRealtime() >= pending.deadline) result = JSON.object("status", "cancelled");
             else if (CONTACT_PHONE.equals(pending.operation)) {
                 startContact(page, pending);
                 return;
-            } else result = provider.available(pending.operation) ? provider.read(pending.operation) : JSON.object("status", "unsupported");
+            } else if (!available(pending.operation)) result = JSON.object("status", "unsupported");
+            else if (pending.notification == null) result = provider.read(pending.operation);
+            else if ((REMINDER + "schedule").equals(pending.operation) && Reminders.needsPermission(host)) {
+                requestReminderPermission(page, pending);
+                return;
+            } else result = Reminders.perform(host, pending.notification);
         } catch (SecurityException denied) {
             result = JSON.object("status", "denied");
         } catch (Exception failed) {
             result = JSON.object("status", "failed");
         }
         if (!foreground || !current(page) || page.pending != pending) return;
+        settle(page, result);
+    }
+
+    private void requestReminderPermission(Document page, Pending pending) {
+        // Validate the device-local time before prompting. Validate it again after the prompt.
+        try { Reminders.futureTime(pending.notification); }
+        catch (Exception invalid) {
+            settle(page, Reminders.invalidTime());
+            return;
+        }
+        if (permissionCode != 0 || nextPermissionCode >= 4096) {
+            settle(page, JSON.object("status", "failed"));
+            return;
+        }
+        pending.permissionDeadline = SystemClock.elapsedRealtime() + PERMISSION_TIMEOUT_MILLIS;
+        pending.permissionTimeout = () -> {
+            if (page.pending != pending) return;
+            if (current(page)) settle(page, JSON.object("status", "cancelled"));
+            else clearPending(page);
+        };
+        main.postDelayed(pending.permissionTimeout, PERMISSION_TIMEOUT_MILLIS);
+        page.sender.postMessage(JSON.object("id", pending.id, "started", true).toString());
+        permissionCode = nextPermissionCode++;
+        try { host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, permissionCode); }
+        catch (RuntimeException unavailable) {
+            permissionCode = 0;
+            throw unavailable;
+        }
+    }
+
+    public boolean permissionResult(int code, String[] permissions, int[] results) {
+        if (permissionCode == 0 || permissionCode != code) return false;
+        permissionCode = 0;
+        Document page = document;
+        if (!current(page) || page.pending == null || page.pending.permissionDeadline == 0) return true;
+        Pending pending = page.pending;
+        if (permissions.length != 1 || results.length != 1 || !Manifest.permission.POST_NOTIFICATIONS.equals(permissions[0])) {
+            pending.permission = Permission.CANCELLED;
+        } else {
+            pending.permission = results[0] == PackageManager.PERMISSION_GRANTED ? Permission.GRANTED : Permission.DENIED;
+        }
+        if (foreground) finishPermission(page, pending);
+        return true;
+    }
+
+    private void finishPermission(Document page, Pending pending) {
+        if (pending.checkingPermissionReturn) return;
+        pending.checkingPermissionReturn = true;
+        try {
+            web.evaluateJavascript(documentCheck(page), result -> {
+                pending.checkingPermissionReturn = false;
+                if (!foreground || !current(page) || page.pending != pending) return;
+                if (!"true".equals(result)) {
+                    clearPending(page);
+                    return;
+                }
+                JSONObject outcome;
+                try {
+                    if (SystemClock.elapsedRealtime() >= pending.permissionDeadline || pending.permission == Permission.CANCELLED)
+                        outcome = JSON.object("status", "cancelled");
+                    else if (pending.permission == Permission.DENIED) outcome = Reminders.denied(pending.notification);
+                    else outcome = Reminders.perform(host, pending.notification);
+                } catch (SecurityException denied) {
+                    outcome = Reminders.denied(pending.notification);
+                } catch (Exception failed) {
+                    outcome = JSON.object("status", "failed");
+                }
+                settle(page, outcome);
+            });
+        } catch (RuntimeException departed) {
+            if (page.pending == pending) clearPending(page);
+        }
+    }
+
+    private void clearPending(Document page) {
+        Pending pending = page.pending;
         page.pending = null;
-        send(page.sender, pending.id, result);
+        if (pending.permissionTimeout != null) main.removeCallbacks(pending.permissionTimeout);
+    }
+
+    private void settle(Document page, JSONObject result) {
+        long id = page.pending.id;
+        clearPending(page);
+        send(page.sender, id, result);
     }
 
     private static String documentCheck(Document page) {
