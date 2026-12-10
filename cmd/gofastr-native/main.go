@@ -78,6 +78,7 @@ Flags (build, run):
   --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
+  --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
   --secure-storage  enable Keychain/Keystore storage and authentication

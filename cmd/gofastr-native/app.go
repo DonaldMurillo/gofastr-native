@@ -105,6 +105,7 @@ type app struct {
 	PlayBilling        playBillingConfig
 	ARCoreAAR          string
 	AndroidMapConfig   string
+	OAuthRedirect      androidOAuthRedirect
 	androidMapConfig   string
 	ARCoreComponents   string
 	AppGroup           string
