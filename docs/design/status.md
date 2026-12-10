@@ -2368,9 +2368,17 @@ subscriptions and consumable purchases remain open in
 [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
-are available in UIKit and native Android. UIKit reports unknown internet
-validation on connected paths and unknown battery details when the OS cannot
-supply them. WebView is unsupported.
+are available in UIKit, native Android, and the generated Android WebView host.
+The WebView host negotiates `info`, `battery`, and opt-in `status` individually
+when the engine supports the origin-scoped AndroidX listener. It checks the
+foreground main document and Go's issued service ID before reading. Controlled
+Java, Go, and Node checks cover discovery, admission, cancellation, and
+settlement. The CLI built a debug WebView APK with both ABIs and the generated
+Go bindings. Emulator, physical device, and accessibility acceptance for the
+snapshot bridge are **NOT RUN**. See [WebView hosting](../webview-hosting.md#android-native-snapshots).
+
+UIKit reports unknown internet validation on connected paths and unknown
+battery details when the OS cannot supply them.
 
 [App lifecycle subscriptions](../mobile-lifecycle.md#foreground-and-background-events)
 use UIKit and native Android foreground and background events. The Android

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,13 @@ func TestAndroidNamedBackgroundJobsManifestAndHost(t *testing.T) {
 	if bytes.Contains(manifest, []byte("NamedBackgroundService")) {
 		t.Fatal("named jobs enabled by default")
 	}
+	activity, err := render("templates/android/NativeActivity.java.tmpl", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(activity, []byte("backgroundJobIDs()")) {
+		t.Fatal("native activity overrides named job IDs without opt-in")
+	}
 	a.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs("sync,upload")
 	if err != nil {
 		t.Fatal(err)
@@ -35,9 +43,23 @@ func TestAndroidNamedBackgroundJobsManifestAndHost(t *testing.T) {
 	if validateDeviceFeatures(a, "android-emu") == nil {
 		t.Fatal("named jobs accepted for WebView")
 	}
+	webviewManifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(webviewManifest, []byte("android.permission.ACCESS_NETWORK_STATE")) {
+		t.Fatal("native named jobs granted network state permission to WebView")
+	}
 	a.Renderer = "native"
 	if err := validateDeviceFeatures(a, "android-emu"); err != nil {
 		t.Fatal(err)
+	}
+	activity, err = render("templates/android/NativeActivity.java.tmpl", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(activity, []byte("backgroundJobIDs() { return NamedBackgroundService.JOB_IDS; }")) {
+		t.Fatal("native activity does not expose the declared named job IDs")
 	}
 	for _, refresh := range []bool{false, true} {
 		a.BackgroundRefresh = refresh
@@ -83,7 +105,17 @@ func TestAndroidNamedBackgroundJobIDs(t *testing.T) {
 	if first[0] != second[2] || first[1] != second[1] || first[0].ID == first[1].ID || first[0].ID < 0x40000000 || first[0].ID > 0x5fffffff {
 		t.Fatalf("unstable or shared job IDs: %v and %v", first, second)
 	}
-	for _, names := range []string{"a,a", "a,", "A", "a/../b", strings.Repeat("job,", 32) + "last"} {
+	names := make([]string, 33)
+	for i := range names {
+		names[i] = fmt.Sprintf("job%d", i)
+	}
+	if got, err := parseAndroidBackgroundJobs(strings.Join(names[:32], ",")); err != nil || len(got) != 32 {
+		t.Fatalf("expected 32 distinct job IDs, got %d: %v", len(got), err)
+	}
+	if _, err := parseAndroidBackgroundJobs(strings.Join(names, ",")); err == nil {
+		t.Fatal("accepted 33 distinct job names")
+	}
+	for _, names := range []string{"a,a", "a,", "A", "a/../b"} {
 		if _, err := parseAndroidBackgroundJobs(names); err == nil {
 			t.Errorf("accepted %q", names)
 		}

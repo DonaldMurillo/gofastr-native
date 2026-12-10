@@ -110,6 +110,8 @@ public final class NamedBackgroundJobsFixture {
         await(oldWork.cancelled, "replacement cancelled old run");
         check(!service.onStartJob(old) && !service.onStopJob(old), "stale OS callbacks accepted");
         check(service.onStartJob(next), "replacement could not queue");
+        check(service.deliveries.poll(200, TimeUnit.MILLISECONDS) == null,
+                "replacement started before the old worker exited");
         oldWork.release.countDown();
         Handler.drainOne();
         check(service.completions.isEmpty(), "stale worker finished the replacement");
@@ -169,6 +171,8 @@ public final class NamedBackgroundJobsFixture {
         await(stopped.cancelled, "constraint loss did not cancel current execution");
         JobParameters retry = new JobParameters(job);
         check(service.onStartJob(retry), "retry could not queue");
+        check(service.deliveries.poll(200, TimeUnit.MILLISECONDS) == null,
+                "retry started before the stopped worker exited");
         stopped.release.countDown();
         Handler.drainOne();
         check(service.completions.isEmpty(), "stopped attempt settled the retry");
