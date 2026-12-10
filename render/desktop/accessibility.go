@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // Accessibility semantics for the GPU desktop renderer.
@@ -45,6 +47,7 @@ const (
 	accMenuItemRole
 	accSliderRole
 	accImageRole
+	accProgressRole
 )
 
 func (r accRole) selectionContainer() bool { return r == accListRole || r == accTabRole }
@@ -61,7 +64,7 @@ type accElement struct {
 	Value     string // committed field text, selected option, or row cells
 	Help      string // field error text, exposed as UIA HelpText
 	Enabled   bool
-	ReadOnly  bool // a field that takes the focus but refuses edits
+	ReadOnly  bool
 	Checked   bool
 	Selected  bool
 	Expanded  bool
@@ -77,8 +80,9 @@ type accElement struct {
 	// Caret and Anchor are the focused field's caret and selection
 	// anchor, in runes into Value; -1 when no field is focused.
 	Caret, Anchor int
-	// Min, Max and Step are a slider's range.
+	// Min, Max and Step describe a numeric control's range.
 	Min, Max, Step float64
+	RangeValue     float64
 	static         bool
 }
 
@@ -170,11 +174,15 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		case sliderNode:
 			r := item.node.value.(Range)
 			add(accElement{
-				Key: item.node.key, Role: accSliderRole, Name: r.Label,
+				Key: item.node.key, Role: accSliderRole, Name: r.Label, Help: item.node.help,
 				Min: r.Min, Max: r.Max, Step: r.Step,
-				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', 6, 64),
+				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', -1, 64),
 				Enabled: item.focusable(), Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
+		case progressNode:
+			progress := item.node.value.(nativeui.Progress)
+			add(accElement{Key: item.node.key, Role: accProgressRole, Name: progress.Label, ReadOnly: true,
+				Enabled: true, Max: float64(progress.Max), RangeValue: float64(progress.Value), Box: item.box, Parent: -1})
 		case surfaceNode:
 			if label := item.node.value.(Surface).Label; label != "" {
 				add(accElement{Key: item.node.key, Role: accTextRole, Name: label, Enabled: true, Box: item.box, Parent: -1})
@@ -321,10 +329,10 @@ func (s *accSnapshot) hash() {
 	for i := range s.Elements {
 		e := &s.Elements[i]
 		fmt.Fprintf(structure, "%d|%s|%d|%d|%d;", i, e.Key, e.Row, e.Role, e.Parent)
-		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d|%g,%g,%g|%d,%d,%d,%d;",
+		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d|%g,%g,%g,%g|%d,%d,%d,%d;",
 			i, e.Key, e.Role, e.Name, e.Value, e.Help,
 			e.Enabled, e.ReadOnly, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
-			e.Caret, e.Anchor, e.Min, e.Max, e.Step, e.Box.Min.X, e.Box.Min.Y, e.Box.Max.X, e.Box.Max.Y)
+			e.Caret, e.Anchor, e.Min, e.Max, e.Step, e.RangeValue, e.Box.Min.X, e.Box.Min.Y, e.Box.Max.X, e.Box.Max.Y)
 	}
 	fmt.Fprintf(state, "focus=%d|size=%d,%d", s.Focus, s.Size.X, s.Size.Y)
 	s.Structure, s.State = structure.Sum64(), state.Sum64()

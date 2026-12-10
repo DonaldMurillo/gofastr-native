@@ -354,7 +354,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
 		} else {
-			reply.Screen = &Screen{Route: screen.Route, Images: screen.Images, Attachments: screen.Attachments,
+			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
 		}
 		return reply
@@ -374,7 +374,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	session.revision = command.Revision
 	if session.editor != nil && command.Kind != "action" {
 		values := currentEditorValues(session, command.Values)
-		if failure := disabledFieldChanges(session.screen, values); failure != nil {
+		if failure := editorFieldChanges(session.screen, values); failure != nil {
 			reply.Error, reply.Editor = failure, runtime.editorState(session)
 			return reply
 		}
@@ -476,14 +476,18 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 				session.draft, session.draftStored = &revision, true
 			}
 			if found && (draft.Pending || draft.Outcome == behavior.SaveUnknown || !maps.Equal(draft.Current, draft.Baseline)) {
-				current := map[string]string(editorValues(screen, draft.Current))
+				current := editorValues(screen, draft.Current)
+				baseline := editorValues(screen, draft.Baseline)
 				for _, field := range screen.Form.Fields {
-					if field.Disabled {
+					if field.Disabled || field.Kind == "slider" && fieldValueError(field, current[field.Key], false) != "" {
 						current[field.Key] = field.Value
 					}
+					if field.Kind == "slider" && (field.Disabled || fieldValueError(field, baseline[field.Key], false) != "") {
+						baseline[field.Key] = field.Value
+					}
 				}
-				draft.Current = behavior.Values(current)
-				session.restoreBaseline = behavior.Values(editorValues(screen, draft.Baseline))
+				draft.Current = current
+				session.restoreBaseline = baseline
 				if err := session.editor.Restore(draft); err != nil {
 					rollbackOwner()
 					reply.Error = commandFailure("draft", "The local draft could not be restored safely.")
@@ -576,7 +580,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		if session.editor != nil {
 			fields := editorValues(session.screen, inputValues)
 			_, unavailable := availableAction(session.screen, command.Action, inputValues)
-			if unavailable == nil && disabledFieldChanges(session.screen, fields) == nil {
+			if unavailable == nil && editorFieldChanges(session.screen, fields) == nil {
 				session.editor.Checkpoint(fields)
 				runtime.persist(ctx, session)
 			}
@@ -973,12 +977,18 @@ func continuationValues(session *runtimeSession, action string, original, submit
 	return values, err
 }
 
-func disabledFieldChanges(screen Screen, values map[string]string) *ActionError {
+// editorFieldChanges rejects values the renderer cannot show. Text edits,
+// including incomplete numeric text, can still be recovered from a draft.
+func editorFieldChanges(screen Screen, values map[string]string) *ActionError {
 	fields := make(map[string]string)
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
 			if field.Disabled && values[field.Key] != field.Value {
 				fields[field.Key] = "This control is disabled."
+			} else if field.Kind == "slider" {
+				if message := fieldValueError(field, values[field.Key], false); message != "" {
+					fields[field.Key] = message
+				}
 			}
 		}
 	}

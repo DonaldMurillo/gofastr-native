@@ -129,7 +129,8 @@ func checkFileWiring(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as? [String: Any]
             let capabilities = hello?["capabilities"] as? [String: String]
-            expect(capabilities?["files/v1"] == "available" && hello?["operations"] == nil, "hello advertises bounded files only")
+            let operations = hello?["operations"] as? [String: [String]]
+            expect(capabilities?["files/v1"] == "available" && operations?["files/v1"] == nil, "hello advertises bounded files only")
             return reply(#""connection":"appkit-fixture""#)
         case "open":
             if input["route"] as? String == "/sheet" { return reply(#""instance":"sheet","screen":"# + sheetScreen) }

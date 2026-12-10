@@ -97,12 +97,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 - [Speech services](#speech) speak text and transcribe one utterance using
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
-- Reminders use app-scoped notification channels and inexact alarms. Scheduling
-  validates future local time and requests notification permission when needed.
-  Status/cancel do not request permission. Stored alarms are restored after a
-  device restart or app update; notification taps open a Go route through the
-  navigation guard. Android can delay inexact alarms. Force-stop prevents OS
-  delivery until the app runs again. No exact-alarm permission is requested.
+- [Local reminders](#local-reminders) use the app's notification channel and
+  inexact alarms. Android supports one-shot and opt-in repeating schedules.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
   the native Android renderer; `--location-usage` is optional and unused on
@@ -146,6 +142,56 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Local reminders
+
+Native Android advertises `repeating-notifications/v1` alongside
+`notifications/v1`. Check `nativeui.CapabilityRepeatingNotifications` in the
+negotiated contract before offering a repeating reminder. The runtime rejects a
+repeat request if the renderer did not advertise support. A Go action can return
+the following request after registering its service ID and destination route.
+Use a future date and time on the device.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "reminder-schedule",
+    Notification: &notifications.Request{
+        Operation:  notifications.Schedule,
+        Identifier: "notes:42",
+        Title:      "Review your note",
+        Route:      "/notes/42",
+        Date:       date,
+        Time:       clock,
+        Repeat:     notifications.RepeatEvery7Days,
+    },
+}}, nil
+```
+
+`RepeatEvery24Hours` and `RepeatEvery7Days` are fixed intervals. Omit
+`Repeat` for a one-shot reminder. Android interprets the first
+`YYYY-MM-DD` date and `HH:MM` time in the device's current time zone and
+rejects past or nonexistent times. After scheduling, the repeat stays anchored
+to that first instant. Changing time zone or crossing daylight saving time can
+shift the displayed local time of later occurrences.
+
+Android uses [inexact alarms](https://developer.android.com/develop/background-work/services/alarms#set-an-inexact-alarm)
+and can delay delivery. A late alarm can post once, then the provider arms the
+first future occurrence in the original series. It skips any other missed
+occurrences. After Android sends the boot or app-update broadcast, the provider
+re-arms future reminders, skips past one-shot reminders, and advances overdue
+repeats to their next future occurrence without posting a catch-up notification.
+Force-stop can interrupt delivery. If Android removes the alarms, schedule the
+reminder again using the same identifier.
+
+Only a schedule can prompt for the existing notification permission. Disabling
+notifications suppresses display while already-scheduled repeats keep their
+cadence. The provider uses the existing boot permission and requires no
+exact-alarm access. Scheduling again with the same app-owned identifier
+replaces the series, including when switching between one-shot and repeating.
+Cancel removes the pending schedule and its displayed notification. Status
+reads stored schedule state and app notification access without requesting
+permission. It cannot confirm delivery. A notification tap still opens the
+registered Go route through the navigation guard.
 
 ## Speech
 
