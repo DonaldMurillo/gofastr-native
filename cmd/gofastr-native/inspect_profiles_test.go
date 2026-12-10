@@ -77,7 +77,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
 
-	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "...serviceCapabilities"))
+	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
 	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))
 	files := regexp.MustCompile(`capability: '(available|fallback|unavailable)'`).FindStringSubmatch(read("render/webview/files.js"))
 	if len(files) != 2 {

@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestPlayPurchaseTransactionValidation(t *testing.T) {
+	id := "play_" + strings.Repeat("a", 64)
+	valid := Transaction{ID: id, OriginalID: id, ProductID: "demo.unlock", Type: NonConsumable, PurchasedAt: 1}
+	request := Request{Operation: Purchase, ProductID: valid.ProductID}
+	result := func(transaction Transaction) Result {
+		return Result{PurchaseState: Purchased, Transaction: &transaction}
+	}
+	if err := request.Accept(result(valid)); err != nil {
+		t.Fatalf("valid Play purchase rejected: %v", err)
+	}
+	setID := func(id string) func(*Transaction) {
+		return func(tx *Transaction) {
+			tx.ID, tx.OriginalID = id, id
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*Transaction)
+	}{
+		{"original ID mismatch", func(tx *Transaction) { tx.OriginalID = "play_" + strings.Repeat("b", 64) }},
+		{"consumable", func(tx *Transaction) { tx.Type = Consumable }},
+		{"short digest", setID(id[:len(id)-1])},
+		{"long digest", setID(id + "a")},
+		{"nonhex digest", setID(id[:len(id)-1] + "x")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transaction := valid
+			test.change(&transaction)
+			if err := request.Accept(result(transaction)); err == nil {
+				t.Fatal("accepted an invalid Play transaction")
+			}
+		})
+	}
+}
+
 func TestRequestValidation(t *testing.T) {
 	for _, r := range []Request{
 		{Operation: Products, ProductIDs: []string{"demo.unlock", "DEMO_123"}},

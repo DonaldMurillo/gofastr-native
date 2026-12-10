@@ -109,6 +109,10 @@ func fileRoutes(service *notes.Service, store *files.Store) []nativeui.Route {
 			}
 		}
 		filePreview := &nativeui.FilePreview{File: nativeui.Attachment{ID: request.Params["handle"], Name: document.Name, MediaType: document.MediaType, Size: len(document.Data), Destination: attachmentRoute(request.Params["id"], request.Params["handle"])}, Caption: "Private attachment stored on this device"}
+		contract, _ := nativeui.RendererContract(ctx)
+		if document.MediaType == "application/pdf" && len(document.Data) > 0 && contract.Capabilities[nativeui.CapabilityPDFPreview] == nativeui.SupportAvailable {
+			filePreview.PDF = &document
+		}
 		if strings.HasPrefix(document.MediaType, "text/") && utf8.Valid(document.Data) && !strings.ContainsRune(string(document.Data), '\x00') {
 			preview := document.Data
 			filePreview.PreviewTitle = "Text preview"

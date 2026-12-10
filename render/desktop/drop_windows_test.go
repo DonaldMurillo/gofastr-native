@@ -157,7 +157,7 @@ func TestWindowsFileDrop(t *testing.T) {
 		func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
 			chooserCalls++
 			return "", nativeui.EffectCancelled
-		})
+		}, nil)
 	h.refresh()
 	h.w.controller.OpenRow(0, 0)
 	h.refresh()
