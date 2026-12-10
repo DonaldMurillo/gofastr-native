@@ -2,6 +2,7 @@ package winhost
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -26,11 +27,17 @@ func TestNetworkProbeStatus(t *testing.T) {
 		{name: "no traffic only", connectivity: 0x1 | 0x2, route: wifi, want: network.Result{Transport: "none"}},
 		{name: "internet over wifi", connectivity: nlmIPv4Internet | nlmIPv6LocalNetwork, route: wifi, cost: 0x1,
 			want: network.Result{Connected: true, Transport: "wifi", Validated: true}},
+		{name: "IPv4 internet only", connectivity: nlmIPv4Internet, route: wifi, cost: 0x1,
+			want: network.Result{Connected: true, Transport: "wifi", Validated: true}},
 		{name: "IPv6 internet only", connectivity: nlmIPv6Internet, route: networkInterface{Type: ifTypeEthernet}, cost: 0x1,
 			want: network.Result{Connected: true, Transport: "ethernet", Validated: true}},
-		{name: "local network only", connectivity: nlmIPv4LocalNetwork, route: networkInterface{Type: ifTypeEthernet},
+		{name: "IPv4 local network only", connectivity: nlmIPv4LocalNetwork, route: networkInterface{Type: ifTypeEthernet},
 			want: network.Result{Connected: true, Transport: "ethernet"}},
-		{name: "subnet only", connectivity: nlmIPv6Subnet, route: networkInterface{Type: ifTypeEthernet},
+		{name: "IPv6 local network only", connectivity: nlmIPv6LocalNetwork, route: networkInterface{Type: ifTypeEthernet},
+			want: network.Result{Connected: true, Transport: "ethernet"}},
+		{name: "IPv4 subnet only", connectivity: nlmIPv4Subnet, route: networkInterface{Type: ifTypeEthernet},
+			want: network.Result{Connected: true, Transport: "ethernet"}},
+		{name: "IPv6 subnet only", connectivity: nlmIPv6Subnet, route: networkInterface{Type: ifTypeEthernet},
 			want: network.Result{Connected: true, Transport: "ethernet"}},
 		{name: "fixed cost", connectivity: nlmIPv4Internet, route: networkInterface{Type: ifTypeWWANPP}, cost: nlmCostFixed,
 			want: network.Result{Connected: true, Transport: "cellular", Metered: true, Validated: true}},
@@ -129,34 +136,94 @@ func TestNetworkServiceAnswersOnceThroughPost(t *testing.T) {
 	}
 }
 
-func TestNetworkServiceTimesOut(t *testing.T) {
+func TestNetworkServiceReturnsOffThread(t *testing.T) {
 	posted := make(chan func(), 2)
+	started := make(chan struct{})
 	release := make(chan struct{})
-	finished := make(chan struct{})
 	service := networkService(func(apply func()) { posted <- apply }, func() (network.Result, error) {
-		defer close(finished)
+		close(started)
 		<-release
-		return network.Result{Connected: true, Transport: "wifi"}, nil
-	}, 10*time.Millisecond)
-	var got error
-	answers := 0
-	service(func(_ network.Result, err error) { answers++; got = err })
+		return network.Result{Connected: true, Transport: "ethernet", Validated: true}, nil
+	}, 5*time.Second)
+	returned := make(chan struct{})
+	var got network.Result
+	go func() {
+		service(func(result network.Result, err error) {
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			got = result
+		})
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("networkService blocked the caller while the read was in flight")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("networkService never started the read goroutine")
+	}
+	close(release)
 	select {
 	case apply := <-posted:
 		apply()
 	case <-time.After(5 * time.Second):
-		t.Fatal("a stuck read never timed out")
+		t.Fatal("networkService never posted after read completed")
 	}
-	close(release)
-	<-finished
-	select {
-	case <-posted:
-		t.Fatal("a late read posted a second answer")
-	case <-time.After(50 * time.Millisecond):
+	if !got.Connected || got.Transport != "ethernet" {
+		t.Fatalf("unexpected result: %+v", got)
 	}
-	if answers != 1 || !errors.Is(got, errNetworkTimeout) {
-		t.Fatalf("answers %d, error %v", answers, got)
+}
+
+func TestNetworkServiceTimesOut(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	const runs = 8
+	for i := range runs {
+		posted := make(chan func(), 2)
+		release := make(chan struct{})
+		finished := make(chan struct{})
+		service := networkService(func(apply func()) { posted <- apply }, func() (network.Result, error) {
+			defer close(finished)
+			<-release
+			return network.Result{Connected: true, Transport: "wifi"}, nil
+		}, 10*time.Millisecond)
+		var got error
+		answers := 0
+		service(func(_ network.Result, err error) { answers++; got = err })
+		select {
+		case apply := <-posted:
+			apply()
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatalf("run %d: a stuck read never timed out", i)
+		}
+		close(release)
+		<-finished
+		if i == 0 {
+			select {
+			case <-posted:
+				t.Fatal("a late read posted a second answer")
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if answers != 1 || !errors.Is(got, errNetworkTimeout) {
+			t.Fatalf("run %d: answers %d, error %v", i, answers, got)
+		}
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= baseline+2 {
+			return
+		}
+		runtime.Gosched()
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed-out reads leaked goroutines: baseline %d, now %d", baseline, runtime.NumGoroutine())
 }
 
 func TestNetworkServiceForwardsErrorOnce(t *testing.T) {
