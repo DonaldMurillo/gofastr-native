@@ -7,11 +7,11 @@ enum MacFiles: Decodable {
     struct Pick: Decodable {
         let title: String
         let extensions: [String]?
-        let maxBytes: Int
+        let maxBytes: Int64
 
-        func suffixes() throws -> [String] {
+        func suffixes(upTo limit: Int64) throws -> [String] {
             let suffixes = extensions ?? []
-            guard !title.isEmpty, title.utf8.count <= 200, (1...MacFileAccess.maximumBytes).contains(maxBytes),
+            guard !title.isEmpty, title.utf8.count <= 200, (1...limit).contains(maxBytes),
                   suffixes.count <= 16, suffixes.allSatisfy({ suffix in
                       suffix.hasPrefix(".") && (2...16).contains(suffix.utf8.count) &&
                           suffix.dropFirst().unicodeScalars.allSatisfy {
@@ -27,7 +27,16 @@ enum MacFiles: Decodable {
         let data: String
     }
 
-    case pick(Pick), export(Export), unsupported, invalid
+    struct StreamExport: Decodable { let name: String }
+
+    case pick(Pick), export(Export), streamPick(Pick), streamExport(StreamExport), unsupported, invalid
+
+    var isStream: Bool {
+        switch self {
+        case .streamPick, .streamExport: return true
+        default: return false
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case pick, export, photo, `extension`, streamPick, streamExport
@@ -42,6 +51,8 @@ enum MacFiles: Decodable {
         switch values.allKeys[0] {
         case .pick: self = (try? values.decode(Pick.self, forKey: .pick)).map(Self.pick) ?? .invalid
         case .export: self = (try? values.decode(Export.self, forKey: .export)).map(Self.export) ?? .invalid
+        case .streamPick: self = (try? values.decode(Pick.self, forKey: .streamPick)).map(Self.streamPick) ?? .invalid
+        case .streamExport: self = (try? values.decode(StreamExport.self, forKey: .streamExport)).map(Self.streamExport) ?? .invalid
         default: self = .unsupported
         }
     }
@@ -49,13 +60,20 @@ enum MacFiles: Decodable {
 
 enum MacFileOutcome: Equatable {
     case picked(name: String, mediaType: String, data: String)
-    case saved, cancelled, denied, unsupported, failed
+    case imported, saved, cancelled, denied, unsupported, failed
+
+    var isImport: Bool {
+        switch self {
+        case .picked, .imported: return true
+        default: return false
+        }
+    }
 
     var wire: [String: Any] {
         switch self {
         case let .picked(name, mediaType, data):
             return ["status": "completed", "file": ["name": name, "mediaType": mediaType, "data": data]]
-        case .saved: return ["status": "completed"]
+        case .imported, .saved: return ["status": "completed"]
         case .cancelled: return ["status": "cancelled"]
         case .denied: return ["status": "denied"]
         case .unsupported: return ["status": "unsupported"]
@@ -74,7 +92,26 @@ enum MacFileAccess {
     }
 
     static func read(_ url: URL, suffixes: [String], limit: Int) throws -> MacFileOutcome {
-        guard url.isFileURL, (1...maximumBytes).contains(limit) else { throw Failure.invalid }
+        guard (1...maximumBytes).contains(limit) else { throw Failure.invalid }
+        return try withInput(url, suffixes: suffixes, limit: Int64(limit)) { handle, _ in
+            var data = Data()
+            while data.count <= limit {
+                guard let chunk = try handle.read(upToCount: limit + 1 - data.count), !chunk.isEmpty else { break }
+                data.append(chunk)
+            }
+            guard data.count <= limit else { throw Failure.tooLarge }
+            return .picked(name: url.lastPathComponent, mediaType: mediaType(of: url), data: data.base64EncodedString())
+        }
+    }
+
+    static func mediaType(of url: URL) -> String {
+        UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+    }
+
+    static func withInput<T>(_ url: URL, suffixes: [String], limit: Int64,
+                             coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
+                             read: (FileHandle, Int64) throws -> T) throws -> T {
+        guard url.isFileURL, limit > 0 else { throw Failure.invalid }
         let name = url.lastPathComponent
         guard isLeafName(name), suffixes.isEmpty || suffixes.contains(where: {
             name.lowercased().hasSuffix($0.lowercased())
@@ -85,8 +122,8 @@ enum MacFileAccess {
         let metadata = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard metadata.isRegularFile == true, metadata.isSymbolicLink != true else { throw Failure.unsupported }
         var coordinationError: NSError?
-        var result: Result<MacFileOutcome, Error>?
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { source in
+        var result: Result<T, Error>?
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { source in
             result = Result {
                 // Inspect the opened object. A substituted symlink or FIFO
                 // must neither disclose another file nor block the worker.
@@ -97,21 +134,15 @@ enum MacFileAccess {
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
                 }
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-                defer { try? handle.close() }
                 var info = stat()
                 guard fstat(descriptor, &info) == 0 else {
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
                 guard info.st_mode & S_IFMT == S_IFREG else { throw Failure.unsupported }
                 guard info.st_size <= limit else { throw Failure.tooLarge }
-                var data = Data()
-                while data.count <= limit {
-                    guard let chunk = try handle.read(upToCount: limit + 1 - data.count), !chunk.isEmpty else { break }
-                    data.append(chunk)
-                }
-                guard data.count <= limit else { throw Failure.tooLarge }
-                let mediaType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                return .picked(name: name, mediaType: mediaType, data: data.base64EncodedString())
+                let value = try read(handle, info.st_size)
+                try handle.close()
+                return value
             }
         }
         if let coordinationError { throw coordinationError }
@@ -123,12 +154,18 @@ enum MacFileAccess {
         guard url.isFileURL, isLeafName(export.name) else { throw Failure.invalid }
         guard export.data.utf8.count <= ((maximumBytes + 2) / 3) * 4,
               let data = Data(base64Encoded: export.data), data.count <= maximumBytes else { throw Failure.tooLarge }
+        try withDestination(url) { try data.write(to: $0, options: .atomic) }
+    }
+
+    static func withDestination(_ url: URL, coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
+                                write: (URL) throws -> Void) throws {
+        guard url.isFileURL else { throw Failure.invalid }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var coordinationError: NSError?
         var result: Result<Void, Error>?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { destination in
-            result = Result { try data.write(to: destination, options: .atomic) }
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { destination in
+            result = Result { try write(destination) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw Failure.invalid }
@@ -154,11 +191,12 @@ enum MacFileAccess {
     }
 }
 
-struct MacFilePanel {
+final class MacFilePanel {
     typealias Selection = (NSApplication.ModalResponse, URL?) -> Void
     typealias Present = (NSSavePanel, NSWindow, @escaping Selection) -> Void
     private let present: Present
     private let worker = DispatchQueue(label: "dev.gofastr.macos.files", qos: .userInitiated)
+    private var streamTask: MacFileStreamTask?
 
     init(present: @escaping Present = { panel, owner, done in
         panel.beginSheetModal(for: owner) { done($0, panel.url) }
@@ -166,13 +204,18 @@ struct MacFilePanel {
         self.present = present
     }
 
-    func show(_ request: MacFiles, on owner: NSWindow?, done: @escaping (MacFileOutcome) -> Void) {
-        guard let owner, owner.attachedSheet == nil else { return done(.failed) }
+    func ownerLost(_ owner: NSWindow) { streamTask?.ownerLost(owner) }
+
+    func show(_ request: MacFiles, on owner: NSWindow?, stream: MacFileStream? = nil,
+              done: @escaping (MacFileOutcome) -> Void) {
+        guard let owner, owner.attachedSheet == nil, streamTask == nil else { return done(.failed) }
+        if request.isStream && stream == nil { return done(.unsupported) }
         let panel: NSSavePanel
         let transfer: (URL) throws -> MacFileOutcome
         switch request {
-        case .pick(let pick):
-            guard let suffixes = try? pick.suffixes() else { return done(.failed) }
+        case .pick(let pick), .streamPick(let pick):
+            let limit = request.isStream ? Int64.max : Int64(MacFileAccess.maximumBytes)
+            guard let suffixes = try? pick.suffixes(upTo: limit) else { return done(.failed) }
             let types = suffixes.compactMap { UTType(filenameExtension: String($0.dropFirst())) }
             guard types.count == suffixes.count else { return done(.unsupported) }
             let picker = NSOpenPanel()
@@ -183,22 +226,39 @@ struct MacFilePanel {
             picker.resolvesAliases = false
             picker.allowedContentTypes = types
             panel = picker
-            transfer = { try MacFileAccess.read($0, suffixes: suffixes, limit: pick.maxBytes) }
+            transfer = { url in
+                if let stream { return try stream.read(url, suffixes: suffixes, limit: pick.maxBytes) }
+                return try MacFileAccess.read(url, suffixes: suffixes, limit: Int(pick.maxBytes))
+            }
         case .export(let export):
             guard MacFileAccess.isLeafName(export.name) else { return done(.failed) }
-            panel = NSSavePanel()
-            panel.nameFieldStringValue = export.name
-            panel.canCreateDirectories = true
+            panel = savePanel(export.name)
             transfer = {
                 try MacFileAccess.write(export, to: $0)
                 return .saved
             }
+        case .streamExport(let export):
+            guard MacFileAccess.isLeafName(export.name), let stream else { return done(.failed) }
+            panel = savePanel(export.name)
+            transfer = { try stream.write(to: $0) }
         case .unsupported: return done(.unsupported)
         case .invalid: return done(.failed)
         }
 
+        if let stream {
+            let task = MacFileStreamTask(stream: stream, picker: panel, owner: owner, worker: worker,
+                                         title: panel is NSOpenPanel ? "Importing File…" : "Exporting File…",
+                                         transfer: transfer) { [weak self] outcome in
+                self?.streamTask = nil
+                done(outcome)
+            }
+            streamTask = task
+            present(panel, owner, task.selected)
+            return
+        }
+
         var answered = false
-        present(panel, owner) { answer, url in
+        present(panel, owner) { [worker] answer, url in
             guard !answered else { return }
             answered = true
             guard answer == .OK else { return done(.cancelled) }
@@ -210,5 +270,12 @@ struct MacFilePanel {
                 DispatchQueue.main.async { done(outcome) }
             }
         }
+    }
+
+    private func savePanel(_ name: String) -> NSSavePanel {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        return panel
     }
 }

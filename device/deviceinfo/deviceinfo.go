@@ -1,4 +1,4 @@
-// Package deviceinfo describes snapshot-only device and battery reads.
+// Package deviceinfo describes device information and battery snapshots.
 package deviceinfo
 
 import (
@@ -14,6 +14,10 @@ const (
 	ReadInfo    Operation = "info"
 	ReadBattery Operation = "battery"
 )
+
+// ObserveBattery identifies battery subscription support in renderer contracts.
+// Subscribe through nativeui.AppEvents. Use ReadBattery for a one-shot Request.
+const ObserveBattery = "observe-battery"
 
 type Request struct {
 	Operation Operation `json:"operation"`

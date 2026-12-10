@@ -163,7 +163,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			})
 		case mediaNode:
 			role := accTextRole
-			if item.node.card.image != nil {
+			if item.node.card.image != (mediaImage{}) {
 				role = accImageRole
 			}
 			add(accElement{Key: item.node.key, Role: role, Name: item.node.card.label(), Enabled: true, Box: item.box, Parent: -1})

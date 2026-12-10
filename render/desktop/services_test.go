@@ -25,7 +25,7 @@ func TestScreenServiceActions(t *testing.T) {
 	h.w = newScreens(app, t.TempDir(), func(work func() func()) { work()() }, func(_ time.Duration, run func()) func() bool {
 		h.timers = append(h.timers, run)
 		return func() bool { return true }
-	}, nil)
+	}, nil, nil)
 	var writes, urls []string
 	var reads int
 	const sample = "clipboard sample"
