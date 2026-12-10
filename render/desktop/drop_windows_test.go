@@ -287,17 +287,27 @@ func sendDropFiles(t *testing.T, hwnd uintptr, x, y int, nonClient bool, paths .
 		data = append(data, wide...)
 	}
 	data = append(data, 0)
-	handle, _, err := globalAlloc.Call(2, uintptr(len(data)*2)) // GMEM_MOVEABLE
+	size := uintptr(len(data)) * 2
+	handle, _, err := kernel32.NewProc("GlobalAlloc").Call(2, size) // GMEM_MOVEABLE
 	if handle == 0 {
 		t.Fatal(err)
 	}
-	if err := fillClipboardBlock(handle, data); err != nil {
-		globalFree.Call(handle)
+	free := kernel32.NewProc("GlobalFree")
+	address, _, err := kernel32.NewProc("GlobalLock").Call(handle)
+	if address == 0 {
+		free.Call(handle)
 		t.Fatal(err)
 	}
+	var written uintptr
+	writeErr := windows.WriteProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&data[0])), size, &written)
+	kernel32.NewProc("GlobalUnlock").Call(handle)
+	if writeErr != nil {
+		free.Call(handle)
+		t.Fatal(writeErr)
+	}
 	sendMessage.Call(hwnd, wmDropFiles, handle, 0)
-	if size, _, _ := globalSize.Call(handle); size != 0 {
-		globalFree.Call(handle)
+	if remaining, _, _ := kernel32.NewProc("GlobalSize").Call(handle); remaining != 0 {
+		free.Call(handle)
 		t.Fatal("Windows drop handle was not released")
 	}
 }
