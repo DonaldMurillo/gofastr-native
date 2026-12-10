@@ -71,6 +71,9 @@ independent one-shot or periodic Go handlers. Declare their names with
   mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery
   changes while the activity is visible and Go has a subscriber. Reads and
   subscriptions need no permission or build flag.
+- [Thermal status](deviceinfo.md#thermal-status-on-android) adds a `deviceinfo/v1`
+  snapshot and foreground subscriptions on API 29 and later. Apps discover
+  the two operations separately. No permission or build flag is required.
 - [Network status](network-status.md) offers snapshots and advertises
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active

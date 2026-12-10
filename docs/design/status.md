@@ -2604,6 +2604,15 @@ backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
 
+[Thermal status](../deviceinfo.md#thermal-status-on-android) is available on
+native Android API 29 and later through `deviceinfo.ReadThermal` and
+`AppEvents.SubscribeThermal`. The listener runs while a visible activity has
+Go subscribers. Controlled Go and JVM tests cover discovery, distinct changes,
+and teardown. The renderer compiles with the Android SDK and generated Go
+bindings. Emulator service smoke, physical thermal behavior, and accessibility
+acceptance are **NOT RUN**. The emulator could not start because its installed
+version rejected a launch option.
+
 [Foreground motion sensors](../motion.md) provide typed accelerometer and
 gyroscope samples on native Android. Hardware discovery is independent for
 each sensor. Go and executable JVM checks with a fake sensor provider cover

@@ -61,8 +61,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
-    // Network and battery each hold an independent long poll.
-    private final ExecutorService eventWaits = Executors.newFixedThreadPool(2);
+    // Network, battery and thermal status each hold an independent long poll.
+    private final ExecutorService eventWaits = Executors.newFixedThreadPool(3);
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
@@ -146,7 +146,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
-                operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));
+                operations.put("deviceinfo/v1", ThermalStatus.available(this)
+                        ? Arrays.asList("info", "battery", "observe-battery", "thermal", "observe-thermal")
+                        : Arrays.asList("info", "battery", "observe-battery"));
                 if (!motionSensors.isEmpty()) {
                     caps.put(MotionSensors.CAPABILITY, "available");
                     operations.put(MotionSensors.CAPABILITY, motionSensors);
@@ -162,6 +164,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONArray deviceInfo = acceptedOperations == null ? null : acceptedOperations.optJSONArray("deviceinfo/v1");
                 boolean canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
                 boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
+                boolean canObserveThermal = eventSource && reply.optBoolean("thermalEvents") && hasOperation(deviceInfo, "observe-thermal");
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
@@ -175,7 +178,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                 : null;
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
-                                canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null, motionEvents);
+                                canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null,
+                                canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null, motionEvents);
                         events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
                     }
@@ -356,27 +360,34 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return false;
     }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
-        JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
+        JSONObject advertised = new JSONObject(capabilities);
+        JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         try {
-            JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
-            JSONObject error = result.optJSONObject("error");
-            if (error != null && "nativeui: invalid capability \"motion/v1\"".equals(error.optString("message"))) {
-                omitMotion(hello);
-                result = command(JSON.object("kind", "hello", "hello", hello));
-                error = result.optJSONObject("error");
+            for (;;) {
+                JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
+                JSONObject error = result.optJSONObject("error");
+                if (error == null) return result;
+                String message = error.optString("message");
+                // Older Go runtimes reject unknown capabilities before opening a connection.
+                if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
+                    omitMotion(hello);
+                    continue;
+                }
+                if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
+                    advertised.remove("background-jobs/v1");
+                } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
+                    omitMotion(hello);
+                    advertised.remove("lifecycle/v1");
+                    if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
+                } else return result;
             }
-            if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
-            // A binding built against an older Go runtime can still render.
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            omitMotion(hello);
-            if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
-            hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
-            return command(JSON.object("kind", "hello", "hello", hello));
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            advertised.remove("lifecycle/v1");
+            advertised.remove("background-jobs/v1");
             omitMotion(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
