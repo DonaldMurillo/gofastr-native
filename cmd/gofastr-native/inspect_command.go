@@ -150,14 +150,14 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilitySharing):   {sharing.ShareText},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files", "secondary-windows")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid")
+			setSupport(caps, "available", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},

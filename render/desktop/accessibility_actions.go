@@ -209,8 +209,13 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			}
 			for row := range item.node.value.(Table).Count {
 				if item.node.rowID(row) == id {
+					if !item.canSelectRow(row) {
+						return // a disabled row takes neither selection nor focus
+					}
 					w.openChoice, w.openMenu = "", ""
-					if focus {
+					// A shared table takes focus with its selection, so
+					// Enter opens the row a client selected.
+					if focus || item.node.table != nil {
 						w.scene.focus = key
 					}
 					w.selectRow(item, row)
