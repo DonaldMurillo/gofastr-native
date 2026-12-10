@@ -28,6 +28,7 @@ type buildFlags struct {
 	playBillingConfig, playBillingLibs                              *string
 	arcoreAAR                                                       *string
 	androidMapConfig                                                *string
+	androidDocumentScan                                             *bool
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
@@ -78,6 +79,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		playBillingLibs:   fs.String("play-billing-libraries", "", "directory filled by gofastr-native play-billing-libraries"),
 		arcoreAAR:         fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
 		androidMapConfig:  fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
+		androidDocumentScan: fs.Bool("android-document-scan", false, "enable multi-page camera scans on native Android"),
 		dry:               fs.Bool("dry-run", false, "print the steps only"),
 		debugTrace:        fs.Bool("debug-trace", false, "enable redacted tracing in instrumented debug native apps"),
 		device:            fs.String("device", "", "simulator / device / AVD"),
@@ -124,6 +126,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("arcore-aar") {
 			fmt.Fprintln(stderr, "--arcore-aar applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-document-scan") {
+			fmt.Fprintln(stderr, "--android-document-scan applies only to build, run, and dev")
 			return 2
 		}
 		if f.given("play-billing-config") || f.given("play-billing-libraries") {
@@ -330,6 +336,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 		}
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
+	a.AndroidDocumentScan = *f.androidDocumentScan
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		fmt.Fprintln(stderr, err)
 		return app{}, 2
