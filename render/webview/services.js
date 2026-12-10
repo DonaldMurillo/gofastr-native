@@ -66,7 +66,7 @@
       if (snapshotPending?.id === reply.id) snapshotPending.finish(reply.result);
     } catch (_) {}
   };
-  const operations = () => {
+  const snapshotOperations = () => {
     if (snapshotCommitMissing && typeof window.__gofastrAndroidSnapshotDocument === 'string') {
       snapshotDiscovery = undefined;
       snapshotCommitMissing = false;
@@ -81,6 +81,43 @@
       }
       return result;
     });
+  };
+  const scannerCapability = 'scanner/v1';
+  const barcodeFormats = new Map(Object.entries({
+    qr_code: 'qr', ean_13: 'ean13', upc_a: 'ean13', ean_8: 'ean8', upc_e: 'upce',
+    code_39: 'code39', code_93: 'code93', code_128: 'code128', itf: 'itf14',
+    pdf417: 'pdf417', aztec: 'aztec', data_matrix: 'datamatrix',
+  }));
+  const maxScanBytes = 16 * 1024 * 1024;
+  const maxScanHeaderBytes = 256 * 1024;
+  const maxScanSide = 4096;
+  const maxScanPixels = 16000000;
+  const scanTimeout = 10000;
+  let scannerDiscovery;
+  const scanInput = () => element('input', '', {
+    type: 'file', accept: 'image/png,image/jpeg', 'aria-label': 'Choose image', 'data-gfw-scan-input': '',
+  });
+  const canSelectImage = input => input.type === 'file' && typeof input.files?.item === 'function' && 'oncancel' in input;
+  const discoverScanner = () => scannerDiscovery ||= (async () => {
+    let timer;
+    try {
+      const Detector = window.BarcodeDetector;
+      if (!window.isSecureContext || typeof Detector !== 'function' ||
+          typeof Detector.getSupportedFormats !== 'function' || typeof window.createImageBitmap !== 'function' ||
+          typeof window.ImageBitmap?.prototype?.close !== 'function' ||
+          typeof TextEncoder !== 'function' || !canSelectImage(scanInput())) return;
+      const reported = await Promise.race([
+        Detector.getSupportedFormats(), new Promise(resolve => { timer = setTimeout(resolve, 2000); }),
+      ]);
+      if (!Array.isArray(reported)) return;
+      const formats = [...new Set(reported.filter(format => barcodeFormats.has(format)))];
+      if (formats.length && typeof new Detector({ formats }).detect === 'function') return { Detector, formats };
+    } catch (_) {}
+    finally { clearTimeout(timer); }
+  })();
+  const operations = async () => {
+    const [snapshots, scanner] = await Promise.all([snapshotOperations(), discoverScanner()]);
+    return scanner ? { ...snapshots, [scannerCapability]: ['image'] } : snapshots;
   };
   const audioType = () => {
     if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== 'function' ||
@@ -115,11 +152,11 @@
     return facts;
   };
   const negotiate = async () => {
-    const [core, snapshots] = await Promise.all([coreCapabilities(), operations()]);
-    const result = { ...extensionCapabilities(), ...core };
+    const [core, discoveredOperations] = await Promise.all([coreCapabilities(), operations()]);
+    const result = { ...extensionCapabilities(), ...core, [scannerCapability]: 'unavailable' };
     for (const { capability } of Object.values(snapshotKinds)) delete result[capability];
-    for (const capability of Object.keys(snapshots)) result[capability] = 'available';
-    return { capabilities: result, operations: snapshots };
+    for (const capability of Object.keys(discoveredOperations)) result[capability] = 'available';
+    return { capabilities: result, operations: discoveredOperations };
   };
   const capabilities = async () => (await negotiate()).capabilities;
   const coreCapabilities = () => discovered ||= (async () => {
@@ -136,7 +173,7 @@
     return result;
   })();
   const kindOf = request => {
-    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo', 'network', 'extension'].filter(key => request?.[key] != null);
+    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo', 'network', 'scan', 'extension'].filter(key => request?.[key] != null);
     if (kinds.includes('extension') && (typeof request.extension.name !== 'string' || typeof request.extension.payload !== 'string')) throw new Error('Invalid service extension request.');
     for (const kind of kinds) {
       if (Object.hasOwn(snapshotKinds, kind) && (!Object.hasOwn(snapshotKinds[kind].operations, request[kind].operation) ||
@@ -192,11 +229,19 @@
     view.chunks = [];
     view.blob = null;
   };
+  const cleanupScan = view => {
+    clearTimeout(view.scanTimer);
+    view.scanInput?.remove();
+    view.scanInput = null;
+    view.scanBitmap?.close();
+    view.scanBitmap = null;
+  };
   const close = (root, restore = true) => {
     if (!current || current.root !== root) return;
     const view = current;
     current = null;
     cleanupAudio(view);
+    cleanupScan(view);
     for (const url of view.downloadURLs) URL.revokeObjectURL(url);
     view.downloadURLs.clear();
     window.__gofastr_foreground?.release(view);
@@ -213,6 +258,7 @@
     if (current !== view || view.sent || !view.root.isConnected) return;
     view.sent = true;
     cleanupAudio(view);
+    cleanupScan(view);
     lock(view, true);
     try { await view.respond(outcome, view.opener); if (current === view) close(view.root); }
     catch (error) {
@@ -224,7 +270,7 @@
   };
   const cancel = view => {
     if (current !== view || view.sent || view.hostPending || view.sharing) return;
-    void settle(view, { status: 'cancelled', message: 'Service cancelled. Nothing was attached.' });
+    void settle(view, { status: 'cancelled', message: view.kind === 'scan' ? 'Scan cancelled.' : 'Service cancelled. Nothing was attached.' });
   };
   const hostResult = (view, result) => {
     if (!result || typeof result !== 'object' || !statuses.includes(result.status)) throw new Error('The device host returned an invalid result. It was not retried.');
@@ -300,6 +346,128 @@
     control.addEventListener('click', () => { if (!control.disabled && current === view && !view.sent) handler(); });
     view.actions.append(control);
     return control;
+  };
+  const activeScan = view => current === view && !view.sent && view.root.isConnected && view.dialog.isConnected;
+  const scanResult = (codes, formats) => {
+    const encoder = new TextEncoder();
+    for (const code of codes) {
+      if (!formats.includes(code?.format) || typeof code.rawValue !== 'string') continue;
+      const symbology = barcodeFormats.get(code.format);
+      let value = code.rawValue;
+      if (code.format === 'upc_a') {
+        if (!/^\d{12}$/.test(value)) continue;
+        value = '0' + value;
+      }
+      if (symbology === 'itf14' && !/^\d{14}$/.test(value)) continue;
+      // In Unicode mode this range matches unpaired surrogates only.
+      if (!value || value.length > 4096 || /[\uD800-\uDFFF]/u.test(value) || encoder.encode(value).length > 4096) continue;
+      return { value, symbology };
+    }
+  };
+  const scanDimensionsAllowed = (width, height) => Number.isInteger(width) && Number.isInteger(height) &&
+    width > 0 && height > 0 && width <= maxScanSide && height <= maxScanSide && width * height <= maxScanPixels;
+  const scanImageSize = async file => {
+    const length = Math.min(file.size, maxScanHeaderBytes);
+    const data = new DataView(await file.slice(0, length).arrayBuffer());
+    if (data.byteLength !== length || length < 4) throw new Error('Incomplete image header.');
+    if (length >= 33 && data.getUint32(0) === 0x89504e47 && data.getUint32(4) === 0x0d0a1a0a &&
+        data.getUint32(8) === 13 && data.getUint32(12) === 0x49484452) {
+      return [data.getUint32(16), data.getUint32(20)];
+    }
+    if (data.getUint16(0) === 0xffd8) {
+      let size;
+      let offset = 2;
+      while (offset + 4 <= length && data.getUint8(offset++) === 0xff) {
+        while (offset < length && data.getUint8(offset) === 0xff) offset++;
+        if (offset + 2 >= length) break;
+        const marker = data.getUint8(offset++);
+        if (marker === 0xda && size) return size;
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) break;
+        const segment = data.getUint16(offset);
+        if (segment < 2 || segment > length - offset) break;
+        if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+          if (segment < 8 || size) break;
+          size = [data.getUint16(offset + 5), data.getUint16(offset + 3)];
+        }
+        offset += segment;
+      }
+    }
+    throw new Error('Choose a JPEG or PNG image.');
+  };
+  const decodeScan = async view => {
+    if (!activeScan(view) || view.started || document.hidden) return;
+    const files = view.scanInput.files;
+    if (files?.length === 0) { cancel(view); return; }
+    const file = files?.length === 1 ? files.item(0) : null;
+    if (!file || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxScanBytes) {
+      await settle(view, { status: 'failed', message: 'Choose one image up to 16 MiB.' });
+      return;
+    }
+    view.started = true;
+    view.scanInput.disabled = true;
+    feedback(view, 'Scanning image…');
+    const fail = message => settle(view, { status: 'failed', message });
+    view.scanTimer = setTimeout(() => void fail('Image scanning timed out.'), scanTimeout);
+    let outcome;
+    try {
+      const size = await scanImageSize(file);
+      if (!activeScan(view)) return;
+      if (document.hidden) { cancel(view); return; }
+      if (!scanDimensionsAllowed(...size)) {
+        await fail('Choose an image up to 4096 pixels per side and 16 megapixels.');
+        return;
+      }
+      const bitmap = await window.createImageBitmap(file);
+      if (!(bitmap instanceof window.ImageBitmap)) throw new Error('Invalid decoded image.');
+      if (!activeScan(view)) { bitmap.close(); return; }
+      view.scanBitmap = bitmap;
+      if (document.hidden) { cancel(view); return; }
+      const { width, height } = bitmap;
+      if (!scanDimensionsAllowed(width, height)) {
+        await fail('Choose an image up to 4096 pixels per side and 16 megapixels.');
+        return;
+      }
+      const codes = await view.detector.detect(bitmap);
+      if (!activeScan(view)) return;
+      if (document.hidden) { cancel(view); return; }
+      if (!Array.isArray(codes)) throw new Error('Invalid barcode detection result.');
+      const scan = scanResult(codes, view.scanFormats);
+      outcome = scan ? { status: 'completed', scan } : { status: 'failed', message: 'No supported code was found in the image.' };
+    } catch (_) {
+      if (document.hidden) { cancel(view); return; }
+      outcome = { status: 'failed', message: 'The image could not be scanned.' };
+    }
+    await settle(view, outcome);
+  };
+  const openScan = async view => {
+    const unsupported = message => {
+      feedback(view, message);
+      const proceed = button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message }));
+      if (view.cancelButton) view.actions.insertBefore(proceed, view.cancelButton);
+    };
+    const { mode, symbologies = [] } = view.request.scan;
+    if (mode && mode !== 'image') { unsupported('This WebView can only scan selected images.'); return; }
+    feedback(view, 'Checking image scanning support…');
+    const scanner = await discoverScanner();
+    if (!activeScan(view)) return;
+    const input = scanInput();
+    if (!scanner || !canSelectImage(input)) { unsupported('Image scanning is unavailable in this WebView.'); return; }
+    const formats = scanner.formats.filter(format => !symbologies.length || symbologies.includes(barcodeFormats.get(format)));
+    if (!formats.length) { unsupported('This WebView cannot scan the requested barcode formats.'); return; }
+    try {
+      view.detector = new scanner.Detector({ formats });
+      if (typeof view.detector.detect !== 'function') throw new Error('Missing barcode detector.');
+    } catch (_) { unsupported('Image scanning is unavailable in this WebView.'); return; }
+    view.scanFormats = formats;
+    view.scanInput = input;
+    input.addEventListener('change', event => {
+      if (!event.isTrusted || !activeScan(view)) return;
+      view.scanSelected = true;
+      void decodeScan(view);
+    });
+    input.addEventListener('cancel', event => { if (event.isTrusted) cancel(view); });
+    view.dialog.insertBefore(input, view.actions);
+    feedback(view, 'Choose one image to scan on this device.');
   };
   const shareFiles = request => {
     if (!Array.isArray(request.files || []) || (request.files || []).length > 4 ||
@@ -453,7 +621,7 @@
     const prefix = 'gfw-service-' + ++sequence;
     const dialog = element('dialog', '', { 'data-gfw-service': kind, 'data-gfw-service-id': serviceId, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': prefix + '-title', 'aria-describedby': prefix + '-status' });
     const snapshot = Object.hasOwn(snapshotKinds, kind) ? snapshotKinds[kind] : null;
-    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases' }[kind], { id: prefix + '-title', tabindex: '-1' });
+    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', scan: 'Scan barcode' }[kind], { id: prefix + '-title', tabindex: '-1' });
     const view = { root, request: JSON.parse(JSON.stringify(request)), kind, dialog, heading, opener, respond, host: bridge(), downloadURLs: new Set(), chunks: [] };
     window.__gofastr_foreground?.claim(view);
     issued.add(serviceId);
@@ -470,16 +638,18 @@
           feedback(view, typeof adapter.prompt === 'string' ? adapter.prompt : 'Continue to use this device feature.');
           button(view, 'Continue', 'data-gfw-service-perform', () => { performExtension(view).catch(() => {}); });
         } else Promise.resolve().then(() => performExtension(view)).catch(() => {});
+      } else if (kind === 'scan') {
+        void openScan(view);
       } else if (snapshot) {
         const operation = request[kind].operation;
         const message = kind === 'deviceInfo' ? 'Device snapshots are unavailable on this renderer.' : 'Network status is unavailable on this renderer.';
         view.host = { perform: async () => {
-          if (!(await operations())[snapshot.capability]?.includes(operation)) return { status: 'unsupported', message };
+          if (!(await snapshotOperations())[snapshot.capability]?.includes(operation)) return { status: 'unsupported', message };
           if (current !== view || document.hidden) return { status: 'cancelled' };
           return snapshotRequest(snapshot.operations[operation], serviceId);
         } };
         const control = button(view, 'Read snapshot', 'data-gfw-service-perform', () => void performHost(view));
-        void operations().then(facts => {
+        void snapshotOperations().then(facts => {
           if (!facts[snapshot.capability]?.includes(operation)) {
             feedback(view, message);
             control.textContent = 'Continue';
@@ -539,7 +709,7 @@
     dialog.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.preventDefault(); cancel(view); }
       if (event.key !== 'Tab') return;
-      const controls = Array.from(dialog.querySelectorAll('button, textarea, audio')).filter(control => !control.disabled && !control.hidden);
+      const controls = Array.from(dialog.querySelectorAll('button, textarea, audio, input[type="file"]')).filter(control => !control.disabled && !control.hidden);
       const first = controls[0] || heading;
       const last = controls.at(-1) || heading;
       if (event.shiftKey && (document.activeElement === first || document.activeElement === heading)) { event.preventDefault(); last.focus(); }
@@ -577,10 +747,11 @@
       container.append(player);
     } catch (_) {}
   };
-  const interrupt = () => {
+  const interrupt = (leaving = false) => {
     releasePlayback(null, false, true);
     if (snapshotPending?.serviceId) snapshotPending.finish({ status: 'cancelled' });
     if (current?.kind === 'audio' && !current.host && !current.sent) cancel(current);
+    if (current?.kind === 'scan' && (leaving || current.started)) cancel(current);
   };
   const resumePlayback = () => {
     for (const [player, source] of playbackSources) {
@@ -589,8 +760,15 @@
       playback.set(player, url); player.src = url;
     }
   };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) interrupt(); else resumePlayback(); });
-  window.addEventListener('pagehide', interrupt);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) interrupt();
+    else {
+      resumePlayback();
+      // A platform picker can hide the document and deliver change before it becomes visible again.
+      if (current?.scanSelected) void decodeScan(current);
+    }
+  });
+  window.addEventListener('pagehide', () => interrupt(true));
   window.addEventListener('pageshow', resumePlayback);
   new MutationObserver(() => {
     releasePlayback(null, true);
