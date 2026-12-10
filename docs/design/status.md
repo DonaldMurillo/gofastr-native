@@ -1860,6 +1860,15 @@ UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
 
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser is available. The Windows Open dialog returns paths to the host,
+which copies them on a worker and reports ordered private handles after the
+full selection succeeds. Private-desktop fixtures supplied controlled picker
+results and checked the order and bytes, draft and focus retention, copy
+cancellation, cleanup after a later file failed, and transfer revocation when
+the owning window closed. Manual multi-file Open, graphics hardware, and
+accessibility acceptance were NOT RUN.
+
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:
 - The tabs, toolbar, search box, filters and the empty list showed.
