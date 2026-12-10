@@ -217,6 +217,9 @@ This repository holds two Go modules, tagged separately:
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.
+- Native Windows apps can opt into a notification-area icon with
+  `--notification-area-icon`. Its menu opens the window or requests a normal
+  close through the app's existing draft and dialog checks.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
