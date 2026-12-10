@@ -112,6 +112,9 @@ This repository holds two Go modules, tagged separately:
   [status](docs/design/status.md#windows-native-renderer).
 - Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
   offers Save note and Export in the editor's File menu.
+- The Windows GPU renderer also shows `Screen.AppMenu` for the top screen.
+  Notes uses the same File menu. Its commands use the current editor values
+  and are disabled while a sheet, prompt or pending command owns the window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or
