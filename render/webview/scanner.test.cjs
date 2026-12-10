@@ -5,7 +5,22 @@ const { harness, connected, flush, plain } = require('./test-dom.cjs');
 const capability = 'scanner/v1';
 const selector = '[data-gfw-scan-input]';
 const request = (scan = {}) => ({ id: 'scan', scan: { title: 'Scan selected image', ...scan } });
-const image = new File([Uint8Array.of(1)], 'local.png', { type: 'image/png' });
+const pngSelection = (width, height) => {
+  const header = Buffer.alloc(33);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(header);
+  header.writeUInt32BE(13, 8);
+  header.write('IHDR', 12);
+  header.writeUInt32BE(width, 16);
+  header.writeUInt32BE(height, 20);
+  return new File([header], 'local.png', { type: 'image/png' });
+};
+const jpegSelection = (width, height) => {
+  const header = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 0, 0, 0, 1, 0xff, 0xda, 0, 2, 0]);
+  header.writeUInt16BE(height, 7);
+  header.writeUInt16BE(width, 9);
+  return new File([header], 'local.jpg', { type: 'image/jpeg' });
+};
+const image = pngSelection(40, 40);
 const deferred = () => {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -112,7 +127,7 @@ test('image is the only negotiated operation and each request uses the supported
   }
   const dialog = await fixture.openScan({ symbologies: ['qr', 'pdf417'] });
   const input = dialog.querySelector(selector);
-  assert.equal(input.getAttribute('accept'), 'image/*');
+  assert.equal(input.getAttribute('accept'), 'image/png,image/jpeg');
   assert.equal(input.hasAttribute('capture'), false);
   assert.equal(input.hasAttribute('multiple'), false);
   select(input, [image], false);
@@ -183,6 +198,23 @@ test('file byte and bitmap dimension limits stop work before detection', async (
     assert.equal(fixture.calls.bitmap.closes, 1);
   }
   assert.equal(fixture.calls.detect.length, 0);
+});
+
+test('declared JPEG and PNG pixel limits are checked before bitmap decoding', async () => {
+  const fixture = fixtureWith();
+  for (const file of [pngSelection(4097, 1), pngSelection(4096, 4096), jpegSelection(1, 4097),
+    jpegSelection(4096, 4096), new File([Uint8Array.of(1)], 'invalid.png', { type: 'image/png' })]) {
+    select((await fixture.openScan()).querySelector(selector), [file]);
+    await flush();
+    assert.equal(fixture.outcomes.at(-1).status, 'failed');
+  }
+  assert.equal(fixture.calls.create.length, 0);
+  assert.equal(fixture.calls.detect.length, 0);
+  const jpeg = jpegSelection(40, 40);
+  select((await fixture.openScan()).querySelector(selector), [jpeg]);
+  await flush();
+  assert.deepEqual(fixture.calls.create, [jpeg]);
+  assert.equal(fixture.outcomes.at(-1).status, 'completed');
 });
 
 test('a picker may return before the document becomes visible again', async () => {
