@@ -838,9 +838,9 @@ func TestInspectRichTextProfiles(t *testing.T) {
 func TestInspectAppKitSharingProfile(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		if profile.Name == "appkit" {
-			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text"}) ||
+			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text", "files"}) ||
 				profile.Caps["share/v1"] == "available" {
-				t.Fatalf("AppKit should advertise only the typed text share: %+v", profile)
+				t.Fatalf("AppKit should advertise typed text and file sharing: %+v", profile)
 			}
 			return
 		}
