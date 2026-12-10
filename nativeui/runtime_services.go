@@ -38,6 +38,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if share := definition.Share; share != nil && session.contract.Renderer == "appkit" {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
+			return
+		}
+		if len(share.Files) != 0 || session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "AppKit text sharing is unavailable for this request.")
+			return
+		}
+	}
 	if definition.Speech != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
 		return
@@ -168,8 +178,15 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	values, err := continuationValues(session, pending.action, pending.values, command.Values)
 	if err != nil {
-		reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
-		return reply
+		var invalid *ActionError
+		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
+			!errors.As(err, &invalid) || invalid.Code != "validation" || !sameServiceTarget(session.screen, pending.values, command.Values) {
+			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
+			return reply
+		}
+		// The host has already observed the outcome. Settle it against the
+		// admitted action if the current form is invalid, keeping the newer draft.
+		values = maps.Clone(pending.values)
 	}
 	if !sameServiceTarget(session.screen, pending.values, values) {
 		reply.Error = commandFailure("conflict", "The admitted service target cannot change.")
