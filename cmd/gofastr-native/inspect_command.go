@@ -127,7 +127,7 @@ func inspectProfiles() []inspectProfile {
 		}
 		profile := inspectProfile{Name: renderer, Renderer: renderer, Caps: caps}
 		if renderer == "win32" {
-			setSupport(caps, "available", "files", "clipboard", "open-url")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "number-field")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
@@ -152,7 +152,7 @@ var (
 	}()
 	inspectCodes = []string{"protocol", "busy", "expired", "unsupported", "pending", "superseded", "stale", "invalid_request", "internal", "unknown",
 		"conflict", "validation", "not_found", "forbidden", "draft", "cancelled", "unsaved_changes", "save_pending", "save_unknown", "stale_completion", "invalid_outcome"}
-	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select"}
+	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number"}
 	inspectPhases     = []string{"start", "inspect-app", "root", "hello", "open", "close", "stop", "harness", "result"}
 )
 

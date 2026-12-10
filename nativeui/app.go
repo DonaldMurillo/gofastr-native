@@ -368,6 +368,9 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
 	}
+	if screen.Form != nil && slices.ContainsFunc(screen.Form.Fields, func(field Field) bool { return field.Kind == "number" }) {
+		screen.requireAvailable(CapabilityNumberField)
+	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)
 	}
@@ -503,7 +506,7 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 			return definitionPart("form", errors.New("nativeui: unsupported form style"))
 		}
 		keys := make(map[string]bool)
-		if err := validateFields(screen.Form.Fields, keys); err != nil {
+		if err := validateFields(screen.Form.Fields, keys, true); err != nil {
 			return definitionPart("form", err)
 		}
 		if len(keys) == 0 {
