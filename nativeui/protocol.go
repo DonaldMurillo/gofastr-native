@@ -46,6 +46,7 @@ const (
 	CapabilityLive            Capability = "live/v1"
 	CapabilityMotion          Capability = "motion/v1"
 	CapabilityProgress        Capability = "progress/v1"
+	CapabilityStatusBar       Capability = "status-bar/v1"
 	CapabilityIncomingShares  Capability = "incoming-shares/v1"
 	CapabilitySecureStorage   Capability = "secure-storage/v1"
 	CapabilityLocation        Capability = "location/v1"
@@ -240,7 +241,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }
 

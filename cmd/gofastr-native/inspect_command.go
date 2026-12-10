@@ -35,6 +35,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
+	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -106,6 +107,7 @@ func inspectProfiles() []inspectProfile {
 	// Android without opt-ins, optional providers or compiled extensions.
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness")
 	setSupport(android, "available", "screen-orientation")
+	android[string(nativeui.CapabilityStatusBar)] = "available"
 	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
@@ -126,6 +128,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
 			string(nativeui.CapabilityKeepAwake):         {keepawake.Set},
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
+			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},

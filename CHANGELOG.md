@@ -21,6 +21,9 @@ This repository holds two Go modules, tagged separately:
   typed result. See [Android clipboard access](docs/android.md#clipboard).
 - Native Android screens can request portrait, landscape, or restoration of the
   previous [app orientation preference](docs/android.md#app-orientation).
+- Native Android screens can set light or dark status-bar icons and restore
+  the app theme through `status-bar/v1`. The override ends when the screen or
+  Activity leaves the foreground. See [status-bar appearance](docs/android.md#status-bar-appearance).
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven

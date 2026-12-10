@@ -22,6 +22,13 @@ Change the language or time zone in Android settings, return to the app, and
 reopen the screen to see the new event. **Read current settings** reads one
 snapshot through `deviceinfo.ReadLocale`.
 
+## Status-bar icons on Android
+
+Open **Status-bar icons** and tap **Use light icons**. Under **More actions**,
+choose **Use dark icons** or **Use app theme**. Change the icons again, then go
+back or switch apps. The status-bar icons should follow the app theme when you
+return. See [status-bar appearance](../../docs/android.md#status-bar-appearance).
+
 ## Calendar simulator build
 
 ```sh

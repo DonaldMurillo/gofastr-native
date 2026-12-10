@@ -87,6 +87,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private String lockedDestination="";
     private AlertDialog presentation;
     private Services services;
+    private StatusBar statusBar;
     private final ScreenOrientation orientation = new ScreenOrientation(this);
     final KeepAwake keepAwake = new KeepAwake();
     final Appearance appearance = new Appearance(this);
@@ -94,6 +95,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override public void onCreate(Bundle state) {
         setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        statusBar = new StatusBar(getWindow(), this::dark);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
         services = new Services(this, backend.streamFiles(), state);
@@ -121,6 +123,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("keep-awake/v1", "available");
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
+                caps.put(StatusBar.CAPABILITY, "available");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -147,6 +150,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
@@ -251,9 +255,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void systemBars() {
         getWindow().setStatusBarColor(background());
         getWindow().setNavigationBarColor(background());
-        int flags = dark() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if(android.os.Build.VERSION.SDK_INT >= 26 && !dark()) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        getWindow().getDecorView().setSystemUiVisibility(flags);
+        statusBar.themeChanged();
+    }
+    String statusBarAppearance(String operation, boolean admittedAction) {
+        return statusBar.run(operation, admittedAction);
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
@@ -266,6 +271,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onTopResumedActivityChanged(topResumed);
         this.topResumed = topResumed;
         if (!topResumed) releaseOrientation();
+        if (!topResumed) endForegroundScreen();
+    }
+
+    private void endForegroundScreen() {
+        foregroundGeneration++;
+        statusBar.clearOverride();
     }
 
     private boolean orientationForeground(Frame frame) {
@@ -282,9 +293,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
 
     @Override protected void onPause() {
-        foregroundGeneration++;
         keepAwake.pause();
         foreground=false;
+        endForegroundScreen();
         releaseOrientation();
         services.brightness.invalidate();
         clipboardGeneration++;
@@ -373,6 +384,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onDestroy() {
         keepAwake.dispose();
         destroyed=true; stopWatch();
+        statusBar.clearOverride();
         releaseOrientation();
         if (events != null) events.close();
         if(presentation!=null) presentation.dismiss(); services.dispose();
@@ -425,12 +437,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
                     omitMotion(hello);
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
+                    omitStatusBar(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -444,6 +458,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
+            omitStatusBar(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -456,6 +471,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitMotion(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
         hello.getJSONObject("operations").remove(MotionSensors.CAPABILITY);
+    }
+    private static void omitStatusBar(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(StatusBar.CAPABILITY);
+        hello.getJSONObject("operations").remove(StatusBar.CAPABILITY);
     }
     private static void omitScreenOrientation(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(ScreenOrientation.CAPABILITY);
@@ -524,6 +543,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void close(Frame frame) { frame.dispose(); if(!frame.instance.isEmpty()) retire(frame.instance); }
     private void show(Frame frame) {
         if(frame.retired)return;
+        if(current != frame) endForegroundScreen();
         if (current != frame) releaseOrientation();
         if(current!=frame)clipboardGeneration++;
         if(frame.screen.has("protection"))getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -728,8 +748,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt) {
         if(f.busy || f.retired || destroyed)return;
-        // A pause ends the foreground action's authority to open a sign-in tab.
-        long actionGeneration = foreground && "action".equals(kind) ? foregroundGeneration : -1;
+        // A pause or screen change ends the action's foreground authority.
+        boolean activeWindow = foreground && (android.os.Build.VERSION.SDK_INT < 29 || topResumed);
+        long actionGeneration = activeWindow && "action".equals(kind) ? foregroundGeneration : -1;
         KeepAwake.Scope scope=keepAwake.capture(f);
         // Keep the originating focus period through Go admission and result settlement.
         long generation = brightnessReceipt == null ? eligibleBrightnessGeneration(f) : brightnessReceipt;
