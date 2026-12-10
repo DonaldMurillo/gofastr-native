@@ -59,7 +59,7 @@ public class ThermalEventChecks {
     final ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>();
     final List<String> changes = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("connection", this::call, power.main::post, control::add, waits::add,
-            null, null, changed -> ThermalStatus.observe(context, changed));
+            null, null, changed -> ThermalStatus.observe(context, changed), null);
     boolean foreground, wanted, ownerLost;
     long generation = 1;
 

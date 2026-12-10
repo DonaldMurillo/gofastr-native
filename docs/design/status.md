@@ -2302,7 +2302,17 @@ Native Android serves the same `scanner/v1` request through the opt-in
 `extension/barcode` adapter. It decodes live camera frames, a still photo or a
 selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
-hardware runs are **NOT RUN**. WebView has no scanner adapter.
+hardware runs are **NOT RUN**.
+
+WebView advertises `scanner/v1` with the `image` operation when the browser
+reports compatible formats and the document has the picker and bitmap APIs.
+The image stays on the device. The Go continuation receives the code and
+format, cancellation, or an explicit failure for a code-free image. The
+Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
+and a controlled barcode detector. Both browsers reported native detection
+unavailable and returned `unsupported`. Native barcode decoding, WebView2,
+WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
+are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2494,6 +2504,14 @@ and teardown. The renderer compiles with the Android SDK and generated Go
 bindings. Emulator service smoke, physical thermal behavior, and accessibility
 acceptance are **NOT RUN**. The emulator could not start because its installed
 version rejected a launch option.
+
+[Foreground motion sensors](../motion.md) provide typed accelerometer and
+gyroscope samples on native Android. Hardware discovery is independent for
+each sensor. Go and executable JVM checks with a fake sensor provider cover
+independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
+loss and late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. The Android 14 emulator exited before boot. Emulator services smoke,
+physical-device sensor and accessibility checks are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both

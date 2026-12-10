@@ -35,6 +35,9 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	}
 	for _, wiring := range []string{
 		`eventWaits = Executors.newFixedThreadPool(3);`,
+		`motionWaits = Executors.newSingleThreadExecutor();`,
+		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
+		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
 		`canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");`,
@@ -50,7 +53,16 @@ func TestAndroidAppEventWiring(t *testing.T) {
 			t.Errorf("missing lifecycle wiring %s", wiring)
 		}
 	}
+	pause := androidJavaSection(t, activity, "protected void onPause()", "protected void onSaveInstanceState")
+	resume := androidJavaSection(t, activity, "protected void onResume()", "public void onWindowFocusChanged")
+	if !strings.Contains(pause, "events.motionVisibility(false);") ||
+		!strings.Contains(resume, "events.motionVisibility(hasWindowFocus());") {
+		t.Fatal("motion observation must pause and resume with the focused activity")
+	}
 	destroy := androidJavaSection(t, activity, "protected void onDestroy()", "JSONObject command(JSONObject request)")
+	if !strings.Contains(destroy, "motionWaits.shutdown();") {
+		t.Fatal("activity destroy must shut down the motion wait executor")
+	}
 	stopLocal := strings.Index(destroy, "events.close()")
 	closeGo := strings.Index(destroy, `"events-close"`)
 	release := strings.Index(destroy, "BackendRuntime.release")
@@ -76,6 +88,7 @@ func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
 import java.util.*;
 
 class AppEventHelloChecks {
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -106,6 +119,7 @@ class AppEventHelloChecks {
         JSONObject caps = hello.getJSONObject("capabilities");
         if (level < 2 && caps.has("lifecycle/v1")) return invalid("lifecycle/v1");
         if (level < 3 && caps.has("background-jobs/v1")) return invalid("background-jobs/v1");
+        if (level < 4 && caps.has(MotionSensors.CAPABILITY)) return invalid(MotionSensors.CAPABILITY);
         return hello;
     }
 
@@ -113,21 +127,25 @@ class AppEventHelloChecks {
         return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"" + capability + "\""));
     }
 
-    void verify(int attempts, boolean lifecycle, boolean namedJobs, List<String> operations) throws Exception {
-        JSONObject accepted = connect(Map.of("lifecycle/v1", "available", "background-jobs/v1", "unavailable"),
-                Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery", "thermal", "observe-thermal")));
+    void verify(int attempts, boolean lifecycle, boolean namedJobs, boolean motion, List<String> operations) throws Exception {
+        JSONObject accepted = connect(Map.of("lifecycle/v1", "available", "background-jobs/v1", "unavailable",
+                MotionSensors.CAPABILITY, "available"),
+                Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery", "thermal", "observe-thermal"),
+                MotionSensors.CAPABILITY, List.of("accelerometer")));
         JSONObject caps = accepted.getJSONObject("capabilities");
         JSONObject ops = accepted.optJSONObject("operations");
         if (calls != attempts || caps.has("lifecycle/v1") != lifecycle || caps.has("background-jobs/v1") != namedJobs ||
+                caps.has(MotionSensors.CAPABILITY) != motion || (ops != null && ops.has(MotionSensors.CAPABILITY)) != motion ||
                 !Objects.equals(ops == null ? null : ops.get("deviceinfo/v1"), operations)) throw new AssertionError(accepted);
     }
 
     public static void main(String[] args) throws Exception {
         List<String> full = List.of("info", "battery", "observe-battery", "thermal", "observe-thermal");
-        new AppEventHelloChecks(3).verify(1, true, true, full);
-        new AppEventHelloChecks(2).verify(2, true, false, full);
-        new AppEventHelloChecks(1).verify(3, false, false, List.of("info", "battery"));
-        new AppEventHelloChecks(0).verify(2, false, false, null);
+        new AppEventHelloChecks(4).verify(1, true, true, true, full);
+        new AppEventHelloChecks(3).verify(2, true, true, false, full);
+        new AppEventHelloChecks(2).verify(3, true, false, false, full);
+        new AppEventHelloChecks(1).verify(3, false, false, false, List.of("info", "battery"));
+        new AppEventHelloChecks(0).verify(2, false, false, false, null);
     }
     `+connect+"\n}")
 }
@@ -189,7 +207,7 @@ func runAndroidAppEventChecks(t *testing.T, class string, rendererSources []stri
 		t.Skip("Java runtime unavailable")
 	}
 	dir := t.TempDir()
-	for _, name := range append(rendererSources, "AppEventRelay.java") {
+	for _, name := range append(rendererSources, "AppEventRelay.java", "MotionEventRelay.java") {
 		raw, err := renderandroid.Sources.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -222,6 +240,7 @@ public class JSONObject {
     public String getString(String key) { return optString(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
     public long optLong(String key) { return ((Number) fields.get(key)).longValue(); }
+    public double optDouble(String key) { return ((Number) fields.get(key)).doubleValue(); }
     public boolean equals(Object other) { return other instanceof JSONObject && fields.equals(((JSONObject)other).fields); }
     public String toString() { return fields.toString(); }
 }`,
@@ -277,7 +296,7 @@ public class AppEventChecks {
     boolean wanted;
     int interestCalls;
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            change -> NetworkStatus.observe(context, main, change), null, null);
+            change -> NetworkStatus.observe(context, main, change), null, null, null);
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");

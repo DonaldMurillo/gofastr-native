@@ -27,6 +27,7 @@ type AppEvents struct {
 	network   latestEvent[network.Result]
 	battery   latestEvent[deviceinfo.Battery]
 	thermal   latestEvent[deviceinfo.Thermal]
+	motion    motionEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -115,8 +116,10 @@ func (events *AppEvents) Close() {
 	for ch := range events.thermal.subscribers {
 		events.thermal.cancel(ch)
 	}
+	events.motion.close()
 	for _, source := range events.sources {
 		source.close()
+		events.motion.remove(source.motion)
 	}
 	clear(events.sources)
 }
@@ -148,11 +151,12 @@ func (event *latestEvent[T]) publish(value T) {
 		return
 	}
 	event.current, event.known = value, true
+	event.offer(value)
+}
+
+func (event *latestEvent[T]) offer(value T) {
 	for ch := range event.subscribers {
-		select {
-		case <-ch:
-		default:
-		}
+		discardPending(ch)
 		ch <- value
 	}
 }
@@ -162,11 +166,15 @@ func (event *latestEvent[T]) cancel(ch chan T) {
 		return
 	}
 	delete(event.subscribers, ch)
+	discardPending(ch)
+	close(ch)
+}
+
+func discardPending[T any](ch chan T) {
 	select {
 	case <-ch:
 	default:
 	}
-	close(ch)
 }
 
 func (event *latestEvent[T]) clearPending() {
@@ -187,6 +195,7 @@ type appEventSource struct {
 	network *appEventWatch
 	battery *appEventWatch
 	thermal *appEventWatch
+	motion  *motionSource
 }
 
 type appEventWatch struct {
@@ -224,7 +233,7 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 	if events.sources == nil {
 		events.sources = make(map[string]*appEventSource)
 	}
-	source := &appEventSource{}
+	source := &appEventSource{motion: newMotionSource(contract)}
 	if contract.Renderer == "android" {
 		if contract.OperationSupport(CapabilityNetwork, network.Observe) == SupportAvailable {
 			source.network = newAppEventWatch()
@@ -252,6 +261,7 @@ func (events *AppEvents) removeSource(id string) {
 	if source := events.sources[id]; source != nil {
 		delete(events.sources, id)
 		source.close()
+		events.motion.remove(source.motion)
 		events.updateLifecycle()
 		events.updateDemand(nil)
 	}
@@ -328,6 +338,7 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		source.phase = command.Lifecycle
+		events.motion.updateDemand(source)
 		events.updateLifecycle()
 		events.updateDemand(source)
 	case "network-change":

@@ -20,6 +20,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
+- Native Android apps can subscribe to [foreground accelerometer and gyroscope
+  samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
+  availability under `motion/v1`.
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
   single postal address when a provider supports it. Go apps can query
@@ -57,6 +60,9 @@ This repository holds two Go modules, tagged separately:
 - The UIKit barcode scanner can scan an image selected from Photos without
   camera or photo-library permission. Go apps can discover and request an
   explicit scan mode. See [barcode scanner](docs/scanner.md).
+- WebView screens can scan barcodes in a selected JPEG or PNG through
+  `scanner/v1` when the browser provides barcode detection. See
+  [selected-image scanning](docs/scanner.md#webview-selected-images).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
