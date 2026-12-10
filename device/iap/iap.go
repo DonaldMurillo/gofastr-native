@@ -1,4 +1,4 @@
-// Package iap describes explicit iOS StoreKit 2 device service operations.
+// Package iap describes explicit native storefront operations.
 package iap
 
 import (
@@ -46,8 +46,9 @@ type Product struct {
 	DisplayPrice string      `json:"displayPrice"`
 }
 
-// Transaction is verified locally by StoreKit. IDs are strings to preserve
-// all 64 bits on the wire. Dates are Unix milliseconds; zero means absent.
+// Transaction represents a locally verified purchase. StoreKit IDs are
+// unsigned decimal strings; Play IDs are opaque and scoped to the store.
+// Dates are Unix milliseconds; zero means absent.
 type Transaction struct {
 	ID          string      `json:"id"`
 	OriginalID  string      `json:"originalId"`
@@ -178,6 +179,15 @@ func validProduct(id string) bool {
 }
 
 func validTransactionID(id string) bool {
+	if digest, ok := strings.CutPrefix(id, "play_"); ok {
+		return len(digest) == 64 && strings.IndexFunc(digest, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+		}) < 0
+	}
+	return validStoreKitID(id)
+}
+
+func validStoreKitID(id string) bool {
 	number, err := strconv.ParseUint(id, 10, 64)
 	return err == nil && strconv.FormatUint(number, 10) == id
 }
@@ -191,6 +201,10 @@ func validType(kind ProductType) bool {
 }
 
 func validTransaction(t Transaction) bool {
-	return validTransactionID(t.ID) && validTransactionID(t.OriginalID) && validProduct(t.ProductID) &&
+	if strings.HasPrefix(t.ID, "play_") {
+		return validTransactionID(t.ID) && t.ID == t.OriginalID && validProduct(t.ProductID) &&
+			t.Type == NonConsumable && t.PurchasedAt > 0 && t.ExpiresAt == 0 && t.RevokedAt == 0 && !t.IsUpgraded
+	}
+	return validStoreKitID(t.ID) && validStoreKitID(t.OriginalID) && validProduct(t.ProductID) &&
 		validType(t.Type) && t.PurchasedAt > 0 && t.ExpiresAt >= 0 && t.RevokedAt >= 0
 }

@@ -27,7 +27,7 @@ var phoneOnlyFlags = []string{
 	"speech-usage",
 	"url-scheme", "app-link-hosts", "receive-shares", "secure-storage", "biometric-usage", "widgets",
 	"sign-in-with-apple", "background-refresh", "push", "app-group", "push-config", "push-libraries",
-	"arcore-aar", "network-status", "host-template", "device",
+	"arcore-aar", "play-billing-config", "play-billing-libraries", "network-status", "host-template", "device",
 }
 
 // phoneOnlyFlag names the first phone-only flag given, or "".
