@@ -118,9 +118,37 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-Folder and multi-file selection, restart-persistent grants and their expiration
-or revocation, outgoing shares, byte progress reporting, and recovery after
-process death remain in
+## Import multiple files on Win32
+
+Check the renderer contract for `FileMultiImportOperation` (`multi-import`)
+under `files/v1` before offering the action. Return a `MultiPick` and register
+its ID in `Route.Files`.
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "import-files",
+    MultiPick: &files.MultiPick{
+        Title: "Choose files", Extensions: []string{".txt", ".md"},
+        MaxFiles: 8, MaxBytes: 16 << 20, MaxTotalBytes: 64 << 20,
+    },
+}}, nil
+```
+
+`MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
+must be positive. The active window or sheet owns the Open and copy dialogs.
+The host keeps selected paths and rejects the whole selection if any file
+cannot be copied or the selection exceeds a limit. Cancel in either dialog
+discards all snapshots and keeps the editor's draft and focus.
+
+The continuation receives `FileResult.Handles` in the order returned by
+Windows. Each handle is a private snapshot for the current process. The
+application owns every handle after successful settlement and must close
+each one. The runtime revokes the whole set if the continuation or its
+result fails, or if the owner disappears before settlement.
+
+Folder selection, multi-file selection on other renderers, restart-persistent
+grants and their expiration or revocation, outgoing shares, byte progress
+reporting, and recovery after process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
@@ -202,8 +230,43 @@ That confirms job submission to Windows. Final printer delivery is unverified.
 
 In Notes, open a PDF attachment in Windows GPU and choose **More → Print PDF**.
 The open preview, control focus, and note draft remain in place when the job
-outcome is shown. Document scanning and OCR are tracked in
+outcome is shown. Document scanning and PDF OCR are tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
+
+### Local text recognition on Windows
+
+The Windows GPU renderer advertises `ocr/v1` with the `recognize` operation
+when it can create an OCR engine for an installed Windows profile language.
+The check activates the engine without loading an image or asking for permission.
+Use `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize)` to decide
+whether to offer the action. Windows may require package identity for the
+[Windows.Media.Ocr API](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr).
+
+After the user chooses the action, return a service request and register its ID
+in `Route.Services`. The application supplies bytes from one image it has
+already authorized. PNG and JPEG are accepted up to 1 MiB and 2,048 pixels on
+each edge. An image must also fit the Windows recognizer's limit.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "read-image",
+    OCR: &ocr.Request{Operation: ocr.Recognize, Image: document},
+}}, nil
+```
+
+The image stays in memory. Only the admitted operation and its opaque ID cross
+the command JSON boundary. Windows receives decoded pixels and returns plain
+text locally. The continuation receives `ServiceResult.OCR.Text` on completion,
+up to 16 KiB of UTF-8. An empty string means the engine found no text. The
+continuation also receives cancellation, provider-unavailable and failure
+statuses. Cancel or Escape closes the progress dialog and returns focus to the
+previous control. Closing an owner revokes its request and drops late results.
+The renderer preserves the open editor and its draft.
+
+In Gallery, open **Device → Text recognition** and choose **Recognize text**.
+The sample image contains `SAMPLE TEXT`. Camera document scanning, PDF OCR,
+and OCR on other renderers remain outside this operation.
 
 ## Renderer and runtime boundary
 

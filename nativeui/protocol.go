@@ -20,6 +20,7 @@ const (
 	CapabilityEditor          Capability = "editor/v1"
 	CapabilityNumberField     Capability = "number-field/v1"
 	CapabilitySectionedList   Capability = "sectioned-list/v1"
+	CapabilitySlider          Capability = "slider/v1"
 	CapabilityDrafts          Capability = "drafts/v1"
 	CapabilityShare           Capability = "share/v1"
 	CapabilityHaptics         Capability = "haptics/v1"
@@ -33,6 +34,7 @@ const (
 	CapabilityCamera          Capability = "camera/v1"
 	CapabilityNotifications   Capability = "notifications/v1"
 	CapabilitySharing         Capability = "sharing/v1"
+	CapabilityBluetoothLE     Capability = "bluetooth-le/v1"
 	CapabilityBrowser         Capability = "browser/v1"
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
@@ -47,6 +49,7 @@ const (
 	CapabilityWidgets         Capability = "widgets/v1"
 	CapabilityContacts        Capability = "contacts/v1"
 	CapabilityScanner         Capability = "scanner/v1"
+	CapabilityOCR             Capability = "ocr/v1"
 	CapabilityAR              Capability = "ar/v1"
 	CapabilityIAP             Capability = "iap/v1"
 	CapabilityPrivacy         Capability = "privacy/v1"
@@ -59,6 +62,9 @@ const (
 	CapabilityBackgroundJobs Capability = "background-jobs/v1"
 	CapabilityPush           Capability = "push/v1"
 )
+
+// CapabilityRepeatingNotifications supports opt-in schedules with a fixed repeat interval.
+const CapabilityRepeatingNotifications Capability = "repeating-notifications/v1"
 
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
@@ -153,6 +159,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: file drop requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: multi-file import requires streamed files")
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -215,14 +225,14 @@ func BuiltinCapabilities() []Capability {
 
 var builtinCapabilities = map[Capability]bool{
 	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
-	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
+	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
-	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
-	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityScanner: true,
+	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
 
 // EffectStatus describes an observed platform outcome, including user cancellation.

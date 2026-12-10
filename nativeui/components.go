@@ -26,6 +26,9 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 		if field.Kind != "number" && field.Number != nil {
 			return errors.New("nativeui: only number fields accept numeric bounds")
 		}
+		if field.Kind != "slider" && field.Slider != nil {
+			return errors.New("nativeui: only slider fields accept a slider range")
+		}
 		switch field.Kind {
 		case "text", "multiline", "toggle", "date", "time":
 		case "number":
@@ -34,6 +37,13 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 			}
 			if err := field.Number.validate(); err != nil {
 				return fmt.Errorf("nativeui: invalid field %q: %w", field.Key, err)
+			}
+		case "slider":
+			if !form || field.Slider == nil {
+				return errors.New("nativeui: sliders require a form and a slider range")
+			}
+			if field.Style == "title" {
+				return errors.New("nativeui: a slider cannot be a document title")
 			}
 		case "select":
 			if len(field.Options) == 0 || len(field.Options) > 256 {
@@ -49,7 +59,7 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 		default:
 			return errors.New("nativeui: unsupported field kind")
 		}
-		if field.Value != "" {
+		if field.Value != "" || field.Kind == "slider" {
 			if message := fieldValueError(field, field.Value, false); message != "" {
 				return fmt.Errorf("nativeui: invalid field %q: %s", field.Key, message)
 			}
@@ -59,6 +69,12 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 }
 
 func fieldValueError(field Field, value string, required bool) string {
+	if field.Kind == "slider" {
+		if _, err := field.Slider.Parse(value); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
 	if value == "" {
 		if required && field.Required {
 			return "Required."
@@ -194,6 +210,10 @@ func componentValues(screen *Screen) error {
 				values[field.Key] = field.Value
 			} else if field.Disabled && value != field.Value {
 				return invalidComponents(map[string]string{field.Key: "This control is disabled."})
+			} else if field.Kind == "slider" {
+				if message := fieldValueError(field, value, false); message != "" {
+					return invalidComponents(map[string]string{field.Key: message})
+				}
 			}
 		}
 	}

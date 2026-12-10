@@ -52,6 +52,7 @@ type Node struct {
 	value                 any
 	card                  *mediaCard
 	dropFile              func(path string)
+	help                  string
 	listRow, listSelected bool
 }
 

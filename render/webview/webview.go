@@ -194,21 +194,27 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
 			mobileui.Empty("Could not open this screen", failure.Message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
-	if message := unsupportedControl(*screen.definition); message != "" {
+	if reason := unavailableField(*screen.definition); reason != "" {
 		appui.SetStatus(ctx, http.StatusNotImplemented)
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
-			mobileui.Empty("Could not open this screen", message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
+			mobileui.Empty("Could not open this screen", reason, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
 }
 
-func unsupportedControl(screen nativeui.Screen) string {
+const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
+const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
+
+func unavailableField(screen nativeui.Screen) string {
 	for _, requirement := range screen.Requires {
 		switch requirement.Capability {
 		case nativeui.CapabilityNumberField:
-			return "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+			return numberFieldUnavailable
+		case nativeui.CapabilitySlider:
+			return sliderUnavailable
 		case nativeui.CapabilitySectionedList:
-			return "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
+			return sectionedListUnavailable
 		}
 	}
 	return ""

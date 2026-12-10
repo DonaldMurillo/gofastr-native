@@ -7,14 +7,42 @@ import (
 )
 
 func TestRequestPolicy(t *testing.T) {
-	for _, operation := range []Operation{ReadInfo, ReadBattery} {
+	for _, operation := range []Operation{ReadInfo, ReadBattery, ReadThermal} {
 		if err := (Request{Operation: operation}).Validate(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, operation := range []Operation{"", "status", "subscribe", ObserveBattery} {
+	for _, operation := range []Operation{"", "status", "subscribe", ObserveBattery, ObserveThermal} {
 		if (Request{Operation: operation}).Validate() == nil {
 			t.Fatalf("accepted %q", operation)
+		}
+	}
+}
+
+func TestThermalResultPolicy(t *testing.T) {
+	request := Request{ReadThermal}
+	for _, pressure := range []ThermalPressure{ThermalUnknown, ThermalNone, ThermalLight,
+		ThermalModerate, ThermalSevere, ThermalCritical, ThermalEmergency, ThermalShutdown} {
+		result := Result{Thermal: &Thermal{Pressure: pressure}}
+		wire, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Result
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if err := request.Accept(decoded); err != nil || decoded.Thermal.Pressure != pressure {
+			t.Fatalf("thermal result %s: %v", wire, err)
+		}
+	}
+	for _, result := range []Result{
+		{}, {Thermal: &Thermal{}}, {Thermal: &Thermal{Pressure: "hot"}},
+		{Thermal: &Thermal{Pressure: ThermalNone}, Info: &Info{}},
+		{Thermal: &Thermal{Pressure: ThermalNone}, Battery: &Battery{}},
+	} {
+		if request.Accept(result) == nil {
+			t.Fatalf("accepted invalid thermal result: %+v", result)
 		}
 	}
 }

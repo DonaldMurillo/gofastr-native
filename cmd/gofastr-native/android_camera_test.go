@@ -54,6 +54,9 @@ class CameraPermission {
         int[] received;
         void permissionsResult(int[] grants) { calls++; received=grants; }
     }
+    static class BluetoothLE {
+        void permissionsResult(int code,int[] grants) {}
+    }
     static class JSON { static String object(String key,String value) { return value; } }
     static class Host {
         PackageManager manager=new PackageManager();
@@ -75,6 +78,7 @@ class CameraPermission {
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
     final CalendarEvents calendar=new CalendarEvents();
+    final BluetoothLE bluetoothLE=new BluetoothLE();
     final Host host=new Host();
     Runnable permissionGranted;
     Consumer<Uri> picked;
