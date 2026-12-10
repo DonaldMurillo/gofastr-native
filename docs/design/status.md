@@ -2508,12 +2508,17 @@ with requested fields only; its native and WebView hosts reuse the service
 runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
-Android uses the system phone or email row picker without `READ_CONTACTS` and
-serves single selection of one `phone` or `email` field; other requests,
-including Notes' **Pick contacts**, settle as `unsupported`. The display name
-arrives in `GivenName`. Gallery's Device tab has a **Choose contact** demo.
-An Android 15 arm64 emulator run passed phone selection and display, Back
-cancellation and reopening, using a local Gallery build with the iOS-only map
-screen stubbed out. Email selection, denied access, physical devices and
-accessibility: NOT RUN. The Android WebView renderer does not advertise
-`contacts/v1`.
+The native Android renderer supports names-only, single, and multiple picks
+through the Android 17 Contact Picker. The session can return any requested
+combination of phone, email, postal and organization data. The older row
+picker can return a single phone number, email address or postal address when
+the matching picker resolves. Neither picker requires `READ_CONTACTS`.
+Discovery reports the modes available on the device. Gallery's Device tab has
+a **Choose contact** demo. Android WebView does not advertise `contacts/v1`.
+
+Synthetic picker and provider tests passed, along with SDK 36 compilation and
+packaging against generated Go bindings. An earlier Android 15 arm64 run
+verified the original phone picker, Back cancellation and reopening.
+Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
+exited before coming online, and no Android 17 system image was installed.
+Physical device and accessibility acceptance are NOT RUN.
