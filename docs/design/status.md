@@ -2330,11 +2330,15 @@ the UI. iOS 26.5 simulator acceptance passed, including visible coordinates
 for current position and duration-bounded tracking. First-use permission
 prompts, denial UI and physical-device checks are NOT RUN.
 
-The same example demonstrates native UIKit
-[Sign in with Apple and OAuth](../authentication.md). Android and WebView
-do not provide these sign-in services. Successful login requires app and
-provider configuration; the simulator demo only exercises system UI and
-graceful cancellation or failure.
+The device-features example demonstrates
+[Sign in with Apple and OAuth](../authentication.md) on UIKit and OAuth on
+native Android. Android OAuth uses Custom Tabs with a build-time exact
+callback route. Go and JVM fixtures cover callback validation, cancellation,
+stale callbacks, provider availability, one-shot settlement and the retained
+draft values. The opt-in renderer compiles against Android SDK 36 and generated
+Go bindings. Android emulator, real OAuth provider, physical-device and
+accessibility acceptance are NOT RUN. Sign in with Apple remains available on
+UIKit. WebView has no sign-in adapter.
 
 [Background refresh](../background-refresh.md) schedules periodic Go work
 through `BGTaskScheduler` on iOS and a persisted periodic `JobScheduler` job on

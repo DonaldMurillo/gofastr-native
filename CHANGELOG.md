@@ -15,6 +15,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
+- Native Android apps can opt into `oauth-web-login/v1` with
+  `--android-oauth-redirect-uri`. Custom Tabs return a validated authorization
+  code and state to the Go continuation. See [native sign-in](docs/authentication.md).
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
   single postal address when a provider supports it. Go apps can query
