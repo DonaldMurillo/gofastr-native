@@ -17,10 +17,24 @@ func TestPushInboxCallbackWiring(t *testing.T) {
 		name, end string
 		tokens    []string
 	}{
-		{"func handleSceneNotificationResponse(", "static func record(", []string{"guard enabled", "UNNotificationDefaultActionIdentifier", "is UNPushNotificationTrigger", "handleDefaultTap(response.notification)"}},
-		{"didReceive response: UNNotificationResponse", "willPresent notification:", []string{"UNNotificationDefaultActionIdentifier", "handleDefaultTap(response.notification)", "forward()"}},
+		{"func handleSceneNotificationResponse(", "static func record(", []string{`guard enabled, response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              response.notification.request.trigger is UNPushNotificationTrigger else { return }
+        MobileNotificationRouter.shared.handleDefaultTap(response.notification)`}},
+		{"static func record(", "public static func didRegister(", []string{`do { try inbox.append(message) }
+            catch { NSLog("Could not save a push inbox entry.") }`}},
+		{"static func perform(_ request: MobilePushRequest", "private static func observe(includeToken:", []string{`if request.operation == "next" || request.operation == "acknowledge" {
+            inboxQueue.async {
+                do {
+                    let message = try inbox.perform(request)
+                    observe(includeToken: false) { state in`}},
+		{"private static func observe(includeToken:", "\n}", []string{`token: includeToken && registered && !token.isEmpty ? token : nil`}},
+		{"didReceive response: UNNotificationResponse", "willPresent notification:", []string{`guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { forward(); return }
+        handleDefaultTap(response.notification)`}},
 		{"willPresent notification: UNNotification", "func handleDefaultTap(", []string{"callback: .foreground", "GofastrPush.record(observation.inboxMessage)", "completionHandler([.banner, .sound])"}},
-		{"func handleDefaultTap(", "private func observe(_ notification:", []string{"callback: .defaultTap", "GofastrPush.record(observation.inboxMessage)", "observation.tapRoute", "routes.enqueue(route", "self.flush()"}},
+		{"func handleDefaultTap(", "private func observe(_ notification:", []string{"callback: .defaultTap", "GofastrPush.record(observation.inboxMessage)", `guard let route = observation.tapRoute else { completion(false); return }
+            DispatchQueue.main.async {
+                self.routes.enqueue(route, remoteIdentifier: observation.inboxMessage?.identifier)
+                self.flush()`}},
 		{"private func observe(_ notification:", "\n}", []string{"request.trigger is UNPushNotificationTrigger", "pushEnabled: GofastrPush.enabled", "date: notification.date"}},
 	} {
 		t.Run(check.name, func(t *testing.T) {
@@ -30,11 +44,31 @@ func TestPushInboxCallbackWiring(t *testing.T) {
 				t.Fatal("callback boundary missing")
 			}
 			requireTokens(t, body, "missing push callback wiring", check.tokens...)
-			if strings.Contains(check.name, "willPresent") && strings.Contains(body, "routes.") {
-				t.Fatal("foreground delivery can enqueue a route")
+			switch check.name {
+			case "willPresent notification: UNNotification":
+				if strings.Contains(body, "routes.") {
+					t.Fatal("foreground delivery can enqueue a route")
+				}
+			case "static func record(":
+				if strings.Count(body, "NSLog(") != 1 || strings.Contains(body, `\(`) || strings.Contains(body, "%@") {
+					t.Fatal("record must emit only a fixed diagnostic without notification data")
+				}
 			}
 		})
 	}
+	t.Run("private storage", func(t *testing.T) {
+		requireTokens(t, runner, "push inbox must use private app support storage",
+			`private static let inbox = MobilePushInbox(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("gofastr-push", isDirectory: true))`,
+		)
+		inbox := readSource(t, Sources, "GofastrPushInbox.swift")
+		requireTokens(t, inbox, "push inbox must be excluded from backup and use iOS file protection",
+			`values.isExcludedFromBackup = true
+        try url.setResourceValues(values)`,
+			`#if os(iOS)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])`,
+		)
+	})
 }
 
 func TestPushInboxSwiftCallbacks(t *testing.T) {
@@ -158,6 +192,7 @@ const pushInboxChecks = `import Foundation
         let invalid = observation(.defaultTap, route: "https://example.com/private")
         check(invalid.tapRoute == nil && invalid.inboxMessage?.route == nil && invalid.inboxMessage?.title == "Alert 🚀")
         check(!observation(.foreground, route: "").presentsInForeground)
+        check(!observation(.foreground, request: "gofastr.notification.x", route: "").presentsInForeground)
         let malformed = observation(.foreground, route: "", title: "Control\ncharacter", body: "nul\0byte")
         check(malformed.inboxMessage == nil)
         let oversized = observation(.foreground, title: String(repeating: "é", count: 101), body: String(repeating: "🚀", count: 1025))
