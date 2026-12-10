@@ -61,7 +61,7 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err != nil {
 		return err
 	}
-	w := newScreens(app, dir, nil, nil, platformFileDialog(), platformPDFDecoder())
+	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(), platformPDFDecoder())
 	w.services = platformServices(w.post)
 	return w.runWindow(ctx, Run)
 }
@@ -116,7 +116,7 @@ type screens struct {
 	updates      chan struct{}
 	after        func(time.Duration, func()) func() bool
 	run          nativeframe.Runner
-	fileDialog   fileDialog
+	fileDialogs  fileDialogs
 	fileDrops    bool
 	fileTransfer string
 	fileWorkers  sync.WaitGroup
@@ -170,10 +170,10 @@ type screensPresent struct {
 // screens, so they take none of it.
 const splitWidth = 360 + 480
 
-// newScreens makes the window's state. run and after default to a
+// newScreensWithFileDialogs makes the window's state. run and after default to a
 // goroutine and time.AfterFunc; tests pass their own.
-func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, chooseFile fileDialog, decodePDF pdfDecoder) *screens {
-	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialog: chooseFile, typed: map[string]string{}, decodePDF: decodePDF}
+func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, dialogs fileDialogs, decodePDF pdfDecoder) *screens {
+	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialogs: dialogs, typed: map[string]string{}, decodePDF: decodePDF}
 	if w.after == nil {
 		w.after = func(delay time.Duration, run func()) func() bool { return time.AfterFunc(delay, run).Stop }
 	}
@@ -184,15 +184,16 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	w.run = run
 	renderer := screensRenderer
-	if chooseFile != nil || w.decodePDF != nil || runtime.GOOS == "windows" {
+	if dialogs.choose != nil || w.decodePDF != nil || runtime.GOOS == "windows" {
 		renderer.Capabilities = maps.Clone(renderer.Capabilities)
 	}
-	if chooseFile != nil {
+	if dialogs.choose != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
 	}
 	if runtime.GOOS == "windows" {
+		renderer.MultiFilePick = dialogs.chooseMultiple != nil
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
