@@ -260,6 +260,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
+	case "motion-interest", "motion-sample":
+		return runtime.options.Events.handleMotion(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
 	scratch := traceFrom(runtime, ctx)
@@ -534,7 +536,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			reply.Error = commandFailure("pending", "This action is already running.")
 		} else {
 			response := previous.response
-			response.Service = cloneService(response.Service)
+			response.Service = actionService(response.Service)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -632,9 +634,17 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	observed := record.response
-	observed.Service = cloneService(observed.Service)
+	observed.Service = actionService(observed.Service)
 	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
+}
+
+// Send a print document only when complete admits it to an available provider.
+func actionService(request *ServiceRequest) *ServiceRequest {
+	if request != nil && request.Print != nil {
+		return nil
+	}
+	return cloneService(request)
 }
 
 func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
