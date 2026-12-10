@@ -253,7 +253,10 @@ returns `EffectFailed`. Each result contains a status and a plain message.
 The Go continuation receives the admitted action values in
 `request.ServiceValues` and the current validated values in `request.Values`.
 If newer form edits fail validation, the continuation uses the admitted values
-and the editor keeps the newer draft. An outcome-only continuation keeps the
+and the editor keeps the newer draft. A changed target outside the form still
+returns `conflict`, and this fallback applies only to sharing: clipboard and
+open-URL results with an invalid form still fail validation. An outcome-only
+continuation keeps the
 mounted editor, its selection and focus. The host can retransmit the same
 result once if its acknowledgement is lost. The runtime uses the result
 identity to return the prior observation without rerunning the continuation.

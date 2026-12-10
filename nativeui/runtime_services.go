@@ -225,18 +225,23 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		}
 	}
 	values, err := continuationValues(session, pending.action, pending.values, command.Values)
+	// The target the host submitted, before any fallback below replaces values.
+	live := values
 	if err != nil {
 		var invalid *ActionError
 		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
-			!errors.As(err, &invalid) || invalid.Code != "validation" || !sameServiceTarget(session.screen, pending.values, command.Values) {
+			!errors.As(err, &invalid) || invalid.Code != "validation" {
 			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
 			return reply
 		}
 		// The host has already observed the outcome. Settle it against the
 		// admitted action if the current form is invalid, keeping the newer draft.
+		// The live non-form target must still match the admitted one.
+		live = maps.Clone(pending.values)
+		maps.Copy(live, command.Values)
 		values = maps.Clone(pending.values)
 	}
-	if !sameServiceTarget(session.screen, pending.values, values) {
+	if !sameServiceTarget(session.screen, pending.values, live) {
 		reply.Error = commandFailure("conflict", "The admitted service target cannot change.")
 		return reply
 	}
