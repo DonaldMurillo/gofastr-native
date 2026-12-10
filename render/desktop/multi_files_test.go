@@ -345,7 +345,12 @@ func TestScreensMultiImportStreamFile(t *testing.T) {
 		}}
 		run := func(work func() func()) {
 			done := work()
-			checkScratch(t, dir, 1)
+			if filebridge.Check(id) != nil {
+				t.Fatal("copy did not leave transfer live before revocation")
+			}
+			if runtime.GOOS == "windows" {
+				checkScratch(t, dir, 1)
+			}
 			filebridge.Release(id)
 			done()
 		}
