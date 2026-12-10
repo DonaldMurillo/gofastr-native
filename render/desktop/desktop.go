@@ -41,6 +41,8 @@ type View struct {
 	resize func(width int, focus string) bool
 	// shortcut is set by RunScreens and used by the Windows GPU host.
 	shortcut func(focus, dialog string, letter byte, shift bool) bool
+	// appMenu is the top screen's Windows menu bar.
+	appMenu screenAppMenu
 }
 
 // Button is a push button. With an Icon the GPU window knows, it shows
