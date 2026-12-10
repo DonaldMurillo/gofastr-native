@@ -180,7 +180,7 @@ class HandoffHostFixture {
 
     boolean hasWindowFocus() { return windowFocused; }
     boolean isFinishing() { return false; }
-    void apply(Frame frame, JSONObject response, JSONObject reply) { applied++; }
+    void apply(Frame frame, JSONObject response, JSONObject reply, long actionGeneration) { applied++; }
     void settleService(Frame frame, String id, JSONObject outcome) {
         if (!outcome.optString("status").equals("failed")) throw new AssertionError("stale action reported a launch");
         failed.add(id);
