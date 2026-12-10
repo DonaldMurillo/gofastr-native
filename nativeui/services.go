@@ -16,6 +16,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
+	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
@@ -57,6 +58,7 @@ type ServiceRequest struct {
 	AR             *ar.Request             `json:"ar,omitempty"`
 	Authentication *authentication.Request `json:"authentication,omitempty"`
 	Refresh        *refresh.Request        `json:"refresh,omitempty"`
+	BackgroundJob  *jobs.Request           `json:"backgroundJob,omitempty"`
 	IAP            *iap.Request            `json:"iap,omitempty"`
 	// Extension asks a registered service extension to do its work. The
 	// library's typed Go helper builds the operation; see extension.ServiceKind.
@@ -86,6 +88,7 @@ type ServiceResult struct {
 	AR             *ar.Result             `json:"ar,omitempty"`
 	Authentication *authentication.Result `json:"authentication,omitempty"`
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
+	BackgroundJob  *jobs.State            `json:"backgroundJob,omitempty"`
 	IAP            *iap.Result            `json:"iap,omitempty"`
 	// Extension is a completed service extension's JSON result, already
 	// checked by the library's AcceptService. Decode it with the library's
@@ -104,7 +107,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -151,6 +154,8 @@ func (request ServiceRequest) Validate() error {
 		return request.Authentication.Validate()
 	case request.Refresh != nil:
 		return request.Refresh.Validate()
+	case request.BackgroundJob != nil:
+		return request.BackgroundJob.Validate()
 	case request.IAP != nil:
 		return request.IAP.Validate()
 	case request.Speech != nil:
@@ -208,6 +213,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityOAuthWebLogin
 	case request.Refresh != nil:
 		return CapabilityBackgroundRefresh
+	case request.BackgroundJob != nil:
+		return CapabilityBackgroundJobs
 	case request.IAP != nil:
 		return CapabilityIAP
 	case request.Speech != nil:
@@ -223,9 +230,12 @@ func (request ServiceRequest) capability() Capability {
 }
 
 func (request ServiceRequest) accept(outcome ServiceResult) error {
-	clipboardRead := request.Clipboard != nil && request.Clipboard.Operation == sharing.ClipboardRead
+	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected background job content")
+	}
+	clipboardRead := request.Clipboard != nil && request.Clipboard.IsRead()
 	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: only a completed clipboard read may return text")
+		return errors.New("nativeui: only a completed clipboard read may return content")
 	}
 	if outcome.Transcript != "" && (request.Speech == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only successful speech recognition may return a transcript")
@@ -278,9 +288,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	case EffectCompleted:
 		if clipboardRead {
 			if outcome.Clipboard == nil {
-				return errors.New("nativeui: a completed clipboard read requires text")
+				return errors.New("nativeui: a completed clipboard read requires content")
 			}
-			if err := outcome.Clipboard.Validate(); err != nil {
+			if err := request.Clipboard.Accept(*outcome.Clipboard); err != nil {
 				return err
 			}
 		}
@@ -384,6 +394,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: background refresh result is required")
 			}
 			if err := request.Refresh.Accept(*outcome.Refresh); err != nil {
+				return err
+			}
+		}
+		if request.BackgroundJob != nil {
+			if outcome.BackgroundJob == nil {
+				return errors.New("nativeui: background job result is required")
+			}
+			if err := request.BackgroundJob.Accept(*outcome.BackgroundJob); err != nil {
 				return err
 			}
 		}
