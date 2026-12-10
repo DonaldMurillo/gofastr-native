@@ -501,9 +501,15 @@ test('Android snapshots negotiate each operation and settle the admitted read on
   assert.equal(fixture.commands.at(-1).kind, 'complete');
 });
 
-test('Android picks one phone contact after Go admission and drops replies after pagehide', async () => {
+test('Android picks one phone contact after Go admission and drops replies for retired documents', async () => {
   const selection = { contacts: [{ id: 'opaque', givenName: 'Ada', familyName: '', phones: [{ label: 'Mobile', value: '5550100' }] }] };
-  for (const outcome of [{ status: 'completed', contacts: selection }, { status: 'cancelled' }, { status: 'denied' }, null]) {
+  for (const [outcome, replaced] of [
+    [{ status: 'completed', contacts: selection }, false],
+    [{ status: 'cancelled' }, false],
+    [{ status: 'denied' }, false],
+    [null, false],
+    [null, true],
+  ]) {
     const calls = [];
     let actionId;
     const fixture = await connected(async command => {
@@ -540,7 +546,8 @@ test('Android picks one phone contact after Go admission and drops replies after
     await flush();
     assert.equal(fixture.tick(2000), false, 'the system picker can stay open past the bridge deadline');
     assert.ok(!fixture.commands.some(command => command.kind === 'service-result'), 'covering the page does not settle a pick');
-    if (!outcome) fixture.window.dispatchEvent({ type: 'pagehide' });
+    if (replaced) fixture.window.__gofastrAndroidSnapshotDocument = 'replacement-document';
+    else if (!outcome) fixture.window.dispatchEvent({ type: 'pagehide' });
     fixture.document.hidden = false;
     fixture.document.dispatchEvent({ type: 'visibilitychange' });
     deliver({ result: outcome || { status: 'completed', contacts: selection } });

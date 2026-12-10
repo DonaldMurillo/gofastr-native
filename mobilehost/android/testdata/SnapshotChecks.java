@@ -272,6 +272,18 @@ public final class SnapshotChecks {
         result(7, "contacts={selected=Ada}");
 
         startPick(8);
+        bridge.pause();
+        require(bridge.activityResult(context.pickerCode, Activity.RESULT_OK, returned), "picker result arrived before resume");
+        workers.remove().run();
+        context.callbacks.remove().run();
+        require(view.checks.isEmpty(), "picker result does not query the paused document");
+        bridge.resume();
+        require(view.checks.size() == 1, "picker return rechecks the document");
+        int beforeRejectedDocument = reply.replies.size();
+        view.confirm("false");
+        require(reply.replies.size() == beforeRejectedDocument, "document that failed confirmation receives no contact");
+
+        startPick(9);
         require(bridge.activityResult(context.pickerCode, Activity.RESULT_OK, returned), "selected contact queued");
         workers.remove().run();
         context.callbacks.remove().run();
