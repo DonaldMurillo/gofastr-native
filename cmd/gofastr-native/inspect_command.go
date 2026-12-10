@@ -114,7 +114,10 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
 		}},
-		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{string(nativeui.CapabilityCalendar): {string(calendar.Edit)}}},
+		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityCalendar):   {string(calendar.Edit)},
+			string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
+		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
