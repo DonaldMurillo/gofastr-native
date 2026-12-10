@@ -69,6 +69,11 @@ func TestARServiceSourceWiring(t *testing.T) {
 func TestARServicePrivacyAndSettlement(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrServiceRunner.swift": {
+			`if let ar = controller as? MobileARPlacementController {
+            ar.suspend(preservePermissionPrompt: preservePermissionPrompt)
+        } else {
+            cancel()
+        }`,
 			`if request.operation == .check {
             finish(token, MobileServiceResult(status: "completed", ar: MobileARResult(availability: capabilities.availability)))
             return
@@ -85,6 +90,13 @@ func TestARServicePrivacyAndSettlement(t *testing.T) {
 		},
 		"GofastrARPlacement.swift": {
 			`guard position.count == 3, position.allSatisfy(\.isFinite) else { return nil }`,
+			`var placementUnavailable: String? {
+        if !worldTracking { return "This device does not support ARKit world tracking." }
+        if cameraPurpose?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            return "This app has no camera purpose text for AR."
+        }
+        return nil
+    }`,
 			`guard phase == .idle else { return }
         guard isActive() else { cancel(); return }
         phase = .authorizing`,
@@ -96,6 +108,9 @@ func TestARServicePrivacyAndSettlement(t *testing.T) {
 			`if preservePermissionPrompt, phase == .authorizing || phase == .authorized { return }
         cancel()`,
 			`guard isTracking, anchorID == id, anchor == nil else { return false }`,
+			`func removedAnchor(_ id: UUID) {
+        guard isTracking, anchorID == id else { return }
+        fail("ARKit lost the selected anchor.")`,
 			`func fail(_ message: String, cameraDenied: Bool = false) {
         guard isTracking else { return }`,
 			`guard phase != .ended else { return }
@@ -104,8 +119,23 @@ func TestARServicePrivacyAndSettlement(t *testing.T) {
         report(result)`,
 		},
 		"GofastrARService.swift": {
+			`private lazy var placement = MobileARPlacement(
+        isActive: { [weak self] in self?.active == true },
+        start: { [weak self] in self?.startTracking() },
+        stop: { [weak self] in self?.stopTracking() },
+        report: report
+    )`,
+			`private var active: Bool {
+        guard let window = sourceWindow, viewIfLoaded?.window === window else { return false }
+        return window.windowScene?.activationState == .foregroundActive ||
+            (window.windowScene == nil && UIApplication.shared.applicationState == .active)
+    }`,
+			`let resume = scene == nil ? UIApplication.didBecomeActiveNotification : UIScene.didActivateNotification`,
 			`let inactive = scene == nil ? UIApplication.willResignActiveNotification : UIScene.willDeactivateNotification`,
 			`let background = scene == nil ? UIApplication.didEnterBackgroundNotification : UIScene.didEnterBackgroundNotification`,
+			`observers.append(center.addObserver(forName: resume, object: scene, queue: .main) { [weak self] _ in
+            self?.placement.resume()
+        })`,
 			`observers.append(center.addObserver(forName: inactive, object: scene, queue: .main) { [weak self] _ in
             self?.suspend(preservePermissionPrompt: true)
         })`,
@@ -122,7 +152,12 @@ func TestARServicePrivacyAndSettlement(t *testing.T) {
 			`@objc private func done() {
         guard active else { cancel(); return }
         placement.complete()`,
-			`sceneView.delegate = nil
+			`private func stopTracking() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        guard let sceneView else { return }
+        self.sceneView = nil
+        sceneView.delegate = nil
         sceneView.session.pause()
         sceneView.scene = SCNScene()
         sceneView.removeFromSuperview()`,
