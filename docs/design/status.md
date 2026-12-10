@@ -1472,6 +1472,18 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
   The macOS and Linux GPU hosts report file requests as unavailable.
+- The Windows GPU host advertises `files/v1` operation `drop`.
+  `Screen.FileDropAction` names a declared non-commit action that returns
+  `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
+  runs that action at its displayed revision. Its Open button still
+  opens the picker. The stream uses the request's byte limit and file
+  policy. The selected path stays in the host.
+  Gallery's Device > Files pane accepts one file up to 64 MiB.
+  A normal CLI Windows GPU build of Gallery passed. A hidden Win32 window
+  fixture checked native message delivery to either split pane and to a
+  modal sheet, stale targets, invalid inputs, cancellation, and cleanup.
+  Interactive Explorer drag and drop, accessibility checks for file drop,
+  and non-Windows runtime checks for this change were NOT RUN.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
   used for a screen's text. `Dialog.Focus` names the control a dialog
   focuses when it opens: the keep-or-discard question opens on Keep

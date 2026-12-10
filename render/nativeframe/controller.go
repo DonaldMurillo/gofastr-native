@@ -157,6 +157,7 @@ type Controller struct {
 	serial      int
 	busy        bool
 	filePending bool
+	fileDrop    bool
 	status      string
 	started     bool
 	failed      string
@@ -240,6 +241,9 @@ func (c *Controller) hello(root string) {
 	}
 	if _, ok := c.surface.(StreamFileSurface); ok && hello.Capabilities[nativeui.CapabilityFiles] == nativeui.SupportAvailable {
 		hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation}}
+		if c.renderer.FileDrop {
+			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileDropOperation)
+		}
 	}
 	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
@@ -247,6 +251,8 @@ func (c *Controller) hello(root string) {
 			return
 		}
 		c.connection = reply.Connection
+		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
+			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
 		c.open(root, nil, func(s *session) {
 			c.started = true
 			c.stack = []*session{s}
@@ -384,6 +390,9 @@ func (c *Controller) pane(level, selected int) PaneView {
 	pane.Level = level
 	pane.Key = fmt.Sprint(s.serial)
 	pane.CanGoBack = level > 0
+	if c.fileDrop && !c.busy && !c.asking && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
+		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
+	}
 	if list := pane.List; list != nil {
 		list.Selected = selected
 		list.Loading = s.loading
@@ -616,6 +625,51 @@ func (c *Controller) checkpoint(s *session) {
 
 // Action runs action id on the screen at level and follows its result.
 func (c *Controller) Action(level int, id string) {
+	c.action(level, id, nil)
+}
+
+// FileDropTarget identifies one displayed pane or sheet at its current revision.
+type FileDropTarget struct {
+	level, serial int
+	revision      uint64
+	action        string
+}
+
+// DropFile admits the target's action with a host stream in place of the picker.
+// The selected file stays with the host until the action requests the stream.
+func (c *Controller) DropFile(target FileDropTarget, stream func(string, nativeui.FileRequest, func(nativeui.FileResult))) {
+	frame := c.Frame(c.wide)
+	panes := frame.Panes
+	if frame.Sheet != nil {
+		panes = []PaneView{frame.Sheet.Pane}
+	}
+	for _, pane := range panes {
+		if pane.FileDrop != nil && *pane.FileDrop == target {
+			s := c.stack[target.level]
+			c.action(target.level, target.action, func(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+				if s.revision != target.revision {
+					answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+					return
+				}
+				stream(id, request, func(result nativeui.FileResult) {
+					if s.revision != target.revision {
+						result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+					}
+					answer(result)
+				})
+			})
+			return
+		}
+	}
+	if !c.busy && !c.asking {
+		c.status = "Drop cancelled. The screen changed."
+		c.changed()
+	}
+}
+
+type fileStream func(string, nativeui.FileRequest, func(nativeui.FileResult))
+
+func (c *Controller) action(level int, id string, drop fileStream) {
 	s := c.at(level)
 	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" || !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
 		return
@@ -629,6 +683,7 @@ func (c *Controller) Action(level int, id string) {
 	c.begin("Working…")
 	c.send(s, "action", func(command *nativeui.Command) {
 		command.RequestID, command.Action, command.Values = request, id, maps.Clone(values)
+		command.FileDrop = drop != nil
 	}, func(reply nativeui.Reply, err error) {
 		switch {
 		case err != nil:
@@ -641,7 +696,7 @@ func (c *Controller) Action(level int, id string) {
 			}
 			c.report(s, reply.Error)
 		default:
-			c.complete(request, s, 1, values, "")
+			c.complete(request, s, 1, values, "", drop)
 		}
 	})
 }
@@ -665,7 +720,7 @@ func encodeSelection(ids []string) string {
 // values are what the action sent, including the list selection for any
 // foreground effect it opens. complete itself sends the live buffer.
 // announcement is a host outcome to show once the runtime settles it.
-func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string) {
+func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string, drop fileStream) {
 	sent := s.revision
 	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
 		if err != nil {
@@ -675,8 +730,16 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			return
 		}
 		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
+		if outdated && drop != nil && reply.FileID != "" {
+			// The admission created a transfer for a revision the editor
+			// has since left. Close the task without reading from disk.
+			c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
+				answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+			})
+			return
+		}
 		if outdated && retries > 0 {
-			c.complete(request, s, retries-1, values, announcement)
+			c.complete(request, s, retries-1, values, announcement, drop)
 			return
 		}
 		c.filePending = false
@@ -716,6 +779,11 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 		}
 		if file := response.Files; file != nil && reply.FileID != "" {
 			switch {
+			case drop != nil:
+				c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
+					drop(reply.FileID, *file, answer)
+				})
+				return
 			case file.StreamPick != nil || file.StreamExport != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
@@ -789,7 +857,7 @@ func (c *Controller) fileResult(s *session, values map[string]string, id string,
 		}
 		// Read completion even if the acknowledgement was lost. Never resubmit
 		// an outcome that might already have run the continuation.
-		c.complete(request, s, 1, values, announcement)
+		c.complete(request, s, 1, values, announcement, nil)
 	})
 }
 
@@ -823,7 +891,7 @@ func (c *Controller) present(s *session, values map[string]string, presentation 
 				c.busy, c.status = false, ""
 				c.report(s, reply.Error)
 			default:
-				c.complete(request, s, 1, values, "")
+				c.complete(request, s, 1, values, "", nil)
 			}
 		})
 	})

@@ -12,6 +12,9 @@ import (
 // FileStreamOperation is the files/v1 operation for single-file streams.
 const FileStreamOperation = "stream"
 
+// FileDropOperation is the files/v1 operation for dropping one file onto a pane.
+const FileDropOperation = "drop"
+
 // FileRequest asks a compiled renderer to acquire or export one file.
 type FileRequest struct {
 	ID           string                   `json:"id"`
