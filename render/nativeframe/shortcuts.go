@@ -7,7 +7,7 @@ import "strconv"
 // Use Action to invoke the returned ID through the usual action guards.
 func (c *Controller) ShortcutAction(pane PaneView, letter byte, shift bool) string {
 	s := c.at(pane.Level)
-	if s == nil || s.closed || c.busy || c.asking || pane.Key != strconv.Itoa(s.serial) {
+	if s == nil || s.closed || c.busy || c.asking || pane.Key != strconv.Itoa(s.paneSerial) {
 		return ""
 	}
 	if c.sheetAt >= 0 && pane.Level != len(c.stack)-1 {

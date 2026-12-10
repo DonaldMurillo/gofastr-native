@@ -140,7 +140,11 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		if shape, ok := iconShapeFor(button.Icon); ok {
 			w.drawIconControl(p, item.controlBox(), shape, !item.focusable(), focus)
 		} else {
-			w.drawControl(p, item.controlBox(), button.Label, !item.focusable(), focus)
+			control := item.controlBox()
+			w.drawControl(p, control, button.Label, !item.focusable(), focus)
+			if node.listSelected {
+				p.fill(image.Rect(control.Min.X+1, control.Min.Y+1, control.Min.X+4, control.Max.Y-1), accent)
+			}
 		}
 	case choiceNode:
 		w.drawChoice(p, item, focus)

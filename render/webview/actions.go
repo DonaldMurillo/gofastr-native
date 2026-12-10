@@ -62,7 +62,11 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		return
 	}
 	if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
-		if message := unavailableScreen(definition); message != "" {
+		message := unavailableLegacyScreen(definition)
+		if list := definition.List; list != nil && list.ReorderAction != "" && input.Action == list.ReorderAction {
+			message = listReorderUnavailable
+		}
+		if message != "" {
 			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: message})
 			return
 		}

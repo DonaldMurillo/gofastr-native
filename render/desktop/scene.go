@@ -197,6 +197,7 @@ func (s *scene) layout(size image.Point) {
 		return
 	}
 	previous, _ := s.find(s.focus)
+	wasRowVisible := previous.node.listRow && previous.box.Overlaps(previous.clip)
 	s.size, s.dirty = size, false
 	clear(s.items)
 	s.items = s.items[:0]
@@ -228,7 +229,7 @@ func (s *scene) layout(size image.Point) {
 		layer = dialog.node.key
 	}
 	focused, visible := s.find(s.focus)
-	if visible && focused.dialog != layer {
+	if visible && (focused.dialog != layer || focused.node.listRow && !focused.focusable()) {
 		visible = false
 	}
 	if visible && focused.grid != nil {
@@ -236,6 +237,9 @@ func (s *scene) layout(size image.Point) {
 		if visible && previous.grid != nil && (focused.grid.index != previous.grid.index || focused.grid.columns != previous.grid.columns || focused.clip != previous.clip) {
 			s.reveal(s.focus)
 		}
+	}
+	if visible && wasRowVisible && focused.node.listRow && !focused.box.Overlaps(focused.clip) {
+		s.reveal(s.focus)
 	}
 	if !visible {
 		s.focus = ""
@@ -324,7 +328,11 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		if node.kind == tableNode {
 			rows, _ := item.tableBounds()
 			table := node.value.(Table)
+			newRows := item.state.viewport.key != table.Key
 			item.state.viewport.update(table, rows.Dy()/table.rowHeight())
+			if newRows && node.rowID != nil && table.Selected >= 0 {
+				item.state.viewport.reveal(table.Selected)
+			}
 		}
 		if node.kind == inputNode || node.kind == areaNode {
 			if item.state.edit == nil {

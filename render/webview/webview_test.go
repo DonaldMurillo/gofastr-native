@@ -53,6 +53,22 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 				List: &nativeui.List{Grid: &nativeui.GridLayout{Columns: 2},
 					Rows: []nativeui.Row{{ID: "first", Title: "First tile", Destination: "/items/42"}}}}, nil
 		}, Actions: fixture.actions()},
+		nativeui.Route{Path: "/rich-text", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Notice", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
+				RichText: nativeui.RichText{{Text: "Hours changed", Bold: true}}}, nil
+		}, Actions: fixture.actions()},
+		nativeui.Route{Path: "/ordered", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Ordered items", List: &nativeui.List{ReorderAction: "move", Rows: []nativeui.Row{
+				{ID: "a", Title: "First", Destination: "/items/a"}, {ID: "b", Title: "Second", Destination: "/items/b"},
+			}}}, nil
+		}, Actions: map[string]nativeui.Handle{"move": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			fixture.calls++
+			return nativeui.Result{}, nil
+		}}},
+		nativeui.Route{Path: "/masked", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Masked input", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
+				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "sample", Label: "Sample", Kind: nativeui.FieldSecureText}}}}, nil
+		}, Actions: fixture.actions()},
 		nativeui.Route{Path: "/about", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "About shared screens", Text: "Text <not HTML>\nSecond paragraph", Actions: []nativeui.Action{{ID: "close", Label: "Close", Primary: true}}}, nil
 		}, Actions: map[string]nativeui.Handle{"close": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -144,6 +160,45 @@ func TestWebViewRefusesGridBeforeMountOrLegacySubmit(t *testing.T) {
 		`{"route":"/grid","action":"save","values":{"title":"Item"}}`)
 	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
 		t.Fatalf("grid POST: %d %s, handler called %d times", status, body, fixture.calls)
+	}
+}
+
+func TestWebViewRefusesRichTextBeforeMountOrLegacySubmit(t *testing.T) {
+	fixture := newFixture(t, mobileui.IOS)
+	status, _, body := fixture.request(t, "GET", "/rich-text", "", "text/html", "")
+	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs rich text.") || strings.Contains(body, "Hours changed") {
+		t.Fatalf("rich text GET: %d %s", status, body)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/rich-text","action":"save","values":{"title":"A notice"}}`)
+	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+		t.Fatalf("rich text POST: %d %s, handler called %d times", status, body, fixture.calls)
+	}
+}
+
+func TestWebViewLegacyListRendersWithoutReordering(t *testing.T) {
+	fixture := newFixture(t, mobileui.IOS)
+	status, _, body := fixture.request(t, "GET", "/ordered", "", "text/html", "")
+	if status != http.StatusOK || !strings.Contains(body, `href="/items/a"`) || strings.Contains(body, "Move up") {
+		t.Fatalf("ordered list GET: %d %s", status, body)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/ordered","action":"move","values":{"row":"b","moveBefore":"a"}}`)
+	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+		t.Fatalf("legacy move: %d %s, handler called %d times", status, body, fixture.calls)
+	}
+}
+
+func TestWebViewRefusesSecureTextBeforeMountOrLegacySubmit(t *testing.T) {
+	fixture := newFixture(t, mobileui.IOS)
+	status, _, body := fixture.request(t, "GET", "/masked", "", "text/html", "")
+	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs a secure text field.") || strings.Contains(body, `name="sample"`) {
+		t.Fatalf("secure text GET: %d %s", status, body)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/masked","action":"save","values":{"sample":"blue kite"}}`)
+	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+		t.Fatalf("secure text POST: %d %s, handler called %d times", status, body, fixture.calls)
 	}
 }
 

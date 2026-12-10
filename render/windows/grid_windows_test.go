@@ -75,7 +75,7 @@ func TestWindowGridUIA(t *testing.T) {
 		toggleState = 4
 		isEnabled   = 28
 	)
-	checkMediaUIA(t, w, locked.main, func(el *uiaObject) error {
+	checkControlUIA(t, w, locked.main, func(el *uiaObject) error {
 		if name, err := el.string(uiaName); err != nil || name != "Locked tile" {
 			return fmt.Errorf("disabled tile name = %q, %v", name, err)
 		}
@@ -84,7 +84,7 @@ func TestWindowGridUIA(t *testing.T) {
 		}
 		return nil
 	})
-	checkMediaUIA(t, w, alpha.main, func(el *uiaObject) error {
+	checkControlUIA(t, w, alpha.main, func(el *uiaObject) error {
 		if err := el.check("Alpha & Sons, First tile", checkbox, 1); err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ func TestWindowGridUIA(t *testing.T) {
 		return toggle.call(uiaInvoke)
 	})
 	pump(t, w)
-	checkMediaUIA(t, w, alpha.main, func(el *uiaObject) error {
+	checkControlUIA(t, w, alpha.main, func(el *uiaObject) error {
 		toggle, err := el.pattern(toggleID)
 		if err != nil {
 			return err

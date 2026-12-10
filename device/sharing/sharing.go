@@ -24,6 +24,8 @@ const (
 	ClipboardWriteImage = "write-image"
 	// ShareText is the operation advertised for sharing text with an optional title.
 	ShareText = "text"
+	// ShareFiles is the operation advertised for sharing bounded documents.
+	ShareFiles = "files"
 )
 
 // Request contains transfer values, never arbitrary OS paths or remote URLs.
