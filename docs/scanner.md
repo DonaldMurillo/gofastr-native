@@ -3,7 +3,7 @@
 `device/scanner` defines a one-shot `scanner/v1` device service. The native iOS
 renderer scans from a live camera preview or an image selected from Photos.
 The opt-in `extension/barcode` adapter on native Android also supports taking
-a still photo. WebView reports the service as unsupported.
+a still photo. WebView scans selected images when its browser can decode barcodes.
 
 ```go
 request := nativeui.ServiceRequest{
@@ -13,8 +13,8 @@ request := nativeui.ServiceRequest{
 ```
 
 Return the request from an explicit action and handle its result in
-`Route.Services["scan"]`. The same request and result types work on both
-platforms. A completed result requires `ServiceResult.Scan`, with
+`Route.Services["scan"]`. The same request and result types work across the
+renderers. A completed result requires `ServiceResult.Scan`, with
 `Value` and `Symbology`; cancelled, denied, unsupported and failed outcomes carry
 no scanned content. Do not automatically open URLs or execute scanned text.
 
@@ -41,6 +41,38 @@ Unknown and duplicate formats are rejected. `Request.Validate` checks requests;
 `Request.Accept` requires a nonempty valid UTF-8 value of at most 4096 bytes and
 a requested known format. Scanned values may contain line breaks and other
 control characters; treat them as untrusted data.
+
+## WebView selected images
+
+WebView advertises only the `image` operation and uses it as the default.
+Discovery requires a secure context, a single-file input with picker cancellation,
+`createImageBitmap` and a working [`BarcodeDetector`](https://developer.mozilla.org/en-US/docs/Web/API/BarcodeDetector)
+that reports at least one format the scanner contract can represent. The decoder
+searches the intersection of the browser's reported formats and the request.
+Live and still-camera modes, and requests with no matching formats, settle as
+`unsupported`.
+
+**Choose image** opens the browser's file picker for PNG and JPEG images.
+The renderer checks the file header for limits of 4096 pixels per side and
+16 megapixels before decoding. It checks the decoded size again before
+detecting barcodes. The file limit is 16 MiB and the whole scan has a
+ten-second timeout. The renderer releases the bitmap after
+settlement and discards late results after page departure. The picker may
+temporarily hide the page. If it returns a selection during that time, scanning
+waits for the page to become visible again. Hiding the page during decoding
+cancels the scan.
+
+Closing the picker or pressing **Cancel** settles as `cancelled`. An image
+without a matching code settles as `failed` with the message "No supported code
+was found in the image." Unreadable, oversized and timed-out images also settle
+as `failed`. A completed scan sends only the value and symbology to the Go
+continuation. The image stays on the device. Scanning requires no camera or
+camera permission.
+
+Run the WebView fixtures with `node --test render/webview/scanner.test.cjs`
+and `GOWORK=off go test ./internal/simtest -run TestSelectedImageScannerWebView`.
+The Chromium test decodes PNG pixels, checks the Go continuation with a
+controlled detector and tests the browser's own QR detector when available.
 
 ## iOS permissions and lifecycle
 

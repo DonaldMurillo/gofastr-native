@@ -620,6 +620,10 @@ func (w *window) drain() {
 // wide reports whether the window has room for master-detail, given how
 // wide the navigation pane is.
 func (w *window) wide(tabs bool) bool {
+	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 {
+		// Keep the current panes and their live controls until the window is restored.
+		return w.wideNow
+	}
 	width := clientRect(w.hwnd).width()
 	if tabs {
 		width -= w.px(navWidthEP)
@@ -639,6 +643,7 @@ func (w *window) update() {
 		frame = w.controller.Frame(true)
 	}
 	w.show(frame)
+	w.invalidateNotificationMenu()
 	w.syncFileDrops()
 	w.syncAppMenu()
 	w.updateSheet(frame.Sheet)
@@ -705,6 +710,7 @@ func shape(frame nativeframe.Frame) string {
 	frame.Sheet = nil // the sheet's own window lays it out
 	frame.Panes = slices.Clone(frame.Panes)
 	for i := range frame.Panes {
+		frame.Panes[i].NotificationAreaMenu = nil
 		frame.Panes[i].FileDrop = nil // changes drop admission only
 		// Media reconciles its own snapshots, which can contain image bytes.
 		frame.Panes[i].Media = nil
@@ -1129,6 +1135,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			postQuitMessage.Call(0)
 		}
 		return 0
+	case wmEnable:
+		if wparam == 0 {
+			w.invalidateNotificationMenu()
+		}
 	case wmSize:
 		if w.owner != nil {
 			w.layout()

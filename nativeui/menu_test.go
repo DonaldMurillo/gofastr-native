@@ -132,3 +132,66 @@ func TestAppMenuSizeLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationAreaMenuDefinition(t *testing.T) {
+	newEntry := nativeui.MenuEntry{ActionID: "bulk", Label: "Apply changes"}
+	saveEntry := nativeui.MenuEntry{ActionID: "save", Label: "Save"}
+	handler := func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		return nativeui.Result{}, nil
+	}
+	handlers := map[string]nativeui.Handle{"bulk": handler, "save": handler, "hidden": handler}
+	actions := []nativeui.Action{{ID: "bulk", Label: "Apply changes"}, {ID: "save", Label: "Save"}}
+	var entries []nativeui.MenuEntry
+	for i := range 33 {
+		id, label := fmt.Sprintf("action-%d", i), fmt.Sprintf("Action %d", i)
+		handlers[id] = handler
+		actions = append(actions, nativeui.Action{ID: id, Label: label})
+		entries = append(entries, nativeui.MenuEntry{ActionID: id, Label: label})
+	}
+	for _, test := range []struct {
+		name    string
+		entries []nativeui.MenuEntry
+		valid   bool
+	}{
+		{"omitted", nil, true},
+		{"ordered actions", []nativeui.MenuEntry{newEntry, saveEntry}, true},
+		{"blank label", []nativeui.MenuEntry{{ActionID: "bulk", Label: " "}}, false},
+		{"control character", []nativeui.MenuEntry{{ActionID: "bulk", Label: "Apply\tCtrl+A"}}, false},
+		{"undeclared screen action", []nativeui.MenuEntry{{ActionID: "hidden", Label: "Hidden"}}, false},
+		{"duplicate action", []nativeui.MenuEntry{newEntry, newEntry}, false},
+		{"maximum entries", entries[:32], true},
+		{"too many entries", entries, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, err := nativeui.New("/items", nativeui.Route{Path: "/items", Actions: handlers, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Items", Text: "Actions", Actions: actions,
+					AppMenu:              []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{saveEntry}}},
+					NotificationAreaMenu: test.entries}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := app.RenderJSON(t.Context(), "/items", "")
+			if !test.valid {
+				var definition *nativeui.DefinitionError
+				if !errors.As(err, &definition) || definition.Part != "notification-area-menu" {
+					t.Fatalf("expected a notification-area menu definition error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.entries == nil && strings.Contains(raw, `"notificationAreaMenu"`) {
+				t.Fatalf("serialized an omitted notification-area menu: %s", raw)
+			}
+			var response nativeui.Response
+			if err := json.Unmarshal([]byte(raw), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Screen == nil || !slices.Equal(response.Screen.NotificationAreaMenu, test.entries) {
+				t.Fatalf("notification-area menu did not round-trip: %s", raw)
+			}
+		})
+	}
+}
