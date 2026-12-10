@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -129,7 +130,7 @@ type window struct {
 	danger                       map[uintptr]bool // error messages
 	access                       *accessProps
 	reconciling                  bool
-	menu                         appMenu
+	menu                         winmenu.Menu
 	menuTracking                 bool
 	menuPrompt                   bool
 	divider                      int
@@ -1144,14 +1145,14 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmCommand:
 		w.command(int(uint16(wparam)), uint16(wparam>>16), lparam)
 		return 0
-	case wmMenuCommand:
+	case winmenu.WMMenuCommand:
 		w.menuCommand(lparam, wparam)
 		return 0
-	case wmEnterMenuLoop:
-		if w.menu.bar != 0 && wparam == 0 { // the menu bar, outside TrackPopupMenu
+	case winmenu.WMEnterLoop:
+		if w.menu.Handle() != 0 && wparam == 0 { // the menu bar, outside TrackPopupMenu
 			w.menuTracking = true
 		}
-	case wmExitMenuLoop:
+	case winmenu.WMExitLoop:
 		if wparam == 0 && w.menuTracking {
 			w.menuTracking = false
 			w.post(w.syncAppMenu)
@@ -1572,7 +1573,7 @@ func (w *window) destroy() {
 		w.sheet = nil
 	}
 	// DestroyWindow also destroys the attached menu bar and its submenus.
-	w.menu = appMenu{}
+	w.menu = winmenu.Menu{}
 	destroyWindow.Call(w.hwnd)
 	delete(windowsByHandle, w.hwnd)
 	if w.owner == nil {

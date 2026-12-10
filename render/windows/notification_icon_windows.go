@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 )
 
 const (
@@ -165,9 +166,9 @@ func (w *window) notificationIconMenu(track func(menu, owner, iconWindow uintptr
 		return
 	}
 	icon := w.notificationIcon
-	p := w.menuPane()
+	p := winmenu.Pane(w.frame)
 	popup := &notificationMenu{owner: owner, key: p.Key, level: p.Level}
-	if owner == w.hwnd && w.menuState().canDispatch() {
+	if owner == w.hwnd && w.menuState().CanDispatch() {
 		popup.entries = slices.Clone(p.NotificationAreaMenu)
 	}
 	menu := makeNotificationPopup(popup.entries)
@@ -193,7 +194,7 @@ func (w *window) notificationIconMenu(track func(menu, owner, iconWindow uintptr
 			if selection() != selectNotificationScreenAction {
 				return ""
 			}
-			return popup.action(choice, w.menuPane(), w.dialogOwner(), w.menuState())
+			return popup.action(choice, winmenu.Pane(w.frame), w.dialogOwner(), w.menuState())
 		}
 		if currentAction() == "" {
 			return
@@ -224,7 +225,7 @@ func makeNotificationPopup(entries []nativeui.MenuEntry) uintptr {
 			destroyMenu.Call(menu)
 		}
 	}()
-	if !appendMenuText(menu, 0, notificationOpen, "&Open") {
+	if !winmenu.AppendText(menu, 0, notificationOpen, "&Open") {
 		return 0
 	}
 	if len(entries) > 0 {
@@ -232,7 +233,7 @@ func makeNotificationPopup(entries []nativeui.MenuEntry) uintptr {
 			return 0
 		}
 		for i, entry := range entries {
-			if !appendMenuLabel(menu, 0, uintptr(notificationFirstAction+i), entry.Label) {
+			if !winmenu.AppendLabel(menu, 0, uintptr(notificationFirstAction+i), entry.Label) {
 				return 0
 			}
 		}
@@ -240,7 +241,7 @@ func makeNotificationPopup(entries []nativeui.MenuEntry) uintptr {
 			return 0
 		}
 	}
-	complete = appendMenuText(menu, 0, notificationClose, "&Close")
+	complete = winmenu.AppendText(menu, 0, notificationClose, "&Close")
 	if !complete {
 		return 0
 	}
@@ -263,7 +264,7 @@ func trackNotificationMenu(menu, owner, iconWindow uintptr) uintptr {
 func (w *window) invalidateNotificationMenu() {
 	if icon := w.notificationIcon; icon != nil && icon.menu != nil && len(icon.menu.entries) > 0 {
 		m := icon.menu
-		if !m.matches(w.menuPane(), w.dialogOwner(), w.menuState()) {
+		if !m.matches(winmenu.Pane(w.frame), w.dialogOwner(), w.menuState()) {
 			m.stale = true
 		}
 	}

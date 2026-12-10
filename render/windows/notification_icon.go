@@ -6,6 +6,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -56,12 +57,12 @@ type notificationMenu struct {
 	stale   bool
 }
 
-func (m *notificationMenu) matches(p nativeframe.PaneView, owner uintptr, state menuState) bool {
-	return !m.stale && state.canDispatch() && owner == m.owner && p.Key == m.key && p.Level == m.level &&
+func (m *notificationMenu) matches(p nativeframe.PaneView, owner uintptr, state winmenu.State) bool {
+	return !m.stale && state.CanDispatch() && owner == m.owner && p.Key == m.key && p.Level == m.level &&
 		slices.Equal(p.NotificationAreaMenu, m.entries)
 }
 
-func (m *notificationMenu) action(choice uintptr, p nativeframe.PaneView, owner uintptr, state menuState) string {
+func (m *notificationMenu) action(choice uintptr, p nativeframe.PaneView, owner uintptr, state winmenu.State) string {
 	if choice < notificationFirstAction || choice-notificationFirstAction >= uintptr(len(m.entries)) || !m.matches(p, owner, state) {
 		return ""
 	}
