@@ -39,6 +39,9 @@ type View struct {
 	// reports whether the view is drawn differently at the new width, and
 	// the window then builds the view again.
 	resize func(width int, focus string) bool
+	// shortcut is set by RunScreens and used by the Windows GPU host.
+	shortcut  func(focus, dialog string, letter byte, shift bool) bool
+	fileDrops bool
 }
 
 // Button is a push button. With an Icon the GPU window knows, it shows

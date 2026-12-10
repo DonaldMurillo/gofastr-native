@@ -632,11 +632,20 @@ Browser Back key and the mouse back button return. Every screen opens
 through the runtime's command protocol. `hello` names the renderer `win32`
 and offers navigation, editor, drafts, announcements, presentations and
 sheets. Actions follow push, sheet, pop, dismiss and the announcement.
-Win32 advertises `files/v1` for documents up to 1 MiB. An app action opens
-the system Open or Save As dialog, owned by the active window or sheet.
-The host reads or writes the selected file off the window thread and reports
-success, cancellation or failure through the runtime. Paths stay in the
-host. Streamed file requests are reported as unavailable.
+Win32 and Windows GPU screens support [action keyboard
+shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
+Windows tests dispatched shortcuts to the focused pane and an open sheet
+and checked that actions received the current form values. They also
+checked that a pending action blocked a second shortcut. Physical
+keyboard input, alternate layouts, a real IME and shortcut accessibility
+with UI Automation or a screen reader are NOT RUN.
+
+Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
+operation for one file. The active window or sheet owns the system Open
+or Save As dialog and the stream's cancellable copy dialog. The host
+copies bytes on a worker and reports the result through the runtime.
+Paths stay in the host. Save As installs the completed export after the
+source and temporary file close.
 
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
@@ -644,19 +653,58 @@ with Escape. Save As wrote the current draft, and the editor still marked it
 unsaved. After Keep Draft and a relaunch, the list showed the original saved
 note and reopening it restored the edited body. The window regression also
 checks oversized imports, destination errors, and a lost import reply.
-Screen-reader acceptance and dialogs opened from a sheet were NOT RUN.
+The stream regression uses fixture paths and native windows. It imported
+and exported 1,375,015 bytes with matching SHA-256 hashes, kept the
+sheet's draft, and checked that cancellation and owner destruction
+discard partial files. Manual use of streamed Open and Save As, and
+screen-reader acceptance, were NOT RUN.
 
 Win32 also advertises `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can copy Unicode text, clear the
 clipboard with empty text, or hand a validated HTTP(S) URL to Windows.
 The Go service continuation receives the outcome and the current editor
 values. A successful URL result reports that Windows accepted the handoff.
-System sharing is unavailable in this window.
+
+On supported Windows systems, Win32 and GPU advertise `text` for
+`sharing/v1`. An explicit action hands bounded text and its optional title
+to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
+sheet is open. GPU sheets and panes use the GPU window's HWND. Requests
+with attachments receive an unsupported result.
+
+Windows can report cancellation through the share package. A completed
+result confirms that the chooser received the text. Delivery is unconfirmed.
+If the chooser gave no ending event, the window settles the handoff when
+focus returns or after a wait of up to 30 seconds. The open editor keeps
+its draft through settlement.
 
 Tests drove a hidden Win32 window with simulated clipboard and URL
 handlers. They checked the status after success and failure and verified
 that both actions kept the open editor and its draft. Actual clipboard
 writes, browser handoff and screen-reader checks for these actions: NOT RUN.
+
+The Gallery's Device > System share > Share text action opened the Windows
+10 Share chooser in both CLI-built renderers. Both showed the handoff
+message when the chooser gave no ending event. Host tests exercised
+cancellation and failure, owner loss, invalid input, repeated invocation
+and release of the WinRT delegate. Chooser dismissal, actual recipient
+delivery, modal sheet sharing and hardware and accessibility checks for
+sharing: NOT RUN.
+
+Win32 apps can opt into a notification-area icon with `windows.App` or
+`--notification-area-icon`. The shell receives the app name for its tooltip
+and the window's icon. Open restores or activates the window or its active
+modal dialog. Close follows the main window's draft guard. An approved close
+stops the app and removes the icon.
+
+Windows tests checked the shell data layout and add failure. A live shell
+probe found the icon after registration and after a synthetic
+`TaskbarCreated` message. The shell reported no icon after deletion. A
+private Windows desktop test sent activation callbacks to restore a
+minimized window and exercised Close on a dirty sheet. Keep Editing
+preserved the sheet and its text. Discard closed the app and removed the
+icon. Native Notes built through the CLI with and without the icon.
+Interactive notification-area clicks and menus, Explorer restart,
+keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -910,6 +958,30 @@ failed watch; they start again when the list is next opened or read for a
 new query. The controller tests and the GPU window's tests cover this on
 the fixture's live list. NOT RUN in this window on Windows.
 
+### Attachment cards and previews
+
+Win32 draws `Screen.Attachments`, `Screen.Images`, `Screen.FilePreview`
+and the `gofastr.media/v1` component. Linked cards open registered preview
+screens in the window's owned sheet. The current editor and list stay open.
+A dirty editor checkpoints its draft before opening the sheet. Escape or
+Close returns focus to the card. The media section scrolls when it needs
+more room, and Tab brings each card into view.
+
+The sheet draws image previews and read-only text, including Markdown
+source. Files without a supported preview show the name, type, size and
+an unavailable message. A linked card exposes a named button with UI
+Automation Invoke. A passive image exposes its alternative text and the
+image role. The preview text exposes its name and read-only value.
+
+On Windows 10, `TestWindowAttachmentPreviews` drove an app fixture with
+preloaded attachments through real Win32 controls. It checked thumbnail
+and full preview pixels, a click at the edge of a thumbnail, Tab, Enter,
+Space, Escape, UI Automation and a held Enter after the sheet opened.
+Removing an attachment left the existing editor and its unsaved text in
+place. `TestWindowAttachmentReturnsToLiveList` checked that a live refresh
+after dismissal kept the query, scroll position, selection and card focus.
+File dialog use and screen-reader listening for this change are NOT RUN.
+
 ## macOS native renderer (AppKit)
 
 `build --platform macos --renderer native` turns a `nativeui` app package
@@ -937,9 +1009,10 @@ Keep Editing and Discard words, as a window sheet; a form without a draft
 offers only Keep Editing and Discard. An edit made while a save runs is
 kept: the result is read again for the newest buffer. Forms work in either
 column, including an app whose root screen is a form. A saved new item stays
-open beside the list and is selected there. File previews, images,
-attachments and extension components are not drawn yet; a screen with
-them says so.
+open beside the list and is selected there. Direct screen attachments,
+JPEGs, and file previews are drawn in a scrollable media section.
+AppKit also negotiates the `gofastr.media/v1` adapter used by Notes.
+Other component types display an unavailable notice.
 
 A list's search is a toolbar search field over the list, read again 0.3 s
 after typing stops; the field keeps its text and focus while the list
@@ -969,8 +1042,19 @@ AppKit advertises `files/v1` for bounded documents. Actions open a
 single-file Open or Save As panel on the initiating window or app sheet.
 File I/O runs off the UI thread, enforces the requested pick limit and
 the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
-the draft open. Streamed files and attachment previews are unavailable
-in AppKit. See [typed file services](../files-services.md).
+the draft open. See [typed file services](../files-services.md).
+
+An attachment card or linked thumbnail opens its registered Go screen
+in a sheet owned by the main window or the initiating app sheet. A
+dirty editor checkpoints before the open. If typing advances while the
+open is in flight, the preview is retired and the editor stays active.
+Closing the preview preserves the source editor, its text selection,
+and the selected list row. Actions on the preview use the regular Go
+command flow. A media refresh updates the source pane without opening
+its editor again. File previews present bounded JPEG data, up to 16 KiB
+of selectable plain text, or file metadata with an unavailable message.
+Quick Look, streamed transfers, playback, and share and clipboard
+services remain unavailable in AppKit.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1030,6 +1114,18 @@ on its row after a reload, and a leave reply that arrives after more
 typing keeping the form open. Go tests check that a macOS build is refused
 on other hosts, that the xcframework must hold exactly one macOS slice,
 and that `run --screenshot` is refused.
+
+The AppKit media fixture exercises attachment cards, JPEG bounds and
+dimensions, component event matching, plain-text and PDF fallback,
+stale activation, and the Go action and media refresh path. It checks
+that Escape closes an owned preview, including one over an app sheet,
+and that the source view, list selection, editor focus and draft
+survive. The CLI-built Notes app was also exercised on an Apple silicon
+Mac (macOS 27.2.1) through the accessibility API with an isolated data
+directory. The Markdown preview exposed literal, read-only source, a photo
+opened as an image, and a PDF showed its metadata and unavailable message.
+Closing the previews kept the selected note, unsaved body and editor focus.
+Physical keyboard and VoiceOver acceptance are NOT RUN.
 
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave
@@ -1431,6 +1527,9 @@ search and presentations. It names itself `gpu` in the runtime's
 on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 [Linux GPU window](#linux-gpu-window)).
 
+- On Windows, `nativeui.Action.Shortcut` invokes screen actions from
+  the focused pane or active sheet. See the [contract and Windows test
+  coverage](#windows-native-renderer).
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -1454,7 +1553,8 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
 - On Windows, the GPU window also advertises clipboard writing and
-  external HTTP(S) handoff. It calls the Windows APIs on the GPU window's
+  external HTTP(S) handoff, plus text sharing when the chooser is available.
+  It calls the Windows APIs on the GPU window's
   owning thread and sends the outcome through the same Go service protocol
   as Win32. GPU screen tests with simulated handlers checked clear, handoff,
   rejection of an invalid URL, and retention of the open draft. Actual
@@ -1498,6 +1598,18 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
   The macOS and Linux GPU hosts report file requests as unavailable.
+- The Windows GPU host advertises `files/v1` operation `drop`.
+  `Screen.FileDropAction` names a declared non-commit action that returns
+  `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
+  runs that action at its displayed revision. Its Open button still
+  opens the picker. The stream uses the request's byte limit and file
+  policy. The selected path stays in the host.
+  Gallery's Device > Files pane accepts one file up to 64 MiB.
+  A normal CLI Windows GPU build of Gallery passed. A hidden Win32 window
+  fixture checked native message delivery to either split pane and to a
+  modal sheet, stale targets, invalid inputs, cancellation, and cleanup.
+  Interactive Explorer drag and drop, accessibility checks for file drop,
+  and non-Windows runtime checks for this change were NOT RUN.
 - `desktop.Paragraph` is new: read-only text wrapped to its width. It is
   used for a screen's text. `Dialog.Focus` names the control a dialog
   focuses when it opens: the keep-or-discard question opens on Keep
@@ -2034,7 +2146,7 @@ ticks.
 
 ## External presentation prototype
 
-The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
+The [maps component](../maps.md) adds retained MapKit maps on iOS, keyed pins,
 route-only callout navigation and purpose-gated when-in-use location. Go validation,
 Foundation decoding and simulator compilation are automated; physical location,
 device permission UX and VoiceOver acceptance remain NOT RUN.
@@ -2042,6 +2154,15 @@ Simulator XCUITest acceptance passed on iPhone 17/iOS 27.0: three labelled pins,
 callout-to-detail navigation and a preauthorized simulated user-location annotation
 plus first-time when-in-use authorization across renderer suspension
 (four tests, zero failures). Physical-device gates remain.
+
+The same Go map screen builds for native Android with an explicit HTTPS XYZ
+raster tile provider. Without `--android-map-config`, the Android build omits the
+adapter and map screens require an unavailable capability. Maps-enabled and
+default Gallery APKs compiled with generated Go bindings on Windows using SDK 36.
+Controlled JVM tests cover pin selection and activation, region and keyed pin
+updates, location grant and denial, and cleanup. The Android 14 emulator exited
+before boot. Android emulator runtime acceptance, live tiles, physical-device
+location, TalkBack and hardware performance are NOT RUN.
 
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
@@ -2551,12 +2672,17 @@ with requested fields only; its native and WebView hosts reuse the service
 runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
-Android uses the system phone or email row picker without `READ_CONTACTS` and
-serves single selection of one `phone` or `email` field; other requests,
-including Notes' **Pick contacts**, settle as `unsupported`. The display name
-arrives in `GivenName`. Gallery's Device tab has a **Choose contact** demo.
-An Android 15 arm64 emulator run passed phone selection and display, Back
-cancellation and reopening, using a local Gallery build with the iOS-only map
-screen stubbed out. Email selection, denied access, physical devices and
-accessibility: NOT RUN. The Android WebView renderer does not advertise
-`contacts/v1`.
+The native Android renderer supports names-only, single, and multiple picks
+through the Android 17 Contact Picker. The session can return any requested
+combination of phone, email, postal and organization data. The older row
+picker can return a single phone number, email address or postal address when
+the matching picker resolves. Neither picker requires `READ_CONTACTS`.
+Discovery reports the modes available on the device. Gallery's Device tab has
+a **Choose contact** demo. Android WebView does not advertise `contacts/v1`.
+
+Synthetic picker and provider tests passed, along with SDK 36 compilation and
+packaging against generated Go bindings. An earlier Android 15 arm64 run
+verified the original phone picker, Back cancellation and reopening.
+Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
+exited before coming online, and no Android 17 system image was installed.
+Physical device and accessibility acceptance are NOT RUN.

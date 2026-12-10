@@ -15,6 +15,8 @@ const (
 
 	// ClipboardWrite is the operation advertised for an explicit clipboard write.
 	ClipboardWrite = "write"
+	// ShareText is the operation advertised for sharing text with an optional title.
+	ShareText = "text"
 )
 
 // Request contains transfer values, never arbitrary OS paths or remote URLs.

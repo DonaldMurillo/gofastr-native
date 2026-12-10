@@ -28,6 +28,8 @@ public final class Extensions {
         View view();
         /** Applies a changed payload to the retained view. */
         void update(JSONObject payload, Consumer<String> emit) throws Exception;
+        /** The screen is current and the activity is in the foreground. */
+        default void resume() {}
         /** The screen is hidden; stop playback, sensors and timers. */
         void suspend();
         /** The component is removed; release everything. Called once. */

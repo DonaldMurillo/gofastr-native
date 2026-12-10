@@ -13,13 +13,14 @@ type ServiceSurface interface {
 	DesktopServices() DesktopServices
 }
 
-// DesktopServices performs explicit clipboard writes and hands web URLs to
-// the system. A nil handler means the window cannot perform that operation.
-// The controller calls a handler on the window thread after validating the
-// admitted request. The handler returns whether the system accepted it.
+// DesktopServices performs admitted device requests on the window thread.
+// A nil handler means the window cannot perform that operation.
 type DesktopServices struct {
 	WriteClipboard func(text string) bool
 	OpenURL        func(url string) bool
+	// ShareText answers on the controller's thread. Completed means the system
+	// received the content for its chooser.
+	ShareText func(title, text string, answer func(nativeui.EffectStatus))
 }
 
 func (services DesktopServices) advertise(hello *nativeui.Hello) {
@@ -39,30 +40,60 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.OpenURL != nil {
 		add(nativeui.CapabilityOpenURL, links.OpenOperation)
 	}
+	if services.ShareText != nil {
+		add(nativeui.CapabilitySharing, sharing.ShareText)
+	}
 }
 
-func (services DesktopServices) perform(request nativeui.ServiceRequest) nativeui.ServiceResult {
+func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
 	if err := request.Validate(); err != nil {
-		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."}
+		answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."})
+		return
 	}
 	switch {
+	case request.Share != nil:
+		share := request.Share
+		switch {
+		case len(share.Files) != 0:
+			answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "This window cannot share attachments."})
+		case services.ShareText == nil:
+			answer(shareResult(nativeui.EffectUnsupported))
+		default:
+			services.ShareText(share.Title, share.Text, func(status nativeui.EffectStatus) { answer(shareResult(status)) })
+		}
 	case request.Clipboard != nil && services.WriteClipboard != nil:
 		text := request.Clipboard.Text
 		if !services.WriteClipboard(text) {
-			return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not write to the clipboard."}
+			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not write to the clipboard."})
+			return
 		}
 		message := "Copied to the clipboard."
 		if text == "" {
 			message = "Clipboard cleared."
 		}
-		return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message}
+		answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message})
 	case request.OpenURL != nil && services.OpenURL != nil:
 		if !services.OpenURL(request.OpenURL.URL) {
-			return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."}
+			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."})
+			return
 		}
-		return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."}
+		answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."})
+	default:
+		answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: unsupportedEffect(nativeui.Result{Service: &request})})
 	}
-	return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: unsupportedEffect(nativeui.Result{Service: &request})}
+}
+
+func shareResult(status nativeui.EffectStatus) nativeui.ServiceResult {
+	switch status {
+	case nativeui.EffectCompleted:
+		return nativeui.ServiceResult{Status: status, Message: "Text handed to the share chooser. Delivery is unconfirmed."}
+	case nativeui.EffectCancelled:
+		return nativeui.ServiceResult{Status: status, Message: "Sharing cancelled."}
+	case nativeui.EffectUnsupported:
+		return nativeui.ServiceResult{Status: status, Message: "The share chooser is unavailable."}
+	default:
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand text to the share chooser."}
+	}
 }
 
 const serviceUnconfirmed = "The app could not confirm the service result."
@@ -79,7 +110,19 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	s.services[id] = true
 	c.filePending, c.servicePending = false, true
 	c.busy = true
-	c.settleService(s, values, id, c.services.perform(service))
+	answered := false
+	c.services.perform(service, func(outcome nativeui.ServiceResult) {
+		if answered {
+			return
+		}
+		answered = true
+		if s.closed {
+			c.servicePending = false
+			c.finish("")
+			return
+		}
+		c.settleService(s, values, id, outcome)
+	})
 }
 
 func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult) {
@@ -94,6 +137,8 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 		command.RequestID, command.ServiceID, command.ServiceResult, command.Values = request, id, &outcome, submitted
 	}, func(reply nativeui.Reply, err error) {
 		if s.closed {
+			c.servicePending = false
+			c.finish("")
 			return
 		}
 		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
@@ -115,6 +160,6 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 			return
 		}
 		// Read completion even if the result acknowledgement was lost.
-		c.complete(request, s, 1, submitted, outcome.Message)
+		c.complete(request, s, 1, submitted, outcome.Message, nil)
 	})
 }

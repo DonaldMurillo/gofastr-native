@@ -81,6 +81,9 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     var onLoadMore: (() -> Void)?
     var onRowAction: ((MacRow, MacRowAction) -> Void)?
     var onFieldChange: ((String, String) -> Void)?
+    var canSelectRows: (() -> Bool)?
+    let media = MacMediaView()
+    private var mediaHeight: NSLayoutConstraint?
 
     private var rows: [MacRow] = []
     private var selectedIDs: [String] = []
@@ -176,7 +179,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         footerRow.alignment = .leading
         footerRow.spacing = 6
         footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        stack = NSStackView(views: [titles, headerRow, scroll, textScroll, formSlot, footerRow])
+        stack = NSStackView(views: [titles, headerRow, scroll, textScroll, formSlot, media, footerRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -184,7 +187,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         message.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         root.addSubview(message)
-        for view in [scroll, textScroll, formSlot] {
+        for view in [scroll, textScroll, formSlot, media] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             view.setContentHuggingPriority(.defaultLow, for: .vertical)
         }
@@ -212,6 +215,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         rows = []
         table.reloadData()
         removeForm()
+        media.show(nil)
         stack.isHidden = true
         message.stringValue = text
         message.isHidden = false
@@ -222,8 +226,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
         let sameForm = instance == session.instance && form != nil
-        self.screen = screen
         instance = session.instance
+        showMedia(session)
         stack.isHidden = false
         if !noteRoutes.contains(screen.route) { clearNote() }
         // In the content column the window title already names the screen,
@@ -261,7 +265,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             selectedIDs = selectedRows.compactMap(\.id)
             selecting = false
             message.stringValue = list.empty ?? ""
-            message.isHidden = !rows.isEmpty || message.stringValue.isEmpty
+            message.isHidden = !rows.isEmpty || message.stringValue.isEmpty || !media.isHidden
             return
         }
         rows = []
@@ -293,12 +297,24 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
                 view.focusFirstField()
             }
             formSlot.isHidden = false
-            form?.setStatus(session.status, note: screen.hasUndrawnContent ? "Attachments and media are not shown on the Mac yet." : nil)
+            form?.setStatus(session.status, note: nil)
             message.isHidden = true
         } else {
             removeForm()
-            message.stringValue = "This screen has content the Mac renderer cannot show yet."
-            message.isHidden = !screen.hasUndrawnContent
+            message.isHidden = true
+        }
+    }
+
+    func showMedia(_ session: MacSession) {
+        screen = session.screen
+        media.show(session.screen)
+        mediaHeight?.isActive = false
+        let screen = session.screen
+        if !media.isHidden && (screen.list != nil || screen.form != nil || screen.text?.isEmpty == false) {
+            let height = media.heightAnchor.constraint(equalToConstant: 168)
+            height.priority = .defaultHigh
+            height.isActive = true
+            mediaHeight = height
         }
     }
 
@@ -335,7 +351,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func pagingStarted() { loadMore.isEnabled = false }
 
     func showStatus(_ session: MacSession) {
-        form?.setStatus(session.status, note: session.screen.hasUndrawnContent ? "Attachments and media are not shown on the Mac yet." : nil)
+        form?.setStatus(session.status, note: nil)
     }
 
     /// Shows what an action said under the screen that ran it. It stays
@@ -379,12 +395,13 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        rows.indices.contains(row) && rows[row].disabled != true
+        canSelectRows?() != false && rows.indices.contains(row) && rows[row].disabled != true
     }
 
     /// Keeps disabled rows out of a selection, and a selection within the
     /// list's maximum.
     func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
+        guard canSelectRows?() != false else { return tableView.selectedRowIndexes }
         let allowed = IndexSet(proposed.filter { rows.indices.contains($0) && rows[$0].disabled != true })
         let maximum = screen?.list?.selection?.maximum ?? 0
         guard maximum > 0, allowed.count > maximum, allowed.count > tableView.selectedRowIndexes.count else { return allowed }
@@ -584,7 +601,7 @@ final class MacSheetController: NSViewController {
 
     /// Lays out the buttons for the screen on top: Back at the leading
     /// edge, then Cancel or Close, the other actions, and the primary one.
-    func configure(_ session: MacSession, canGoBack: Bool) {
+    func configure(_ session: MacSession, canGoBack: Bool, isPreview: Bool) {
         loadViewIfNeeded()
         for view in bar.arrangedSubviews { view.removeFromSuperview() }
         let actions = session.screen.actions ?? []
@@ -597,10 +614,14 @@ final class MacSheetController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         bar.addArrangedSubview(spacer)
-        // A form can be abandoned; a screen without actions only closed.
-        if session.isForm || actions.isEmpty {
+        // A preview always has a way out beside its Go-defined actions.
+        if isPreview || session.isForm || actions.isEmpty {
             let cancel = NSButton(title: session.isForm ? "Cancel" : "Close", target: self, action: #selector(cancel(_:)))
-            if !session.isForm { cancel.keyEquivalent = "\r" }
+            if isPreview {
+                cancel.keyEquivalent = "\u{1b}"
+            } else if !session.isForm {
+                cancel.keyEquivalent = "\r"
+            }
             bar.addArrangedSubview(cancel)
         }
         let primary = actions.firstIndex { $0.primary == true }

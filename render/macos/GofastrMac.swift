@@ -162,21 +162,19 @@ struct MacScreen: Decodable {
     let tabs: [MacTab]?
     let activeTab: String?
     let values: [String: String]?
-    let filePreview: MacPresent?
-    let images: [MacPresent]?
-    let attachments: [MacPresent]?
-    let components: [MacPresent]?
+    var filePreview: MacFilePreview?
+    var images: [MacImagePreview]?
+    var attachments: [MacAttachment]?
+    var components: [MacMediaComponent]?
 
-    /// Whether the screen holds content this renderer does not draw yet.
-    var hasUndrawnContent: Bool {
-        filePreview != nil || images?.isEmpty == false
-            || attachments?.isEmpty == false || components?.isEmpty == false
+    var hasUndrawnContent: Bool { components?.contains { $0.content == nil } == true }
+
+    mutating func updateMedia(from screen: MacScreen) {
+        filePreview = screen.filePreview
+        images = screen.images
+        attachments = screen.attachments
+        components = screen.components
     }
-}
-
-/// Marks that a field is present without decoding it.
-struct MacPresent: Decodable {
-    init(from decoder: Decoder) throws {}
 }
 
 struct MacTab: Decodable, Equatable {
@@ -519,6 +517,26 @@ final class MacSession {
     var status: String? { screen.form.flatMap { macFormStatus($0, editor: editor, changed: changed) } }
 }
 
+private struct MacPreviewOrigin {
+    let session: MacSession
+    let focus: MacPreviewFocus
+}
+
+private final class MacSheetLayer {
+    let controller: MacSheetController
+    let window: NSWindow
+    let origin: MacPreviewOrigin?
+    var stack: [MacSession]
+    var refreshOrigin = false
+
+    init(controller: MacSheetController, window: NSWindow, session: MacSession, origin: MacPreviewOrigin?) {
+        self.controller = controller
+        self.window = window
+        self.origin = origin
+        stack = [session]
+    }
+}
+
 // MARK: - Renderer
 
 /// GofastrMacRenderer owns the app's window: a sidebar with the app's tabs,
@@ -540,9 +558,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var connection = ""
     private var contentSession: MacSession?
     private var detailStack: [MacSession] = []
-    private var sheetStack: [MacSession] = []
-    private var sheet: MacSheetController?
-    private var sheetWindow: NSWindow?
+    private var sheets: [MacSheetLayer] = []
+    private var sheetStack: [MacSession] {
+        get { sheets.last?.stack ?? [] }
+        set { sheets.last?.stack = newValue }
+    }
+    private var sheet: MacSheetController? { sheets.last?.controller }
+    private var sheetWindow: NSWindow? { sheets.last?.window }
+    private var mediaOpening = false
+    private var previewActive: Bool { mediaOpening || sheets.last?.origin != nil }
     /// The count shown in the detail column while several rows are selected.
     private var selectionShown = 0
     private var searchItem: NSSearchToolbarItem?
@@ -611,6 +635,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         detail.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .detail) }
         detail.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .detail) }
         content.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .content) }
+        connectMedia(content)
+        connectMedia(detail)
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
@@ -641,7 +667,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
-        guard !busy else { return .terminateCancel }
+        guard !busy, !previewActive else { return .terminateCancel }
         guard anyDirty else { return .terminateNow }
         leaveAll({ NSApp.reply(toApplicationShouldTerminate: true) },
                  cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
@@ -652,7 +678,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available"]
-        command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities]]) { result in
+        command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
+                                                        "components": [MacMediaComponent.name]]]) { result in
             self.busy = false
             switch result {
             case .success(let reply) where reply.error == nil:
@@ -808,6 +835,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func openTab(_ tab: MacTab) {
+        guard !previewActive else { return sidebar.select(contentSession?.screen.activeTab) }
         leaveAll({
             self.open(tab.route, failed: { self.fail(MacFailure(message: $0)) }) { session in
                 self.setDetail([])
@@ -837,7 +865,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Shows a row of the list in the detail column.
     private func select(_ row: MacRow) {
-        guard row.opens, let destination = row.destination, detailStack.first?.screen.route != destination else { return }
+        guard !previewActive, row.opens, let destination = row.destination, detailStack.first?.screen.route != destination else { return }
         leaveDetail({ self.show(destination) }, cancelled: {
             self.content.select(route: self.detailStack.first?.screen.route)
         })
@@ -853,12 +881,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Opens a row of a detail list deeper in the detail column.
     private func push(_ row: MacRow) {
-        guard row.opens, let destination = row.destination else { return }
+        guard !previewActive, row.opens, let destination = row.destination else { return }
         open(destination, failed: { self.fail(MacFailure(message: $0)) }) { self.setDetail(self.detailStack + [$0]) }
     }
 
     @objc func goBack(_ sender: Any?) {
-        guard !busy else { return }
+        guard !busy, !mediaOpening, alertWindow.attachedSheet == nil else { return }
         if sheetWindow != nil {
             guard sheetStack.count > 1 else { return }
             return leave(sheetStack.last, {
@@ -867,7 +895,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }, cancelled: {})
         }
         guard detailStack.count > 1 else { return }
-        leaveDetail { self.setDetail(Array(self.detailStack.dropLast())) }
+        leaveDetail {
+            self.setDetail(Array(self.detailStack.dropLast()))
+            if let top = self.detailStack.last, top.isForm { self.refreshMedia(top) }
+        }
     }
 
     /// Opens the list again after a change, keeping the selection.
@@ -889,7 +920,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Reads a list again with one query value changed: a search, a filter
     /// or the next page. A search or filter starts from the first page.
     private func requery(_ column: MacColumn, key: String, value: String) {
-        guard let session = session(column), let list = session.screen.list else { return }
+        guard allowsInteraction(in: column), let session = session(column), let list = session.screen.list else { return }
         let current = session.values.merging(session.pendingQuery) { $1 }
         session.pendingQuery.merge(macQuery(list, current: current, changing: key, to: value)) { $1 }
         let route = session.screen.route
@@ -918,7 +949,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func loadMore(_ column: MacColumn) {
-        guard let session = session(column), let paging = session.screen.list?.paging, let next = paging.next, !next.isEmpty else { return }
+        guard allowsInteraction(in: column), let session = session(column), let paging = session.screen.list?.paging, let next = paging.next, !next.isEmpty else { return }
         pane(session)?.pagingStarted()
         requery(column, key: paging.key, value: next)
     }
@@ -932,34 +963,48 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.sheetStack.append(session)
                 return self.showSheet()
             }
-            let controller = MacSheetController()
-            controller.onAction = { [weak self] id in self?.perform(id, extra: [:], from: .sheet) }
-            controller.onBack = { [weak self] in self?.goBack(nil) }
-            controller.onCancel = { [weak self] in self?.cancelSheet() }
-            controller.pane.onOpen = { [weak self] row in self?.pushSheet(row) }
-            controller.pane.onLoadMore = { [weak self] in self?.loadMore(.sheet) }
-            controller.pane.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .sheet) }
-            controller.pane.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .sheet) }
-            let sheetWindow = NSWindow(contentViewController: controller)
-            sheetWindow.styleMask = [.titled, .resizable]
-            sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
-            self.sheet = controller
-            self.sheetWindow = sheetWindow
-            self.sheetStack = [session]
-            self.showSheet()
-            self.window.beginSheet(sheetWindow)
+            self.beginSheet(session, on: self.window)
+        }
+    }
+
+    private func beginSheet(_ session: MacSession, on owner: NSWindow, origin: MacPreviewOrigin? = nil) {
+        let controller = MacSheetController()
+        // A covered sheet stays mounted. Its callbacks may only act on
+        // the controller that currently owns the sheet commands.
+        let active = { [weak self, weak controller] () -> GofastrMacRenderer? in
+            guard let self, let controller, self.sheet === controller else { return nil }
+            return self
+        }
+        controller.onAction = { id in active()?.perform(id, extra: [:], from: .sheet) }
+        controller.onBack = { active()?.goBack(nil) }
+        controller.onCancel = { active()?.cancelSheet() }
+        controller.pane.onOpen = { row in active()?.pushSheet(row) }
+        controller.pane.onLoadMore = { active()?.loadMore(.sheet) }
+        controller.pane.onRowAction = { row, action in
+            active()?.perform(action.id, extra: ["row": row.id ?? ""], from: .sheet)
+        }
+        controller.pane.onFieldChange = { key, value in active()?.edit(key, value, in: .sheet) }
+        connectMedia(controller.pane)
+        let sheetWindow = NSWindow(contentViewController: controller)
+        sheetWindow.styleMask = [.titled, .resizable]
+        sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
+        sheets.append(MacSheetLayer(controller: controller, window: sheetWindow, session: session, origin: origin))
+        showSheet()
+        owner.beginSheet(sheetWindow) { [weak self, weak owner] _ in
+            guard let owner, self?.alertWindow === owner, owner.attachedSheet == nil else { return }
+            origin?.focus.restore(in: owner)
         }
     }
 
     private func showSheet() {
         guard let sheet, let top = sheetStack.last else { return }
         sheet.pane.show(top)
-        sheet.configure(top, canGoBack: sheetStack.count > 1)
+        sheet.configure(top, canGoBack: sheetStack.count > 1, isPreview: sheets.last?.origin != nil)
         sheetWindow?.title = top.screen.title
     }
 
     private func pushSheet(_ row: MacRow) {
-        guard row.opens, let destination = row.destination else { return }
+        guard allowsInteraction(in: .sheet), row.opens, let destination = row.destination else { return }
         open(destination, failed: { self.fail(MacFailure(message: $0)) }) { session in
             guard self.sheetWindow != nil else { return self.close(session) }
             self.sheetStack.append(session)
@@ -969,7 +1014,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Cancel or Escape: each form in the sheet with changes asks first.
     private func cancelSheet() {
-        guard !busy else { return }
+        guard !busy, allowsInteraction(in: .sheet) else { return }
         leaveSheet({ self.endSheet() }, cancelled: {})
     }
 
@@ -988,13 +1033,93 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         leave(sheetStack[index], { self.leaveSheet(below: index, proceed, cancelled: cancelled) }, cancelled: cancelled)
     }
 
-    /// Takes the sheet down and closes its screens.
+    /// Takes the top sheet down without remounting the pane beneath it.
     private func endSheet() {
-        for session in sheetStack { close(session) }
-        sheetStack = []
-        if let sheetWindow { window.endSheet(sheetWindow) }
-        sheetWindow = nil
-        sheet = nil
+        guard let layer = sheets.popLast() else { return }
+        for session in layer.stack { close(session) }
+        layer.window.sheetParent?.endSheet(layer.window)
+        if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
+    }
+
+    // MARK: Media
+
+    private func allowsInteraction(in column: MacColumn) -> Bool {
+        guard !mediaOpening else { return false }
+        if column == .sheet { return sheetWindow?.attachedSheet == nil && sheetWindow != nil }
+        return sheetWindow == nil && window.attachedSheet == nil
+    }
+
+    private func connectMedia(_ pane: MacPaneController) {
+        let column = pane.column
+        pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
+        pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
+    }
+
+    private func openMedia(_ route: String, card: NSButton, in column: MacColumn) {
+        guard !busy, waiting == nil, allowsInteraction(in: column),
+              let source = session(column), let owner = card.window, owner === alertWindow,
+              pane(source)?.media.contains(card) == true else { return }
+        if source.editor?.pending == true || source.editor?.unknown == true {
+            return notify(source, "Resolve the pending or unconfirmed save before opening this attachment.")
+        }
+        let origin = MacPreviewOrigin(session: source, focus: MacPreviewFocus(window: owner, card: card))
+        let revision = source.revision
+        mediaOpening = true
+
+        func current() -> Bool {
+            session(column) === source && pane(source)?.media.contains(card) == true &&
+                owner === alertWindow && owner.attachedSheet == nil
+        }
+        func show() {
+            open(route, failed: { message in
+                self.mediaOpening = false
+                if current() { self.notify(source, message) }
+            }) { preview in
+                self.mediaOpening = false
+                guard current() else { return self.close(preview) }
+                guard source.revision == revision else {
+                    self.close(preview)
+                    return self.notify(source, "You kept typing. Open the attachment again when ready.")
+                }
+                self.beginSheet(preview, on: owner, origin: origin)
+            }
+        }
+
+        guard source.dirty else { return show() }
+        source.checkpoint?.cancel()
+        source.checkpoint = nil
+        busy = true
+        send(source, "checkpoint") { result in
+            self.busy = false
+            guard current() else { self.mediaOpening = false; return }
+            guard source.revision == revision else {
+                self.mediaOpening = false
+                return self.notify(source, "You kept typing. Open the attachment again when ready.")
+            }
+            guard case .success(let reply) = result, reply.error == nil, let editor = reply.editor,
+                  !editor.pending, !editor.unknown, !editor.dirty || editor.draftStored else {
+                self.mediaOpening = false
+                return self.notify(source, "Save your changes before opening this attachment. The draft could not be kept.")
+            }
+            source.editor = editor
+            source.changed = false
+            self.pane(source)?.showStatus(source)
+            show()
+        }
+    }
+
+    private func paneForOrigin(_ source: MacSession) -> MacPaneController? {
+        if let covered = sheets.dropLast().last, covered.stack.last === source { return covered.controller.pane }
+        return pane(source)
+    }
+
+    private func refreshMedia(_ source: MacSession) {
+        command(["kind": "render-media", "instance": source.instance]) { result in
+            guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen,
+                  source.screen.route == screen.route, let pane = self.pane(source) else { return }
+            source.screen.updateMedia(from: screen)
+            pane.showMedia(source)
+        }
     }
 
     // MARK: Editing
@@ -1147,7 +1272,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func perform(_ action: String, extra: [String: String], from column: MacColumn) {
-        guard let session = session(column), !busy else { return }
+        guard !busy, allowsInteraction(in: column), let session = session(column) else { return }
         var extra = extra
         // An action on the list acts on its selected rows.
         if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
@@ -1245,7 +1370,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
             // Only an import can run a Go continuation and change its screen.
             switch fileOutcome {
-            case .none, .some(.picked): self.apply(response, from: column, session: session)
+            case .none, .some(.picked):
+                if column == .sheet { self.sheets.last?.refreshOrigin = true }
+                self.apply(response, from: column, session: session)
             default: break
             }
         }
@@ -1292,7 +1419,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             sheet?.pane.showNote(text, routes: [sheetStack[sheetStack.count - 2].screen.route])
         case (.sheet, .pop(.sheet)):
             // The sheet ends; the screen under it shows what changed.
-            if let top = detailStack.last {
+            if let origin = sheets.last?.origin, let pane = paneForOrigin(origin.session) {
+                pane.showNote(text, routes: [origin.session.screen.route])
+            } else if let top = detailStack.last {
                 detail.showNote(text, routes: [top.screen.route])
             } else if let list = contentSession {
                 content.showNote(text, routes: [list.screen.route])
@@ -1409,9 +1538,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 if let top = sheetStack.popLast() { close(top) }
                 showSheet()
             } else {
+                let isPreview = sheets.last?.origin != nil
                 endSheet()
-                reloadContent {
-                    if let saved = response.saved?.route { self.show(saved) }
+                if !isPreview || response.saved != nil {
+                    reloadContent {
+                        if let saved = response.saved?.route { self.show(saved) }
+                    }
                 }
             }
         case .replace(.sheet):
@@ -1419,7 +1551,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 session.screen = screen
                 showSheet()
             }
-            reloadContent()
+            if session.isForm { refreshMedia(session) }
+            if !previewActive { reloadContent() }
         case .show(let route):
             // The new item replaces the open one, which may have unsaved
             // changes to keep or discard first.
@@ -1438,7 +1571,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 // such as an app just uninstalled: read it again too.
                 setDetail(rest)
                 reloadContent {
-                    guard let top = rest.last, !top.isForm, top.screen.list != nil, self.detailStack.last === top else { return }
+                    guard let top = rest.last, self.detailStack.last === top else { return }
+                    if top.isForm { return self.refreshMedia(top) }
+                    guard top.screen.list != nil else { return }
                     self.open(top.screen.route, values: { self.listQuery(top) }, failed: { _ in }) { fresh in
                         guard self.detailStack.last === top else { return self.close(fresh) }
                         self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
@@ -1448,15 +1583,21 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         case .reload where column == .sheet:
             // A list in a sheet shows what the action changed, and so does
             // the list under the sheet.
-            reloadContent {
-                guard !session.isForm, session.screen.list != nil, self.sheetStack.last === session else { return }
-                self.open(session.screen.route, values: { self.listQuery(session) }, failed: { _ in }) { fresh in
-                    guard self.sheetStack.last === session else { return self.close(fresh) }
-                    self.sheetStack[self.sheetStack.count - 1] = fresh
-                    self.close(session)
-                    self.showSheet()
+            let reloadSheet = {
+                if session.isForm {
+                    self.refreshMedia(session)
+                } else if session.screen.list != nil, self.sheetStack.last === session {
+                    self.open(session.screen.route, values: { self.listQuery(session) }, failed: { _ in }) { fresh in
+                        guard self.sheetStack.last === session else { return self.close(fresh) }
+                        self.sheetStack[self.sheetStack.count - 1] = fresh
+                        self.close(session)
+                        self.showSheet()
+                    }
+                } else {
+                    self.refreshMedia(session)
                 }
             }
+            if previewActive { reloadSheet() } else { reloadContent(then: reloadSheet) }
         case .pop(.content), .reload:
             if column == .detail, !session.isForm, detailStack.last === session {
                 let route = session.screen.route
@@ -1464,10 +1605,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     self.open(route, failed: { _ in }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
                 }
             } else {
+                if session.isForm { refreshMedia(session) }
                 reloadContent()
             }
         case .replace(let target):
-            if let screen = response.screen, !session.isForm {
+            if session.isForm {
+                refreshMedia(session)
+            } else if let screen = response.screen {
                 session.screen = screen
                 if target == .content { showContent(session) } else if detailStack.last === session { detail.show(session) }
             }
@@ -1714,7 +1858,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Window
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !busy else { return false }
+        guard !busy, !previewActive else { return false }
         guard !closing, anyDirty else { return true }
         leaveAll {
             self.closing = true
