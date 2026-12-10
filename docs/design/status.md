@@ -2240,11 +2240,13 @@ Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
 closure with the save outcome unknown. Native Android builds with `--calendar`
 also offer permission status, bounded occurrence reads, writable calendar
-selection and provider inserts that return an event identifier. The generated
-host compiles against the SDK and Go bindings, and controlled provider tests
-exercise grants, reads, selection, insert results and failure paths. Current
-Android calendar runtime acceptance, physical device checks and accessibility
-are NOT RUN. WebView reports unsupported. See
+selection and confirmed provider inserts. They can update and delete eligible
+nonrecurring events in their current calendars. The generated host compiles
+against the SDK and Go bindings. Controlled provider tests cover permission
+grants and denial, event eligibility, single-row mutation confirmation and
+activity disposal. The Android 14 emulator exited before boot on two attempts.
+Current Android calendar runtime acceptance, physical device checks and
+accessibility are NOT RUN. WebView reports unsupported. See
 [calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
@@ -2637,11 +2639,11 @@ it has been checked under Xvfb with software OpenGL (see
 
 The opt-in [iOS calendar adapter](../calendar-events.md) supports prefilled
 system editing, status, add/read, writable destination listing and
-update/delete for modifiable nonrecurring events. Android advertises
-`edit`. Go and Swift contract checks cover operation discovery and editor
-outcomes. An earlier iPhone 17 simulator run on iOS 26.5 covered direct add,
-status and read with pregranted access. Runtime acceptance for the new
-calendar operations, permission prompts and hardware is **NOT RUN**.
+update/delete for modifiable nonrecurring events. Go and Swift contract checks
+cover operation discovery and editor outcomes. An earlier iPhone 17 simulator
+run on iOS 26.5 covered direct add, status and read with pregranted access.
+Runtime acceptance for the new calendar operations, permission prompts and
+hardware is **NOT RUN**.
 
 UIKit advertises [selected-image scanning](../scanner.md) and adds live
 scanning when a camera and purpose text are configured. The compiled Android

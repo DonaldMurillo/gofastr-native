@@ -77,7 +77,7 @@ WorkManager, AndroidX, or Gradle dependency is added.
 - Calendar `edit` requests open the installed calendar editor without calendar
   permission and report closure with the save outcome unknown. Build with
   `--calendar` for authorization status, bounded event reads, writable calendar
-  discovery and direct inserts with provider confirmation. See
+  discovery and confirmed provider inserts, updates and deletes. See
   [calendar events](calendar-events.md) for permissions, bounds and acceptance.
 - Recording requires `--microphone-usage`, then Android permission at the user's
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
