@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" {
+			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -99,6 +99,8 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("save fields", setMobileField(`[name="name"]`, "Ada"), clickMobileAction("Save"), bodyHas("Saved in memory."))
 	run("unknown save", screen("/gallery/unknown"), clickMobileAction("Save"), bodyHas("The save outcome is unknown"))
 	run("protected refuses", chromedp.Navigate(origin+"/device/protected"), bodyHas("privacy/v1"))
+	run("number field refuses", chromedp.Navigate(origin+"/gallery/number"), bodyHas("Screen unavailable"),
+		bodyHas("Open it in the Windows native or GPU renderer."))
 	run("capability matrix", screen("/device/capabilities"),
 		// The WebView paints pages on the server through App.Render, before any
 		// hello, so no negotiated contract exists there. The matrix must say so.

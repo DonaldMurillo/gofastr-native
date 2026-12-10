@@ -1,15 +1,20 @@
-# iOS in-app purchases and subscriptions
+# In-app purchases and subscriptions
 
-`device/iap` provides typed StoreKit 2 services for the native UIKit renderer.
+`device/iap` provides typed storefront services for the native renderers.
 Check the `iap/v1` capability (`nativeui.CapabilityIAP`) before showing purchase
-controls. The adapter requires iOS 15 or later; builds from the CLI target iOS 16
-or later. Android and WebView report `unsupported` and never start a purchase.
+controls. Use the advertised operation list on Android. WebView reports
+`unsupported`.
 
 Return a `nativeui.Result{Service: &nativeui.ServiceRequest{ID: "store", IAP: &operation}}`
 from an explicit action and register `"store"` in the route's `Services` map.
 The continuation receives a `nativeui.ServiceResult`; on `EffectCompleted`,
 read `result.IAP`. No IAP payload is returned on cancellation, denial, failure,
 or unsupported platforms.
+
+## iOS StoreKit 2
+
+The UIKit adapter requires iOS 15 or later. Builds from the CLI target iOS 16
+or later.
 
 | Operation | Arguments | Completed payload |
 | --- | --- | --- |
@@ -39,7 +44,7 @@ and call `Finish` only **after** durably delivering the purchase. StoreKit
 verifies results on device; the API does not send signed receipts or replace
 app-specific server-side validation and App Store Server Notifications.
 
-## Demo and simulator acceptance
+### Demo and simulator acceptance
 
 The Go demo exercises the same service path as a UIKit app. Build it and run
 the UI suite on a dedicated booted simulator. The test runner installs the
@@ -80,3 +85,106 @@ the App ID, configure matching products and subscription groups in App Store
 Connect, complete the applicable agreements, tax and banking setup, and approve
 signing, provisioning and TestFlight/App Store submission. Local simulator
 tests do not verify Sandbox, TestFlight, real billing or hardware behavior.
+
+## Android Google Play Billing
+
+Play Billing is opt-in for the native Android renderer. The pinned Google Play
+Billing Library is **9.2.1**. It requires Android API 23. The app still has a
+minimum runtime of API 24. AndroidX Core 1.15.0 requires compilation with Android
+SDK API 35 or newer. [Play Billing release notes](https://developer.android.com/google/play/billing/release-notes)
+
+### Build an Android app
+
+Get the app's Base64 RSA **licensing public key** from Play Console. Use it in a
+local configuration file with the IDs of the one-time products your app treats
+as non-consumable. Configure each of these Play products with one standard
+buy option and quantity one. Keep consumables, rental, pre-order and alternative
+purchase options out of this catalog.
+
+```json
+{
+  "licenseKey": "<Google Play licensing public key>",
+  "nonConsumables": ["example.unlock"]
+}
+```
+
+```sh
+export GOWORK=off
+go run ./cmd/gofastr-native play-billing-libraries --out dist/play-billing --accept-licenses
+go run ./cmd/gofastr-native build --platform android-emu --renderer native \
+  --pkg ./path/to/app --id com.example.app \
+  --play-billing-config play-billing.json --play-billing-libraries dist/play-billing
+```
+
+The download command verifies pinned SHA-256 hashes. The build uses the local
+artifacts and checks their hashes again. Google's Maven metadata lists the
+Android SDK License for Billing and several Google supporting libraries.
+The dependency set also includes
+open-source AndroidX, Kotlin, Guava and other libraries under their respective
+terms. The repo ships the adapter source. The opt-in build bundles the
+vendor artifacts and retains supplied notices from the packaged dependencies under
+`assets/play-billing/`. Review the applicable terms before downloading and
+distributing the app. [Google Maven](https://maven.google.com/web/index.html#com.android.billingclient:billing:9.2.1) · [Android SDK License](https://developer.android.com/studio/terms)
+
+Opting in packages the SDK, adds `com.android.vending.BILLING` and includes
+the SDK's activity and visibility declarations. Supporting libraries add
+network-status access and an app-scoped receiver permission. Default Android APKs omit
+the SDK and its permission. The opt-in app needs the Google Play Store billing
+service and a Play Store version that supports product details. If the service
+is absent at startup, `iap/v1` is unavailable. A device with the service can
+still return an error if its account or storefront cannot complete a request.
+
+### Operations and delivery
+
+| Operation | Google Play behavior |
+| --- | --- |
+| `iap.Products` | Fetches localized product names, descriptions and prices for requested IDs in the configured catalog. Products without an eligible standard buy option can be absent. |
+| `iap.Purchase` | Starts checkout for one catalog product on an explicit foreground action. A verified owned purchase returns `iap.Purchased` with a transaction. A pending payment returns `iap.Pending` without a transaction. Play checkout cancellation returns `EffectCancelled`. |
+| `iap.Entitlements` | Queries the current Play account's owned one-time products. Returns locally verified completed purchases from the configured catalog. Pending purchases are omitted. |
+| `iap.Finish` | After the app confirms durable delivery, looks up the transaction in current Play ownership and acknowledges a matching, completed purchase. An already acknowledged purchase succeeds without another acknowledgement. |
+
+Use `Entitlements` on launch, on return to the app, and when the outcome of a
+checkout is uncertain. A pending payment may complete while the app is closed.
+Query again before offering another purchase. An already-owned response directs
+the app to reconcile ownership. An expired or cancelled pending purchase can
+disappear from the query. Play does not supply a separate cancellation history
+through this query.
+
+The adapter checks completed purchases against the app package, configured
+product, single item quantity and Play signature. Purchase callbacks also
+require matching current ownership before returning a purchased transaction.
+Treat purchase observations as repeatable. Use the transaction ID to make
+delivery idempotent. Play uses an opaque, package-scoped `play_` ID derived
+from the purchase token. The token, signed purchase JSON and signature stay
+inside the native provider. StoreKit continues to use decimal transaction IDs.
+
+Grant access only after checking that the purchase belongs to the intended app
+user and fulfils the intended product. The app owns its durable entitlement
+record and must call `Finish` only after that record is committed. Play starts
+its three-day acknowledgement window when the payment completes. Treat local
+signature verification as a client-side check. Account binding, verification
+through the Play Developer API and server-side monitoring of refunds and
+revocations need a separate integration. [Google Play purchase processing](https://developer.android.com/google/play/billing/integrate) · [Play billing security](https://developer.android.com/google/play/billing/security)
+
+Android supports the four operations above. Subscription products, renewal
+status, consumables and `consume` are outside this adapter's scope. `Sync` and
+`Updates` report unsupported on Android. Track the remaining work in
+[#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
+
+### Android verification
+
+The executable fake client covers provider absence, lookup, checkout
+cancellation, pending payment, recovery through owned queries, acknowledgement
+and repeated callbacks. Go contract tests cover operation negotiation and
+result validation. The default and opt-in packages build with Android SDK 36,
+JDK 17 and generated Go bindings on Windows. The opt-in manifest has the
+billing permission and its DEX contains the SDK. Both are absent from the
+default APK.
+
+Configured Play storefront, emulator acceptance, physical devices and
+accessibility are **NOT RUN**. A storefront test requires a matching Play
+Console app ID, a published test catalog and a registered license tester on a
+device or emulator with Google Play Store. Use the Play test payment
+instruments to exercise approval, cancellation and delayed payment. Check that
+the app can recover the completed purchase after restart and acknowledge after
+durable delivery. [Google Play Billing test guide](https://developer.android.com/google/play/billing/test)

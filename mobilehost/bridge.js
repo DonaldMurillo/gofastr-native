@@ -98,6 +98,11 @@
 
   const toMessage = async (req, navigate) => {
     const msg = { method: req.method, url: req.url, headers: [...req.headers] };
+    if (!navigate && req.method === 'POST' && req.url === 'https://appassets.androidplatform.net/_mobile/actions' &&
+        req.headers.get('X-GoFastr-Mobile-Protocol') === '1' &&
+        typeof window.__gofastrAndroidSnapshotDocument === 'string') {
+      msg.androidSnapshotDocument = window.__gofastrAndroidSnapshotDocument;
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const buf = new Uint8Array(await req.arrayBuffer());
       if (buf.length) msg.body = enc(buf);
