@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,6 +97,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		richTextRoute(demo, called),
 		tabRoot("/lists", "lists", "Lists", "Search, filter, select, and reorder rows.", []nativeui.Row{
 			{ID: "browse", Title: "Search, filter and page", Subtitle: "60 generated rows", Destination: "/lists/browse"},
+			{ID: "grid", Title: "Grid", Subtitle: "Select items and reverse their order", Destination: "/lists/grid"},
 			{ID: "actions", Title: "Row actions", Subtitle: "Leading and trailing swipe actions", Destination: "/lists/actions"},
 			{ID: "select", Title: "Selection", Subtitle: "Pick up to three rows", Destination: "/lists/select"},
 			{ID: "empty", Title: "Empty list", Destination: "/lists/empty"},
@@ -104,6 +106,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			{ID: "sections", Title: "Sectioned list", Subtitle: "Select tasks across sections", Destination: "/lists/sections"},
 		}, called),
 		browseRoute(called),
+		gridRoute(called),
 		{Path: "/lists/rows/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
 			called("/lists/rows/{id} screen")
 			number, err := strconv.Atoi(request.Params["id"])
@@ -253,7 +256,11 @@ var tabs = []nativeui.Tab{
 func tabRoot(path, id, title, prompt string, rows []nativeui.Row, called func(string)) nativeui.Route {
 	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(path + " screen")
-		return nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}, nil
+		screen := nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}
+		if path == Root {
+			screen.Actions = []nativeui.Action{{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}}
+		}
+		return screen, nil
 	}}
 }
 
@@ -430,12 +437,12 @@ func documentRoute(demo *state, called func(string)) nativeui.Route {
 func draftRoute(called func(string)) nativeui.Route {
 	return nativeui.Route{Path: "/gallery/draft", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called("/gallery/draft screen")
-		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Type, then go back to see the leave prompt. Discard clears the local draft.",
+		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Edit the draft, then leave the form to see the draft choices.",
 			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityDrafts, AllowFallback: true}},
 			Actions:  []nativeui.Action{{ID: "finish", Label: "Finish", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Draft: &nativeui.Draft{Key: "gallery-draft", Changed: "Draft saved on this device.", Restored: "Restored your local draft.", BackLabel: "Back",
 				Title: "Keep this draft?", Message: "Your text is stored only on this device.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"},
-				Fields: []nativeui.Field{{Key: "draft-text", Label: "Draft", Placeholder: "Type something, then go back", Kind: "multiline", Style: "body"}}}}, nil
+				Fields: []nativeui.Field{{Key: "draft-text", Label: "Draft", Placeholder: "Type a draft", Kind: "multiline", Style: "body"}}}}, nil
 	}, Actions: map[string]nativeui.Handle{"finish": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		called("/gallery/draft finish")
 		return nativeui.Result{ClearDraft: true, Announcement: "Draft cleared. Nothing else was stored."}, nil
@@ -563,6 +570,42 @@ func selectRoute(called func(string)) nativeui.Route {
 			return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Choose at most three rows.", Fields: map[string]string{"selected": "Choose at most three rows."}}
 		}
 		return nativeui.Result{Announcement: fmt.Sprintf("%d of 3 selected.", len(selected))}, nil
+	}}}
+}
+
+func gridRoute(called func(string)) nativeui.Route {
+	const route = "/lists/grid"
+	var mu sync.Mutex
+	reversed := false
+	return nativeui.Route{Path: route, Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		rows := []nativeui.Row{
+			{ID: "pears", Title: "Pears", Subtitle: "Four ripe", Destination: "/lists/rows/1"},
+			{ID: "plums", Title: "Plums", Subtitle: "Out of stock", Disabled: true},
+			{ID: "apples", Title: "Apples", Subtitle: "Six left", Destination: "/lists/rows/3"},
+			{ID: "oranges", Title: "Oranges", Subtitle: "Three left", Destination: "/lists/rows/4"},
+			{ID: "figs", Title: "Figs", Subtitle: "From the garden", Destination: "/lists/rows/5"},
+			{ID: "lemons", Title: "Lemons", Subtitle: "Two left", Destination: "/lists/rows/6"},
+		}
+		mu.Lock()
+		if reversed {
+			slices.Reverse(rows)
+		}
+		mu.Unlock()
+		list := &nativeui.List{Selection: &nativeui.Selection{Key: "selected", Maximum: 3}, Rows: rows}
+		title, prompt := "Fruit list", "Select up to three items."
+		if contract, ok := nativeui.RendererContract(ctx); ok && contract.Capabilities[nativeui.CapabilityGrid] == nativeui.SupportAvailable {
+			list.Grid = &nativeui.GridLayout{Columns: 4}
+			title, prompt = "Fruit grid", "Select up to three items. Use the arrow keys to move between tiles."
+		}
+		return nativeui.Screen{Title: title, Prompt: prompt, List: list,
+			Actions: []nativeui.Action{{ID: "reverse", Label: "Reverse order", Primary: true}}}, nil
+	}, Actions: map[string]nativeui.Handle{"reverse": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		called(route + " reverse")
+		mu.Lock()
+		reversed = !reversed
+		mu.Unlock()
+		return nativeui.Result{Announcement: "Order reversed."}, nil
 	}}}
 }
 
@@ -900,7 +943,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilitySecondaryWindows, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

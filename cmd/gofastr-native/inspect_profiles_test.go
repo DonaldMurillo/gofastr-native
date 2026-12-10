@@ -150,8 +150,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
-			operations = windowsGPUOperations
 		} else if match[1] == "CapabilityOCR" {
+			// OCR is Windows GPU only; both Windows renderers print.
 			operations = windowsGPUOperations
 		}
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))

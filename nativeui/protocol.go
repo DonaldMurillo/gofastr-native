@@ -19,6 +19,7 @@ const (
 	CapabilityNavigation      Capability = "navigation/v1"
 	CapabilityEditor          Capability = "editor/v1"
 	CapabilityNumberField     Capability = "number-field/v1"
+	CapabilityGrid            Capability = "grid/v1"
 	CapabilityRichText        Capability = "rich-text/v1"
 	CapabilitySecureTextField Capability = "secure-text-field/v1"
 	CapabilitySectionedList   Capability = "sectioned-list/v1"
@@ -80,6 +81,9 @@ const (
 	CapabilitySpeechRecognition Capability = "speech-recognition/v1"
 	CapabilityWindowBrightness  Capability = "window-brightness/v1"
 )
+
+// CapabilitySecondaryWindows lets a screen open a declared route in another window.
+const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
 
 // Support distinguishes a service from an explicitly disclosed fallback.
 type Support string
@@ -237,12 +241,12 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
 	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
-	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
+	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityListReorder:   true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
-	CapabilityScreenOrientation: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
+	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilitySystemHandoff: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }

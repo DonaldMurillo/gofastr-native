@@ -18,7 +18,7 @@ const (
 )
 
 // updateSheet opens, updates or closes the sheet window to match view.
-func (w *window) updateSheet(view *nativeframe.SheetView) {
+func (w *window) updateSheet(view *nativeframe.SheetView, status string) {
 	if view == nil {
 		if s := w.sheet; s != nil {
 			w.sheet = nil
@@ -37,34 +37,33 @@ func (w *window) updateSheet(view *nativeframe.SheetView) {
 		return
 	}
 	if w.sheet != nil {
-		w.sheet.showSheet(*view)
+		w.sheet.showSheet(*view, status)
 		return
 	}
 	instance, err := moduleHandle()
 	var s *window
 	if err == nil {
-		s, err = newTopLevel(w.app, w, instance)
+		s, err = newTopLevel(w.app, w, instance, 0)
 	}
 	if err != nil {
 		w.Alert("This screen could not open: " + err.Error())
 		return
 	}
 	s.controller = w.controller
-	visible(s.status, false)
 	area := screenRect(w.hwnd)
 	width, height := s.px(sheetWidthEP), s.px(sheetHeightEP)
 	x, y := int(area.Left)+(area.width()-width)/2, int(area.Top)+(area.height()-height)/2
 	setWindowPos.Call(s.hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), 0x0004|0x0010) // NOZORDER|NOACTIVATE
 	w.sheet = s
 	enableWindow.Call(w.hwnd, 0)
-	s.showSheet(*view)
+	s.showSheet(*view, status)
 	showWindow.Call(s.hwnd, 1) // SW_SHOWNORMAL
 	s.focusPane(s.panes[0])
 }
 
 // showSheet draws the sheet's screen. Its actions move to the button
 // row, where a dialog has them.
-func (w *window) showSheet(view nativeframe.SheetView) {
+func (w *window) showSheet(view nativeframe.SheetView, status string) {
 	pane := view.Pane
 	var actions []nativeframe.ActionView
 	var primary *nativeframe.ActionView
@@ -87,7 +86,8 @@ func (w *window) showSheet(view nativeframe.SheetView) {
 		w.sheetKey = key
 		w.makeSheetButtons(back, view.Dismiss, actions, primary, pane.Form != nil)
 	}
-	w.show(nativeframe.Frame{Title: pane.Heading, Panes: []nativeframe.PaneView{pane}})
+	visible(w.status, status != "")
+	w.show(nativeframe.Frame{Title: pane.Heading, Panes: []nativeframe.PaneView{pane}, Status: status})
 	w.layout()
 	w.syncFileDrops()
 }
