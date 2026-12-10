@@ -74,27 +74,32 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 }
 
-// TestNativeAndroidContactsPickerManifest checks package visibility for the
-// row and session pickers without granting broad address-book access.
-func TestNativeAndroidContactsPickerManifest(t *testing.T) {
-	a := nativeApp(t).forAndroid(34)
-	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wellFormed(t, "native Android manifest", manifest)
-	if bytes.Contains(manifest, []byte("READ_CONTACTS")) {
-		t.Fatal("picker must not request broad contacts access")
-	}
-	for _, kind := range []string{
-		"vnd.android.cursor.dir/phone_v2",
-		"vnd.android.cursor.dir/email_v2",
-		"vnd.android.cursor.dir/postal-address_v2",
-		"android.provider.action.PICK_CONTACTS",
-	} {
-		if !bytes.Contains(manifest, []byte(kind)) {
-			t.Errorf("missing picker visibility query: %s", kind)
-		}
+func TestAndroidContactsPickerManifest(t *testing.T) {
+	for _, renderer := range []string{"native", "webview"} {
+		t.Run(renderer, func(t *testing.T) {
+			a := nativeApp(t).forAndroid(34)
+			a.Renderer = renderer
+			manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wellFormed(t, renderer+" Android manifest", manifest)
+			for _, permission := range []string{"READ_CONTACTS", "WRITE_CONTACTS", "GET_ACCOUNTS"} {
+				if bytes.Contains(manifest, []byte(permission)) {
+					t.Errorf("picker manifest declares %s", permission)
+				}
+			}
+			for _, query := range []string{"vnd.android.cursor.dir/phone_v2", "android.provider.action.PICK_CONTACTS"} {
+				if !bytes.Contains(manifest, []byte(query)) {
+					t.Errorf("missing picker visibility query: %s", query)
+				}
+			}
+			for _, query := range []string{"vnd.android.cursor.dir/email_v2", "vnd.android.cursor.dir/postal-address_v2"} {
+				if bytes.Contains(manifest, []byte(query)) != (renderer == "native") {
+					t.Errorf("unexpected visibility for %s", query)
+				}
+			}
+		})
 	}
 }
 
