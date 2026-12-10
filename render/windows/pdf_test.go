@@ -97,6 +97,53 @@ func TestPDFViewerDiscardsCompletedWorkAfterOwnerChanges(t *testing.T) {
 	}
 }
 
+func TestPDFViewerCancelsInFlightPageWhenPreviewCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(*pdfViewer, *nativeframe.Frame)
+	}{
+		{"owner lost", func(v *pdfViewer, active *nativeframe.Frame) {
+			*active = nativeframe.Frame{}
+			v.reconcile(*active)
+		}},
+		{"window closed", func(v *pdfViewer, _ *nativeframe.Frame) { v.clear() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &files.Document{Name: "map.pdf"}
+			active := testPDFFrame("attachment", doc)
+			frame := func() nativeframe.Frame { return active }
+			started := make(chan context.Context, 1)
+			release := make(chan struct{})
+			viewer := pdfViewer{decode: func(ctx context.Context, _ *files.Document, _ uint32) (image.Image, uint32, error) {
+				started <- ctx
+				<-release
+				return image.NewRGBA(image.Rect(0, 0, 10, 10)), 1, nil
+			}}
+			var work func() func()
+			viewer.open(frame, "attachment", doc, 0, func(request func() func()) { work = request }, func() {})
+			if work == nil {
+				t.Fatal("the first page did not reach the worker")
+			}
+			done := make(chan func(), 1)
+			go func() { done <- work() }()
+			ctx := <-started
+			if ctx.Err() != nil {
+				t.Fatalf("the page context ended before the preview closed: %v", ctx.Err())
+			}
+			tc.close(&viewer, &active)
+			err := ctx.Err()
+			close(release)
+			(<-done)()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("closing the preview left the page context %v, want %v", err, context.Canceled)
+			}
+			if viewer.working || viewer.current != nil {
+				t.Fatal("the cancelled page was installed after the preview closed")
+			}
+		})
+	}
+}
+
 func testPDFFrame(key string, doc *files.Document) nativeframe.Frame {
 	return nativeframe.Frame{Sheet: &nativeframe.SheetView{Pane: nativeframe.PaneView{
 		Key: key, Media: []nativeframe.MediaView{{Preview: &nativeframe.MediaPreviewView{PDF: doc}}},
