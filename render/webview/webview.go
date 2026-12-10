@@ -203,10 +203,10 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
 			mobileui.Empty("Could not open this screen", failure.Message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
-	if reason := unavailableField(*screen.definition); reason != "" {
+	if message := unavailableLegacyScreen(*screen.definition); message != "" {
 		appui.SetStatus(ctx, http.StatusNotImplemented)
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
-			mobileui.Empty("Could not open this screen", reason, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
+			mobileui.Empty("Could not open this screen", message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
 }
@@ -217,7 +217,9 @@ const sliderUnavailable = "This screen needs a slider. Open it in the Windows na
 const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
 const richTextUnavailable = "This screen needs rich text. Open it in the Windows native or GPU renderer."
 
-func unavailableField(screen nativeui.Screen) string {
+const listReorderUnavailable = "List reordering is available in the Windows native and GPU renderers."
+
+func unavailableLegacyScreen(screen nativeui.Screen) string {
 	for _, requirement := range screen.Requires {
 		switch requirement.Capability {
 		case nativeui.CapabilityNumberField:
@@ -226,6 +228,8 @@ func unavailableField(screen nativeui.Screen) string {
 			return secureTextUnavailable
 		case nativeui.CapabilitySlider:
 			return sliderUnavailable
+		case nativeui.CapabilityListReorder:
+			return listReorderUnavailable
 		case nativeui.CapabilitySectionedList:
 			return sectionedListUnavailable
 		case nativeui.CapabilityRichText:

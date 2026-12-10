@@ -238,6 +238,28 @@ accumulated rows. Stable IDs remain selectable across those accumulated rows.
 Adapters/application query transitions use `WithQuery` semantics; Go rejects
 mutations that attempt to bypass that transition with a stale query/selection.
 
+### List reordering
+
+An ordinary list can set `List.ReorderAction` to the ID of a registered Go
+handler reserved for moves. Each row needs a unique, stable ID. Use this
+option on a list without search, filters, paging or multiple selection.
+Win32 and Windows GPU advertise `list-reorder/v1`. A screen can require
+that capability when reordering is essential to the task.
+
+Move up submits `row` and `moveBefore`. Move down submits `row` and
+`moveAfter`. Both values are row IDs. The second identifies the adjacent
+row the move will cross. The runtime checks the displayed order and
+rerenders in Go to check the current order before it calls the handler.
+Either row being missing or disabled, or the neighbor having changed,
+refuses the move. First and last rows can only move toward the list's
+interior.
+
+The handler owns the write. Check adjacency and record access again inside
+the transaction that updates the order. Return an optional announcement
+and render the updated order on the next open. The Gallery's
+[`reorderRoutes`](../../examples/gallery/gallery/reorder.go) uses a lock
+to demonstrate the same check with in-memory state.
+
 ## Authorization and retained actions
 
 Runtime accepts row actions through the existing `Command{Kind: "action",

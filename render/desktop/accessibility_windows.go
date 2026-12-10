@@ -1196,7 +1196,7 @@ func accCbFragSetFocus(self unsafe.Pointer) uintptr {
 		case accMenuItemRole:
 			verb = "menu-focus"
 		}
-		obj.provider.enqueue(accPending{verb: verb, key: el.Key, row: el.Row})
+		obj.provider.enqueue(accPending{verb: verb, key: el.Key, row: el.Row, rowID: el.RowID})
 	}
 	return accHROk
 }
@@ -1397,7 +1397,7 @@ func accSelItemPick(self unsafe.Pointer) uintptr {
 	if !el.Enabled {
 		return accHRFalse
 	}
-	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row})
+	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row, rowID: el.RowID})
 	return accHROk
 }
 

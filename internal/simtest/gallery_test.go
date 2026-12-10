@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/rich-text" || row.Destination == "/gallery/secure-text" || row.Destination == "/gallery/slider" || row.Destination == "/lists/sections" {
+			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/secure-text" || row.Destination == "/gallery/slider" || row.Destination == "/lists/sections" || row.Destination == "/lists/reorder" || row.Destination == "/gallery/rich-text" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -107,6 +107,8 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("secure text field refuses", chromedp.Navigate(origin+"/gallery/secure-text"), bodyHas("Screen unavailable"),
 		bodyHas("This screen needs a secure text field."))
 	run("slider refuses", chromedp.Navigate(origin+"/gallery/slider"), bodyHas("Screen unavailable"), bodyHas("This screen needs a slider."))
+	run("list reorder refuses", chromedp.Navigate(origin+"/lists/reorder"), bodyHas("Screen unavailable"),
+		bodyHas("List reordering is available in the Windows native and GPU renderers."))
 	run("sectioned list refuses", chromedp.Navigate(origin+"/lists/sections"), bodyHas("This screen needs a sectioned list."))
 	run("capability matrix", screen("/device/capabilities"),
 		// The WebView paints pages on the server through App.Render, before any

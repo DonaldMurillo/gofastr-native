@@ -52,6 +52,14 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 			return nativeui.Screen{Title: "Notice", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
 				RichText: nativeui.RichText{{Text: "Hours changed", Bold: true}}}, nil
 		}, Actions: fixture.actions()},
+		nativeui.Route{Path: "/ordered", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Ordered items", List: &nativeui.List{ReorderAction: "move", Rows: []nativeui.Row{
+				{ID: "a", Title: "First", Destination: "/items/a"}, {ID: "b", Title: "Second", Destination: "/items/b"},
+			}}}, nil
+		}, Actions: map[string]nativeui.Handle{"move": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			fixture.calls++
+			return nativeui.Result{}, nil
+		}}},
 		nativeui.Route{Path: "/masked", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Masked input", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
 				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "sample", Label: "Sample", Kind: nativeui.FieldSecureText}}}}, nil
@@ -147,6 +155,19 @@ func TestWebViewRefusesRichTextBeforeMountOrLegacySubmit(t *testing.T) {
 		`{"route":"/rich-text","action":"save","values":{"title":"A notice"}}`)
 	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
 		t.Fatalf("rich text POST: %d %s, handler called %d times", status, body, fixture.calls)
+	}
+}
+
+func TestWebViewLegacyListRendersWithoutReordering(t *testing.T) {
+	fixture := newFixture(t, mobileui.IOS)
+	status, _, body := fixture.request(t, "GET", "/ordered", "", "text/html", "")
+	if status != http.StatusOK || !strings.Contains(body, `href="/items/a"`) || strings.Contains(body, "Move up") {
+		t.Fatalf("ordered list GET: %d %s", status, body)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/ordered","action":"move","values":{"row":"b","moveBefore":"a"}}`)
+	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+		t.Fatalf("legacy move: %d %s, handler called %d times", status, body, fixture.calls)
 	}
 }
 

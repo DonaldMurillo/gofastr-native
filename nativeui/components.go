@@ -126,6 +126,14 @@ func fieldValueError(field Field, value string, required bool) string {
 }
 
 func validateList(list List, actions map[string]Handle) error {
+	if list.ReorderAction != "" {
+		if !behavior.SafeToken(list.ReorderAction) || actions[list.ReorderAction] == nil {
+			return errors.New("nativeui: invalid or undeclared list reorder action")
+		}
+		if list.Paging != nil || list.Selection != nil || list.SearchKey != "" || len(list.Filters) != 0 || len(list.Sections) != 0 {
+			return errors.New("nativeui: reordering requires a list without paging, multi-selection, search, filters or sections")
+		}
+	}
 	keys := make(map[string]bool)
 	if list.SearchKey != "" {
 		if !behavior.SafeToken(list.SearchKey) || list.SearchKey == "row" {
@@ -149,7 +157,7 @@ func validateList(list List, actions map[string]Handle) error {
 	available := make(map[string]bool)
 	for _, row := range list.OrderedRows() {
 		rowActions := append(append([]RowAction(nil), row.LeadingActions...), row.TrailingActions...)
-		if row.ID != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
+		if row.ID != "" || list.ReorderAction != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
 			if !behavior.SafeToken(row.ID) {
 				return errors.New("nativeui: invalid row ID")
 			}
@@ -181,7 +189,7 @@ func validateList(list List, actions map[string]Handle) error {
 		}
 		seen := make(map[string]bool)
 		for _, action := range rowActions {
-			if !behavior.SafeToken(action.ID) || actions[action.ID] == nil || seen[action.ID] || strings.TrimSpace(action.Label) == "" || action.Role != "" && action.Role != "destructive" || action.Role == "destructive" && action.FullSwipe {
+			if !behavior.SafeToken(action.ID) || action.ID == list.ReorderAction || actions[action.ID] == nil || seen[action.ID] || strings.TrimSpace(action.Label) == "" || action.Role != "" && action.Role != "destructive" || action.Role == "destructive" && action.FullSwipe {
 				return errors.New("nativeui: invalid, undeclared, or duplicate row action")
 			}
 			seen[action.ID] = true
@@ -405,7 +413,7 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 	definition, err := availableAction(screen, action, values)
 	if err != nil {
 		var failure *ActionError
-		if errors.As(err, &failure) {
+		if errors.As(err, &failure) && len(failure.Fields) != 0 {
 			maps.Copy(failures, failure.Fields)
 		} else {
 			return nil, Action{}, err
@@ -418,6 +426,9 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 }
 
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {
+	if screen.isReorderAction(action) {
+		return screen.List.moveAction(values)
+	}
 	identifier, rowSubmitted := values["row"]
 	if rowSubmitted {
 		if screen.List != nil {
