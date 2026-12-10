@@ -58,6 +58,8 @@ type Renderer struct {
 	MediaComponent string
 	// FileDrop enables single-file drops when streamed files are available.
 	FileDrop bool
+	// MultiFilePick enables multi-file import on the stream surface.
+	MultiFilePick bool
 }
 
 // Frame is everything the window draws at one moment.

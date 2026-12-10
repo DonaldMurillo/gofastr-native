@@ -239,15 +239,17 @@ public class Uri {
     public String getHost() { return uri.getHost(); }
     public String getAuthority() { return uri.getAuthority(); }
     public String getLastPathSegment() { return uri.getPath().substring(uri.getPath().lastIndexOf('/') + 1); }
+    public java.util.List<String> getPathSegments() { return java.util.Arrays.asList(uri.getPath().substring(1).split("/")); }
     public String getUserInfo() { return uri.getUserInfo(); }
     public int getPort() { return uri.getPort(); }
     public String toString() { return uri.toString(); }
     public static class Builder {
-        private String scheme, authority, path;
+        private String scheme, authority;
+        private final StringBuilder path = new StringBuilder();
         public Builder scheme(String value) { scheme = value; return this; }
         public Builder authority(String value) { authority = value; return this; }
-        public Builder appendPath(String value) { path = value; return this; }
-        public Uri build() { return Uri.parse(scheme + "://" + authority + "/" + path); }
+        public Builder appendPath(String value) { path.append('/').append(value); return this; }
+        public Uri build() { return Uri.parse(scheme + "://" + authority + path); }
     }
 }
 --- android/net/ConnectivityManager.java
@@ -429,6 +431,8 @@ public class JSONObject {
     public void put(String name, Object value) { fields.put(name, value); }
     public String optString(String name) { return String.valueOf(fields.getOrDefault(name, "")); }
     public String getString(String name) { return (String) fields.get(name); }
+    public boolean has(String name) { return fields.containsKey(name); }
+    public Object opt(String name) { return fields.get(name); }
     public long getLong(String name) { return (long) fields.get(name); }
     public JSONObject optJSONObject(String name) { return (JSONObject) fields.get(name); }
     public JSONArray optJSONArray(String name) { return (JSONArray) fields.get(name); }

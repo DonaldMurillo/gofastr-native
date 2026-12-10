@@ -1,16 +1,12 @@
 package dev.gofastr.nativeui;
 
 import android.Manifest;
-import android.app.NotificationManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 import org.json.JSONObject;
 
-/** Synchronous operations shared by both Android renderers. Call on the UI thread. */
+/** Synchronous WebView operations backed by the Android reminder receiver. Call on the UI thread. */
 final class Reminders {
     private Reminders() {}
 
@@ -34,14 +30,8 @@ final class Reminders {
     }
 
     static long futureTime(JSONObject request) throws Exception {
-        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT);
-        format.setLenient(false);
-        String local = request.getString("date") + " " + request.getString("time");
-        Date time = format.parse(local);
-        if (time == null || !format.format(time).equals(local) || time.getTime() <= System.currentTimeMillis()) {
-            throw new IllegalArgumentException("Choose a future reminder time that exists on this device.");
-        }
-        return time.getTime();
+        if (!request.optString("repeat").isEmpty()) throw new IllegalArgumentException("WebView reminders are one-shot");
+        return ReminderReceiver.firstTime(request, System.currentTimeMillis());
     }
 
     static JSONObject perform(Context context, JSONObject request) throws Exception {
@@ -61,7 +51,7 @@ final class Reminders {
                 long when;
                 try { when = futureTime(request); }
                 catch (Exception invalid) { return invalidTime(); }
-                if (!ReminderReceiver.schedule(context, request, when)) {
+                if (!ReminderReceiver.scheduleWebView(context, request, when)) {
                     return JSON.object("status", "failed", "message", "Cancel an existing reminder before adding another.");
                 }
                 return JSON.object("status", "completed", "identifier", id, "permission", "authorized",

@@ -9,7 +9,7 @@ import (
 )
 
 func TestProgressNativeControlKeepsFocusAndExposesRange(t *testing.T) {
-	useNotificationTestDesktop(t)
+	usePrivateTestDesktop(t)
 	f := framefixture.New(t)
 	f.First = "/progress"
 	w := openTestWindow(t, appOf(f))

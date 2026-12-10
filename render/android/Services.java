@@ -321,12 +321,20 @@ public final class Services {
         });
     }
     private void notification(JSONObject request) throws Exception {
-        if ("schedule".equals(request.optString("operation")) && Reminders.needsPermission(host)) {
-            permissionGranted=()->{try{finish(Reminders.perform(host,request));}catch(Exception e){failed(e);}};
-            host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);
-            return;
+        String operation=request.optString("operation"),id=request.getString("identifier");
+        NotificationManager manager=(NotificationManager)host.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(operation.equals("cancel")){ReminderReceiver.cancel(host,id);finish(JSON.object("status","completed","identifier",id,"message","Reminder cancelled."));return;}
+        if(operation.equals("status")){
+            String permission=manager.areNotificationsEnabled()?"authorized":"denied";
+            String message=ReminderReceiver.exists(host,id)?"Reminder is scheduled.":"No reminder is scheduled.";
+            finish(JSON.object("status","completed","permission",permission,"identifier",id,"message",message));return;
         }
-        finish(Reminders.perform(host,request));
+        if(!operation.equals("schedule"))throw new IllegalArgumentException("Unsupported reminder operation");
+        long when=ReminderReceiver.firstTime(request,System.currentTimeMillis());
+        if(Build.VERSION.SDK_INT>=33 && host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGranted=()->{try{notification(request);}catch(Exception e){failed(e);}};host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);return;}
+        if(!manager.areNotificationsEnabled()){finish(JSON.object("status","denied","permission","denied","identifier",id,"message","Notifications are disabled for this app."));return;}
+        ReminderReceiver.schedule(host,request,when);
+        finish(JSON.object("status","completed","identifier",id,"permission","authorized","message","Reminder scheduled. Android may delay delivery to save battery."));
     }
     private void push(JSONObject request) {
         if(!Push.available()){finish(outcome("unsupported","Push notifications are not enabled for this build."));return;}

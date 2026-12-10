@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -138,5 +139,113 @@ func TestStreamImportRejectsGrowthBeforeWritingTheChunk(t *testing.T) {
 	defer filebridge.Release(id)
 	if err := importStream(id, path, dir, 3, os.Open); err == nil || err.Error() != "input file changed size" {
 		t.Fatalf("unexpected result for a file that grew during import: %v", err)
+	}
+}
+
+func TestTransferMultiImport(t *testing.T) {
+	input := t.TempDir()
+	names := []string{"second.txt", "first.txt"}
+	contents := []string{"two", "one"}
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join(input, name)
+		if err := os.WriteFile(paths[i], []byte(contents[i]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick := files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
+	t.Run("preserves selection order", func(t *testing.T) {
+		dir, id := t.TempDir(), t.Name()
+		transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+		defer filebridge.Release(id)
+		if status := TransferMultiImport(id, paths, dir, pick); status != nativeui.EffectCompleted {
+			t.Fatalf("import reported %q", status)
+		}
+		handles := transfer.BorrowMultiImport()
+		if len(handles) != len(names) {
+			t.Fatalf("borrowed %d files, want %d", len(handles), len(names))
+		}
+		for i, handle := range handles {
+			if name := handle.Info().Name; name != names[i] {
+				t.Fatalf("file %d = %q, want %q", i, name, names[i])
+			}
+			reader, err := handle.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil || string(data) != contents[i] {
+				t.Fatalf("file %q contents = %q, want %q: %v", names[i], data, contents[i], err)
+			}
+		}
+	})
+	t.Run("cancels after the first file", func(t *testing.T) {
+		dir, id := t.TempDir(), t.Name()
+		reachedSecond := false
+		transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
+			if err := pick.Accept(name, mediaType); err != nil {
+				return err
+			}
+			if name == names[1] {
+				reachedSecond = true
+				filebridge.Cancel(id)
+			}
+			return nil
+		})
+		defer filebridge.Release(id)
+		if status := TransferMultiImport(id, paths, dir, pick); status != nativeui.EffectCancelled || !reachedSecond {
+			t.Fatalf("mid-batch cancellation reported %q, second file reached = %t", status, reachedSecond)
+		}
+		if handles := transfer.BorrowMultiImport(); handles != nil {
+			t.Fatal("a cancelled selection supplied handles")
+		}
+		filebridge.Release(id)
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatalf("private snapshots survived cancellation: %v, %v", entries, err)
+		}
+	})
+}
+
+func TestMultiFileImportRejectsEntireSelection(t *testing.T) {
+	input := t.TempDir()
+	for name, body := range map[string]string{"first.txt": "1234", "second.txt": "123", "large.txt": "12345", "other.bin": "12"} {
+		if err := os.WriteFile(filepath.Join(input, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick := files.MultiPick{Title: "Open files", Extensions: []string{".txt"}, MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
+	for name, names := range map[string][]string{
+		"empty selection": nil,
+		"too many files":  {"first.txt", "second.txt", "large.txt"},
+		"aggregate limit": {"first.txt", "second.txt"},
+		"per-file limit":  {"first.txt", "large.txt"},
+		"extension":       {"first.txt", "other.bin"},
+		"missing input":   {"first.txt", "missing.txt"},
+		"directory":       {"first.txt", "."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			id := t.Name()
+			transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+			defer filebridge.Release(id)
+			paths := make([]string, 0, len(names))
+			for _, name := range names {
+				paths = append(paths, filepath.Join(input, name))
+			}
+			if status := TransferMultiImport(id, paths, dir, pick); status != nativeui.EffectFailed {
+				t.Fatalf("invalid selection reported %s", status)
+			}
+			if handles := transfer.BorrowMultiImport(); handles != nil {
+				for _, handle := range handles {
+					handle.Close()
+				}
+				t.Fatal("a partial selection was made available")
+			}
+			filebridge.Release(id)
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("private snapshots survived rejection: %v, %v", entries, err)
+			}
+		})
 	}
 }
