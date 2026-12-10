@@ -413,6 +413,18 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
 	}
+	for _, action := range screen.Actions {
+		if action.WindowRoute == "" {
+			continue
+		}
+		target, err := app.Resolve(action.WindowRoute)
+		if err != nil || target.Path != action.WindowRoute || strings.ContainsAny(target.Path, "{}") {
+			return Screen{}, definitionAt(route.Path, "actions", fmt.Errorf("nativeui: action %q requires a registered literal window route", action.ID))
+		}
+	}
+	if contract, ok := RendererContract(ctx); !ok || contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable {
+		hideWindowActions(&screen)
+	}
 	if screen.Progress != nil {
 		progress := *screen.Progress
 		screen.Progress = &progress
@@ -639,7 +651,14 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	seen := make(map[string]bool)
 	var shortcuts map[string]string
 	for _, action := range screen.Actions {
-		if !behavior.SafeToken(action.ID) || action.Label == "" || actions[action.ID] == nil || seen[action.ID] {
+		if !behavior.SafeToken(action.ID) || action.Label == "" || seen[action.ID] {
+			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
+		}
+		if action.WindowRoute != "" {
+			if actions[action.ID] != nil || action.Commit || action.ID == screen.FileDropAction {
+				return definitionPart("actions", errors.New("nativeui: a window action cannot run a handler, commit or accept file drops"))
+			}
+		} else if actions[action.ID] == nil {
 			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
 		}
 		if screen.List != nil && action.ID == screen.List.ReorderAction {

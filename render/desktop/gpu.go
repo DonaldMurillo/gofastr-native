@@ -327,6 +327,7 @@ func (w *gpuWindow) Update() (err error) {
 		w.confirmInput()
 		return ebiten.Termination
 	}
+	w.syncVisibility(ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized())
 	if width := w.layoutSize.X; width != 0 && width != w.viewWidth {
 		w.viewWidth = width
 		if w.current.resize != nil && w.current.resize(width, w.scene.focus) {
@@ -352,6 +353,12 @@ func (w *gpuWindow) Update() (err error) {
 		w.updateFileDrops()
 	}
 	return w.err
+}
+
+func (w *gpuWindow) syncVisibility(visible bool) {
+	if w.current.visibility != nil {
+		w.current.visibility(visible)
+	}
 }
 
 func (w *gpuWindow) pointer(point image.Point) {

@@ -11,6 +11,8 @@ const (
 	wmDestroy         = 0x0002
 	wmQuit            = 0x0012
 	wmSize            = 0x0005
+	wmShowWindow      = 0x0018
+	sizeMinimized     = 1
 	wmPaint           = 0x000f
 	wmClose           = 0x0010
 	wmEraseBackground = 0x0014

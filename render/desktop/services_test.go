@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
 func TestScreenServiceActions(t *testing.T) {
@@ -191,15 +193,28 @@ func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
 	if !slices.Equal(awakeCalls, []bool{true}) {
 		t.Fatalf("keep-awake calls before teardown = %v", awakeCalls)
 	}
-	// View teardown runs before Ebiten exits and releases keep-awake once.
-	if h.view.teardown == nil {
-		t.Fatal("missing GPU view teardown hook")
+	// Minimizing or hiding the GPU window releases keep-awake; restoring does not re-acquire.
+	ctx, cancel := context.WithCancel(context.Background())
+	gw := &gpuWindow{ctx: ctx, current: h.view}
+	gw.syncVisibility(false)
+	gw.syncVisibility(true)
+	if !slices.Equal(awakeCalls, []bool{true, false}) {
+		t.Fatalf("keep-awake calls after GPU hide/restore = %v", awakeCalls)
 	}
-	h.view.teardown()
+	// A fresh action after restore enables keep-awake, and gpuWindow.Update's
+	// exit path invokes teardown before Ebiten terminates.
+	h.w.controller.Action(0, "awake")
+	if !slices.Equal(awakeCalls, []bool{true, false, true}) {
+		t.Fatalf("keep-awake calls after re-enable = %v", awakeCalls)
+	}
+	cancel()
+	if err := gw.Update(); !errors.Is(err, ebiten.Termination) {
+		t.Fatalf("gpuWindow.Update on cancelled context = %v, want ebiten.Termination", err)
+	}
 	if err := h.w.controller.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(awakeCalls, []bool{true, false}) {
-		t.Fatalf("keep-awake calls after teardown/shutdown = %v", awakeCalls)
+	if !slices.Equal(awakeCalls, []bool{true, false, true, false}) {
+		t.Fatalf("keep-awake calls after gpuWindow.Update exit/shutdown = %v", awakeCalls)
 	}
 }
