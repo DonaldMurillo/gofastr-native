@@ -85,6 +85,7 @@ The root has four tabs.
 | `/device/files` | Small-file import and export, plus streams where advertised | files |
 | `/device/ocr` | Read a bundled sample image using the local Windows recognizer | `ocr/v1` with `recognize` for the action |
 | `/device/clipboard`, `/device/share-text` | Clipboard and system share through device services | clipboard, sharing |
+| `/device/brightness` | Set the activity window to 40% brightness and restore the previous value | window-brightness (native Android) |
 | `/device/protected` | A protected screen with a lock route | privacy |
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.

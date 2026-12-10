@@ -38,6 +38,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps can subscribe to [foreground accelerometer and gyroscope
   samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
   availability under `motion/v1`.
+- Native Android apps can set and reset [app window brightness](docs/android.md#app-window-brightness).
+  The override ends when the initiating screen leaves or the app loses focus.
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
   single postal address when a provider supports it. Go apps can query
@@ -68,6 +70,13 @@ This repository holds two Go modules, tagged separately:
 - Native Android maps advertise `route-overlay` under `gofastr.maps/v1`
   and can draw a route of up to 2,048 coordinates alongside pins.
   See [route overlays](docs/maps.md#route-overlays).
+- WebView screens can display `gofastr.maps/v1` regions and selectable pins
+  over raster tiles when the host opts in with `webhost.Options.MapTiles`, or
+  with `webview.NewWithMapTiles` and `Renderer.MountMapTiles`. The page
+  requests tiles from a same-origin endpoint, and Go fetches them from the one
+  configured HTTPS provider, which stays out of the page. Location, route
+  overlays, geocoding and offline tiles are unavailable in WebView. See
+  [WebView provider setup](docs/maps.md#webview-provider-setup).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).

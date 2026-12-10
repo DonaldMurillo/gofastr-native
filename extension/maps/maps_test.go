@@ -156,7 +156,7 @@ func TestMapNegotiation(t *testing.T) {
 	if err := definition.Manifest.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !definition.Manifest.HasIOS() || definition.Manifest.HasWebView() || definition.Manifest.Android == nil {
+	if !definition.Manifest.HasIOS() || !definition.Manifest.HasWebView() || definition.Manifest.Android == nil {
 		t.Fatal("unexpected adapter")
 	}
 	content := valid()

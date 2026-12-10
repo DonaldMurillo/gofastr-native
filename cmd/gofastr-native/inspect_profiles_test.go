@@ -64,6 +64,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`caps\.put\("([a-z-]+/v1)",\s*(?:"(available|fallback|unavailable)")?`).FindAllStringSubmatch(androidHello, -1) {
 		android[match[1]] = match[2]
 	}
+	brightness := read("render/android/WindowBrightness.java")
+	brightnessCapability := regexp.MustCompile(`\bCAPABILITY\s*=\s*"([a-z-]+/v1)"`).FindStringSubmatch(brightness)
+	brightnessSupport := regexp.MustCompile(`caps\.put\(WindowBrightness\.CAPABILITY,\s*"(available|fallback|unavailable)"\)`).FindStringSubmatch(activity)
+	brightnessOps := regexp.MustCompile(`\bSET\s*=\s*"([a-z-]+)",\s*RESET\s*=\s*"([a-z-]+)"`).FindStringSubmatch(brightness)
+	if len(brightnessCapability) != 2 || len(brightnessSupport) != 2 || len(brightnessOps) != 3 {
+		t.Fatal("could not find the Android window brightness declaration")
+	}
+	android[brightnessCapability[1]] = brightnessSupport[1]
 	if strings.Contains(androidHello, "caps.put(BluetoothLE.CAPABILITY,") {
 		bluetooth := regexp.MustCompile(`CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/BluetoothLE.java"))
 		if len(bluetooth) != 2 {
@@ -169,6 +177,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				return
 			}
 			if profile.Name == "android" {
+				if modes := profile.Operations[brightnessCapability[1]]; !slices.Equal(modes, brightnessOps[1:]) {
+					t.Errorf("brightness operations are %v in the profile and %v in the renderer", modes, brightnessOps[1:])
+				}
 				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
 					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
 				}
