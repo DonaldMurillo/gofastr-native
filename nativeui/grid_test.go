@@ -17,11 +17,11 @@ func TestGridDefinition(t *testing.T) {
 	}{
 		{"zero columns", func(l *nativeui.List) { l.Grid.Columns = 0 }},
 		{"too many columns", func(l *nativeui.List) { l.Grid.Columns = 7 }},
-		{"too many tiles", func(l *nativeui.List) {
-			for i := range 129 {
-				l.Rows = append(l.Rows, nativeui.Row{ID: fmt.Sprint("item", i), Title: "Item", Disabled: true})
-			}
+		{"too many tiles", func(l *nativeui.List) { l.Rows = gridRows(129) }},
+		{"sections", func(l *nativeui.List) {
+			l.Sections, l.Rows = []nativeui.ListSection{{ID: "all", Header: "All", Rows: l.Rows}}, nil
 		}},
+		{"reordering", func(l *nativeui.List) { l.ReorderAction = "save" }},
 		{"missing ID", func(l *nativeui.List) { l.Rows[0].ID = "" }},
 		{"unsafe ID", func(l *nativeui.List) { l.Rows[0].ID = "bad/id" }},
 		{"duplicate ID", func(l *nativeui.List) { l.Rows = append(l.Rows, l.Rows[0]) }},
@@ -41,6 +41,28 @@ func TestGridDefinition(t *testing.T) {
 				t.Fatal("invalid grid rendered")
 			}
 		})
+	}
+}
+
+// gridRows returns n valid, distinct tiles.
+func gridRows(n int) []nativeui.Row {
+	rows := make([]nativeui.Row, n)
+	for i := range rows {
+		rows[i] = nativeui.Row{ID: fmt.Sprint("item", i), Title: "Item", Destination: "/items/" + fmt.Sprint(i)}
+	}
+	return rows
+}
+
+func TestGridAcceptsLargestDefinition(t *testing.T) {
+	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		return nativeui.Screen{Title: "Tiles", List: &nativeui.List{Grid: &nativeui.GridLayout{Columns: 6}, Rows: gridRows(128)}}, nil
+	}, func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }, nil)
+	screen, err := app.Render(t.Context(), "/items", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(screen.List.Rows) != 128 || screen.List.Grid.Columns != 6 {
+		t.Fatalf("grid changed: %d tiles, %d columns", len(screen.List.Rows), screen.List.Grid.Columns)
 	}
 }
 
