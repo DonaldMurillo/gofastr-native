@@ -44,7 +44,8 @@ func main() {
 		Start:   app.Start,
 		Stop:    app.Stop,
 		Root:    app.Root,
-		Command: app.Command,
+		Command: app.Command,{{if .NotificationAreaIcon}}
+		NotificationAreaIcon: true,{{end}}
 	}))
 }
 `))
@@ -61,10 +62,11 @@ func windowsGOARCH() string {
 // windowsMainSource renders the generated main package for a.
 func windowsMainSource(a app) ([]byte, error) {
 	var out bytes.Buffer
-	err := windowsMain.Execute(&out, map[string]string{
-		"Import": strconv.Quote(a.PkgPath),
-		"Name":   strconv.Quote(a.Name),
-		"ID":     strconv.Quote(a.ID),
+	err := windowsMain.Execute(&out, map[string]any{
+		"Import":               strconv.Quote(a.PkgPath),
+		"Name":                 strconv.Quote(a.Name),
+		"ID":                   strconv.Quote(a.ID),
+		"NotificationAreaIcon": a.NotificationAreaIcon,
 	})
 	return out.Bytes(), err
 }

@@ -55,6 +55,10 @@ WorkManager, AndroidX, or Gradle dependency is added.
 - The [barcode scanner](scanner.md) (`scanner/v1`) is the opt-in
   `extension/barcode` adapter. It reads one code offline from a system camera
   photo or a selected image.
+- [Maps](maps.md) (`gofastr.maps/v1`) use online HTTPS raster tiles when
+  built with `--android-map-config`. The same Go component supports regions,
+  selectable pins and local detail routes on iOS and Android. Use `--location`
+  alongside the map configuration to allow its foreground position indicator.
 - The media library owns its compiled factory. Keyed images and attachment cards
   update without replacing editors. Local audio has play/pause/seek controls and
   releases playback on backgrounding, navigation, or component removal.
