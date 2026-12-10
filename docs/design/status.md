@@ -990,9 +990,10 @@ Keep Editing and Discard words, as a window sheet; a form without a draft
 offers only Keep Editing and Discard. An edit made while a save runs is
 kept: the result is read again for the newest buffer. Forms work in either
 column, including an app whose root screen is a form. A saved new item stays
-open beside the list and is selected there. File previews, images,
-attachments and extension components are not drawn yet; a screen with
-them says so.
+open beside the list and is selected there. Direct screen attachments,
+JPEGs, and file previews are drawn in a scrollable media section.
+AppKit also negotiates the `gofastr.media/v1` adapter used by Notes.
+Other component types display an unavailable notice.
 
 A list's search is a toolbar search field over the list, read again 0.3 s
 after typing stops; the field keeps its text and focus while the list
@@ -1022,8 +1023,19 @@ AppKit advertises `files/v1` for bounded documents. Actions open a
 single-file Open or Save As panel on the initiating window or app sheet.
 File I/O runs off the UI thread, enforces the requested pick limit and
 the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
-the draft open. Streamed files and attachment previews are unavailable
-in AppKit. See [typed file services](../files-services.md).
+the draft open. See [typed file services](../files-services.md).
+
+An attachment card or linked thumbnail opens its registered Go screen
+in a sheet owned by the main window or the initiating app sheet. A
+dirty editor checkpoints before the open. If typing advances while the
+open is in flight, the preview is retired and the editor stays active.
+Closing the preview preserves the source editor, its text selection,
+and the selected list row. Actions on the preview use the regular Go
+command flow. A media refresh updates the source pane without opening
+its editor again. File previews present bounded JPEG data, up to 16 KiB
+of selectable plain text, or file metadata with an unavailable message.
+Quick Look, streamed transfers, playback, and share and clipboard
+services remain unavailable in AppKit.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1083,6 +1095,18 @@ on its row after a reload, and a leave reply that arrives after more
 typing keeping the form open. Go tests check that a macOS build is refused
 on other hosts, that the xcframework must hold exactly one macOS slice,
 and that `run --screenshot` is refused.
+
+The AppKit media fixture exercises attachment cards, JPEG bounds and
+dimensions, component event matching, plain-text and PDF fallback,
+stale activation, and the Go action and media refresh path. It checks
+that Escape closes an owned preview, including one over an app sheet,
+and that the source view, list selection, editor focus and draft
+survive. The CLI-built Notes app was also exercised on an Apple silicon
+Mac (macOS 27.2.1) through the accessibility API with an isolated data
+directory. The Markdown preview exposed literal, read-only source, a photo
+opened as an image, and a PDF showed its metadata and unavailable message.
+Closing the previews kept the selected note, unsaved body and editor focus.
+Physical keyboard and VoiceOver acceptance are NOT RUN.
 
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave

@@ -84,9 +84,8 @@ This repository holds two Go modules, tagged separately:
 - `--platform macos --renderer native` builds and opens a Mac app drawn by
   `render/macos`, a new AppKit renderer: tabs in a sidebar, the list beside
   the selected item, SF Symbol toolbar buttons with the rest of the actions
-  in a More menu, and row actions in a context menu. File previews, images
-  and attachments are not drawn yet. Builds are for this Mac's
-  architecture and signed ad hoc.
+  in a More menu, and row actions in a context menu. Builds are for this
+  Mac's architecture and signed ad hoc.
 - The macOS renderer draws forms (text, multiline, toggle, select, date
   and time fields) and keeps drafts through the runtime's command protocol:
   edits are checkpointed, and leaving or quitting with unsaved changes asks
@@ -101,6 +100,9 @@ This repository holds two Go modules, tagged separately:
   A panel belongs to the initiating window or sheet. Save As exports the
   submitted bytes and keeps the editor draft open. See
   [typed file services](docs/files-services.md).
+- AppKit draws attachment cards, JPEG images and file previews in owned
+  sheets. It advertises `gofastr.media/v1` for registered card actions.
+  See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
