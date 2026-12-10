@@ -27,6 +27,9 @@ type Command struct {
 	Lifecycle       LifecycleState    `json:"lifecycle,omitempty"`
 	NetworkChange   *network.Result   `json:"networkChange,omitempty"`
 	EventGeneration uint64            `json:"eventGeneration,omitempty"`
+	// FileDrop marks an action started by an incoming drop. The selected
+	// path stays with the renderer and the file uses the stream continuation.
+	FileDrop bool `json:"fileDrop,omitempty"`
 }
 
 // EditorState is the renderer-facing result of shared Go editor policy.

@@ -533,7 +533,13 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if action.Icon != "" && knownIcon(action.Icon) == "" {
 			return definitionPart("actions", errors.New("nativeui: unsupported action icon"))
 		}
+		if action.ID == screen.FileDropAction && action.Commit {
+			return definitionPart("file-drop", errors.New("nativeui: file drop action cannot commit"))
+		}
 		seen[action.ID] = true
+	}
+	if screen.FileDropAction != "" && !seen[screen.FileDropAction] {
+		return definitionPart("file-drop", errors.New("nativeui: file drop requires a declared screen action"))
 	}
 	return nil
 }

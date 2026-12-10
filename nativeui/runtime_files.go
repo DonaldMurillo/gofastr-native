@@ -18,6 +18,8 @@ type runtimeFiles struct {
 	action     string
 	values     map[string]string
 	transfer   *filebridge.Transfer
+	// A drop imports only against the revision that admitted its action.
+	dropRevision *uint64
 }
 
 func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAction, reply *Reply) {
@@ -71,7 +73,7 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		return
 	}
 	identifier := runtimeID()
-	session.files = &runtimeFiles{id: identifier, definition: *definition, action: record.sourceAction, values: maps.Clone(record.inputValues)}
+	session.files = &runtimeFiles{id: identifier, definition: *definition, action: record.sourceAction, values: maps.Clone(record.inputValues), dropRevision: record.dropRevision}
 	if pick := definition.StreamPick; pick != nil {
 		session.files.transfer = filebridge.ClaimImport(identifier, pick.MaxBytes, pick.Accept)
 	} else if export := definition.StreamExport; export != nil {
@@ -128,6 +130,10 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	switch outcome.Status {
 	case EffectCompleted:
+		if pending.dropRevision != nil && *pending.dropRevision != session.revision {
+			reply.Error = commandFailure("validation", "The screen changed before the file could be imported.")
+			return reply
+		}
 		if pending.transfer != nil {
 			if outcome.File != nil {
 				reply.Error = commandFailure("invalid_request", "A stream cannot return a document.")

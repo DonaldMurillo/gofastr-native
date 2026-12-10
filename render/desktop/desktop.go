@@ -38,7 +38,8 @@ type View struct {
 	// and the key of the focused control whenever the width changes. It
 	// reports whether the view is drawn differently at the new width, and
 	// the window then builds the view again.
-	resize func(width int, focus string) bool
+	resize    func(width int, focus string) bool
+	fileDrops bool
 }
 
 // Button is a push button. With an Icon the GPU window knows, it shows
