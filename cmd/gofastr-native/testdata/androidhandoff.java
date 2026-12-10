@@ -89,17 +89,14 @@ class AndroidHandoffFixture {
         host.applyMutation(frame, response, JSON.object("serviceId", "edited"), action, 1);
         check(host.applied == 1 && host.failed.contains("edited"), "an edited draft allowed a stale action");
         frame.revision--;
-
         host.current = new HandoffHostFixture.Frame();
-        host.current.instance = "other-screen";
         host.applyMutation(frame, response, JSON.object("serviceId", "departed"), action, 1);
         check(host.applied == 1 && host.failed.contains("departed"), "a departed screen allowed a launch");
         host.current = frame;
         host.navigationPending = true;
         host.applyMutation(frame, response, JSON.object("serviceId", "navigating"), action, 1);
-        check(host.applied == 1 && host.failed.contains("navigating"), "pending navigation allowed a launch");
+        check(host.applied == 1 && host.failed.contains("navigating"), "a pending navigation allowed a launch");
         host.navigationPending = false;
-
         host.windowFocused = false;
         host.applyMutation(frame, response, JSON.object("serviceId", "unfocused"), action, 1);
         check(host.applied == 1 && host.failed.contains("unfocused"), "unfocused screen allowed a launch");
