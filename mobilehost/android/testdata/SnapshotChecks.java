@@ -1,8 +1,13 @@
 package dev.gofastr.nativeui;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Handler;
 import android.os.SystemClock;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
@@ -14,6 +19,7 @@ import java.util.ArrayDeque;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 public final class SnapshotChecks {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
@@ -296,7 +302,203 @@ public final class SnapshotChecks {
         bridge.close();
     }
 
-    public static void main(String[] args) {
+    private static JSONObject schedule(String id, String date) {
+        return JSON.object("operation", "schedule", "identifier", id, "title", "Saved note",
+                "body", "Go supplied this text", "date", date, "time", "08:15", "route", "/note?id=one");
+    }
+
+    private void admitReminder(int id, JSONObject request) {
+        bridge.observeGoReply(JSON.object("document", token(), "serviceId", service(id),
+                "operation", "reminder-" + request.optString("operation"), "notification", request));
+    }
+
+    private void runReminder(int id, JSONObject request) {
+        admitReminder(id, request);
+        send(id, "reminder-" + request.optString("operation"), service(id));
+        view.confirm("true");
+    }
+
+    private boolean permission(int code, boolean granted) {
+        return bridge.permissionResult(code, new String[]{Manifest.permission.POST_NOTIFICATIONS}, new int[]{granted ? 0 : -1});
+    }
+
+    private void reminders() {
+        String id = "note";
+        JSONObject request = schedule(id, "2050-11-05");
+        context.notificationManager = null;
+        send(1, "capabilities", null);
+        result(1, "notifications/v1=[]");
+        context.notificationManager = new NotificationManager();
+        context.alarmManager = null;
+        send(2, "capabilities", null);
+        result(2, "notifications/v1=[status]");
+        context.alarmManager = new AlarmManager();
+        send(3, "capabilities", null);
+        result(3, "notifications/v1=[status, schedule, cancel]");
+        require(context.permissionChecks == 0 && context.permissionRequests == 0, "discovery does not check or prompt for permission");
+
+        send(4, "reminder-schedule", service(4));
+        admit(service(4), "reminder-schedule");
+        send(4, "reminder-schedule", service(4));
+        admitReminder(4, request);
+        deliver(message(token, 4, "reminder-schedule", service(4)), ORIGIN, false, reply, false);
+        deliver(message(token, 4, "reminder-schedule", service(4)), "https://outside.invalid", true, reply, false);
+        send(4, "reminder-cancel", service(4));
+        send(4, "reminder-schedule", service(99));
+        send(4, "reminder-schedule", service(4).replaceFirst("^0", "1"));
+        send(4, "reminder-repeat", service(4));
+        deliver(message(token, 4, "reminder-schedule", service(4)).replace("]", ",\"forged\"]"),
+                ORIGIN, true, reply, false);
+        require(view.checks.isEmpty() && context.permissionRequests == 0, "only the Go-admitted operation can run");
+        send(4, "reminder-schedule", service(4));
+        ValueCallback<String> confirm = view.checks.element();
+        view.confirm("true");
+        confirm.onReceiveValue("true");
+        result(4, "started=true");
+        int deniedCode = context.permissionCode;
+        bridge.pause();
+        require(permission(deniedCode, false), "notification denial routed");
+        require(view.checks.isEmpty() && context.alarmManager.writes == 0, "permission result waits for resume");
+        bridge.resume();
+        view.confirm("true");
+        result(4, "status=denied, permission=denied, identifier=note");
+        require(!permission(deniedCode, true) && context.permissionRequests == 1, "denial settled once");
+
+        runReminder(5, JSON.object("operation", "status", "identifier", id));
+        result(5, "permission=denied, message=No reminder is scheduled.");
+        runReminder(6, JSON.object("operation", "cancel", "identifier", id));
+        result(6, "status=completed, identifier=note, message=Reminder cancelled.");
+        runReminder(7, schedule(id, "2000-01-01"));
+        result(7, "status=failed");
+        require(context.permissionRequests == 1 && context.alarmManager.writes == 0, "reads, cancellation and invalid time do not prompt");
+
+        runReminder(8, request);
+        result(8, "started=true");
+        require(!permission(deniedCode, true), "old callback cannot grant a new request");
+        require(permission(context.permissionCode, true), "notification grant routed");
+        context.notificationPermission = true;
+        confirm = view.checks.element();
+        view.confirm("true");
+        confirm.onReceiveValue("true");
+        result(8, "status=completed, identifier=note, permission=authorized");
+        runReminder(9, JSON.object("operation", "status", "identifier", id));
+        result(9, "message=Reminder is scheduled.");
+        require(context.alarmManager.writes == 1, "only the admitted reminder was scheduled");
+        runReminder(10, JSON.object("operation", "cancel", "identifier", id));
+        require(context.alarmManager.scheduled.isEmpty() && !ReminderReceiver.exists(context, id), "cancel removes the alarm and persisted entry");
+
+        context.notificationManager.channel = new NotificationChannel("gofastr.reminders", "Reminders", NotificationManager.IMPORTANCE_NONE);
+        runReminder(11, request);
+        result(11, "status=denied");
+        require(context.permissionRequests == 2 && context.alarmManager.writes == 1, "blocked channel does not prompt or arm");
+        bridge.close();
+    }
+
+    private void reminderOwnership() {
+        JSONObject request = schedule("note", "2050-11-05");
+        send(1, "capabilities", null);
+        runReminder(2, request);
+        bridge.pause();
+        bridge.stop();
+        result(2, "status=cancelled");
+        require(permission(context.permissionCode, true), "stopped request's callback consumed");
+        bridge.resume();
+        require(view.checks.isEmpty(), "stopped activity cannot finish an admitted schedule");
+
+        runReminder(3, request);
+        Handler.drain();
+        result(3, "status=cancelled");
+        require(permission(context.permissionCode, true), "expired request's callback consumed");
+        require(view.checks.isEmpty(), "expired request cannot confirm a document");
+
+        runReminder(4, request);
+        require(permission(context.permissionCode, true), "grant queues confirmation");
+        bridge.navigationStarted();
+        bridge.navigationCommitted(view.url);
+        int replies = reply.replies.size();
+        context.notificationPermission = true;
+        view.confirm("true");
+        require(reply.replies.size() == replies && context.alarmManager.writes == 0,
+                "same-URL replacement invalidates permission callbacks");
+        context.notificationPermission = false;
+        String fresh = token();
+        deliver(message(fresh, 1, "capabilities", null), ORIGIN, true, reply, false);
+        admitReminder(5, request);
+        deliver(message(fresh, 2, "reminder-schedule", service(5)), ORIGIN, true, reply, false);
+        view.confirm("true");
+        int abandonedCode = context.permissionCode;
+        bridge.close();
+        require(!permission(abandonedCode, true) && Handler.tasks.isEmpty() && context.alarmManager.writes == 0,
+                "activity teardown releases the pending permission callback");
+    }
+
+    private void reminderPermissionReturn() {
+        JSONObject request = schedule("note", "2050-11-05");
+        send(1, "capabilities", null);
+        runReminder(2, request);
+        result(2, "started=true");
+        require(permission(context.permissionCode, true), "grant queues confirmation");
+        // The page is replaced while the prompt is open, but no navigation
+        // callback has cleared the request: only the document check sees it.
+        int replies = reply.replies.size();
+        context.notificationPermission = true;
+        require(view.checks.size() == 1, "grant checks the document again");
+        view.confirm("false");
+        require(reply.replies.size() == replies && context.alarmManager.writes == 0 && Handler.tasks.isEmpty(),
+                "a changed document cannot schedule after the permission prompt");
+        runReminder(3, JSON.object("operation", "status", "identifier", "note"));
+        result(3, "message=No reminder is scheduled.");
+
+        context.notificationPermission = false;
+        runReminder(4, request);
+        result(4, "started=true");
+        // Android reports an interrupted request with empty arrays.
+        require(bridge.permissionResult(context.permissionCode, new String[0], new int[0]), "interrupted prompt routed");
+        context.notificationPermission = true;
+        view.confirm("true");
+        result(4, "status=cancelled");
+        require(context.alarmManager.writes == 0 && Handler.tasks.isEmpty(), "an interrupted prompt schedules nothing");
+        bridge.close();
+    }
+
+    private void reminderStore() throws Exception {
+        context.notificationPermission = true;
+        JSONObject repeating = schedule("repeat", "2050-11-05");
+        repeating.put("repeat", "every-24-hours");
+        require("failed".equals(Reminders.perform(context, repeating).optString("status")) &&
+                context.alarmManager.scheduled.isEmpty(), "the WebView adapter cannot schedule repeats");
+        for (int i = 0; i < 64; i++) {
+            JSONObject request = schedule("note-" + i, "2050-11-05");
+            require(ReminderReceiver.scheduleWebView(context, request, Reminders.futureTime(request)), "reminder limit");
+        }
+        JSONObject existing = schedule("note-0", "2050-11-06");
+        long replacement = Reminders.futureTime(existing);
+        require(!ReminderReceiver.scheduleWebView(context, schedule("extra", "2050-11-05"), replacement) &&
+                ReminderReceiver.scheduleWebView(context, existing, replacement), "capacity allows replacement only");
+        context.alarmManager.reject = true;
+        try {
+            ReminderReceiver.scheduleWebView(context, existing, replacement + 60000);
+            throw new AssertionError("alarm failure swallowed");
+        } catch (IllegalStateException expected) {
+            require(ReminderReceiver.exists(context, "note-0") && context.alarmManager.scheduled.containsValue(replacement),
+                    "failed replacement retains the earlier reminder");
+        }
+        context.alarmManager.reject = false;
+        ReminderReceiver.cancel(context, "note-1");
+        require(ReminderReceiver.scheduleWebView(context, schedule("extra", "2050-11-05"), 0), "cancellation releases capacity");
+        ReminderReceiver receiver = new ReminderReceiver();
+        android.app.PendingIntent extra = context.alarms.values().stream()
+                .filter(alarm -> alarm.intent.getData().getPathSegments().get(0).equals("extra"))
+                .findFirst().orElseThrow();
+        receiver.onReceive(context, extra.intent);
+        require(!ReminderReceiver.exists(context, "extra"), "delivery consumes the one-shot entry");
+        Intent tap = context.notificationManager.tap.intent;
+        require("/note?id=one".equals(ReminderReceiver.tapRoute(context, tap)), "notification tap retains the local route");
+        require(ReminderReceiver.tapRoute(context, tap.putExtra("route", "//outside.invalid")) == null, "tap rejects external route");
+        bridge.close();
+    }
+
+    public static void main(String[] args) throws Exception {
         require(WebViewServices.attach(new WebView(), new Activity(), Runnable::run, ORIGIN, true) == null &&
                 WebViewCompat.listener == null, "unsupported engine has no listener");
         WebViewFeature.supported = true;
@@ -304,5 +506,9 @@ public final class SnapshotChecks {
         new SnapshotChecks(true).refusesOverlappingReads();
         new SnapshotChecks(false).lifecycle();
         new SnapshotChecks(true).contactPicker();
+        new SnapshotChecks(true).reminders();
+        new SnapshotChecks(true).reminderOwnership();
+        new SnapshotChecks(true).reminderPermissionReturn();
+        new SnapshotChecks(true).reminderStore();
     }
 }

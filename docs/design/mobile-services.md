@@ -22,7 +22,8 @@ iOS and WebView return unsupported and do not advertise the capability.
 Reminder fields do not schedule anything implicitly. Device-local wall time is
 interpreted by the device, not Go's timezone. Scheduling can fail or be denied.
 A share-sheet completion does not establish recipient delivery. The mobile
-renderers implement clipboard writes. Windows clipboard reads use the
+renderers implement clipboard writes. Native Android and Windows also read
+clipboard text through the
 [typed device service](device-services.md#reading-clipboard-text).
 No background recording or remote sync is promised.
 

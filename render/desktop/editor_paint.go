@@ -65,12 +65,12 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 			// composition on the caret's line.
 			var at int
 			value, at = composedLine(value, w.text.preedit, start, end, lo, hi)
-			preeditX = x + int(text.Advance(value[:at], face))
-			caretX = preeditX + int(text.Advance(w.text.preedit, face))
+			preeditX = x + int(text.Advance(item.displayText(value[:at]), face))
+			caretX = preeditX + int(text.Advance(item.displayText(w.text.preedit), face))
 			p.fill(image.Rect(preeditX, y+18, caretX, y+20).Intersect(clip), accent)
 			// Highlight the clause the IME is currently converting.
-			clauseLeft = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditStart], face))
-			clauseRight = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditEnd], face))
+			clauseLeft = preeditX + int(text.Advance(item.displayText(w.text.preedit[:w.text.preeditStart]), face))
+			clauseRight = preeditX + int(text.Advance(item.displayText(w.text.preedit[:w.text.preeditEnd]), face))
 			if clauseRight > clauseLeft {
 				p.fill(image.Rect(clauseLeft, y+2, clauseRight, y+18).Intersect(clip), selected)
 			}
@@ -84,7 +84,7 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 			p.fill(image.Rect(left, y, right, y+textLineHeight).Intersect(clip), selected)
 		}
 		if len(item.node.bold) == 0 {
-			p.drawText(clip, value, paintFace, ink, float64(x), float64(y)+lift)
+			p.drawText(clip, item.displayText(value), paintFace, ink, float64(x), float64(y)+lift)
 		} else {
 			at := float64(x)
 			textParts(b.value, item.node.bold, lo, hi, func(part string, bold bool) {

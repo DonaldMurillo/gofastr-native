@@ -6,11 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -33,7 +33,7 @@ func Run(app App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("windows: %w", err)
 	}
-	if app.NotificationAreaIcon && (strings.TrimSpace(app.Name) == "" || strings.ContainsRune(app.Name, 0)) {
+	if app.NotificationAreaIcon && !wintray.ValidName(app.Name) {
 		return fmt.Errorf("windows: a notification-area icon requires a valid App.Name")
 	}
 	runtime.LockOSThread()

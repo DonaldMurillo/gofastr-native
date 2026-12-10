@@ -114,6 +114,13 @@ buffer and retains the editor and its selection for an outcome-only
 continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
 first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
 
+An AppKit action can share text through `nativeui.ServiceRequest.Share`
+and `sharing/v1` operation `text`. Go admission precedes the system chooser,
+which belongs to the originating pane in the foreground window or app sheet.
+The typed result reports provider handoff, cancellation or failure. Outcome-only
+responses preserve the editor, selection and focus. See
+[AppKit text sharing](device-services.md#appkit-text-sharing).
+
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
 card activates its registered event. Opening a card checkpoints a dirty
@@ -169,12 +176,12 @@ read `.syso` files through an overlay, so the manifest is a committed
 resource object per architecture in `render/windows/manifest`, which the
 generated package imports. An app icon is not built yet.
 
-Set `NotificationAreaIcon: true` and supply `Name` in `windows.App` to show
-an icon in the Windows notification area. With the CLI, add
-`--notification-area-icon` to `build` or `run` with `--platform windows
---renderer native`. The shell uses the app name for the icon's tooltip and
-the main window's icon for its image. The default image is the Windows
-application icon.
+Set `NotificationAreaIcon: true` and supply `Name` in `windows.App` for
+Win32 or `nativeframe.App` for Windows GPU. With the CLI, add
+`--notification-area-icon` to `build` or `run` with `--platform windows`
+and either `--renderer native` or `--renderer gpu`. The shell uses the app
+name for the icon's tooltip and the main window's icon for its image. The
+default image is the Windows application icon.
 
 Click the icon or activate it with Enter or Space to restore or bring the
 current window forward. The icon's context menu offers Open and Close.
@@ -189,9 +196,9 @@ to add existing screen actions between Open and Close. The menu uses the
 top screen in the main window, which is the detail when both panes are open.
 The selected action restores the window and submits the same field values as
 the screen's action control. A sheet, a modal dialog, or a pending command
-blocks screen actions. If the screen or its menu changes while the popup is
-open, the old selection is discarded. Native Notes adds **Save note** to its
-editor's notification-area menu.
+blocks screen actions. If the active screen, its menu, or the icon
+registration changes before dispatch, the renderer drops the old selection.
+Native Notes adds **Save note** to its editor's notification-area menu.
 
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers

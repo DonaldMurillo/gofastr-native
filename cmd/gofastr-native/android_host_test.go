@@ -20,6 +20,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar = true
+	a.BluetoothLE = true
 	a.OAuthRedirect, err = parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme)
 	if err != nil {
 		t.Fatal(err)
@@ -44,13 +45,10 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "CalendarEvents", "MotionSensors", "MotionEventRelay", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity"} {
+	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", "Contacts.class")); err != nil {
-		t.Fatalf("Contacts.java was not compiled: %v", err)
 	}
 	t.Log("SDK javac compiled the native Android renderer against generated Go bindings")
 	entries, _ := renderandroid.Sources.ReadDir(".")
@@ -70,7 +68,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wellFormed(t, "native Android manifest", manifest)
-	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity"} {
+	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity", `|locale|layoutDirection"`} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
 		}
@@ -286,6 +284,20 @@ func TestCaptureWebViewShellGrantsDeclaredFeatures(t *testing.T) {
 	if manifest, _ := render("templates/android/AndroidManifest.xml.tmpl", plain); bytes.Contains(manifest, []byte("CAMERA")) || bytes.Contains(manifest, []byte("RECORD_AUDIO")) {
 		t.Error("a shell without features declares device permissions")
 	}
+	for _, expected := range []string{
+		`"android.permission.POST_NOTIFICATIONS"`, `"android.permission.RECEIVE_BOOT_COMPLETED"`,
+		`android:name="dev.gofastr.nativeui.ReminderReceiver" android:exported="false"`,
+		`"android.intent.action.BOOT_COMPLETED"`, `"android.intent.action.MY_PACKAGE_REPLACED"`,
+	} {
+		if bytes.Count(manifest, []byte(expected)) != 1 {
+			t.Errorf("WebView manifest should include %s once", expected)
+		}
+	}
+	for _, absent := range []string{"SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM", "TransferProvider", "BackgroundService"} {
+		if bytes.Contains(manifest, []byte(absent)) {
+			t.Errorf("WebView manifest includes %s", absent)
+		}
+	}
 
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
@@ -394,5 +406,55 @@ func TestDefaultAndroidAVDPrefersPhoneToTV(t *testing.T) {
 	}
 	if got := preferredAndroidAVD([]string{"custom_avd"}); got != "custom_avd" {
 		t.Fatal(got)
+	}
+}
+
+// The WebView shell must hand notification permission results and onStop to
+// WebViewServices, with or without the page's own device features. The SDK
+// compile test skips without an Android SDK, so check the rendered source.
+func TestWebViewShellRoutesReminderLifecycle(t *testing.T) {
+	plain := notesApp(t).forAndroid(34)
+	plain.Renderer = "webview"
+	featured := plain
+	featured.WebViewFeatures = []string{"camera", "geolocation"}
+	featured.MicrophoneUsage = "Record sound with your video."
+	for name, a := range map[string]app{"plain": plain, "featured": featured} {
+		data, err := render("templates/android/MainActivity.java.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := string(data)
+		method := func(signature string) string {
+			t.Helper()
+			if strings.Count(source, signature) != 1 {
+				t.Fatalf("%s: want one %q", name, signature)
+			}
+			_, tail, _ := strings.Cut(source, signature)
+			depth := 0
+			for i, r := range tail {
+				switch r {
+				case '{':
+					depth++
+				case '}':
+					depth--
+					if depth == 0 {
+						return tail[:i]
+					}
+				}
+			}
+			t.Fatalf("%s: unbalanced %q", name, signature)
+			return ""
+		}
+		permissions := method("public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results)")
+		route := "if (services != null && services.permissionResult(requestCode, permissions, results)) return;"
+		at := strings.Index(permissions, route)
+		if at < 0 {
+			t.Errorf("%s: onRequestPermissionsResult does not route results to WebViewServices:\n%s", name, permissions)
+		} else if media := strings.Index(permissions, "MEDIA_PERMISSIONS"); media >= 0 && media < at {
+			t.Errorf("%s: page permission handling runs before WebViewServices", name)
+		}
+		if stop := method("protected void onStop()"); !strings.Contains(stop, "if (services != null) services.stop();") {
+			t.Errorf("%s: onStop does not stop WebViewServices:\n%s", name, stop)
+		}
 	}
 }

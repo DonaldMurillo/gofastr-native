@@ -95,7 +95,7 @@ func TestWindowRichTextFormatsWrapsAndUpdates(t *testing.T) {
 	if p.media == nil || p.media.height >= p.media.total || clientRect(hwnd).height() < w.px(32) {
 		t.Fatal("tall attachments must leave room for the rich-text control")
 	}
-	checkMediaUIA(t, w, hwnd, func(element *uiaObject) error {
+	checkControlUIA(t, w, hwnd, func(element *uiaObject) error {
 		const (
 			textPattern   = 10014 // UIA_TextPatternId
 			documentRange = 7     // IUIAutomationTextPattern::get_DocumentRange
