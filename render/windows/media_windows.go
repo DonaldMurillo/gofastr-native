@@ -2,12 +2,15 @@ package windows
 
 import (
 	"bytes"
+	"image"
 	"runtime"
+	"slices"
 	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -32,6 +35,10 @@ type mediaSpec struct {
 	linked, large      bool
 	glyph              rune
 	image              *nativeframe.MediaImageView
+	page               *pdfPage
+	pdf                *files.Document
+	index              uint32
+	disabled           bool
 }
 
 type mediaControl struct {
@@ -39,11 +46,14 @@ type mediaControl struct {
 	hwnd, label uintptr
 	button      *button
 	top, height int
-	pixels      []byte
+	bitmap      uintptr
+	bitmapSize  image.Point
 	decoded     bool
 }
 
-func (item *mediaControl) focusable() bool { return item.button != nil || item.spec.kind == mediaText }
+func (item *mediaControl) focusable() bool {
+	return item.button != nil && !item.spec.disabled || item.spec.kind == mediaText
+}
 
 type mediaPanel struct {
 	hwnd                         uintptr
@@ -65,13 +75,13 @@ var (
 	mediaSubclass = windows.NewCallback(mediaProc)
 )
 
-func mediaSpecs(groups []nativeframe.MediaView) []mediaSpec {
+func mediaSpecs(pane nativeframe.PaneView, pdf *pdfViewer) []mediaSpec {
 	var specs []mediaSpec
 	file := func(f nativeframe.MediaFileView) {
 		specs = append(specs, mediaSpec{key: f.Key, title: f.Name, detail: f.Detail, kind: mediaFile,
 			linked: f.Linked, glyph: Glyphs[f.Icon]})
 	}
-	for _, group := range groups {
+	for _, group := range pane.Media {
 		preview := group.Preview
 		if preview != nil {
 			file(preview.File)
@@ -88,6 +98,9 @@ func mediaSpecs(groups []nativeframe.MediaView) []mediaSpec {
 			file(attachment)
 		}
 		if preview != nil {
+			if preview.PDF != nil {
+				specs = append(specs, pdfSpecs(pdf, pane.Key, preview)...)
+			}
 			if preview.Notice != "" {
 				specs = append(specs, mediaSpec{key: group.Key + "/notice", kind: mediaLabel, title: preview.Notice})
 			}
@@ -109,11 +122,19 @@ func (w *window) updateMedia(p *pane, old nativeframe.PaneView) bool {
 		w.removeMedia(p)
 		return changed
 	}
-	if p.media != nil && len(old.Media) > 0 && &old.Media[0] == &groups[0] {
+	pdf := w.pdfViewer()
+	sameGroups := p.media != nil && len(old.Media) > 0 && &old.Media[0] == &groups[0]
+	if sameGroups && !slices.ContainsFunc(groups, func(group nativeframe.MediaView) bool {
+		return group.Preview != nil && group.Preview.PDF != nil
+	}) {
 		return false // the controller publishes immutable snapshots
 	}
+	specs := mediaSpecs(p.view, pdf)
+	if sameGroups && slices.EqualFunc(p.media.items, specs, func(item *mediaControl, spec mediaSpec) bool { return item.spec == spec }) {
+		return false
+	}
 	if p.media == nil {
-		hwnd := w.mediaChild(w.hwnd, wsExControlParent, "STATIC", wsVScroll|wsClipChildren|ssNoPrefix, "")
+		hwnd := w.childControl(w.hwnd, wsExControlParent, "STATIC", wsVScroll|wsClipChildren|ssNoPrefix, "")
 		if hwnd == 0 {
 			return false
 		}
@@ -127,7 +148,6 @@ func (w *window) updateMedia(p *pane, old nativeframe.PaneView) bool {
 	for _, item := range panel.items {
 		previous[item.spec.key] = item
 	}
-	specs := mediaSpecs(groups)
 	panel.items = make([]*mediaControl, 0, len(specs))
 	for _, spec := range specs {
 		item := previous[spec.key]
@@ -164,7 +184,7 @@ func (w *window) updateMedia(p *pane, old nativeframe.PaneView) bool {
 	return true
 }
 
-func (w *window) mediaChild(parent, ex uintptr, class string, style uintptr, text string) uintptr {
+func (w *window) childControl(parent, ex uintptr, class string, style uintptr, text string) uintptr {
 	name, label := wide(class), wide(text)
 	hwnd, _, _ := createWindow.Call(ex, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(label)), wsChild|style,
 		0, 0, 0, 0, parent, 0, 0, 0)
@@ -177,24 +197,28 @@ func (w *window) newMediaItem(p *pane, spec mediaSpec) *mediaControl {
 	panel := p.media
 	item := &mediaControl{}
 	switch {
+	case spec.kind == mediaPDFButton:
+		item.button = w.newChildButton(panel.hwnd, kindPDFPage, 0, "", p.index, "")
+		item.hwnd = item.button.hwnd
+		item.button.media = item
 	case spec.linked:
 		item.button = w.newChildButton(panel.hwnd, kindMedia, 0, "", p.index, spec.key)
 		item.hwnd = item.button.hwnd
 		item.button.media = item
 	case spec.kind == mediaText:
-		item.hwnd = w.mediaChild(panel.hwnd, wsExClientEdge, "EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, "")
+		item.hwnd = w.childControl(panel.hwnd, wsExClientEdge, "EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, "")
 		if item.hwnd != 0 {
-			item.label = w.mediaChild(panel.hwnd, 0, "STATIC", ssNoPrefix|ssEndEllipsis, "")
+			item.label = w.childControl(panel.hwnd, 0, "STATIC", ssNoPrefix|ssEndEllipsis, "")
 			themeControl(item.hwnd, w.colors)
 			visible(item.label, true)
 		}
 	case spec.kind == mediaImage:
 		// SS_BITMAP gives the passive preview the standard graphic role.
-		item.hwnd = w.mediaChild(panel.hwnd, 0, "STATIC", ssBitmap, "")
+		item.hwnd = w.childControl(panel.hwnd, 0, "STATIC", ssBitmap, "")
 	case spec.kind == mediaFile:
-		item.hwnd = w.mediaChild(panel.hwnd, 0, "STATIC", ssNoPrefix|ssOwnerDraw, "")
+		item.hwnd = w.childControl(panel.hwnd, 0, "STATIC", ssNoPrefix|ssOwnerDraw, "")
 	default:
-		item.hwnd = w.mediaChild(panel.hwnd, 0, "STATIC", ssNoPrefix, "")
+		item.hwnd = w.childControl(panel.hwnd, 0, "STATIC", ssNoPrefix, "")
 	}
 	if item.hwnd == 0 {
 		return nil
@@ -208,10 +232,13 @@ func (w *window) newMediaItem(p *pane, spec mediaSpec) *mediaControl {
 
 func (w *window) updateMediaItem(item *mediaControl, spec mediaSpec) {
 	old := item.spec
-	if old.image != spec.image && (old.image == nil || spec.image == nil || !bytes.Equal(old.image.Picture.Data, spec.image.Picture.Data)) {
-		item.pixels, item.decoded = nil, false
+	if old.page != spec.page || old.image != spec.image && (old.image == nil || spec.image == nil || !bytes.Equal(old.image.Picture.Data, spec.image.Picture.Data)) {
+		item.clearBitmap()
 	}
 	item.spec = spec
+	if old.disabled != spec.disabled {
+		enableWindow.Call(item.hwnd, boolArg(!spec.disabled))
+	}
 	if old.title != spec.title || old.detail != spec.detail {
 		name := spec.title
 		switch {
@@ -236,6 +263,7 @@ func (w *window) updateMediaItem(item *mediaControl, spec mediaSpec) {
 }
 
 func (w *window) removeMediaItem(panel *mediaPanel, item *mediaControl) {
+	item.clearBitmap()
 	w.access.clear(item.hwnd)
 	delete(panel.controls, item.hwnd)
 	if item.button != nil {
@@ -307,7 +335,7 @@ func (w *window) layoutMedia(p *pane, left, top, width, bottom int) int {
 		return top
 	}
 	limit := max(0, bottom-top)
-	if p.form != nil || p.view.List != nil || p.view.Text != "" {
+	if p.form != nil || p.view.List != nil || p.view.Text != "" || len(p.view.RichText) != 0 {
 		limit = min(w.px(200), limit*2/5)
 	}
 	if width <= w.px(4) || limit == 0 {
@@ -341,6 +369,8 @@ func (w *window) measureMedia(panel *mediaPanel, width int) int {
 	for _, item := range panel.items {
 		item.top, item.height = y, w.px(56)
 		switch item.spec.kind {
+		case mediaPDFButton:
+			item.height = w.px(buttonEP)
 		case mediaImage:
 			item.height = w.px(126)
 			if item.spec.large {
@@ -372,7 +402,7 @@ func (w *window) scrollMedia(panel *mediaPanel, y int) {
 		}
 		move(item.hwnd, gutter, top, width, height)
 		if top >= panel.height || top+height <= 0 {
-			item.pixels, item.decoded = nil, false
+			item.clearBitmap()
 		}
 	}
 	invalidateRect.Call(panel.hwnd, 0, 1)

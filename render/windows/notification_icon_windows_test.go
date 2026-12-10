@@ -12,21 +12,9 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
-
-func TestNotificationIconInterop(t *testing.T) {
-	var data notifyIconData
-	wantSize, wantTip, wantVersion, wantIdentifier := uintptr(976), uintptr(40), uintptr(816), uintptr(40)
-	if unsafe.Sizeof(uintptr(0)) == 4 {
-		wantSize, wantTip, wantVersion, wantIdentifier = 956, 24, 800, 28
-	}
-	if unsafe.Sizeof(data) != wantSize || unsafe.Offsetof(data.Tip) != wantTip || unsafe.Offsetof(data.Version) != wantVersion ||
-		unsafe.Sizeof(notifyIconIdentifier{}) != wantIdentifier {
-		t.Fatalf("Win32 notification icon ABI mismatch: size %d, tip %d, version %d, identifier %d",
-			unsafe.Sizeof(data), unsafe.Offsetof(data.Tip), unsafe.Offsetof(data.Version), unsafe.Sizeof(notifyIconIdentifier{}))
-	}
-}
 
 func TestNotificationIconRequiresName(t *testing.T) {
 	a := appOf(framefixture.New(t))
@@ -44,7 +32,12 @@ func TestNotificationIconLifecycle(t *testing.T) {
 	if w.notificationIcon != nil {
 		t.Fatal("the default window registered an icon")
 	}
-	const taskbarCreated = 0xc001
+	taskbar := wide("TaskbarCreated")
+	taskbarCreated, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(taskbar)))
+	runtime.KeepAlive(taskbar)
+	if taskbarCreated == 0 {
+		t.Fatal("could not register TaskbarCreated")
+	}
 	customIcon, _, _ := loadIcon.Call(0, 32516) // IDI_INFORMATION
 	send(w.hwnd, 0x0080, 0, customIcon)         // WM_SETICON, ICON_SMALL
 	if customIcon == 0 {
@@ -54,48 +47,49 @@ func TestNotificationIconLifecycle(t *testing.T) {
 	w.app.Name = name + "\U0001f4d3"
 	var calls []uint32
 	allowAdd, allowVersion := false, false
-	icon := &notificationIcon{taskbarCreated: taskbarCreated, notify: func(command uint32, data *notifyIconData) bool {
+	icon := wintray.NewIcon(w.hwnd, wmNotificationIcon, w.app.Name)
+	icon.Notify = func(command uint32, data *wintray.NotifyIconData) bool {
 		calls = append(calls, command)
-		if data.ID != notificationIconID || data.Window != w.hwnd || data.Size != uint32(unsafe.Sizeof(*data)) {
+		if data.ID != wintray.IconID || data.Window != w.hwnd || data.Size != uint32(unsafe.Sizeof(*data)) {
 			t.Errorf("invalid icon identity: ID %d, HWND %#x, size %d", data.ID, data.Window, data.Size)
 		}
 		switch command {
-		case nimAdd:
+		case wintray.NIMAdd:
 			if data.Flags != 0x87 || data.Callback != wmNotificationIcon || data.Icon != customIcon ||
 				windows.UTF16ToString(data.Tip[:]) != name || data.Tip[127] != 0 {
 				t.Errorf("invalid icon registration: flags %#x, callback %#x, icon %#x, tip %q",
 					data.Flags, data.Callback, data.Icon, windows.UTF16ToString(data.Tip[:]))
 			}
 			return allowAdd
-		case nimSetVersion:
-			if data.Version != notifyIconVersion4 {
+		case wintray.NIMSetVersion:
+			if data.Version != 4 {
 				t.Errorf("version %d", data.Version)
 			}
 			return allowVersion
 		}
 		return true
-	}}
+	}
 	w.notificationIcon = icon
-	icon.add(w.hwnd, w.app.Name)
-	if icon.added || !slices.Equal(calls, []uint32{nimAdd}) {
-		t.Fatalf("failed add: added %v, calls %v", icon.added, calls)
+	icon.Add()
+	if icon.Registered() || !slices.Equal(calls, []uint32{wintray.NIMAdd}) {
+		t.Fatalf("failed add: added %v, calls %v", icon.Registered(), calls)
 	}
 	allowAdd = true
-	send(w.hwnd, taskbarCreated, 0, 0)
-	if icon.added || !slices.Equal(calls[1:], []uint32{nimAdd, nimSetVersion, nimDelete}) {
-		t.Fatalf("failed version setup: added %v, calls %v", icon.added, calls)
+	send(w.hwnd, uint32(taskbarCreated), 0, 0)
+	if icon.Registered() || !slices.Equal(calls[1:], []uint32{wintray.NIMAdd, wintray.NIMSetVersion, wintray.NIMDelete}) {
+		t.Fatalf("failed version setup: added %v, calls %v", icon.Registered(), calls)
 	}
 	allowVersion = true
-	send(w.hwnd, taskbarCreated, 0, 0)
-	icon.add(w.hwnd, w.app.Name)
-	send(w.hwnd, taskbarCreated, 0, 0)
-	if !icon.added || !slices.Equal(calls[4:], []uint32{nimAdd, nimSetVersion, nimDelete, nimAdd, nimSetVersion}) {
-		t.Fatalf("taskbar recreation: added %v, calls %v", icon.added, calls)
+	send(w.hwnd, uint32(taskbarCreated), 0, 0)
+	icon.Add()
+	send(w.hwnd, uint32(taskbarCreated), 0, 0)
+	if !icon.Registered() || !slices.Equal(calls[4:], []uint32{wintray.NIMAdd, wintray.NIMSetVersion, wintray.NIMDelete, wintray.NIMAdd, wintray.NIMSetVersion}) {
+		t.Fatalf("taskbar recreation: added %v, calls %v", icon.Registered(), calls)
 	}
 	w.destroy()
 	w.removeNotificationIcon()
-	if icon.added || !slices.Equal(calls[9:], []uint32{nimDelete}) {
-		t.Fatalf("shutdown: added %v, calls %v", icon.added, calls)
+	if icon.Registered() || !slices.Equal(calls[9:], []uint32{wintray.NIMDelete}) {
+		t.Fatalf("shutdown: added %v, calls %v", icon.Registered(), calls)
 	}
 }
 
@@ -103,20 +97,22 @@ func TestNotificationIconRestoresAndGuardsClose(t *testing.T) {
 	usePrivateTestDesktop(t)
 	f, w := openFixtureWindow(t)
 	var deletes int
-	w.notificationIcon = &notificationIcon{added: true, notify: func(command uint32, _ *notifyIconData) bool {
-		if command == nimDelete {
+	w.notificationIcon = wintray.NewIcon(w.hwnd, wmNotificationIcon, w.app.Name)
+	w.notificationIcon.Notify = func(command uint32, _ *wintray.NotifyIconData) bool {
+		if command == wintray.NIMDelete {
 			deletes++
 		}
 		return true
-	}}
+	}
+	w.notificationIcon.Add()
 	showWindow.Call(w.hwnd, 7) // SW_SHOWMINNOACTIVE
-	send(w.hwnd, wmNotificationIcon, 0, (notificationIconID+1)<<16|ninSelect)
+	send(w.hwnd, wmNotificationIcon, 0, (wintray.IconID+1)<<16|0x0400)
 	if minimized, _, _ := isIconic.Call(w.hwnd); minimized == 0 {
 		t.Fatal("callback for a different icon changed the window state")
 	}
-	for _, event := range []uintptr{wmLeftButtonUp, ninSelect, ninKeySelect} {
+	for _, event := range []uintptr{0x0202, 0x0400, 0x0401} { // WM_LBUTTONUP, NIN_SELECT, NIN_KEYSELECT
 		showWindow.Call(w.hwnd, 7) // SW_SHOWMINNOACTIVE
-		send(w.hwnd, wmNotificationIcon, 0, notificationIconID<<16|event)
+		send(w.hwnd, wmNotificationIcon, 0, wintray.IconID<<16|event)
 		if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 {
 			t.Fatalf("icon callback %#x did not restore the window", event)
 		}
@@ -141,7 +137,7 @@ func TestNotificationIconRestoresAndGuardsClose(t *testing.T) {
 		return answer
 	}
 	enableWindow.Call(s.hwnd, 0) // a native modal dialog disables its owner
-	w.notificationIconCommand(notificationClose)
+	w.notificationIconCommand(wintray.Close)
 	pump(t, w)
 	enableWindow.Call(s.hwnd, 1)
 	if asked != 0 || active != w {
@@ -149,7 +145,7 @@ func TestNotificationIconRestoresAndGuardsClose(t *testing.T) {
 	}
 	chooseClose := func(menu, _, _ uintptr) uintptr {
 		assertNotificationPopup(t, menu)
-		return notificationClose
+		return wintray.CloseItem
 	}
 	w.notificationIconMenu(chooseClose)
 	pump(t, w)
@@ -181,7 +177,9 @@ func openNotificationMenuWindow(t *testing.T) (*framefixture.Fixture, *window) {
 		return nil
 	}
 	w := openTestWindow(t, appOf(f))
-	w.notificationIcon = &notificationIcon{added: true, generation: 1, notify: func(uint32, *notifyIconData) bool { return true }}
+	w.notificationIcon = wintray.NewIcon(w.hwnd, wmNotificationIcon, w.app.Name)
+	w.notificationIcon.Notify = func(uint32, *wintray.NotifyIconData) bool { return true }
+	w.notificationIcon.Add()
 	t.Cleanup(w.close)
 	return f, w
 }
@@ -209,7 +207,7 @@ func TestNotificationAreaMenuUsesDetailAndSubmitsLiveFields(t *testing.T) {
 			t.Fatalf("menu owner %#x, icon window %#x, main window %#x", owner, iconWindow, w.hwnd)
 		}
 		assertNotificationPopup(t, menu, "Copy title && text", "Save note")
-		return notificationFirstAction + 1
+		return wintray.FirstActionItem + 1
 	})
 	assertMenusDestroyed(t, handle)
 	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 || !isVisible(w.hwnd) {
@@ -227,7 +225,7 @@ func TestNotificationAreaMenuDropsObsoleteSelections(t *testing.T) {
 		assertNotificationPopup(t, menu, "New note")
 		w.controller.OpenTab(2)
 		pump(t, w)
-		return notificationFirstAction
+		return wintray.FirstActionItem
 	})
 	if w.controller.Busy() || routeAt(w, 0) != "/rows" {
 		t.Fatal("a menu choice ran after switching screens")
@@ -250,14 +248,14 @@ func TestNotificationAreaMenuDropsObsoleteSelections(t *testing.T) {
 		}},
 		{"icon re-registered", func() {
 			icon := w.notificationIcon
-			icon.remove(w.hwnd)
-			icon.add(w.hwnd, w.app.Name)
+			icon.Remove()
+			icon.Add()
 		}},
 	} {
 		w.notificationIconMenu(func(menu, _, _ uintptr) uintptr {
 			assertNotificationPopup(t, menu, "Count rows", "Open sheet")
 			test.run()
-			return notificationFirstAction + 1
+			return wintray.FirstActionItem + 1
 		})
 		if w.controller.Busy() || w.sheet != nil {
 			t.Fatalf("the obsolete choice opened a sheet after %s", test.name)
@@ -267,7 +265,7 @@ func TestNotificationAreaMenuDropsObsoleteSelections(t *testing.T) {
 	w.controller.Action(0, "sheet")
 	checkBuiltins := func(menu, _, _ uintptr) uintptr {
 		assertNotificationPopup(t, menu)
-		return notificationFirstAction // no corresponding item
+		return wintray.FirstActionItem // no corresponding item
 	}
 	w.notificationIconMenu(checkBuiltins) // pending sheet command
 	pump(t, w)
@@ -306,11 +304,11 @@ func assertNotificationPopup(t *testing.T, menu uintptr, labels ...string) {
 		if label == "" {
 			continue
 		}
-		wantID := uintptr(notificationFirstAction + i - 2)
+		wantID := uintptr(wintray.FirstActionItem + i - 2)
 		if i == 0 {
-			wantID = notificationOpen
+			wantID = wintray.OpenItem
 		} else if i == len(want)-1 {
-			wantID = notificationClose
+			wantID = wintray.CloseItem
 		}
 		if id, _, _ := user32.NewProc("GetMenuItemID").Call(menu, uintptr(i)); id != wantID {
 			t.Errorf("item %d command = %d, want %d", i, id, wantID)

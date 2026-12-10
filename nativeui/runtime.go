@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ type RuntimeOptions struct {
 	Now         func() time.Time
 	MaxSessions int
 	IdleTimeout time.Duration
-	// Events owns the optional app lifecycle, network and battery subscriptions.
+	// Events owns the optional app lifecycle, network, battery and thermal subscriptions.
 	Events *AppEvents
 	// OnLock revokes application-owned foreground grants. OnClose releases an
 	// individual route's grant. Neither callback may reenter the runtime.
@@ -114,6 +115,7 @@ type runtimeAction struct {
 	action         string
 	dropRevision   *uint64
 	values         map[string]string
+	actionValues   [sha256.Size]byte
 	sourceAction   string
 	inputValues    map[string]string
 	submitted      *behavior.Submission
@@ -231,9 +233,14 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		}
 		reply.Connection = runtimeID()
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
-		if !reply.AppEvents || contract.Renderer != "android" {
-			if operations := contract.Operations[CapabilityDeviceInfo]; slices.Contains(operations, deviceinfo.ObserveBattery) {
-				operations = slices.DeleteFunc(operations, func(operation string) bool { return operation == deviceinfo.ObserveBattery })
+		android := contract.Renderer == "android"
+		if !reply.AppEvents || !android {
+			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == deviceinfo.ObserveBattery || operation == deviceinfo.ObserveThermal ||
+						operation == deviceinfo.ObserveLocale ||
+						(!android && (operation == string(deviceinfo.ReadThermal) || operation == string(deviceinfo.ReadLocale)))
+				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityDeviceInfo)
 				} else {
@@ -241,6 +248,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				}
 			}
 		}
+		reply.ThermalEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
@@ -258,7 +267,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	switch command.Kind {
-	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change", "events-close":
+	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
+		"thermal-interest", "thermal-change", "locale-interest", "locale-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
@@ -330,6 +340,9 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	if !runtime.ownsDraft(session) {
+		if session.service != nil && session.service.definition.OCR != nil {
+			runtime.releaseService(session)
+		}
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
@@ -360,6 +373,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.watch(ctx, session, command, reply)
 	}
 	runtime.cancelWatch(session)
+	if command.Kind != "action" {
+		command.Values = maps.Clone(command.Values)
+		omitSecureValues(session.screen, command.Values)
+	}
 	if _, _, err := runtime.app.resolve(session.screen.Route, command.Values); err != nil {
 		reply.Error = commandFailure("invalid_request", "Invalid field values.")
 		return reply
@@ -367,7 +384,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	session.revision = command.Revision
 	if session.editor != nil && command.Kind != "action" {
 		values := currentEditorValues(session, command.Values)
-		if failure := disabledFieldChanges(session.screen, values); failure != nil {
+		if failure := editorFieldChanges(session.screen, values); failure != nil {
 			reply.Error, reply.Editor = failure, runtime.editorState(session)
 			return reply
 		}
@@ -440,10 +457,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		}
 	}
 	if screen.Form != nil {
-		baseline := make(behavior.Values)
-		for _, field := range screen.Form.Fields {
-			baseline[field.Key] = field.Value
-		}
+		baseline := editorValues(screen, nil)
 		session.editor, err = behavior.NewEditor(reply.Instance, screen.Route, baseline)
 		if err != nil {
 			reply.Error = commandFailure("internal", "The editor could not be initialized safely.")
@@ -469,14 +483,18 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 				session.draft, session.draftStored = &revision, true
 			}
 			if found && (draft.Pending || draft.Outcome == behavior.SaveUnknown || !maps.Equal(draft.Current, draft.Baseline)) {
-				current := map[string]string(editorValues(screen, draft.Current))
+				current := editorValues(screen, draft.Current)
+				baseline := editorValues(screen, draft.Baseline)
 				for _, field := range screen.Form.Fields {
-					if field.Disabled {
+					if field.Disabled && field.Kind != FieldSecureText || field.Kind == "slider" && fieldValueError(field, current[field.Key], false) != "" {
 						current[field.Key] = field.Value
 					}
+					if field.Kind == "slider" && (field.Disabled || fieldValueError(field, baseline[field.Key], false) != "") {
+						baseline[field.Key] = field.Value
+					}
 				}
-				draft.Current = behavior.Values(current)
-				session.restoreBaseline = behavior.Values(editorValues(screen, draft.Baseline))
+				draft.Current = current
+				session.restoreBaseline = baseline
 				if err := session.editor.Restore(draft); err != nil {
 					rollbackOwner()
 					reply.Error = commandFailure("draft", "The local draft could not be restored safely.")
@@ -500,11 +518,14 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		return reply
 	}
 	runtime.sessions[reply.Instance] = session
-	for _, previous := range runtime.sessions {
+	for id, previous := range runtime.sessions {
 		if previous == session {
 			continue
 		}
 		previous.mu.Lock()
+		if id == previousOwner && previous.service != nil && previous.service.definition.OCR != nil {
+			runtime.releaseService(previous)
+		}
 		if previous.connection == command.Connection || runtime.options.Drafts != nil && session.draftKey != "" && previous.draftKey == session.draftKey {
 			runtime.cancelWatch(previous)
 			previous.watchRetired = true
@@ -527,8 +548,17 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		reply.Error = commandFailure("invalid_request", "An action request identity is required.")
 		return reply
 	}
+	var inputHash [sha256.Size]byte
+	actionValues := maps.Clone(command.Values)
+	omitSecureValues(session.screen, actionValues)
+	if len(actionValues) != len(command.Values) {
+		// Keep a fingerprint for duplicate submissions without retaining
+		// the submitted text in the action cache.
+		encoded, _ := json.Marshal(command.Values)
+		inputHash = sha256.Sum256(encoded)
+	}
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if previous.action != command.Action || !maps.Equal(previous.values, command.Values) ||
+		if previous.action != command.Action || previous.actionValues != inputHash || !maps.Equal(previous.values, actionValues) ||
 			(previous.dropRevision != nil) != command.FileDrop ||
 			command.FileDrop && *previous.dropRevision != command.Revision {
 			reply.Error = commandFailure("conflict", "An action identity cannot be reused for different input.")
@@ -536,7 +566,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			reply.Error = commandFailure("pending", "This action is already running.")
 		} else {
 			response := previous.response
-			response.Service = actionService(response.Service)
+			response.Service = actionService(response.Service, session.contract.Renderer)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -552,6 +582,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			return reply
 		}
 	}
+	if session.screen.isReorderAction(command.Action) &&
+		session.contract.Capabilities[CapabilityListReorder] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "List reordering is unavailable in this renderer.")
+		return reply
+	}
 	if session.active || len(session.actions) >= 64 {
 		reply.Error = commandFailure("pending", "An action is pending, or this screen must be reopened before another action.")
 		return reply
@@ -564,12 +599,12 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		}
 	}
 	inputValues := values
-	values, definition, err := submittedComponents(session.screen, command.Action, values)
+	values, definition, err := submittedComponents(session.screen, command.Action, values, !command.FileDrop)
 	if err != nil {
 		if session.editor != nil {
 			fields := editorValues(session.screen, inputValues)
 			_, unavailable := availableAction(session.screen, command.Action, inputValues)
-			if unavailable == nil && disabledFieldChanges(session.screen, fields) == nil {
+			if unavailable == nil && editorFieldChanges(session.screen, fields) == nil {
 				session.editor.Checkpoint(fields)
 				runtime.persist(ctx, session)
 			}
@@ -580,7 +615,8 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		}
 		return reply
 	}
-	record := &runtimeAction{action: command.Action, values: maps.Clone(command.Values), sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
+	record := &runtimeAction{action: command.Action, actionValues: inputHash, values: actionValues, sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
+	omitSecureValues(session.screen, record.inputValues)
 	if command.FileDrop {
 		revision := command.Revision
 		record.dropRevision = &revision
@@ -610,7 +646,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	if definition.Commit {
 		runtime.mutations.Lock()
 	}
-	response, err := runtime.app.dispatch(ctx, screen.Route, command.Action, values, &screen)
+	response, err := runtime.app.dispatch(ctx, screen.Route, command.Action, values, &screen, !command.FileDrop)
 	if definition.Commit {
 		runtime.mutations.Unlock()
 	}
@@ -634,14 +670,15 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	observed := record.response
-	observed.Service = actionService(observed.Service)
+	observed.Service = actionService(observed.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }
 
-// Send a print document only when complete admits it to an available provider.
-func actionService(request *ServiceRequest) *ServiceRequest {
-	if request != nil && request.Print != nil {
+// Give the host the print document, orientation request or AppKit share only
+// after complete admits it.
+func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
+	if request != nil && (request.Print != nil || request.Orientation != nil || renderer == "appkit" && request.Share != nil) {
 		return nil
 	}
 	return cloneService(request)
@@ -668,6 +705,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		if record.response.Saved != nil {
 			result.Values = maps.Clone(record.submitted.Values)
 			maps.Copy(result.Values, behavior.Values(record.response.Saved.Values))
+			omitSecureValues(session.screen, result.Values)
 			result.SavedRoute = record.response.Saved.Route
 		}
 		session.editor.Complete(result, currentEditorValues(session, command.Values))
@@ -920,6 +958,9 @@ func editorValues(screen Screen, values map[string]string) behavior.Values {
 	fields := make(behavior.Values)
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText {
+				continue
+			}
 			value, exists := values[field.Key]
 			if !exists {
 				value = field.Value
@@ -962,16 +1003,22 @@ func continuationValues(session *runtimeSession, action string, original, submit
 			return nil, invalidComponents(map[string]string{selection.Key: "The presented collection selection cannot change."})
 		}
 	}
-	values, _, err := submittedComponents(session.screen, action, values)
+	values, _, err := submittedComponents(session.screen, action, values, false)
 	return values, err
 }
 
-func disabledFieldChanges(screen Screen, values map[string]string) *ActionError {
+// editorFieldChanges rejects values the renderer cannot show. Text edits,
+// including incomplete numeric text, can still be recovered from a draft.
+func editorFieldChanges(screen Screen, values map[string]string) *ActionError {
 	fields := make(map[string]string)
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
 			if field.Disabled && values[field.Key] != field.Value {
 				fields[field.Key] = "This control is disabled."
+			} else if field.Kind == "slider" {
+				if message := fieldValueError(field, values[field.Key], false); message != "" {
+					fields[field.Key] = message
+				}
 			}
 		}
 	}

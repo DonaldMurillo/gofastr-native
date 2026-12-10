@@ -36,13 +36,13 @@ func TestDocumentScanAdmission(t *testing.T) {
 	}
 	app := &App{}
 	route := Route{Files: map[string]FileRespond{"scan": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil }}}
-	if _, err := app.result(t.Context(), route, Result{Files: &request}, false); err == nil {
+	if _, err := app.result(t.Context(), route, Result{Files: &request}, nil, false); err == nil {
 		t.Fatal("scan issued by a continuation instead of an explicit action")
 	}
-	if _, err := app.result(t.Context(), route, Result{Files: &request, ClearDraft: true}, true); err == nil {
+	if _, err := app.result(t.Context(), route, Result{Files: &request, ClearDraft: true}, nil, true); err == nil {
 		t.Fatal("scan issued by an action that clears the draft")
 	}
-	if _, err := app.result(t.Context(), Route{}, Result{Files: &request}, true); err == nil {
+	if _, err := app.result(t.Context(), Route{}, Result{Files: &request}, nil, true); err == nil {
 		t.Fatal("scan issued without a registered continuation")
 	}
 }

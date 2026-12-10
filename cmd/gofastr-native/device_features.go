@@ -26,6 +26,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.ARCoreAAR != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--arcore-aar requires Android and --renderer native")
 	}
+	if a.BluetoothLE && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--bluetooth-le requires Android and --renderer native")
+	}
 	if a.NetworkStatus && platform != "android-emu" {
 		return errors.New("--network-status requires Android")
 	}

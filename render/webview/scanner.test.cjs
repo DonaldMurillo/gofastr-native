@@ -4,6 +4,9 @@ const { harness, connected, flush, plain } = require('./test-dom.cjs');
 
 const capability = 'scanner/v1';
 const selector = '[data-gfw-scan-input]';
+const liveStart = '[data-gfw-scan-start]';
+const livePreview = '[data-gfw-scan-preview]';
+const liveClick = dialog => dialog.querySelector(liveStart).dispatchEvent({ type: 'click', isTrusted: true });
 const request = (scan = {}) => ({ id: 'scan', scan: { title: 'Scan selected image', ...scan } });
 const pngSelection = (width, height) => {
   const header = Buffer.alloc(33);
@@ -51,6 +54,27 @@ const provider = ({ document, window }) => {
   };
   window.createImageBitmap = async file => { calls.create.push(file); return calls.bitmap; };
   return calls;
+};
+const camera = ({ document, context }, calls) => {
+  const create = document.createElement;
+  document.createElement = tag => {
+    const element = create(tag);
+    if (tag === 'video') Object.assign(element, {
+      srcObject: null, HAVE_CURRENT_DATA: 2, readyState: 2, videoWidth: 1280, videoHeight: 720,
+      play: async () => {},
+    });
+    return element;
+  };
+  const track = () => ({ readyState: 'live', stops: 0, stop() { this.stops++; this.readyState = 'ended'; } });
+  calls.tracks = [track(), track()];
+  calls.stream = { getTracks: () => calls.tracks, getVideoTracks: () => calls.tracks };
+  calls.grant = async () => calls.stream;
+  calls.camera = [];
+  context.navigator.mediaDevices = {
+    getUserMedia: constraints => { calls.camera.push(plain(constraints)); return calls.grant(); },
+    enumerateDevices: () => assert.fail('Scanner discovery enumerated devices'),
+  };
+  context.navigator.permissions = { query: () => assert.fail('Scanner discovery queried permission') };
 };
 const fixtureWith = (configure = () => {}) => {
   let calls;
@@ -106,7 +130,7 @@ test('image discovery requires a secure context, picker and bitmap APIs, and a s
   assert.equal((await facts).capabilities[capability], 'unavailable');
 });
 
-test('image is the only negotiated operation and each request uses the supported format intersection', async () => {
+test('a WebView without camera APIs offers image scanning and intersects requested formats', async () => {
   const fixture = fixtureWith(({ window }, calls) => {
     calls.formats = ['qr_code', 'qr_code', 'data_matrix', 'unknown'];
     calls.codes = [{ format: 'data_matrix', rawValue: 'ignored' }, { format: 'qr_code', rawValue: 'selected' }];
@@ -141,6 +165,215 @@ test('image is the only negotiated operation and each request uses the supported
   assert.deepEqual(fixture.outcomes.at(-1), { status: 'completed', scan: { value: 'selected', symbology: 'qr' } });
   assert.equal(fixture.calls.bitmap.closes, 1);
   assert.equal(fixture.timers.size, 0);
+});
+
+test('live discovery checks secure camera, preview, policy and detector support without opening the camera', async () => {
+  for (const [configure, modes] of [
+    [() => {}, ['image', 'live']],
+    [({ window }) => { delete window.createImageBitmap; }, ['live']],
+    [({ window }) => { window.isSecureContext = false; }, undefined],
+    [({ window }) => { delete window.BarcodeDetector; }, undefined],
+    [(_, calls) => { calls.formats = ['unknown']; }, undefined],
+    [({ context }) => { delete context.navigator.mediaDevices.getUserMedia; }, ['image']],
+    [({ document }) => { document.featurePolicy = { allowsFeature: () => false }; }, ['image']],
+    [({ document }) => { document.permissionsPolicy = { allowsFeature: name => name !== 'camera' }; }, ['image']],
+    [({ document }) => {
+      const create = document.createElement;
+      document.createElement = tag => { const element = create(tag); delete element.srcObject; return element; };
+    }, ['image']],
+  ]) {
+    const fixture = fixtureWith((value, calls) => { camera(value, calls); configure(value, calls); });
+    const facts = await fixture.adapter.negotiate();
+    assert.equal(facts.capabilities[capability], modes ? 'available' : 'unavailable');
+    assert.deepEqual(plain(facts.operations)[capability], modes);
+    const dialog = await fixture.openScan();
+    assert.equal(!!dialog.querySelector(selector), !!modes?.includes('image'));
+    assert.equal(!!dialog.querySelector(liveStart), !!modes && !modes.includes('image'));
+    assert.deepEqual(fixture.calls.camera, []);
+    dialog.querySelector('[data-gfw-service-cancel]').click();
+    await flush();
+  }
+});
+
+test('live scan rejects unmatched formats before opening the camera and never switches an explicit mode', async () => {
+  const fixture = fixtureWith(camera);
+  for (const scan of [{ mode: 'live', symbologies: ['pdf417'] }, { mode: 'photo' }]) {
+    const dialog = await fixture.openScan(scan);
+    assert.equal(dialog.querySelector(liveStart), null);
+    assert.equal(dialog.querySelector(selector), null);
+    dialog.querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(fixture.outcomes.at(-1).status, 'unsupported');
+  }
+  assert.deepEqual(fixture.calls.camera, []);
+});
+
+test('a live scan uses one local ready frame at a time and releases tracks before the typed result', async () => {
+  const pending = deferred();
+  const fixture = fixtureWith((value, calls) => { camera(value, calls); calls.codes = pending.promise; });
+  const dialog = await fixture.openScan({ mode: 'live', symbologies: ['qr', 'pdf417'] });
+  const start = dialog.querySelector(liveStart);
+  const video = dialog.querySelector(livePreview);
+  start.click();
+  assert.equal(fixture.calls.camera.length, 0);
+  assert.equal(video.hidden, true);
+  assert.equal(video.srcObject, null);
+  video.readyState = 1;
+  liveClick(dialog);
+  liveClick(dialog);
+  await flush();
+  assert.equal(fixture.calls.camera.length, 1);
+  assert.equal(fixture.calls.camera[0].audio, false);
+  assert.equal(fixture.calls.camera[0].video.facingMode.ideal, 'environment');
+  assert.equal(video.muted, true);
+  assert.equal(video.hasAttribute('playsinline'), true);
+  assert.equal(video.srcObject, fixture.calls.stream);
+  assert.equal(video.hidden, false);
+  assert.equal(fixture.document.activeElement, dialog.querySelector('[data-gfw-service-cancel]'));
+  assert.equal(fixture.calls.detect.length, 0);
+  video.readyState = 2;
+  assert.equal(fixture.tick(100), true);
+  assert.equal(fixture.calls.detect.length, 1);
+  assert.equal(fixture.tick(100), false);
+  pending.resolve([{ format: 'data_matrix', rawValue: 'ignored' }]);
+  await flush();
+  assert.deepEqual(fixture.outcomes, []);
+  fixture.calls.codes = [{ format: 'qr_code', rawValue: 'first' }, { format: 'qr_code', rawValue: 'second' }];
+  assert.equal(fixture.tick(100), true);
+  await flush();
+  assert.deepEqual(plain(fixture.calls.detect.map(call => call.formats)), [['qr_code'], ['qr_code']]);
+  assert.ok(fixture.calls.detect.every(call => call.bitmap === video));
+  assert.deepEqual(fixture.outcomes, [{ status: 'completed', scan: { value: 'first', symbology: 'qr' } }]);
+  assert.deepEqual(fixture.calls.create, []);
+  assert.equal(video.srcObject, null);
+  assert.equal(video.isConnected, false);
+  assert.equal(fixture.timers.size, 0);
+  for (const track of fixture.calls.tracks) {
+    assert.equal(track.stops, 1);
+    assert.equal(track.onended, null);
+    assert.equal(track.onmute, null);
+  }
+});
+
+test('live camera denial, missing hardware and setup failures have distinct outcomes', async () => {
+  for (const [name, status] of [['NotAllowedError', 'denied'], ['NotFoundError', 'unsupported'], ['NotReadableError', 'failed']]) {
+    const fixture = fixtureWith((value, calls) => {
+      camera(value, calls);
+      calls.grant = async () => { throw Object.assign(new Error('private browser details'), { name }); };
+    });
+    liveClick(await fixture.openScan({ mode: 'live' }));
+    await flush();
+    assert.equal(fixture.outcomes[0]?.status, status);
+    assert.equal(fixture.outcomes[0]?.permission, status === 'denied' ? 'camera' : undefined);
+    assert.equal(fixture.outcomes[0]?.scan, undefined);
+    assert.doesNotMatch(fixture.outcomes[0].message, /private/);
+    assert.equal(fixture.calls.detect.length, 0);
+    assert.equal(fixture.timers.size, 0);
+  }
+  for (const [prepare, detected] of [
+    [video => { video.play = async () => { throw new Error('playback failed'); }; }, false],
+    [video => { video.videoWidth = 4097; }, false],
+    [(_, calls) => { calls.codes = {}; }, true],
+  ]) {
+    const fixture = fixtureWith(camera);
+    const dialog = await fixture.openScan({ mode: 'live' });
+    prepare(dialog.querySelector(livePreview), fixture.calls);
+    liveClick(dialog);
+    await flush();
+    assert.equal(fixture.outcomes[0]?.status, 'failed');
+    assert.equal(fixture.calls.detect.length, Number(detected));
+    assert.ok(fixture.calls.tracks.every(track => track.stops === 1));
+    assert.equal(fixture.timers.size, 0);
+  }
+});
+
+test('late camera grants are stopped after cancellation or timeout, including after a later dialog opens', async () => {
+  for (const [interrupt, status] of [
+    [(_, dialog) => dialog.querySelector('[data-gfw-service-cancel]').click(), 'cancelled'],
+    [fixture => assert.equal(fixture.tick(30000), true), 'failed'],
+  ]) {
+    const pending = deferred();
+    const fixture = fixtureWith((value, calls) => { camera(value, calls); calls.grant = () => pending.promise; });
+    const dialog = await fixture.openScan({ mode: 'live' });
+    liveClick(dialog);
+    interrupt(fixture, dialog);
+    await flush();
+    const next = await fixture.openScan({ mode: 'live' });
+    pending.resolve(fixture.calls.stream);
+    await flush();
+    assert.equal(next.isConnected, true);
+    assert.equal(next.querySelector(livePreview).srcObject, null);
+    assert.ok(fixture.calls.tracks.every(track => track.stops === 1));
+    assert.equal(fixture.calls.detect.length, 0);
+    assert.deepEqual(fixture.outcomes.map(outcome => outcome.status), [status]);
+    assert.equal(fixture.timers.size, 0);
+  }
+});
+
+test('losing a live scan releases the preview immediately and discards in-flight detections', async () => {
+  for (const [interrupt, status] of [
+    [(_, dialog) => dialog.querySelector('[data-gfw-service-cancel]').click(), 'cancelled'],
+    [(_, dialog) => dialog.dispatchEvent({ type: 'keydown', key: 'Escape' }), 'cancelled'],
+    [fixture => { fixture.document.hidden = true; fixture.document.dispatchEvent({ type: 'visibilitychange' }); }, 'cancelled'],
+    [fixture => fixture.window.dispatchEvent({ type: 'pagehide' }), 'cancelled'],
+    [(fixture, dialog) => { dialog.remove(); fixture.mutate(); }, 'cancelled'],
+    [fixture => fixture.calls.tracks[0].onended(), 'cancelled'],
+    [fixture => fixture.calls.tracks[0].onmute(), 'cancelled'],
+    [fixture => { fixture.root.remove(); fixture.mutate(); }, undefined],
+    [fixture => assert.equal(fixture.tick(30000), true), 'failed'],
+  ]) {
+    const pending = deferred();
+    const fixture = fixtureWith((value, calls) => { camera(value, calls); calls.codes = pending.promise; });
+    const dialog = await fixture.openScan({ mode: 'live' });
+    const video = dialog.querySelector(livePreview);
+    liveClick(dialog);
+    await flush();
+    assert.equal(fixture.calls.detect.length, 1);
+    interrupt(fixture, dialog);
+    assert.ok(fixture.calls.tracks.every(track => track.stops === 1));
+    assert.equal(video.srcObject, null);
+    pending.resolve([{ format: 'qr_code', rawValue: 'stale' }]);
+    await flush();
+    assert.deepEqual(fixture.outcomes.map(outcome => outcome.status), status ? [status] : []);
+    assert.equal(fixture.outcomes[0]?.scan, undefined);
+    assert.equal(fixture.timers.size, 0);
+    assert.equal(fixture.window.__gofastr_foreground.has(), false);
+  }
+});
+
+test('a live scan stops the camera when its preview leaves the dialog or the dialog closes', async () => {
+  for (const [name, interrupt, settle] of [
+    ['preview removed from an open dialog', (fixture, dialog) => {
+      dialog.querySelector(livePreview).remove();
+      fixture.mutate();
+      assert.equal(dialog.open, true);
+    }],
+    ['dialog closed by page script', (_, dialog) => {
+      dialog.close();
+      dialog.dispatchEvent({ type: 'close' });
+    }],
+    // A close event is delivered as a later task; detection that resolves first must not settle a result.
+    ['dialog closed before its close event', (_, dialog) => dialog.close(), true],
+  ]) {
+    const pending = deferred();
+    const fixture = fixtureWith((value, calls) => { camera(value, calls); calls.codes = pending.promise; });
+    const dialog = await fixture.openScan({ mode: 'live' });
+    const video = dialog.querySelector(livePreview);
+    liveClick(dialog);
+    await flush();
+    assert.equal(fixture.calls.detect.length, 1, name);
+    interrupt(fixture, dialog);
+    pending.resolve([{ format: 'qr_code', rawValue: 'stale' }]);
+    if (settle) await flush();
+    assert.ok(fixture.calls.tracks.every(track => track.stops === 1), name);
+    assert.equal(video.srcObject, null, name);
+    await flush();
+    assert.deepEqual(fixture.outcomes.map(outcome => outcome.status), ['cancelled'], name);
+    assert.equal(fixture.outcomes[0].scan, undefined, name);
+    assert.equal(fixture.calls.detect.length, 1, name);
+    assert.equal(fixture.timers.size, 0, name);
+    assert.equal(fixture.window.__gofastr_foreground.has(), false, name);
+  }
 });
 
 test('barcode values use shared symbology names and byte limits', async () => {

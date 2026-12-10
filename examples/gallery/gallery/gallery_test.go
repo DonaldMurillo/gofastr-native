@@ -11,6 +11,8 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -69,7 +71,7 @@ func reachable(t *testing.T, app *nativeui.App) []string {
 			next = append(next, tab.Route)
 		}
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			for _, row := range screen.List.OrderedRows() {
 				if row.Destination != "" && !row.Disabled {
 					next = append(next, row.Destination)
 				}
@@ -162,17 +164,49 @@ func (s *session) send(command nativeui.Command) nativeui.Reply {
 	return reply
 }
 
+func TestGridDemoNegotiatesAnOrdinaryList(t *testing.T) {
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "/lists/grid"
+	legacy, err := app.Render(t.Context(), route, nil)
+	if err != nil || legacy.List == nil || legacy.List.Grid != nil {
+		t.Fatalf("legacy grid demo: %+v, %v", legacy, err)
+	}
+	for _, renderer := range []string{"webview", "win32"} {
+		caps := everything()
+		if renderer == "webview" {
+			caps[nativeui.CapabilityGrid] = nativeui.SupportFallback
+		}
+		s := connect(t, app, renderer, caps)
+		reply := s.send(nativeui.Command{Kind: "open", Route: route})
+		if reply.Error != nil || reply.Screen == nil || reply.Screen.List == nil ||
+			(reply.Screen.List.Grid != nil) != (renderer == "win32") ||
+			!slices.EqualFunc(legacy.List.Rows, reply.Screen.List.Rows, func(a, b nativeui.Row) bool { return a.ID == b.ID }) {
+			t.Fatalf("%s grid demo: %+v", renderer, reply)
+		}
+	}
+}
+
 func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	calls := &recorder{}
 	app, err := newApp(calls.record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
-		nativeui.CapabilityFiles: {nativeui.FileStreamOperation},
+	android := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityClipboard:        {sharing.ClipboardRead, sharing.ClipboardWrite},
+		nativeui.CapabilityFiles:            {nativeui.FileStreamOperation, nativeui.FileDocumentScanOperation},
+		nativeui.CapabilityWindowBrightness: {"set", "reset"},
 	})
+	gpu := connectOperations(t, app, "gpu", everything(), map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}})
 	dispatched := map[string]bool{}
 	for _, destination := range reachable(t, app) {
+		s := android
+		if destination == "/device/ocr" {
+			s = gpu
+		}
 		opened := s.send(nativeui.Command{Kind: "open", Route: destination})
 		if opened.Error != nil {
 			t.Fatalf("open %s: %+v", destination, opened.Error)
@@ -190,13 +224,19 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			for _, field := range screen.Form.Fields {
 				values[field.Key] = field.Value
 			}
+			if pattern == "/gallery/secure-text" {
+				values["sample"] = "blue kite"
+			}
 			values["name"] = "Ada"
 		}
 		for _, action := range screen.Actions {
 			attempts = append(attempts, attempt{id: action.ID, form: values})
 		}
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			if screen.List.ReorderAction != "" {
+				attempts = append(attempts, attempt{id: screen.List.ReorderAction, row: "pack", form: map[string]string{"moveBefore": "plan"}})
+			}
+			for _, row := range screen.List.OrderedRows() {
 				for _, action := range append(append([]nativeui.RowAction(nil), row.LeadingActions...), row.TrailingActions...) {
 					if !dispatched[pattern+" "+action.ID] {
 						attempts = append(attempts, attempt{id: action.ID, row: row.ID})
@@ -380,6 +420,39 @@ func TestFileImportReportsOnlyTypeAndSize(t *testing.T) {
 	if strings.Contains(string(encoded), "secret-name") || strings.Contains(string(encoded), "private body") || strings.Contains(string(encoded), "<script>") ||
 		!strings.Contains(string(encoded), "12 bytes of text/plain") {
 		t.Fatalf("import reply: %s", encoded)
+	}
+}
+
+func TestClipboardReadActionFollowsNegotiatedSupport(t *testing.T) {
+	const path = "/device/clipboard"
+	app, _ := New()
+	writeOnly := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityClipboard: {sharing.ClipboardWrite},
+	})
+	if opened := writeOnly.send(nativeui.Command{Kind: "open", Route: path}); opened.Error != nil ||
+		len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "copy" {
+		t.Fatal("a write-only renderer must expose only Copy text")
+	}
+	reader := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite},
+	})
+	opened := reader.send(nativeui.Command{Kind: "open", Route: path})
+	if opened.Error != nil || !slices.ContainsFunc(opened.Screen.Actions, func(action nativeui.Action) bool { return action.ID == "read" }) {
+		t.Fatal("Read clipboard is missing")
+	}
+	command := nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "read", Action: "read"}
+	if reply := reader.send(command); reply.Error != nil || reply.ServiceID != "" {
+		t.Fatal("read action failed or bypassed admission")
+	}
+	command.Kind = "complete"
+	task := reader.send(command)
+	if task.Error != nil || task.ServiceID == "" || task.Response.Service.Clipboard.Operation != sharing.ClipboardRead {
+		t.Fatal("expected an admitted clipboard read")
+	}
+	result := reader.send(nativeui.Command{Kind: "service-result", Instance: opened.Instance, Revision: 1, RequestID: "observed", ServiceID: task.ServiceID,
+		ServiceResult: &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "café"}}})
+	if result.Error != nil || result.Response.Announcement != "Read 5 bytes of clipboard text." || result.Response.Saved != nil {
+		t.Fatal("gallery must report only the byte count and leave storage alone")
 	}
 }
 
