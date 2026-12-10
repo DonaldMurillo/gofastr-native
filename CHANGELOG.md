@@ -113,6 +113,9 @@ This repository holds two Go modules, tagged separately:
 - WebView screens can scan barcodes in a selected JPEG or PNG through
   `scanner/v1` when the browser provides barcode detection. See
   [selected-image scanning](docs/scanner.md#webview-selected-images).
+- WebView screens can request `scanner/v1` live camera scanning when the
+  document supports video capture and the browser provides barcode detection.
+  See [live camera scanning](docs/scanner.md#webview-live-camera).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
@@ -218,6 +221,9 @@ This repository holds two Go modules, tagged separately:
 - The Windows GPU renderer also shows `Screen.AppMenu` for the top screen.
   Notes uses the same File menu. Its commands use the current editor values
   and are disabled while a sheet, prompt or pending command owns the window.
+- Win32 screens can use `Action.WindowRoute` to open a registered route in
+  a secondary window. Gallery's **Open draft in new window** button
+  demonstrates keeping a draft without closing the primary window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or
@@ -236,6 +242,8 @@ This repository holds two Go modules, tagged separately:
   handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support [opt-in collection grids](docs/design/desktop-renderers.md#opt-in-collection-grids).
+  Tiles reflow on resize and keep focus and selection by row ID as rows move.
 - Win32 and Windows GPU support read-only `Screen.RichText` with literal text
   and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Forms can declare a `slider` field with a bounded, whole-number
@@ -357,6 +365,11 @@ This repository holds two Go modules, tagged separately:
   [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.
+- Win32 screens advertise `print/v1` with the `pdf` operation when the
+  Windows print and PDF APIs are available. Notes offers **Print PDF** on
+  Win32 attachment sheets and in **More** on the attachment detail; the print
+  dialog belongs to the window or sheet that asked. See
+  [Print a PDF on Windows](docs/files-services.md#print-a-pdf-on-windows).
 - Win32 and Windows GPU screens draw read-only `nativeui.Screen.Progress`
   indicators through `progress/v1`. The Gallery includes a progress demo.
 - The Win32 window draws attachment cards, image thumbnails and read-only
