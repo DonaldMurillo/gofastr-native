@@ -84,7 +84,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		shot:              fs.String("screenshot", "", "screenshot path"),
 		existingApp:       fs.String("app", "", "existing signed iOS device app (doctor only)"),
 		icon:              fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
-		notifyIcon:        fs.Bool("notification-area-icon", false, "show a notification-area icon (--platform windows --renderer native)"),
+		notifyIcon:        fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
 		require:           fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:           fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:              fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
@@ -113,8 +113,8 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--devices is only supported by doctor")
 		return 2
 	}
-	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || *f.renderer != "native") {
-		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows --renderer native")
+	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || (*f.renderer != "native" && *f.renderer != "gpu")) {
+		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
 		return 2
 	}
 	if sub == "doctor" {
