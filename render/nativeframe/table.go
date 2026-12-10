@@ -117,7 +117,8 @@ func (c *Controller) OpenTableRow(level int, key, id string) {
 		return
 	}
 	row := table.Rows[index]
-	if row.Disabled || row.Destination == "" || !c.SelectTableRow(level, key, id) {
+	// SelectTableRow refuses a disabled row.
+	if row.Destination == "" || !c.SelectTableRow(level, key, id) {
 		return
 	}
 	c.openRow(level, s, -1, id, row.Destination)
