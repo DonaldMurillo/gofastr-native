@@ -312,6 +312,9 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
+			if w.current.teardown != nil {
+				w.current.teardown()
+			}
 			w.notificationAreaClose()
 			w.appMenuClose()
 			w.closeFileDrops()

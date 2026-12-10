@@ -844,7 +844,7 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"
 		for capability, available := range map[string]bool{
-			"deviceinfo/v1":         uikit || profile.Name == "android",
+			"deviceinfo/v1":         uikit || profile.Name == "android" || profile.Name == "win32" || profile.Name == "windows-gpu",
 			"network/v1":            uikit,
 			"text-to-speech/v1":     uikit,
 			"speech-recognition/v1": false,
