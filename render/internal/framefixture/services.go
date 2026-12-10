@@ -1,0 +1,76 @@
+package framefixture
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+// ServiceCall records the inputs and outcome received by a continuation.
+type ServiceCall struct {
+	Request nativeui.Request
+	Outcome nativeui.ServiceResult
+}
+
+// Services is a draft-backed editor with Copy and Open Link actions.
+type Services struct {
+	app     *nativeui.App
+	runtime *nativeui.Runtime
+	Calls   []ServiceCall
+}
+
+func NewServices(t testing.TB) *Services {
+	t.Helper()
+	f := &Services{}
+	settle := func(_ context.Context, request nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
+		f.Calls = append(f.Calls, ServiceCall{request, outcome})
+		return nativeui.Result{}, nil
+	}
+	app, err := nativeui.New("/", nativeui.Route{
+		Path: "/",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Editor", Actions: []nativeui.Action{
+				{ID: "copy", Label: "Copy text", Primary: true},
+				{ID: "open", Label: "Open link", Icon: nativeui.IconInfo},
+			}, Form: &nativeui.Form{Fields: []nativeui.Field{
+				{Key: "body", Kind: "multiline", Label: "Text", Value: "saved text"},
+				{Key: "url", Kind: "text", Label: "URL", Value: "https://example.org/help", Required: true},
+			}, Draft: &nativeui.Draft{Key: "editor"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"copy": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "copy", Clipboard: &sharing.Clipboard{Text: request.Values["body"]}}}, nil
+			},
+			"open": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "open", OpenURL: &links.Open{URL: request.Values["url"]}}}, nil
+			},
+		},
+		Services: map[string]nativeui.ServiceRespond{"copy": settle, "open": settle},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
+	return f
+}
+
+func (f *Services) Root() string { return f.app.Root() }
+func (f *Services) Stop() error  { return nil }
+
+func (f *Services) Start(dir string) error {
+	drafts, err := behavior.NewFileDraftStore(filepath.Join(dir, "drafts"))
+	if err != nil {
+		return err
+	}
+	f.runtime, err = nativeui.NewRuntime(f.app, nativeui.RuntimeOptions{Drafts: drafts})
+	return err
+}
+
+func (f *Services) Command(payload string) (string, error) {
+	return f.runtime.CommandJSON(context.Background(), payload)
+}
