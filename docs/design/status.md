@@ -2175,8 +2175,22 @@ camera permission UX, the retry when the app becomes active and VoiceOver remain
 NOT RUN.
 
 The typed `browser/v1` service opens SFSafariViewController in native iOS,
-with optional Reader mode and dismiss label. Starter includes About → Open docs
-and a returned-status screen. Android and WebView advertise unavailable.
+with optional Reader mode and dismiss label. Native Android uses an installed
+[Custom Tabs provider](../android.md#in-app-browsing) and reports availability
+from package-manager queries. Starter offers **Open docs** in About and from
+the item editor. Android OAuth sign-in remains open in [#111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
+WebView advertises the browser service as unavailable.
+
+On Android, executable Java tests with a fake package manager and activity cover
+provider discovery, URL rejection, unavailable providers, backgrounding,
+cancellation and stale or duplicate results. The Starter Go protocol test
+checks that the draft and editor survive the browser continuation. The renderer
+compiles against the Android SDK and generated Go bindings. The signed Starter
+APK contains the Custom Tabs service query and declares minimum API 24. Android
+browser runtime, the on-device services smoke test, physical-device and
+TalkBack acceptance are NOT RUN. The emulator did not boot because its
+installed binary rejected `-no-metrics`.
+
 Go validation and Swift wire checks pass. The opt-in XCTest UI test passed three
 consecutive runs on iOS 26.5: it verifies Safari presentation, Done dismissal and
 the Go completed continuation screen. The test waits for hittable Safari chrome

@@ -13,7 +13,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Feature | Go request | Android adapter | iOS adapter |
 | --- | --- | --- | --- |
 | Device and battery snapshots | `ServiceRequest.DeviceInfo` | Build metadata, sticky battery intent, PowerManager | Unsupported |
-| In-app browser | `ServiceRequest.Browser` | Unavailable | SFSafariViewController (`browser/v1`) |
+| In-app browser | `ServiceRequest.Browser` | [Custom Tabs](android.md#in-app-browsing) when a provider is installed (`browser/v1`) | SFSafariViewController (`browser/v1`) |
 | Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
 | Receive shares | `ServiceRequest.IncomingShare` | SEND intents and a private inbox | Share extension and App Group inbox |
 | Secrets and authentication | `ServiceRequest.SecureStorage` | Keystore AES-GCM and BiometricPrompt | Keychain and LocalAuthentication |
@@ -37,14 +37,15 @@ optional on Android). It reports permission, current position and up to five
 samples over five seconds; it never requests background access.
 The other three features remain shared across Android and iOS.
 
-The browser is a separate, user-initiated service in `device/browser`. It accepts
-only bounded absolute HTTP/HTTPS URLs without credentials. Reader mode and
-Done/Close/Cancel labels are optional; dismissal reports completed, not page-load
-success. Android and WebView do not fall back to opening an external browser.
+The browser is a user-initiated service in `device/browser`. It accepts
+bounded absolute HTTP(S) URLs without credentials. Dismissal reports
+`completed` and carries no page data. UIKit supports Reader mode and
+Done/Close/Cancel labels. Android uses the provider's toolbar and ignores
+both options. WebView reports the service unavailable.
 `ServiceRequest.OpenURL` (`device/links`) is the separate external handoff:
 it accepts only URLs the browser service would accept, plus stricter host and
 port checks, and is implemented on native Android and iOS.
-Try **About → Open docs** in the native Starter example. See the
+Try **About → Open docs** or open docs from a draft in the native Starter example. See the
 [UIKit service notes](../render/ios/docs/services.md#in-app-browser).
 
 The same Go-only share-in, storage and widgets demo runs on both platforms:
