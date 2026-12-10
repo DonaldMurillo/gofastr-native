@@ -29,6 +29,7 @@ public final class Services {
     private final CalendarEvents calendar;
     private final Speech speech;
     private final Browser browser;
+    private final Contacts contacts;
     private final StreamFiles.Bridge fileBridge;
     private StreamFiles stream;
     private AlertDialog streamDialog;
@@ -49,7 +50,7 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
@@ -237,7 +238,7 @@ public final class Services {
                 HomeWidget.perform(host,request.getJSONObject("widget"),this::finish);
             }
             else if(request.has("iap")) finish(outcome("unsupported","In-app purchases require the native iOS renderer."));
-            else if(request.has("contacts")) contacts(request.getJSONObject("contacts"));
+            else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),taskCallback(this::finish));
             else if(request.has("extension")) {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
@@ -297,13 +298,6 @@ public final class Services {
                 });
             }catch(Exception e){host.main.post(()->failed(e));}
         });
-    }
-    private void contacts(JSONObject request) {
-        String field=Contacts.field(request);
-        if(field==null){finish(outcome("unsupported","Android picks one phone number or one email address."));return;}
-        Intent intent=Contacts.picker(field);
-        if(intent.resolveActivity(host.getPackageManager())==null){finish(outcome("unsupported","No contact picker is available."));return;}
-        choose(intent,uri->background(()->JSON.object("status","completed","contacts",Contacts.read(host,uri,field))));
     }
     private void notification(JSONObject request) throws Exception {
         String operation=request.optString("operation"),id=request.getString("identifier");
@@ -383,9 +377,10 @@ public final class Services {
     void pause(){foreground=false;if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){browser.stopped();}
     void save(Bundle state){browser.save(state);}
-    void dispose(){disposed=true;calendar.dispose();browser.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;calendar.dispose();contacts.dispose();browser.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(browser.activityResult(code))return;
+        if(contacts.activityResult(code,status,data))return;
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(CalendarEvents.editorClosed());return;}
         if(code==SHARE){finish(outcome(status==Activity.RESULT_OK?"completed":"cancelled","Share sheet closed. Android does not confirm delivery."));return;}

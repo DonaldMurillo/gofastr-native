@@ -25,6 +25,9 @@ type App struct {
 	// ID names the per-user data directory, such as %LOCALAPPDATA%\<ID>
 	// on Windows.
 	ID string
+	// NotificationAreaIcon shows a Windows notification-area icon named by
+	// Name. It opens the current window and offers its normal guarded close.
+	NotificationAreaIcon bool
 
 	Start   func(dataDir string) error
 	Stop    func() error
@@ -52,6 +55,8 @@ type Renderer struct {
 	// MediaComponent opts into shared media slots and names the compiled
 	// component the renderer can draw using the same controls.
 	MediaComponent string
+	// FileDrop enables single-file drops when streamed files are available.
+	FileDrop bool
 }
 
 // Frame is everything the window draws at one moment.
@@ -116,6 +121,8 @@ type PaneView struct {
 	Form    *FormView
 	Text    string
 	Media   []MediaView
+	// FileDrop identifies the screen and editor revision displayed in this pane.
+	FileDrop *FileDropTarget
 	// Notice says what part of the screen this window does not draw yet.
 	Notice string
 }

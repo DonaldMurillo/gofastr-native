@@ -526,6 +526,7 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		return errors.New("nativeui: screen requires a title and one content kind")
 	}
 	seen := make(map[string]bool)
+	var shortcuts map[string]string
 	for _, action := range screen.Actions {
 		if !behavior.SafeToken(action.ID) || action.Label == "" || actions[action.ID] == nil || seen[action.ID] {
 			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
@@ -533,7 +534,25 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if action.Icon != "" && knownIcon(action.Icon) == "" {
 			return definitionPart("actions", errors.New("nativeui: unsupported action icon"))
 		}
+		if action.ID == screen.FileDropAction && action.Commit {
+			return definitionPart("file-drop", errors.New("nativeui: file drop action cannot commit"))
+		}
+		if action.Shortcut != "" {
+			if err := validateShortcut(action.Shortcut); err != nil {
+				return definitionPart("actions", fmt.Errorf("nativeui: action %q: %w", action.ID, err))
+			}
+			if id, exists := shortcuts[action.Shortcut]; exists {
+				return definitionPart("actions", fmt.Errorf("nativeui: actions %q and %q both use shortcut %q", id, action.ID, action.Shortcut))
+			}
+			if shortcuts == nil {
+				shortcuts = make(map[string]string)
+			}
+			shortcuts[action.Shortcut] = action.ID
+		}
 		seen[action.ID] = true
+	}
+	if screen.FileDropAction != "" && !seen[screen.FileDropAction] {
+		return definitionPart("file-drop", errors.New("nativeui: file drop requires a declared screen action"))
 	}
 	if err := validateAppMenu(screen.AppMenu, seen); err != nil {
 		return definitionPart("app-menu", err)

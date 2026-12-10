@@ -95,6 +95,8 @@ func (w *window) drawButton(item *drawItem) {
 	pressed := item.ItemState&odsSelected != 0
 	radius := w.px(4)
 	switch b.kind {
+	case kindMedia:
+		w.drawMediaCard(dc, area, b.media, pressed, w.hot == b.hwnd)
 	case kindDisclosure:
 		if pressed {
 			w.roundRect(dc, area, w.colors.pressed, w.colors.pressed, radius)

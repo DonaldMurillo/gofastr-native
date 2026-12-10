@@ -40,7 +40,7 @@ func readPickedFile(path string, pick files.Pick) *files.Document {
 	if err != nil {
 		return nil
 	}
-	document := &files.Document{Name: filepath.Base(path), MediaType: MediaType(path), Data: data}
+	document := &files.Document{Name: filepath.Base(path), MediaType: mediaType(path), Data: data}
 	if pick.Accept(*document) != nil {
 		return nil
 	}
@@ -48,15 +48,15 @@ func readPickedFile(path string, pick files.Pick) *files.Document {
 }
 
 func saveFile(path string, data []byte) error {
-	return WriteFile(path, func(file *os.File) error {
+	return writeFile(path, func(file *os.File) error {
 		_, err := file.Write(data)
 		return err
 	}, nil)
 }
 
-// WriteFile writes beside the selected destination before replacing it,
+// writeFile writes beside the selected destination before replacing it,
 // so a failed write cannot truncate an existing file.
-func WriteFile(path string, write func(*os.File) error, beforeRename func() error) error {
+func writeFile(path string, write func(*os.File) error, commit func(func() error) error) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".gofastr-save-*")
 	if err != nil {
 		return err
@@ -70,16 +70,15 @@ func WriteFile(path string, write func(*os.File) error, beforeRename func() erro
 	if closeErr != nil {
 		return closeErr
 	}
-	if beforeRename != nil {
-		if err := beforeRename(); err != nil {
-			return err
-		}
+	rename := func() error { return os.Rename(file.Name(), path) }
+	if commit != nil {
+		return commit(rename)
 	}
-	return os.Rename(file.Name(), path)
+	return rename()
 }
 
-// MediaType infers the file's type from its extension.
-func MediaType(path string) string {
+// mediaType infers the file's type from its extension.
+func mediaType(path string) string {
 	if kind := mime.TypeByExtension(filepath.Ext(path)); kind != "" {
 		return kind
 	}

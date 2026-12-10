@@ -29,6 +29,11 @@ type Screen struct {
 	Live        *Live                 `json:"live,omitempty"`
 	Components  []extension.Component `json:"components,omitempty"`
 	Protection  *ScreenProtection     `json:"protection,omitempty"`
+	// FileDropAction opts the pane into single-file drops on renderers with
+	// files/v1 drop support. Name a declared non-commit action that returns
+	// a StreamPick. Commit imported content in the file continuation. The
+	// action's button still opens the file picker.
+	FileDropAction string `json:"fileDropAction,omitempty"`
 }
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app
@@ -52,6 +57,9 @@ type Action struct {
 	Leading bool   `json:"leading,omitempty"`
 	Primary bool   `json:"primary,omitempty"`
 	Commit  bool   `json:"commit,omitempty"`
+	// Shortcut is an optional Windows desktop key chord, such as "Ctrl+S"
+	// or "Ctrl+Shift+S". The active pane or sheet owns the binding.
+	Shortcut string `json:"shortcut,omitempty"`
 }
 
 // Icon is a semantic mobile icon, mapped to platform assets by the renderer.

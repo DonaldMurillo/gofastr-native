@@ -170,6 +170,10 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		if err != nil {
 			return "", err
 		}
+		a.androidMapConfig, err = configureAndroidMaps(a)
+		if err != nil {
+			return "", err
+		}
 	} else {
 		a.WebViewFeatures, err = discoverWebViewFeatures(r, a.PkgPath)
 		if err != nil {
