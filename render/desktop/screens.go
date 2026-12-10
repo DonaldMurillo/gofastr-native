@@ -179,13 +179,16 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	w.run = run
 	renderer := screensRenderer
-	if chooseFile != nil || w.decodePDF != nil {
+	if chooseFile != nil || w.decodePDF != nil || runtime.GOOS == "windows" {
 		renderer.Capabilities = maps.Clone(renderer.Capabilities)
 	}
 	if chooseFile != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
+	}
+	if runtime.GOOS == "windows" {
+		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -783,7 +786,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))
 			}
-		default: // text, date and time
+		default: // text, date, time and number
 			placeholder := field.Placeholder
 			if placeholder == "" && field.Kind == "date" {
 				placeholder = "YYYY-MM-DD"
