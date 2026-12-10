@@ -12,6 +12,9 @@ const (
 	MaxFiles     = 4
 	MaxTextBytes = 64 << 10
 	MaxBytes     = files.MaxBytes
+
+	// ClipboardWrite is the operation advertised for an explicit clipboard write.
+	ClipboardWrite = "write"
 )
 
 // Request contains transfer values, never arbitrary OS paths or remote URLs.

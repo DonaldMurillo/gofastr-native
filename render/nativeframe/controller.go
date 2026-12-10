@@ -87,6 +87,8 @@ type session struct {
 	version          int
 	cancelCheckpoint func()
 	closed           bool
+	services         map[string]bool // opaque service IDs already dispatched
+	retryService     func()          // settles an observed outcome after a corrected edit
 	// pending is a list's query (search, filters and page) waiting to be
 	// opened; nil when the shown rows match the query. It stays out of
 	// values, which the runtime checks against the opened instance.
@@ -148,19 +150,21 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 // Controller keeps the navigation stack, talks to the runtime and turns
 // screens into frames. Call its methods only on the window's thread.
 type Controller struct {
-	renderer    Renderer
-	app         App
-	surface     Surface
-	run         Runner
-	connection  string
-	stack       []*session
-	serial      int
-	busy        bool
-	filePending bool
-	status      string
-	started     bool
-	failed      string
-	wide        bool
+	renderer       Renderer
+	app            App
+	surface        Surface
+	run            Runner
+	connection     string
+	stack          []*session
+	serial         int
+	busy           bool
+	filePending    bool
+	servicePending bool
+	services       DesktopServices
+	status         string
+	started        bool
+	failed         string
+	wide           bool
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
@@ -240,6 +244,11 @@ func (c *Controller) hello(root string) {
 	}
 	if _, ok := c.surface.(StreamFileSurface); ok && hello.Capabilities[nativeui.CapabilityFiles] == nativeui.SupportAvailable {
 		hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation}}
+	}
+	if surface, ok := c.surface.(ServiceSurface); ok {
+		c.services = surface.DesktopServices()
+		c.services.advertise(hello)
+		c.renderer.Capabilities = hello.Capabilities
 	}
 	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
@@ -557,7 +566,7 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
-	if c.filePending {
+	if c.filePending || c.servicePending {
 		return
 	}
 	if !c.started {
@@ -603,14 +612,18 @@ func (c *Controller) checkpoint(s *session) {
 	}
 	revision := s.revision
 	c.send(s, "checkpoint", nil, func(reply nativeui.Reply, err error) {
-		if err != nil || reply.Error != nil || reply.Editor == nil || reply.Revision != s.revision || s.closed {
+		if s.closed || revision != s.revision {
 			return
 		}
-		s.editor = reply.Editor
-		if revision == s.revision {
+		if err == nil && reply.Error == nil && reply.Editor != nil && reply.Revision == revision {
+			s.editor = reply.Editor
 			s.changed = false
+			c.changed()
 		}
-		c.changed()
+		if retry := s.retryService; retry != nil {
+			s.retryService = nil
+			retry()
+		}
 	})
 }
 
@@ -668,31 +681,55 @@ func encodeSelection(ids []string) string {
 func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string) {
 	sent := s.revision
 	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
+		if s.closed {
+			return
+		}
+		settlingService := c.servicePending
 		if err != nil {
-			c.filePending = false
+			if settlingService && retries > 0 {
+				c.complete(request, s, retries-1, values, announcement)
+				return
+			}
+			c.filePending, c.servicePending = false, false
 			c.busy, c.status = false, ""
-			c.report(s, &nativeui.ActionError{Code: "unknown", Message: "The outcome is unconfirmed. It was not retried; check what was saved."})
-			return
-		}
-		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
-		if outdated && retries > 0 {
-			c.complete(request, s, retries-1, values, announcement)
-			return
-		}
-		c.filePending = false
-		c.busy, c.status = false, ""
-		if outdated {
-			c.report(s, &nativeui.ActionError{Code: "unknown", Message: "The result could not be confirmed for your newest edits. They are kept; check what was saved."})
-			return
-		}
-		if reply.Editor != nil {
-			s.editor = reply.Editor
-		}
-		if reply.Error != nil {
-			c.report(s, reply.Error)
+			message := "The outcome is unconfirmed. It was not retried; check what was saved."
+			if settlingService {
+				message = serviceUnconfirmed
+			}
+			c.report(s, &nativeui.ActionError{Code: "unknown", Message: message})
 			return
 		}
 		response := reply.Response
+		issuedService := reply.Error == nil && response != nil && response.Service != nil && reply.ServiceID != ""
+		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
+		if outdated && !issuedService && retries > 0 {
+			c.complete(request, s, retries-1, values, announcement)
+			return
+		}
+		c.filePending, c.servicePending = false, false
+		c.busy, c.status = false, ""
+		if outdated && !issuedService {
+			message := "The result could not be confirmed for your newest edits. They are kept; check what was saved."
+			if settlingService {
+				message = joinStatus(announcement, "Your newer edits are still in the editor.")
+				if reply.Error != nil {
+					message = serviceUnconfirmed
+				}
+			}
+			c.report(s, &nativeui.ActionError{Code: "unknown", Message: message})
+			return
+		}
+		if !outdated && reply.Editor != nil {
+			s.editor = reply.Editor
+		}
+		if reply.Error != nil {
+			if settlingService && reply.Error.Code == "pending" {
+				c.report(s, &nativeui.ActionError{Code: "unknown", Message: serviceUnconfirmed})
+				return
+			}
+			c.report(s, reply.Error)
+			return
+		}
 		if response == nil {
 			c.finish("")
 			return
@@ -700,7 +737,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 		if response.Saved != nil && response.Saved.Route != "" {
 			s.screen.Route = response.Saved.Route
 		}
-		if s.isForm() && reply.Editor != nil {
+		if !outdated && s.isForm() && reply.Editor != nil {
 			s.changed = false
 			// A clean editor shows the values Go saved, which may be
 			// normalized. Newer typing is never replaced.
@@ -713,6 +750,12 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 				s.version++
 			}
 			s.errors, s.message = nil, ""
+		}
+		if issuedService {
+			// Admission fixes the service input. Settle with the current
+			// editor buffer even if it changed after admission.
+			c.service(s, values, reply.ServiceID, *response.Service)
+			return
 		}
 		if file := response.Files; file != nil && reply.FileID != "" {
 			switch {
@@ -732,7 +775,12 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 				}
 			}
 		}
-		c.status = joinStatus(response.Announcement, announcement, unsupportedEffect(response.Result))
+		if settlingService {
+			announcement = firstNonEmpty(response.Announcement, announcement)
+		} else {
+			announcement = joinStatus(response.Announcement, announcement)
+		}
+		c.status = joinStatus(announcement, unsupportedEffect(response.Result))
 		if response.Presentation != nil {
 			if reply.PresentationID == "" {
 				c.report(s, &nativeui.ActionError{Code: "internal", Message: "The app asked a question this window could not show."})

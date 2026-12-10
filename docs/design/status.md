@@ -629,11 +629,9 @@ secondary text color. `Text` shows as read-only text. A list whose rows open scr
 screen when the window is at least 840 effective pixels wide beside the
 navigation pane. A narrower window pushes screens, and Back, Alt+Left, the
 Browser Back key and the mouse back button return. Every screen opens
-through the runtime's command protocol: `hello` names the renderer `win32`
+through the runtime's command protocol. `hello` names the renderer `win32`
 and offers navigation, editor, drafts, announcements, presentations and
 sheets. Actions follow push, sheet, pop, dismiss and the announcement.
-Sharing and device-service requests are reported as unavailable.
-
 Win32 advertises `files/v1` for documents up to 1 MiB. An app action opens
 the system Open or Save As dialog, owned by the active window or sheet.
 The host reads or writes the selected file off the window thread and reports
@@ -647,6 +645,18 @@ unsaved. After Keep Draft and a relaunch, the list showed the original saved
 note and reopening it restored the edited body. The window regression also
 checks oversized imports, destination errors, and a lost import reply.
 Screen-reader acceptance and dialogs opened from a sheet were NOT RUN.
+
+Win32 also advertises `write` for `clipboard/v1` and `open` for
+`open-url/v1`. An explicit action can copy Unicode text, clear the
+clipboard with empty text, or hand a validated HTTP(S) URL to Windows.
+The Go service continuation receives the outcome and the current editor
+values. A successful URL result reports that Windows accepted the handoff.
+System sharing is unavailable in this window.
+
+Tests drove a hidden Win32 window with simulated clipboard and URL
+handlers. They checked the status after success and failure and verified
+that both actions kept the open editor and its draft. Actual clipboard
+writes, browser handoff and screen-reader checks for these actions: NOT RUN.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -664,6 +674,15 @@ is stale, it asks `complete` once more and then reports that the result
 could not be confirmed, keeping the newer typing. Validation errors show
 under their fields. A saved new item stays open with its row selected. A
 row or tab chosen while a request runs opens after it.
+
+Screens with `AppMenu` show a native menu bar for the top screen. Its
+commands use the current form values, including unsaved text. A sheet, leave
+prompt, or pending command disables the bar. The Notes editor offers
+Save note and Export under File. Windows tests check command mapping,
+draft submission, modal ownership and menu cleanup. On a private Windows
+desktop, the built Notes app entered native menu mode through
+`SC_KEYMENU` and ran Save note with posted Down and Enter keys.
+Physical keyboard, UI Automation and screen-reader checks are NOT RUN.
 
 Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
 150% scaling, in dark app mode:
@@ -1434,6 +1453,13 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
+- On Windows, the GPU window also advertises clipboard writing and
+  external HTTP(S) handoff. It calls the Windows APIs on the GPU window's
+  owning thread and sends the outcome through the same Go service protocol
+  as Win32. GPU screen tests with simulated handlers checked clear, handoff,
+  rejection of an invalid URL, and retention of the open draft. Actual
+  clipboard access and browser handoff in the GPU window: NOT RUN. The
+  macOS and Linux GPU hosts leave these typed operations unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and
@@ -2077,11 +2103,14 @@ Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
-closure with the save outcome unknown. WebView reports unsupported. Etar 1.0.57 on an Android API 34 emulator
-accepted an earlier epoch-millisecond revision of this request (expected title
-and next-hour slot, offline-calendar save with matching provider values,
-completed outcome); the current RFC 3339 wire has NOT RUN on an emulator.
-Google Calendar editor/save and accessibility acceptance are NOT RUN.
+closure with the save outcome unknown. Native Android builds with `--calendar`
+also offer permission status, bounded occurrence reads, writable calendar
+selection and provider inserts that return an event identifier. The generated
+host compiles against the SDK and Go bindings, and controlled provider tests
+exercise grants, reads, selection, insert results and failure paths. Current
+Android calendar runtime acceptance, physical device checks and accessibility
+are NOT RUN. WebView reports unsupported. See
+[calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
 contract (`State.Provider` is `fcm`) and add a private message inbox read with
