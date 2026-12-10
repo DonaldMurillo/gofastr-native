@@ -92,9 +92,9 @@ func New(t testing.TB) *Fixture {
 			}
 			return tabbed("notes", nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true,
 				Actions: []nativeui.Action{
-					{ID: "new", Label: "New note", Icon: nativeui.IconCompose},
+					{ID: "new", Label: "New note", Icon: nativeui.IconCompose, Shortcut: "Ctrl+N"},
 					{ID: "about", Label: "About", Icon: nativeui.IconInfo},
-					{ID: "share", Label: "Share list"},
+					{ID: "share", Label: "Share list", Shortcut: "Ctrl+S"},
 					{ID: "broken", Label: "Fail"},
 				},
 				List: &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}}), nil
@@ -123,7 +123,7 @@ func New(t testing.TB) *Fixture {
 				tags = append(tags, nativeui.Option{Value: "old", Label: "Old", Disabled: f.RetiredOldTag})
 			}
 			return tabbed("notes", nativeui.Screen{Title: "Note",
-				Actions: []nativeui.Action{{ID: "save", Label: "Done", Primary: true, Commit: true}, {ID: "copy", Label: "Copy"}, {ID: "top", Label: "Move to top"}},
+				Actions: []nativeui.Action{{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}, {ID: "copy", Label: "Copy"}, {ID: "top", Label: "Move to top"}},
 				Form: &nativeui.Form{Style: "document", DetailsTitle: "Note details", Status: "Saved on this device", Fields: []nativeui.Field{
 					{Key: "title", Label: "Title", Value: title, Kind: "text", Style: "title", Placeholder: "Title", Required: true},
 					{Key: "body", Label: "Note", Value: "first\nsecond", Kind: "multiline", Placeholder: "Start writing"},
@@ -219,7 +219,7 @@ func New(t testing.TB) *Fixture {
 				rows, next = rows[:shown], fmt.Sprint(shown+2)
 			}
 			return tabbed("rows", nativeui.Screen{Title: "Rows", Values: map[string]string{"q": query, "parity": parity, "page": page},
-				Actions: []nativeui.Action{{ID: "count", Label: "Count"}, {ID: "ask", Label: "Delete"}, {ID: "pick", Label: "Colors"}, {ID: "sheet", Label: "Open sheet"}},
+				Actions: []nativeui.Action{{ID: "count", Label: "Count", Shortcut: "Ctrl+S"}, {ID: "ask", Label: "Delete"}, {ID: "pick", Label: "Colors"}, {ID: "sheet", Label: "Open sheet", Shortcut: "Ctrl+Shift+S"}},
 				List: &nativeui.List{SearchKey: "q", SearchPlaceholder: "Search rows",
 					Filters:   []nativeui.Field{{Key: "parity", Label: "Show", Kind: "select", Value: parity, Options: []nativeui.Option{{Value: "", Label: "All rows"}, {Value: "even", Label: "Even rows"}}}},
 					Paging:    &nativeui.Paging{Key: "page", Next: next, Label: "Load more"},
@@ -263,7 +263,7 @@ func New(t testing.TB) *Fixture {
 		// inside the sheet; Done dismisses it.
 		nativeui.Route{Path: "/sheet", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "New list",
-				Actions: []nativeui.Action{{ID: "next", Label: "Next"}, {ID: "list", Label: "Rows"}, {ID: "save", Label: "Save as row 2", Commit: true}, {ID: "done", Label: "Create", Primary: true, Commit: true}},
+				Actions: []nativeui.Action{{ID: "next", Label: "Next"}, {ID: "list", Label: "Rows"}, {ID: "save", Label: "Save as row 2", Commit: true}, {ID: "done", Label: "Create", Primary: true, Commit: true, Shortcut: "Ctrl+S"}},
 				Form:    &nativeui.Form{Fields: []nativeui.Field{{Key: "name", Label: "Name", Kind: "text"}}}}, nil
 		}, Actions: map[string]nativeui.Handle{
 			"next": func(context.Context, nativeui.Request) (nativeui.Result, error) {

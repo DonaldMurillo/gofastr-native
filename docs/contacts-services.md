@@ -93,7 +93,9 @@ that the ordinary manifest omits `READ_CONTACTS`.
 
 An earlier Android 15 arm64 run of `--contacts` verified single-phone selection,
 Back cancellation and reopening. It used a local Gallery build with the
-iOS-only map screen stubbed out. Runtime and provider acceptance for the
+map screen stubbed out. The crash buffer was empty. Gallery now supports the
+shared map screen with an optional [Android tile provider](maps.md#android-provider-setup).
+Runtime and provider acceptance for the
 updated adapter, including the services smoke test, are NOT RUN. The available
 Android 14 emulator exited with code 1 before coming online, and no Android 17
 system image was installed. Physical device, TalkBack and IME acceptance are

@@ -107,6 +107,10 @@ func androidHostSources(t *testing.T, a *app) (string, []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.androidMapConfig, err = configureAndroidMaps(*a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	directory := t.TempDir()
 	sources, err := prepareAndroidHost(&runner{ctx: context.Background(), out: io.Discard}, *a, directory)
 	if err != nil {
