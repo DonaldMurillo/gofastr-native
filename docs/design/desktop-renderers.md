@@ -92,6 +92,15 @@ selected item beside the list rather than pushed over it.
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
 | `Text` | Read-only `NSTextView` |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
+| File actions | A screen action can request a single file through `NSOpenPanel` or export the submitted buffer through `NSSavePanel`. The panel attaches to the window or the active app sheet that owns the action. |
+
+AppKit advertises `files/v1` for bounded picks and exports up to 1 MiB.
+The user opens the panel through a Go-defined action. The renderer uses
+the opaque admission from `complete`, performs coordinated file I/O on
+a worker, submits one accepted `file-result`, and observes settlement
+with `complete`. A pick carries a filename, media type and bytes, and
+Save As carries only its outcome. Export leaves the editor and draft
+open. See [typed file services](../files-services.md#renderer-and-runtime-boundary).
 
 ## Windows: Win32 controls
 
