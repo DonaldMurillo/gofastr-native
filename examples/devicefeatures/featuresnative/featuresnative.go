@@ -322,6 +322,9 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		if goruntime.GOOS == "android" || goruntime.GOOS == "ios" {
 			rows = append(rows, nativeui.Row{ID: "links", Title: "Web links", Destination: "/features/links"})
 		}
+		if len(statusBarActions(ctx)) > 0 {
+			rows = append(rows, nativeui.Row{ID: "status-bar", Title: "Status-bar icons", Destination: statusBarPath})
+		}
 		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
 		if contract, ok := nativeui.RendererContract(ctx); ok {
 			actions = nil
@@ -453,6 +456,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 				return nativeui.Result{Announcement: result.Message}, nil
 			}},
 		},
+		statusBarRoute(),
 	}
 	return nativeui.NewWithExtensions(Root(), []extension.Definition{barcodeext.Definition()}, append(routes, newLocationRoutes()...)...)
 }

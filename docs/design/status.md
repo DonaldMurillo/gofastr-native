@@ -2533,6 +2533,16 @@ loss and late callbacks. The renderer compiles against the Android SDK and gener
 bindings. The Android 14 emulator exited before boot. Emulator services smoke,
 physical-device sensor and accessibility checks are **NOT RUN**.
 
+[Status-bar appearance](../android.md#status-bar-appearance) lets a native
+Android screen set light or dark icons from an explicit action, or reset them
+to the current app theme. The override ends on screen departure, backgrounding
+or Activity teardown. Go and JVM checks cover service admission, draft
+preservation, stale action rejection and masked icon updates. The renderer
+compiles against the Android SDK and generated Go bindings. Android emulator
+acceptance and the services smoke test are **NOT RUN**. The local emulator
+exited before boot because it did not support the launcher's `-no-metrics`
+argument. Physical-device and accessibility acceptance are **NOT RUN**.
+
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
 purpose strings for dictation and waits for authorization after an explicit
