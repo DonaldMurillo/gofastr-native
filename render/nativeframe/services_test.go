@@ -55,6 +55,35 @@ func TestServiceDiscoveryAndUnsupportedResult(t *testing.T) {
 	}
 }
 
+func TestServiceReportsHostFailures(t *testing.T) {
+	for _, test := range []struct{ action, message string }{
+		{"copy", "Could not write to the clipboard."},
+		{"open", "Could not hand off the link."},
+	} {
+		t.Run(test.action, func(t *testing.T) {
+			f := framefixture.NewServices(t)
+			app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+			fail := func(string) bool { return false }
+			surface := &serviceSurface{services: DesktopServices{WriteClipboard: fail, OpenURL: fail}}
+			c := NewController(testRenderer, app, surface, inline)
+			c.Start(t.TempDir())
+			t.Cleanup(func() {
+				if err := c.Shutdown(); err != nil {
+					t.Error(err)
+				}
+			})
+
+			c.Action(0, test.action)
+			if len(f.Calls) != 1 || f.Calls[0].Outcome.Status != nativeui.EffectFailed {
+				t.Fatalf("expected one failed continuation, got %+v", f.Calls)
+			}
+			if status := c.Frame(true).Status; status != test.message {
+				t.Fatalf("window status %q, want %q", status, test.message)
+			}
+		})
+	}
+}
+
 func TestServiceUsesAdmittedInputAndSettlesOnce(t *testing.T) {
 	f := framefixture.NewServices(t)
 	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root}
