@@ -70,17 +70,19 @@ func TestMapScreenCommandBar(t *testing.T) {
 	}
 }
 
-func TestAppMenuMapsOnlyOnAnAvailablePane(t *testing.T) {
+func TestMenusMapOnlyOnAnAvailablePane(t *testing.T) {
 	f := framefixture.New(t)
 	menu := []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{{ActionID: "new", Label: "New note"}}}}
 	f.AppMenu = func(nativeui.Screen) []nativeui.MenuGroup { return menu }
+	f.NotificationAreaMenu = func(nativeui.Screen) []nativeui.MenuEntry { return menu[0].Entries }
 	c := NewController(testRenderer, appOf(f), &recorder{}, inline)
 	c.Start(t.TempDir())
-	if menus := c.Frame(false).Panes[0].AppMenu; !reflect.DeepEqual(menus, menu) {
-		t.Fatalf("mapped menu = %+v, want %+v", menus, menu)
+	pane := c.Frame(false).Panes[0]
+	if !reflect.DeepEqual(pane.AppMenu, menu) || !slices.Equal(pane.NotificationAreaMenu, menu[0].Entries) {
+		t.Fatalf("mapped menus = %+v and %+v", pane.AppMenu, pane.NotificationAreaMenu)
 	}
 	c.at(0).screen.Requires = []nativeui.Requirement{{Capability: nativeui.CapabilityFiles}}
-	if pane := c.Frame(false).Panes[0]; len(pane.AppMenu) != 0 || pane.Text == "" {
+	if pane := c.Frame(false).Panes[0]; len(pane.AppMenu) != 0 || len(pane.NotificationAreaMenu) != 0 || pane.Text == "" {
 		t.Fatalf("unavailable pane exposed a menu: %+v", pane)
 	}
 }

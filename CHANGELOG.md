@@ -23,6 +23,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps can opt into `oauth-web-login/v1` with
   `--android-oauth-redirect-uri`. Custom Tabs return a validated authorization
   code and state to the Go continuation. See [native sign-in](docs/authentication.md).
+- Native Android apps can subscribe to [foreground accelerometer and gyroscope
+  samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
+  availability under `motion/v1`.
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
   single postal address when a provider supports it. Go apps can query
@@ -60,6 +63,9 @@ This repository holds two Go modules, tagged separately:
 - The UIKit barcode scanner can scan an image selected from Photos without
   camera or photo-library permission. Go apps can discover and request an
   explicit scan mode. See [barcode scanner](docs/scanner.md).
+- WebView screens can scan barcodes in a selected JPEG or PNG through
+  `scanner/v1` when the browser provides barcode detection. See
+  [selected-image scanning](docs/scanner.md#webview-selected-images).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
@@ -280,6 +286,8 @@ This repository holds two Go modules, tagged separately:
 - Native Windows apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
   close through the app's existing draft and dialog checks.
+- Win32 screens can add declared actions to the notification-area icon's
+  menu through `Screen.NotificationAreaMenu`. Notes offers Save note.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
