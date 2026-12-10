@@ -1,9 +1,10 @@
-package desktop
+package winhost
 
 import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -66,22 +67,23 @@ func TestPDFPrinterValidatesBeforeChoosingAndSubmitsAfterPrint(t *testing.T) {
 		steps     []string
 	}{
 		{"unreadable PDF", errPrintFailed, "", nil, nativeui.EffectFailed, []string{"inspect"}},
-		{"PDF runtime unavailable", errPDFUnavailable, "", nil, nativeui.EffectUnsupported, []string{"inspect"}},
+		{"PDF runtime unavailable", ErrPDFUnavailable, "", nil, nativeui.EffectUnsupported, []string{"inspect"}},
 		{"cancel chooser", nil, nativeui.EffectCancelled, nil, nativeui.EffectCancelled, []string{"inspect", "choose"}},
 		{"cancel submission", nil, nativeui.EffectCompleted, gdiPrintError(0, winPrintSpoolCancelled), nativeui.EffectCancelled, []string{"inspect", "choose", "submit"}},
 		{"print", nil, nativeui.EffectCompleted, nil, nativeui.EffectCompleted, []string{"inspect", "choose", "submit"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var steps []string
-			w := &screens{run: func(work func() func()) { work()() }}
+			var workers sync.WaitGroup
+			run := func(work func() func()) { work()() }
 			file := files.Document{Name: "fixture.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4")}
-			print := w.pdfPrinter(t.Context(), func(ctx context.Context, doc *files.Document) (uint32, error) {
+			print := pdfPrinter(t.Context(), run, &workers, func(ctx context.Context, doc *files.Document) (uint32, error) {
 				steps = append(steps, "inspect")
 				if _, bounded := ctx.Deadline(); !bounded || doc.Name != file.Name {
 					t.Fatal("PDF inspection did not receive the requested document and a deadline")
 				}
 				return 2, test.inspect
-			}, func(count uint32) (submitPDF, nativeui.EffectStatus) {
+			}, func(count uint32) (SubmitPDF, nativeui.EffectStatus) {
 				steps = append(steps, "choose")
 				if count != 2 {
 					t.Fatalf("chooser received %d pages", count)
