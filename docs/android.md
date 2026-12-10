@@ -155,6 +155,47 @@ capture, location and camera direction, with live WHIP streaming.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
 
+## App orientation
+
+Native Android advertises `portrait`, `landscape` and `reset` under
+`nativeui.CapabilityScreenOrientation` (`screen-orientation/v1`). Use
+`Contract.OperationSupport` to show only the actions the host supports.
+Discovery needs no permission and does not read or set an orientation.
+
+Return a `ServiceRequest.Orientation` from an explicit, non-committing
+screen action. Register the request ID in the route's `Services` map.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "orientation",
+    Orientation: &orientation.Request{Operation: orientation.Landscape},
+}}, nil
+```
+
+The request type is in `device/orientation`. The continuation can announce
+the outcome. The action and continuation preserve editor data and do not
+open another task.
+
+The renderer uses Android's activity orientation API, available since API 1.
+It captures the activity's requested orientation before the first override.
+`Reset` restores that value, which can be a manifest preference or the Android
+default. The renderer also restores it when the screen loses ownership, the
+activity pauses, or another activity becomes top-resumed on Android 10 and
+later. A delayed reply from the previous owner cannot change orientation.
+The generated activity handles rotation and size changes in place so mounted
+editor controls keep their text, focus, and selection. See
+[Android's activity API](https://developer.android.com/reference/android/app/Activity#setRequestedOrientation(int))
+and [configuration change guidance](https://developer.android.com/topic/architecture/views/resources/runtime-changes-views).
+
+`completed` means the renderer accepted the app preference request.
+Android decides how to display the activity. It may ignore the request in
+multi-window mode, on manufacturer-configured devices, or on managed virtual
+displays. Android 16 and later can ignore fixed orientation requests on
+displays with a smallest width of at least 600 dp for apps targeting API 36
+or later. The request leaves the device's rotation setting alone. See
+[Android 16 behavior changes](https://developer.android.com/about/versions/16/behavior-changes-16#adaptive-layouts)
+and [multi-window support](https://developer.android.com/develop/ui/views/layout/support-multi-window-mode).
+
 ## Keep-awake
 
 Check `contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set)`

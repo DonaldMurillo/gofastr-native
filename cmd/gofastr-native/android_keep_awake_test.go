@@ -30,7 +30,7 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 	for _, check := range []struct{ start, end, call string }{
 		{"protected void onResume()", "public void onConfigurationChanged", "keepAwake.resume()"},
 		{"protected void onResume()", "public void onConfigurationChanged", "applyDeferred(frame)"},
-		{"private void applyDeferred(", "private void apply(Frame f,", "apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null)"},
+		{"private void applyDeferred(", "private void apply(Frame f,", "apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null,ScreenOrientation.INELIGIBLE,false)"},
 		{"protected void onPause()", "protected void onSaveInstanceState", "keepAwake.pause()"},
 		{"protected void onDestroy()", "JSONObject command", "keepAwake.dispose()"},
 		{"private void show(Frame frame)", "private void toolbar", "keepAwake.show(frame,getWindow())"},
