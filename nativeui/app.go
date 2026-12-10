@@ -535,6 +535,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		}
 		seen[action.ID] = true
 	}
+	if err := validateAppMenu(screen.AppMenu, seen); err != nil {
+		return definitionPart("app-menu", err)
+	}
 	return nil
 }
 

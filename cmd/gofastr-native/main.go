@@ -79,7 +79,7 @@ Flags (build, run):
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
   --receive-shares  accept shared text and files into the app's private inbox
-  --calendar        enable iOS calendar events (--calendar-usage sets purpose text)
+  --calendar        enable iOS calendar events and Android calendar provider access
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
