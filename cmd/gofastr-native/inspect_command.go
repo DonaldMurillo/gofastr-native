@@ -144,7 +144,7 @@ func inspectProfiles() []inspectProfile {
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilitySharing):   {sharing.ShareText},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		}
 		profiles = append(profiles, profile)

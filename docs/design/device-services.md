@@ -161,6 +161,31 @@ memory and invalid or oversized PNGs return `failed`. Recovery uses the
 observed outcome and current draft without reopening the clipboard. Keep
 image bytes out of status messages, diagnostic logs and automatic saves.
 
+### Sharing files on Windows
+
+Use `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles)`
+with the contract from `nativeui.RendererContract(ctx)` to discover the
+Windows file-sharing operation. Return a `ServiceRequest` with a `Share`
+request containing the admitted `files.Document` values from an explicit
+action. The request can include text and a title. Register its ID in
+`Route.Services` to receive the outcome.
+
+Win32 and GPU use the originating HWND to open Windows Share. The host
+validates the request and Windows filenames, writes private temporary
+copies, and opens each copy as a `StorageFile`. It supplies just those files
+to the chooser via read-only `DataPackage.SetStorageItems`. See Microsoft's
+[desktop Share contract](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/integrate-sharesheet-send),
+[StorageFile lookup](https://learn.microsoft.com/en-us/uwp/api/windows.storage.storagefile.getfilefrompathasync),
+[storage item package API](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.datapackage.setstorageitems),
+and [filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
+
+A completed outcome means Windows received the package for its chooser.
+Delivery is unconfirmed. The host removes staged copies if it observes
+cancellation before settlement or if the provider fails. After handoff,
+the copies can stay for 15 minutes so the chooser or target can read them
+after the action settles. A later file share clears expired copies if the
+process exited before cleanup.
+
 ### Foreground ownership and recovery
 
 The per-connection foreground owner is shared with presentations and files.

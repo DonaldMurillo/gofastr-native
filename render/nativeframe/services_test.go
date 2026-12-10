@@ -488,6 +488,57 @@ func TestShareWithAttachmentIsUnsupported(t *testing.T) {
 	})
 }
 
+func TestShareFilesContinuesWithCurrentDraft(t *testing.T) {
+	f := framefixture.NewFileSharing(t)
+	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+	var sent []sharing.Request
+	var answer func(nativeui.EffectStatus)
+	surface := &serviceSurface{services: DesktopServices{ShareFiles: func(request sharing.Request, done func(nativeui.EffectStatus)) {
+		sent = append(sent, request)
+		answer = done
+	}}}
+	hello := &nativeui.Hello{}
+	surface.services.advertise(hello)
+	if hello.Capabilities[nativeui.CapabilitySharing] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilitySharing], []string{sharing.ShareFiles}) {
+		t.Fatalf("file-only sharing advertisement: %+v", hello)
+	}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	defer c.Shutdown()
+	initial, _ := c.State(0)
+	for _, status := range []nativeui.EffectStatus{nativeui.EffectCancelled, nativeui.EffectFailed, nativeui.EffectCompleted} {
+		c.Edit(0, "body", "admitted draft")
+		c.Action(0, "share")
+		c.Action(0, "share")
+		if !c.Busy() || answer == nil || len(sent) != len(f.Calls)+1 {
+			t.Fatal("the controller did not hold the admitted share")
+		}
+		payload := sent[len(sent)-1]
+		if len(payload.Files) != 1 || payload.Files[0].Name != "draft.txt" || string(payload.Files[0].Data) != "admitted draft" {
+			t.Fatalf("unexpected admitted payload: %+v", payload)
+		}
+		c.Edit(0, "body", "current draft")
+		answer(status)
+		answer(nativeui.EffectCompleted)
+		answer = nil
+		if len(sent) != len(f.Calls) || c.Busy() {
+			t.Fatal("the continuation did not settle exactly once")
+		}
+		call := f.Calls[len(f.Calls)-1]
+		if call.Request.ServiceValues["body"] != "admitted draft" || call.Request.Values["body"] != "current draft" || call.Outcome.Status != status {
+			t.Fatalf("unexpected continuation: %+v", call)
+		}
+		state, _ := c.State(0)
+		if state.Instance != initial.Instance || !state.Dirty || state.Values["body"] != "current draft" {
+			t.Fatalf("editor after sharing files: %+v", state)
+		}
+	}
+	if status := c.Frame(true).Status; status != "Files handed to the share chooser. Delivery is unconfirmed." {
+		t.Fatalf("file handoff status: %q", status)
+	}
+}
+
 func TestShareDropsAnswerWhenRuntimeHolderCloses(t *testing.T) {
 	f := framefixture.NewServices(t)
 	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
