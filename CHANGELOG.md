@@ -121,6 +121,10 @@ This repository holds two Go modules, tagged separately:
   power source and battery saver changes on foregrounded native Android apps.
   Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
   [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
+- Native Android exposes the activity's language and system time zone through
+  `deviceinfo.ReadLocale` and `nativeui.AppEvents.SubscribeLocale`. Foreground
+  subscriptions require no location access. See
+  [locale and time zone](docs/deviceinfo.md#observe-locale-and-time-zone-changes-on-android).
 - Native Android API 29 and later expose thermal pressure through
   `deviceinfo.ReadThermal` and `nativeui.AppEvents.SubscribeThermal`.
   Snapshots and foreground changes need no permission or build flag. See

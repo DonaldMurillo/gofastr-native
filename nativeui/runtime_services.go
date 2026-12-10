@@ -42,6 +42,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
+		(session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
+		return
+	}
 	if share := definition.Share; share != nil && session.contract.Renderer == "appkit" {
 		if record.resolves != "" || record.dropRevision != nil {
 			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")

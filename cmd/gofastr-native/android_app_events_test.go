@@ -22,19 +22,19 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		`if(networkStatusEnabled())caps.put("network/v1", "available");`,
 		`if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));`,
 		`operations.put("deviceinfo/v1", ThermalStatus.available(this)`,
-		`? Arrays.asList("info", "battery", "observe-battery", "thermal", "observe-thermal")`,
-		`: Arrays.asList("info", "battery", "observe-battery"));`,
+		`? Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale", "thermal", "observe-thermal")`,
+		`: Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale"));`,
 	} {
 		if !strings.Contains(hello, declaration) {
 			t.Errorf("missing event capability declaration %s", declaration)
 		}
 	}
 	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") ||
-		strings.Count(hello, "ThermalStatus.") != 1 {
+		strings.Contains(hello, "DeviceLocale.") || strings.Count(hello, "ThermalStatus.") != 1 {
 		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
-		`eventWaits = Executors.newFixedThreadPool(3);`,
+		`eventWaits = Executors.newFixedThreadPool(4);`,
 		`motionWaits = Executors.newSingleThreadExecutor();`,
 		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
 		`events.motionVisibility(foreground && focused);`,
@@ -42,16 +42,22 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
 		`canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");`,
 		`canObserveThermal = eventSource && reply.optBoolean("thermalEvents") && hasOperation(deviceInfo, "observe-thermal");`,
+		`canObserveLocale = eventSource && hasOperation(deviceInfo, "observe-locale");`,
 		`events.visibility(appVisible);`,
 		`events.visibility(true);`,
 		`events.visibility(false);`,
 		`canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null`,
 		`canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null`,
 		`canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null`,
+		`canObserveLocale ? deviceLocale::observe : null`,
 	} {
 		if !strings.Contains(activity, wiring) {
 			t.Errorf("missing lifecycle wiring %s", wiring)
 		}
+	}
+	configuration := androidJavaSection(t, activity, "public void onConfigurationChanged(", "private void systemBars()")
+	if !strings.Contains(configuration, "deviceLocale.configurationChanged();") {
+		t.Fatal("the activity must forward configuration changes to the locale observer")
 	}
 	pause := androidJavaSection(t, activity, "protected void onPause()", "protected void onSaveInstanceState")
 	resume := androidJavaSection(t, activity, "protected void onResume()", "public void onWindowFocusChanged")
@@ -75,6 +81,17 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	}
 	if !strings.Contains(string(services), `? ThermalStatus.snapshot(host, snapshot)`) {
 		t.Fatal("native services must dispatch thermal reads")
+	}
+	deviceInfo := androidJavaSection(t, string(services), `else if(request.has("deviceInfo")) {`, `else if(request.has("share"))`)
+	for _, routing := range []string{
+		`String operation = snapshot.optString("operation");`,
+		`finish("thermal".equals(operation) ? ThermalStatus.snapshot(host, snapshot)`,
+		`: "locale".equals(operation) ? DeviceLocale.read(host, snapshot)`,
+		`: DeviceInfo.snapshot(host, snapshot));`,
+	} {
+		if !strings.Contains(deviceInfo, routing) {
+			t.Errorf("native services must route device info reads by operation: missing %s", routing)
+		}
 	}
 }
 
@@ -297,7 +314,7 @@ public class AppEventChecks {
     boolean wanted;
     int interestCalls;
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            change -> NetworkStatus.observe(context, main, change), null, null, null);
+            change -> NetworkStatus.observe(context, main, change), null, null, null, null);
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");

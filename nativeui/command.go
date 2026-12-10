@@ -31,6 +31,7 @@ type Command struct {
 	Lifecycle       LifecycleState      `json:"lifecycle,omitempty"`
 	NetworkChange   *network.Result     `json:"networkChange,omitempty"`
 	BatteryChange   *deviceinfo.Battery `json:"batteryChange,omitempty"`
+	LocaleChange    *deviceinfo.Locale  `json:"localeChange,omitempty"`
 	ThermalChange   *deviceinfo.Thermal `json:"thermalChange,omitempty"`
 	EventGeneration uint64              `json:"eventGeneration,omitempty"`
 
@@ -82,6 +83,7 @@ type Reply struct {
 	AppEvents      bool              `json:"appEvents,omitempty"`
 	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
 	BatteryWatch   *BatteryWatch     `json:"batteryWatch,omitempty"`
+	LocaleWatch    *LocaleWatch      `json:"localeWatch,omitempty"`
 	// ThermalEvents confirms the app runtime implements thermal event commands.
 	// Older runtimes can echo operation names without implementing them.
 	ThermalEvents bool          `json:"thermalEvents,omitempty"`
@@ -99,6 +101,10 @@ type NetworkWatch struct {
 // BatteryWatch tells the renderer whether Go wants a foreground battery
 // observation. The generation fences callbacks from a stopped observer.
 type BatteryWatch NetworkWatch
+
+// LocaleWatch tells the renderer whether Go wants locale and time zone
+// updates. The generation fences callbacks from a stopped observer.
+type LocaleWatch NetworkWatch
 
 // ThermalWatch tells the renderer whether Go wants a foreground thermal
 // observation. The generation fences callbacks from a stopped observer.

@@ -45,7 +45,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity"} {
+	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
@@ -68,7 +68,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wellFormed(t, "native Android manifest", manifest)
-	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity"} {
+	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity", `|locale|layoutDirection"`} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
 		}

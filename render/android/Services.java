@@ -224,8 +224,9 @@ public final class Services {
             }
             else if(request.has("deviceInfo")) {
                 JSONObject snapshot = request.getJSONObject("deviceInfo");
-                finish("thermal".equals(snapshot.optString("operation"))
-                        ? ThermalStatus.snapshot(host, snapshot)
+                String operation = snapshot.optString("operation");
+                finish("thermal".equals(operation) ? ThermalStatus.snapshot(host, snapshot)
+                        : "locale".equals(operation) ? DeviceLocale.read(host, snapshot)
                         : DeviceInfo.snapshot(host, snapshot));
             }
             else if(request.has("share")) share(request.getJSONObject("share"));

@@ -8,7 +8,7 @@ func TestAndroidAppEventRelayWithFakeBatteryBroadcasts(t *testing.T) {
 
 func runAndroidDeviceEventChecks(t *testing.T, class, source string) {
 	t.Helper()
-	runAndroidAppEventChecks(t, class, []string{"DeviceInfo.java", "ThermalStatus.java"}, map[string]string{
+	runAndroidAppEventChecks(t, class, []string{"DeviceInfo.java", "ThermalStatus.java", "DeviceLocale.java"}, map[string]string{
 		"BroadcastReceiver.java": `package android.content;
 public abstract class BroadcastReceiver {
     public boolean initial;
@@ -16,19 +16,24 @@ public abstract class BroadcastReceiver {
     public abstract void onReceive(Context context, Intent intent);
 }`,
 		"Context.java": `package android.content;
+import android.content.res.Resources;
 import android.os.PowerManager;
 public class Context {
     public static final String POWER_SERVICE = "power";
+    public static final int RECEIVER_NOT_EXPORTED = 4;
     public PowerManager power = new PowerManager();
+    public final Resources resources = new Resources();
     public Intent sticky;
-    public BroadcastReceiver receiver;
-    public int registrations, removals, reads;
+    public BroadcastReceiver receiver, timeZoneReceiver;
+    public int registrations, removals, reads, timeZoneRegistrations, timeZoneRemovals, timeZoneFlags;
+    public Resources getResources() { return resources; }
     public Object getSystemService(String name) { return power; }
     public String getPackageName() { return "example"; }
     public Context getPackageManager() { return this; }
     public Context getPackageInfo(String name, int flags) { return this; }
     public String versionName = "1";
     public Intent registerReceiver(BroadcastReceiver next, IntentFilter filter) {
+        if (filter.actions.contains(Intent.ACTION_TIMEZONE_CHANGED)) return registerReceiver(next, filter, 0);
         if (!filter.actions.contains(Intent.ACTION_BATTERY_CHANGED)) throw new AssertionError("missing sticky battery filter");
         if (next == null) {
             if (filter.actions.size() != 1) throw new AssertionError("snapshot filter");
@@ -43,7 +48,23 @@ public class Context {
         }
         return sticky;
     }
+    public Intent registerReceiver(BroadcastReceiver next, IntentFilter filter, int flags) {
+        if (filter.actions.size() != 1 || !filter.actions.contains(Intent.ACTION_TIMEZONE_CHANGED)) {
+            throw new AssertionError("expected time zone filter");
+        }
+        if (next == null || timeZoneReceiver != null) throw new AssertionError("expected one registered receiver");
+        timeZoneReceiver = next;
+        timeZoneFlags = flags;
+        timeZoneRegistrations++;
+        return null;
+    }
     public void unregisterReceiver(BroadcastReceiver old) {
+        if (timeZoneReceiver == old) {
+            timeZoneReceiver = null;
+            timeZoneRemovals++;
+            old.onReceive(this, new Intent(Intent.ACTION_TIMEZONE_CHANGED));
+            return;
+        }
         if (receiver != old) throw new AssertionError("unregistered wrong receiver");
         receiver = null;
         removals++;
@@ -54,6 +75,7 @@ public class Context {
 import java.util.HashMap;
 public class Intent {
     public static final String ACTION_BATTERY_CHANGED = "battery";
+    public static final String ACTION_TIMEZONE_CHANGED = "android.intent.action.TIMEZONE_CHANGED";
     private final String action;
     private final HashMap<String,Integer> extras = new HashMap<>();
     public Intent(String action) { this.action = action; }
@@ -72,6 +94,25 @@ public class IntentFilter {
 public class Build {
     public static final String MANUFACTURER = "test", MODEL = "test";
     public static class VERSION { public static final String RELEASE = "14"; public static int SDK_INT = 34; }
+}`,
+		"LocaleList.java": `package android.os;
+import java.util.Locale;
+public class LocaleList {
+    private final Locale[] locales;
+    public LocaleList(Locale... locales) { this.locales = locales; }
+    public boolean isEmpty() { return locales.length == 0; }
+    public Locale get(int index) { return locales[index]; }
+}`,
+		"Configuration.java": `package android.content.res;
+import android.os.LocaleList;
+public class Configuration {
+    public LocaleList locales = new LocaleList();
+    public LocaleList getLocales() { return locales; }
+}`,
+		"Resources.java": `package android.content.res;
+public class Resources {
+    public final Configuration configuration = new Configuration();
+    public Configuration getConfiguration() { return configuration; }
 }`,
 		"BatteryManager.java": `package android.os;
 public class BatteryManager {
@@ -104,7 +145,7 @@ public class BatteryEventChecks {
     final List<String> phases = new ArrayList<>();
     final List<JSONObject> changes = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            null, change -> DeviceInfo.observeBattery(context, change), null, null);
+            null, change -> DeviceInfo.observeBattery(context, change), null, null, null);
     long generation = 1;
     boolean wanted, hostLost;
 

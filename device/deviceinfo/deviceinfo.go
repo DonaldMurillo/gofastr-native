@@ -1,4 +1,4 @@
-// Package deviceinfo describes device information, battery and thermal snapshots.
+// Package deviceinfo describes device information, battery, thermal and locale snapshots.
 package deviceinfo
 
 import (
@@ -13,12 +13,17 @@ type Operation string
 const (
 	ReadInfo    Operation = "info"
 	ReadBattery Operation = "battery"
+	ReadLocale  Operation = "locale"
 	ReadThermal Operation = "thermal"
 )
 
 // ObserveBattery identifies battery subscription support in renderer contracts.
 // Subscribe through nativeui.AppEvents. Use ReadBattery for a one-shot Request.
 const ObserveBattery = "observe-battery"
+
+// ObserveLocale identifies locale and time zone subscription support in renderer
+// contracts. Subscribe through nativeui.AppEvents. Use ReadLocale for a one-shot Request.
+const ObserveLocale = "observe-locale"
 
 // ObserveThermal identifies thermal subscription support in renderer contracts.
 // Subscribe through nativeui.AppEvents. Use ReadThermal for a one-shot Request.
@@ -66,6 +71,14 @@ type Battery struct {
 	PowerSave   bool        `json:"powerSave"`
 }
 
+// Locale is the primary language of the activity and the system time zone.
+// LanguageTag is a BCP 47 tag ("und" when unknown). TimeZone is a zone ID
+// such as "America/New_York" or "GMT+05:30", or empty when unknown.
+type Locale struct {
+	LanguageTag string `json:"languageTag"`
+	TimeZone    string `json:"timeZone"`
+}
+
 // ThermalPressure describes the device's overall thermal throttling status.
 type ThermalPressure string
 
@@ -87,14 +100,17 @@ type Thermal struct {
 type Result struct {
 	Info    *Info    `json:"info,omitempty"`
 	Battery *Battery `json:"battery,omitempty"`
+	Locale  *Locale  `json:"locale,omitempty"`
 	Thermal *Thermal `json:"thermal,omitempty"`
 }
 
 var localePattern = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
+var privateLanguageTagPattern = regexp.MustCompile(`^[xX](-[A-Za-z0-9]{1,8})+$`)
+var timeZonePattern = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_.+-]*(/[A-Za-z][A-Za-z0-9_.+-]*)*|GMT[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 func (request Request) Validate() error {
 	switch request.Operation {
-	case ReadInfo, ReadBattery, ReadThermal:
+	case ReadInfo, ReadBattery, ReadThermal, ReadLocale:
 		return nil
 	default:
 		return errors.New("deviceinfo: unknown operation")
@@ -107,7 +123,8 @@ func (request Request) Accept(result Result) error {
 	}
 	if (request.Operation == ReadInfo) != (result.Info != nil) ||
 		(request.Operation == ReadBattery) != (result.Battery != nil) ||
-		(request.Operation == ReadThermal) != (result.Thermal != nil) {
+		(request.Operation == ReadThermal) != (result.Thermal != nil) ||
+		(request.Operation == ReadLocale) != (result.Locale != nil) {
 		return errors.New("deviceinfo: result must match the requested snapshot")
 	}
 	if info := result.Info; info != nil {
@@ -133,6 +150,14 @@ func (request Request) Accept(result Result) error {
 		case AC, USB, Wireless, None, UnknownSource:
 		default:
 			return errors.New("deviceinfo: invalid power source")
+		}
+	}
+	if locale := result.Locale; locale != nil {
+		if len(locale.LanguageTag) > 128 || !(localePattern.MatchString(locale.LanguageTag) || privateLanguageTagPattern.MatchString(locale.LanguageTag)) {
+			return errors.New("deviceinfo: invalid language tag")
+		}
+		if zone := locale.TimeZone; zone != "" && (len(zone) > 128 || zone == "Etc/Unknown" || !timeZonePattern.MatchString(zone)) {
+			return errors.New("deviceinfo: invalid time zone ID")
 		}
 	}
 	if thermal := result.Thermal; thermal != nil {
