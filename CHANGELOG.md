@@ -64,6 +64,10 @@ This repository holds two Go modules, tagged separately:
   `--network-status` and advertise `network.Observe`. The Android observer runs
   while the renderer is visible and Go has a subscriber. See
   [app lifecycle](docs/mobile-lifecycle.md) and [network status](docs/network-status.md).
+- `nativeui.AppEvents.SubscribeBattery` reports battery level, charge state,
+  power source and battery saver changes on foregrounded native Android apps.
+  Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
+  [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for
@@ -252,9 +256,10 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
-- On Windows, GPU screens can opt into a single-file drop target for an existing
-  import action. Gallery's Files screen uses the same streamed import for a drop
-  and for the Open button.
+- Win32 and Windows GPU screens can opt into single-file drops for an existing
+  import action. Win32 accepts a file on the front pane or open sheet and offers
+  Cancel during the copy. Gallery's Files screen uses the same streamed import
+  for a drop and for the Open button.
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.
