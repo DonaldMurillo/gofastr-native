@@ -123,6 +123,7 @@ type PaneView struct {
 	// NotificationAreaMenu holds the screen's optional notification-area actions.
 	NotificationAreaMenu []nativeui.MenuEntry
 	List                 *ListView
+	Table                *TableView
 	Form                 *FormView
 	Text                 string
 	RichText             nativeui.RichText
@@ -262,10 +263,10 @@ type OptionView struct {
 
 // MapScreen maps one screen to a pane.
 func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
-	return r.mapScreen(screen, r.mapMedia(screen))
+	return r.mapScreen(screen, r.mapMedia(screen), initialTableOrder(screen), initialSelection(screen))
 }
 
-func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView {
+func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia, order nativeui.TableOrder, picked []string) PaneView {
 	pane := PaneView{Route: screen.Route, Heading: screen.Title, Prompt: screen.Prompt, LargeTitle: screen.LargeTitle}
 	if reason := r.blocked(screen); reason != "" {
 		pane.Text = reason
@@ -343,6 +344,9 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 			mapped.Multiple, mapped.Maximum = true, list.Selection.Maximum
 		}
 		pane.List = mapped
+	}
+	if table := screen.Table; table != nil && r.Capabilities[nativeui.CapabilityTable] == nativeui.SupportAvailable {
+		pane.Table = mapTable(*table, order, picked)
 	}
 	pane.Text = screen.Text
 	pane.RichText = screen.RichText
