@@ -203,6 +203,7 @@ let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
 ` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
 try checkFileStreams(in: filesTemp)
+try checkMultiFileImports(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
