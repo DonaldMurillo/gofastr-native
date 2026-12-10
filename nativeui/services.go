@@ -178,6 +178,9 @@ func (request ServiceRequest) capability() Capability {
 	case request.Push != nil:
 		return CapabilityPush
 	case request.Notification != nil:
+		if request.Notification.Repeat != "" {
+			return CapabilityRepeatingNotifications
+		}
 		return CapabilityNotifications
 	case request.Share != nil:
 		return CapabilitySharing
