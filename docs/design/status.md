@@ -664,12 +664,31 @@ Win32 also advertises `write` for `clipboard/v1` and `open` for
 clipboard with empty text, or hand a validated HTTP(S) URL to Windows.
 The Go service continuation receives the outcome and the current editor
 values. A successful URL result reports that Windows accepted the handoff.
-System sharing is unavailable in this window.
+
+On supported Windows systems, Win32 and GPU advertise `text` for
+`sharing/v1`. An explicit action hands bounded text and its optional title
+to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
+sheet is open. GPU sheets and panes use the GPU window's HWND. Requests
+with attachments receive an unsupported result.
+
+Windows can report cancellation through the share package. A completed
+result confirms that the chooser received the text. Delivery is unconfirmed.
+If the chooser gave no ending event, the window settles the handoff when
+focus returns or after a wait of up to 30 seconds. The open editor keeps
+its draft through settlement.
 
 Tests drove a hidden Win32 window with simulated clipboard and URL
 handlers. They checked the status after success and failure and verified
 that both actions kept the open editor and its draft. Actual clipboard
 writes, browser handoff and screen-reader checks for these actions: NOT RUN.
+
+The Gallery's Device > System share > Share text action opened the Windows
+10 Share chooser in both CLI-built renderers. Both showed the handoff
+message when the chooser gave no ending event. Host tests exercised
+cancellation and failure, owner loss, invalid input, repeated invocation
+and release of the WinRT delegate. Chooser dismissal, actual recipient
+delivery, modal sheet sharing and hardware and accessibility checks for
+sharing: NOT RUN.
 
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
@@ -1534,7 +1553,8 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
 - On Windows, the GPU window also advertises clipboard writing and
-  external HTTP(S) handoff. It calls the Windows APIs on the GPU window's
+  external HTTP(S) handoff, plus text sharing when the chooser is available.
+  It calls the Windows APIs on the GPU window's
   owning thread and sends the outcome through the same Go service protocol
   as Win32. GPU screen tests with simulated handlers checked clear, handoff,
   rejection of an invalid URL, and retention of the open draft. Actual
