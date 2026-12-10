@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android apps built with `--calendar` can check calendar permission,
+  read events within a bounded date range, list writable calendars, and add
+  events directly. See [calendar events](docs/calendar-events.md).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
