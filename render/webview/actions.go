@@ -61,8 +61,12 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		writeFailure(writer, status, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid or oversized action request."})
 		return
 	}
-	if strings.HasPrefix(request.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-		if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
+	if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
+		if needsNumberField(definition) {
+			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: numberFieldUnavailable})
+			return
+		}
+		if strings.HasPrefix(request.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 			normalizeFormValues(definition, input.Values)
 		}
 	}

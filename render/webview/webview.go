@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,7 +195,20 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
 			mobileui.Empty("Could not open this screen", failure.Message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
+	if needsNumberField(*screen.definition) {
+		appui.SetStatus(ctx, http.StatusNotImplemented)
+		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
+			mobileui.Empty("Could not open this screen", numberFieldUnavailable, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
+	}
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
+}
+
+const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+
+func needsNumberField(screen nativeui.Screen) bool {
+	return slices.ContainsFunc(screen.Requires, func(requirement nativeui.Requirement) bool {
+		return requirement.Capability == nativeui.CapabilityNumberField
+	})
 }
 
 type clientConfig struct {
