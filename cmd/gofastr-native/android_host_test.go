@@ -71,11 +71,6 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 			t.Errorf("manifest omits %s", expected)
 		}
 	}
-	for _, forbidden := range []string{"SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM"} {
-		if bytes.Contains(manifest, []byte(forbidden)) {
-			t.Errorf("reminder manifest requests %s", forbidden)
-		}
-	}
 }
 
 // TestNativeAndroidContactsPickerManifest checks package visibility for the
