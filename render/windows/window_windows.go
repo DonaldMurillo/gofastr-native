@@ -54,6 +54,7 @@ const (
 	kindPlain   // a text button: Load More, and a sheet's buttons
 	kindLoad    // Load More
 	kindDismiss // a sheet's Cancel or Close
+	kindMedia   // a linked attachment or image preview
 )
 
 // button is one owner-drawn push button.
@@ -65,6 +66,7 @@ type button struct {
 	label  string
 	pane   int
 	action string
+	media  *mediaControl
 }
 
 // pane holds the controls that draw one screen.
@@ -79,6 +81,7 @@ type pane struct {
 	bounds                                                           rect
 	hotRow                                                           int
 	form                                                             *formControls
+	media                                                            *mediaPanel
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
 	cue    string
@@ -126,6 +129,9 @@ type window struct {
 	danger                       map[uintptr]bool // error messages
 	access                       *accessProps
 	reconciling                  bool
+	menu                         appMenu
+	menuTracking                 bool
+	menuPrompt                   bool
 	divider                      int
 	navWidth                     int
 	closing                      bool
@@ -137,6 +143,7 @@ type window struct {
 	sheetButtons []*button
 	sheetDefault *button
 	sheetKey     string
+	sheetFocus   uintptr
 
 	work struct {
 		sync.Mutex
@@ -364,11 +371,15 @@ func (w *window) createControls() error {
 // newButton creates an owner-drawn button. Its window text is the label,
 // which is also its accessible name.
 func (w *window) newButton(kind int, glyph rune, label string, paneIndex int, action string) *button {
+	return w.newChildButton(w.hwnd, kind, glyph, label, paneIndex, action)
+}
+
+func (w *window) newChildButton(parent uintptr, kind int, glyph rune, label string, paneIndex int, action string) *button {
 	w.nextID++
 	b := &button{id: w.nextID, kind: kind, glyph: glyph, label: label, pane: paneIndex, action: action}
 	name, text := wide("BUTTON"), wide(label)
 	b.hwnd, _, _ = createWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(text)), wsChild|wsTabStop|bsOwnerDraw,
-		0, 0, 0, 0, w.hwnd, uintptr(b.id), 0, 0)
+		0, 0, 0, 0, parent, uintptr(b.id), 0, 0)
 	runtime.KeepAlive(name)
 	runtime.KeepAlive(text)
 	if b.hwnd == 0 {
@@ -449,6 +460,7 @@ func (w *window) setFonts() {
 		}
 		send(p.heading, wmSetFont, w.headingFont(p.view), 1)
 		w.formFonts(p)
+		w.mediaFonts(p)
 	}
 	send(w.placeholder, wmSetFont, w.fonts.body, 1)
 	send(w.status, wmSetFont, w.fonts.caption, 1)
@@ -504,6 +516,7 @@ func (w *window) applyTheme() {
 				w.themeField(c)
 			}
 		}
+		w.themeMedia(p)
 	}
 	redrawWindow.Call(w.hwnd, 0, 0, 0x1|0x4|0x80|0x100) // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
 }
@@ -605,6 +618,7 @@ func (w *window) update() {
 		frame = w.controller.Frame(true)
 	}
 	w.show(frame)
+	w.syncAppMenu()
 	w.updateSheet(frame.Sheet)
 }
 
@@ -614,6 +628,7 @@ func (w *window) show(frame nativeframe.Frame) {
 	oldLast := w.frame.Panes
 	w.reconciling = true
 	defer func() { w.reconciling = false }()
+	mediaChanged := false
 
 	caption := frame.Title
 	// A sheet is a dialog: its caption is the screen alone.
@@ -626,7 +641,7 @@ func (w *window) show(frame nativeframe.Frame) {
 	w.updateNav(frame)
 	for i, p := range w.panes {
 		if i < len(frame.Panes) {
-			w.updatePane(p, frame.Panes[i])
+			mediaChanged = w.updatePane(p, frame.Panes[i]) || mediaChanged
 		} else {
 			w.hidePane(p)
 		}
@@ -634,7 +649,7 @@ func (w *window) show(frame nativeframe.Frame) {
 	setIfChanged(w.placeholder, frame.Placeholder)
 	visible(w.placeholder, frame.Placeholder != "")
 	setIfChanged(w.status, frame.Status)
-	relayout := shape(w.frame) != shape(frame)
+	relayout := mediaChanged || shape(w.frame) != shape(frame)
 	w.frame = frame
 	if relayout {
 		w.layout()
@@ -666,7 +681,10 @@ func (w *window) show(frame nativeframe.Frame) {
 func shape(frame nativeframe.Frame) string {
 	frame.Status = ""
 	frame.Sheet = nil // the sheet's own window lays it out
+	frame.Panes = slices.Clone(frame.Panes)
 	for i := range frame.Panes {
+		// Media reconciles its own snapshots, which can contain image bytes.
+		frame.Panes[i].Media = nil
 		// Typing a search, selecting rows and loading a page move
 		// nothing either.
 		if list := frame.Panes[i].List; list != nil {
@@ -719,6 +737,18 @@ func (w *window) focusPane(p *pane) {
 			return
 		}
 	}
+	if p.media != nil {
+		for _, item := range p.media.items {
+			if item.focusable() && isVisible(item.hwnd) {
+				setFocus.Call(item.hwnd)
+				return
+			}
+		}
+		if p.media.total > p.media.height && isVisible(p.media.hwnd) {
+			setFocus.Call(p.media.hwnd)
+			return
+		}
+	}
 	for _, b := range p.commands {
 		setFocus.Call(b.hwnd)
 		return
@@ -728,6 +758,10 @@ func (w *window) focusPane(p *pane) {
 			setFocus.Call(b.hwnd)
 			return
 		}
+	}
+	if w.owner != nil && w.sheetDefault != nil {
+		setFocus.Call(w.sheetDefault.hwnd)
+		return
 	}
 	setFocus.Call(w.hwnd)
 }
@@ -749,7 +783,7 @@ func (w *window) updateNav(frame nativeframe.Frame) {
 	visible(w.nav, len(frame.Tabs) > 0)
 }
 
-func (w *window) updatePane(p *pane, view nativeframe.PaneView) {
+func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	old := p.view
 	p.view, p.shown = view, true
 	reset := old.Key != view.Key
@@ -804,6 +838,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) {
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
 	w.updateForm(p, view.Form)
+	return w.updateMedia(p, old)
 }
 
 func (w *window) selectRow(p *pane, row int, reset bool) {
@@ -861,6 +896,7 @@ func (w *window) hidePane(p *pane) {
 	}
 	p.commands = nil
 	w.removeForm(p)
+	w.removeMedia(p)
 	p.view = nativeframe.PaneView{}
 }
 
@@ -941,6 +977,7 @@ func (w *window) layoutPane(p *pane, b rect) {
 	y += g
 	bottom := int(b.Bottom) - m
 	width := right - left
+	y = w.layoutMedia(p, left, y, width, bottom)
 	if list := view.List; list != nil {
 		caption := w.lineHeight(w.fonts.caption)
 		if list.Header != "" {
@@ -1092,6 +1129,18 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmCommand:
 		w.command(int(uint16(wparam)), uint16(wparam>>16), lparam)
 		return 0
+	case wmMenuCommand:
+		w.menuCommand(lparam, wparam)
+		return 0
+	case wmEnterMenuLoop:
+		if w.menu.bar != 0 && wparam == 0 { // the menu bar, outside TrackPopupMenu
+			w.menuTracking = true
+		}
+	case wmExitMenuLoop:
+		if wparam == 0 && w.menuTracking {
+			w.menuTracking = false
+			w.post(w.syncAppMenu)
+		}
 	case wmNotify:
 		if lparam != 0 {
 			return w.notify(*(**notification)(unsafe.Pointer(&lparam)), lparam)
@@ -1199,6 +1248,18 @@ func (w *window) command(id int, code uint16, control uintptr) {
 		w.act().CloseSheet()
 	case kindLoad:
 		w.act().LoadMore(p.view.Level)
+	case kindMedia:
+		if b.hwnd == control && w.sheet == nil && !w.reconciling && !w.controller.Busy() {
+			setFocus.Call(b.hwnd)
+			controller := w.act()
+			if w.owner == nil {
+				w.sheetFocus = b.hwnd
+			}
+			controller.OpenMedia(p.view.Level, p.view.Key, b.action)
+			if !controller.Busy() && w.sheet == nil {
+				w.sheetFocus = 0
+			}
+		}
 	default:
 		w.acting().Action(p.view.Level, b.action)
 	}
@@ -1319,11 +1380,32 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 	case wmKeyDown:
+		if w.mediaKey(msg) {
+			return true
+		}
 		switch msg.WParam {
+		case 0x1b: // Escape from a read-only multiline preview.
+			if item := w.mediaItem(msg.Window); item != nil {
+				handled, dismiss := previewEscape(w.owner != nil, item.spec.kind, msg.LParam&(1<<30) != 0)
+				if dismiss {
+					w.act().CloseSheet()
+				}
+				return handled
+			}
 		case 0xa6: // VK_BROWSER_BACK
 			w.act().Back()
 			return true
-		case 0x0d: // Enter on a list opens the focused row
+		case 0x0d: // Enter activates a card or opens the focused list row.
+			repeat := msg.LParam&(1<<30) != 0
+			if repeat && w.owner != nil {
+				return true // Held Enter may arrive after focus moves into a sheet.
+			}
+			if b := w.byHandle[msg.Window]; b != nil && b.kind == kindMedia {
+				if !repeat {
+					send(b.hwnd, bmClick, 0, 0)
+				}
+				return true
+			}
 			if p := w.paneOfList(msg.Window); p != nil {
 				if row := int(int32(send(p.list, lvmGetNextItem, ^uintptr(0), lvisFocused))); row >= 0 {
 					w.act().OpenRow(p.view.Level, row)
@@ -1331,6 +1413,7 @@ func (w *window) translate(msg *message) bool {
 				return true
 			}
 		}
+		return w.translateShortcut(msg)
 	case wmXButtonUp:
 		if uint16(msg.WParam>>16) == 1 { // XBUTTON1, the mouse's back button
 			w.act().Back()
@@ -1456,6 +1539,7 @@ func (w *window) destroy() {
 	for _, p := range w.panes {
 		if p != nil {
 			w.removeForm(p)
+			w.removeMedia(p)
 		}
 	}
 	if w.nav != 0 {
@@ -1471,6 +1555,8 @@ func (w *window) destroy() {
 		w.sheet.destroy()
 		w.sheet = nil
 	}
+	// DestroyWindow also destroys the attached menu bar and its submenus.
+	w.menu = appMenu{}
 	destroyWindow.Call(w.hwnd)
 	delete(windowsByHandle, w.hwnd)
 	if w.owner == nil {

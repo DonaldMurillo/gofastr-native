@@ -79,7 +79,7 @@ func editor(service *notes.Service, store *files.Store) nativeui.Render {
 		if note.ID == "" {
 			title, status, key = "New note", "Not saved yet · tap Done to save", "new"
 		}
-		actions := []nativeui.Action{{ID: "contacts", Label: "Pick contact"}, {ID: "contacts-multiple", Label: "Pick contacts"}, {ID: "save", Label: "Done", Primary: true, Commit: true}, {ID: "share", Label: "Share note", Icon: nativeui.IconShare}, {ID: "copy", Label: "Copy note"}, {ID: "calendar", Label: "Add to calendar"}, {ID: "export", Label: "Export"}}
+		actions := []nativeui.Action{{ID: "contacts", Label: "Pick contact"}, {ID: "contacts-multiple", Label: "Pick contacts"}, {ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}, {ID: "share", Label: "Share note", Icon: nativeui.IconShare}, {ID: "copy", Label: "Copy note"}, {ID: "calendar", Label: "Add to calendar"}, {ID: "export", Label: "Export"}}
 		if note.ID != "" {
 			actions = append(actions, nativeui.Action{ID: "save-copy", Label: "Save text as new note", Commit: true})
 			actions = append(actions, nativeui.Action{ID: "attach", Label: "Add file"}, nativeui.Action{ID: "attachments", Label: "Attachments"},
@@ -95,6 +95,10 @@ func editor(service *notes.Service, store *files.Store) nativeui.Render {
 			return nativeui.Screen{}, err
 		}
 		return nativeui.Screen{Title: title, Actions: actions, Components: components,
+			AppMenu: []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{
+				{ActionID: "save", Label: "Save note"},
+				{ActionID: "export", Label: "Export"},
+			}}},
 			Form: &nativeui.Form{Style: "document", DetailsTitle: "Note details", Status: status, Fields: []nativeui.Field{
 				{Key: "title", Label: "Title", Placeholder: "Title", Value: note.Title, Kind: "text", Style: "title", Required: true},
 				{Key: "body", Label: "Note", Placeholder: "Start writing…", Value: note.Body, Kind: "multiline"},

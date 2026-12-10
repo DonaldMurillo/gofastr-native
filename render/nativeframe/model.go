@@ -110,11 +110,12 @@ type PaneView struct {
 	// Primary is set.
 	Primary *ActionView
 	// More holds the actions without an icon, shown in the More menu.
-	More  []ActionView
-	List  *ListView
-	Form  *FormView
-	Text  string
-	Media []MediaView
+	More    []ActionView
+	AppMenu []nativeui.MenuGroup
+	List    *ListView
+	Form    *FormView
+	Text    string
+	Media   []MediaView
 	// Notice says what part of the screen this window does not draw yet.
 	Notice string
 }
@@ -238,6 +239,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		pane.Text = reason
 		return pane
 	}
+	pane.AppMenu = screen.AppMenu
 	for _, action := range screen.Actions {
 		view := ActionView{ID: action.ID, Label: action.Label, Icon: action.Icon, Primary: action.Primary}
 		switch {

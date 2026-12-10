@@ -22,6 +22,12 @@ const (
 // (when the form has a draft), Discard, and Keep Editing, the order Windows
 // apps use for Save, Don't Save and Cancel.
 func (w *window) Ask(prompt nativeframe.LeavePrompt, answer func(choice string)) {
+	w.menuPrompt = true
+	w.syncAppMenu()
+	defer func() {
+		w.menuPrompt = false
+		w.syncAppMenu()
+	}()
 	if w.ask != nil {
 		answer(w.ask(prompt))
 		return

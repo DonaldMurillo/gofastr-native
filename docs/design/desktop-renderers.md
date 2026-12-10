@@ -122,6 +122,7 @@ draws its frames; the GPU renderer draws the same frames.
 | Window and navigation | Top-level window; a Back button, Alt+Left, Browser Back and the mouse back button |
 | `Title`, `Prompt` | Window caption and a heading in the pane |
 | `Actions` | Icon buttons (Segoe Fluent Icons, Segoe MDL2 Assets on Windows 10) with the label as tooltip and accessible name; a More options menu for actions without an icon; an accent button for a primary action without one |
+| `AppMenu` | A native menu bar for the top screen, which is the detail when a list and detail are both open. Menu entries invoke existing screen actions with current editor values. The menu is disabled while a sheet, leave prompt, or pending command owns the window. |
 | `Tabs` | An owner-drawn list box as a left navigation pane |
 | `List` | List view in report mode, virtual (`LVS_OWNERDATA`), drawn two lines a row; beside the open row's screen when the window is wide enough, otherwise push |
 | `Form` fields | Edit (multiline for `multiline`), check box, drop-down combo box, date and time pickers (`DTS_SHOWNONE` for optional values); labels in a column; a document's details in a collapsible group |
@@ -152,6 +153,29 @@ The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
 the window thread, in the order they were made.
+
+### Keyboard shortcuts for screen actions
+
+The Win32 and Windows GPU renderers run named screen actions from an
+optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
+
+```go
+nativeui.Action{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}
+```
+
+Use `Ctrl+S` or `Ctrl+Shift+S` with one uppercase ASCII letter in place
+of S. Either form reserves A, C, H, I, J, M, V, X, Y and Z for editing
+and control input. Screen validation rejects unsupported spelling and
+duplicate chords within one screen. Different screens can reuse a chord.
+Renderers without shortcut support ignore the field and still show the
+action.
+
+The foreground window handles a fresh key press for its one visible
+pane. In a split view, focus must be in the pane that owns the action.
+An open sheet owns the shortcuts until it closes. Composition, menus
+and popup controls take precedence. Invoking a shortcut uses the same
+action handler, form values and pending-action guards as the button.
+Bindings live inside the app window.
 
 ## Linux: GTK 4
 
