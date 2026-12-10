@@ -282,23 +282,25 @@ public class DocumentScanFixture {
         require(!env.bridge.finished, "oversized PDF must not call finishImport");
         require(env.bridge.released.contains("pdf-too-big"), "oversized PDF must release bridge");
 
-        // 2. Android PdfDocument swallowing OutputStream IOException is still caught via output.failure.
+        // 2. Android PdfDocument swallowing an OutputStream IOException on a later chunk
+        // (after non-empty header bytes were written) is still caught via output.failure.
         PdfDocument.swallowWriteExceptions = true;
         try {
             env.bridge.reset();
-            env.bridge.failOnWrite = true;
+            env.bridge.failOnWriteCall = 2;
             env.start("pdf-swallow", 2, 4096, true, env.owner);
             writeFakeJpeg(env.host.lastCaptureFile(), "image/jpeg", 400, 300, ExifInterface.ORIENTATION_NORMAL);
             env.scan.activityResult(env.host.lastActivityCode, Activity.RESULT_OK);
             env.host.drainAll();
             env.host.lastDialog().clickPositive();
             env.host.drainAll();
+            require(env.bridge.written.size() > 0, "first chunk should write before injected failure");
             env.expectStatus("failed");
             require(!env.bridge.finished, "swallowed write error must not call finishImport");
             require(env.bridge.released.contains("pdf-swallow"), "swallowed write error must release bridge");
         } finally {
             PdfDocument.swallowWriteExceptions = false;
-            env.bridge.failOnWrite = false;
+            env.bridge.failOnWriteCall = 0;
         }
 
         // 3. Empty PDF write (0 bytes) is rejected.
@@ -352,6 +354,27 @@ public class DocumentScanFixture {
         require(!env.bridge.finished, "cancelled write must not call finishImport");
         require(env.bridge.released.contains("cancel-write"), "cancelled write must release bridge");
         require(env.outcomes.isEmpty(), "cancelled write must not settle a second time when worker finishes");
+
+        // 2b. Late pageRead finishing on main after scan cancelled during/after decode
+        // must recycle the decoded bitmap, show no choices dialog, and not settle again.
+        env.scan.resume();
+        env.bridge.reset();
+        env.start("late-page-read", 2, 4096, true, env.owner);
+        writeFakeJpeg(env.host.lastCaptureFile(), "image/jpeg", 400, 300, ExifInterface.ORIENTATION_NORMAL);
+        env.scan.activityResult(env.host.lastActivityCode, Activity.RESULT_OK);
+        require(env.host.workers.step(), "worker should decode captured page");
+        require(!Bitmap.ALL.isEmpty() && !Bitmap.ALL.get(Bitmap.ALL.size() - 1).recycled,
+            "decoded page should be live before late pageRead runs");
+        int dialogsBeforeLateRead = env.host.shownDialogs.size();
+        require(env.scan.cancel(), "cancel during READING should succeed");
+        env.expectStatus("cancelled");
+        require(env.host.main.step(), "main should deliver queued pageRead for dead task");
+        require(env.host.shownDialogs.size() == dialogsBeforeLateRead,
+            "late pageRead after cancel must not show a choices dialog");
+        require(env.outcomes.isEmpty(), "late pageRead after cancel must not settle again");
+        for (Bitmap bitmap : Bitmap.ALL) {
+            require(bitmap.recycled, "late pageRead after cancel must recycle its decoded bitmap");
+        }
 
         // 3. ownerLost: different owner is ignored; matching owner cancels even during CAMERA and finishes camera activity.
         env.bridge.reset();
@@ -468,6 +491,7 @@ public class DocumentScanFixture {
         int writeCalls;
         boolean finished;
         boolean failOnWrite;
+        int failOnWriteCall;
         final List<String> cancelled = new ArrayList<>();
         final List<String> released = new ArrayList<>();
 
@@ -484,7 +508,9 @@ public class DocumentScanFixture {
         }
         @Override public void writeImport(String id, byte[] bytes, int count) throws Exception {
             writeCalls++;
-            if (failOnWrite) throw new IOException("injected bridge failure");
+            if (failOnWrite || (failOnWriteCall > 0 && writeCalls >= failOnWriteCall)) {
+                throw new IOException("injected bridge failure");
+            }
             written.write(bytes, 0, count);
         }
         @Override public void finishImport(String id) { finished = true; }
