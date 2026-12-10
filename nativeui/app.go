@@ -391,7 +391,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		}), Requirement{Capability: CapabilityProgress})
 	}
 	if screen.List != nil {
-		for _, row := range screen.List.Rows {
+		for _, row := range screen.List.OrderedRows() {
 			if row.Destination == "" && (row.Disabled || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
 				continue
 			}
@@ -412,6 +412,9 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 				screen.requireAvailable(CapabilitySlider)
 			}
 		}
+	}
+	if screen.List != nil && len(screen.List.Sections) != 0 {
+		screen.requireAvailable(CapabilitySectionedList)
 	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)

@@ -162,6 +162,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			b := item.node.value.(Button)
 			add(accElement{
 				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Selected:  item.node.listSelected,
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
@@ -309,7 +310,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				})
 			}
 		case headingNode:
-			add(accElement{Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
+			add(accElement{Key: item.node.key, Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case statusNode:
 			add(accElement{Role: accStatusRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case textNode, paragraphNode:
