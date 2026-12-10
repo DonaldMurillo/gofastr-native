@@ -2,12 +2,10 @@ package desktop
 
 import (
 	"context"
-	"errors"
 	"image"
 	"image/draw"
 	"math"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -17,19 +15,12 @@ import (
 )
 
 const (
-	printPageLimit  = 64
-	printPDFTimeout = 10 * time.Second
-
-	printPageNumbers  = 0x00000002 // PD_PAGENUMS
 	printNoSelection  = 0x00000004 // PD_NOSELECTION
 	printReturnDC     = 0x00000100 // PD_RETURNDC
 	printDriverCopies = 0x00040000 // PD_USEDEVMODECOPIESANDCOLLATE
 	printHideFile     = 0x00100000 // PD_HIDEPRINTTOFILE
 	printNoCurrent    = 0x00800000 // PD_NOCURRENTPAGE
 	printGeneralPage  = 0xffffffff // START_PAGE_GENERAL
-	printDialogCancel = 0          // PD_RESULT_CANCEL
-	printDialogPrint  = 1          // PD_RESULT_PRINT
-	printDialogApply  = 2          // PD_RESULT_APPLY
 )
 
 var (
@@ -43,9 +34,6 @@ var (
 	printEndPage   = gdi32.NewProc("EndPage")
 	printEndDoc    = gdi32.NewProc("EndDoc")
 	printAbortDoc  = gdi32.NewProc("AbortDoc")
-
-	errPrintCancelled = errors.New("print cancelled")
-	errPrintFailed    = errors.New("print submission failed")
 )
 
 // windowsPrintAvailable checks the local APIs. Printer selection belongs to
@@ -79,7 +67,7 @@ func (w *screens) platformPDFPrinter(ctx context.Context) func(nativeui.PrintReq
 	if !windowsPrintAvailable() {
 		return nil
 	}
-	return w.windowsPDFPrinter(ctx, func(count uint32) (submitPDF, nativeui.EffectStatus) {
+	return w.pdfPrinter(ctx, inspectPrintPDF, func(count uint32) (submitPDF, nativeui.EffectStatus) {
 		var job windowsPrintJob
 		status := nativeui.EffectUnsupported
 		ebiten.RunOnMainThread(func() {
@@ -99,45 +87,9 @@ func (w *screens) platformPDFPrinter(ctx context.Context) func(nativeui.PrintReq
 	})
 }
 
-// The selected printer owns its device context until the submission worker
-// runs. The chooser is called on the controller thread, after PDF validation.
-type submitPDF func(context.Context, *files.Document) error
-
-func (w *screens) windowsPDFPrinter(ctx context.Context, choose func(uint32) (submitPDF, nativeui.EffectStatus)) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
-	return func(request nativeui.PrintRequest, answer func(nativeui.EffectStatus)) {
-		w.printWorkers.Add(1)
-		w.run(func() func() {
-			defer w.printWorkers.Done()
-			prep, cancel := context.WithTimeout(ctx, printPDFTimeout)
-			defer cancel()
-			count, err := inspectPrintPDF(prep, &request.PDF)
-			return func() {
-				if err == nil {
-					err = ctx.Err()
-				}
-				if err != nil {
-					answer(windowsPrintStatus(err))
-					return
-				}
-				submit, status := choose(count)
-				if submit == nil {
-					answer(status)
-					return
-				}
-				w.printWorkers.Add(1)
-				w.run(func() func() {
-					defer w.printWorkers.Done()
-					status := windowsPrintStatus(submit(ctx, &request.PDF))
-					return func() { answer(status) }
-				})
-			}
-		})
-	}
-}
-
 func inspectPrintPDF(ctx context.Context, file *files.Document) (count uint32, err error) {
 	err = withWindowsPDF(ctx, file, func(document *pdfCOM, pages uint32) error {
-		if pages == 0 || pages > printPageLimit {
+		if !validPrintRange(printPageRange{1, pages}, pages) {
 			return errPrintFailed
 		}
 		for index := range pages {
@@ -158,27 +110,6 @@ func inspectPrintPDF(ctx context.Context, file *files.Document) (count uint32, e
 		return ctx.Err()
 	})
 	return count, err
-}
-
-type printPageRange struct{ first, last uint32 }
-
-// Win32 PRINTDLGEXW. Pages in the dialog are numbered starting at 1.
-type printDialog struct {
-	size                          uint32
-	owner, devMode, devNames, dc  uintptr
-	flags, flags2, exclusionFlags uint32
-	rangeCount, rangeCapacity     uint32
-	pageRange                     *printPageRange
-	minPage, maxPage, copies      uint32
-	instance, template, callback  uintptr
-	propertyPageCount             uint32
-	propertyPages                 uintptr
-	startPage, resultAction       uint32
-}
-
-type windowsPrintJob struct {
-	dc uintptr
-	printPageRange
 }
 
 func chooseWindowsPrinter(owner uintptr, pageCount uint32) (windowsPrintJob, nativeui.EffectStatus) {
@@ -209,31 +140,11 @@ func chooseWindowsPrinter(owner uintptr, pageCount uint32) (windowsPrintJob, nat
 	return job, status
 }
 
-func printSelection(hr uintptr, dialog printDialog, pages printPageRange, count uint32) (windowsPrintJob, nativeui.EffectStatus) {
-	if hr != 0 {
-		return windowsPrintJob{}, nativeui.EffectFailed
-	}
-	switch dialog.resultAction {
-	case printDialogCancel, printDialogApply:
-		return windowsPrintJob{}, nativeui.EffectCancelled
-	case printDialogPrint:
-		if dialog.flags&printPageNumbers == 0 {
-			pages = printPageRange{1, count}
-		} else if dialog.rangeCount != 1 {
-			return windowsPrintJob{}, nativeui.EffectFailed
-		}
-		if dialog.dc != 0 && pages.first > 0 && pages.last >= pages.first && pages.last <= count {
-			return windowsPrintJob{dc: dialog.dc, printPageRange: pages}, nativeui.EffectCompleted
-		}
-	}
-	return windowsPrintJob{}, nativeui.EffectFailed
-}
-
 func submitWindowsPDF(ctx context.Context, job windowsPrintJob, file *files.Document) error {
 	load, cancel := context.WithTimeout(ctx, printPDFTimeout)
 	defer cancel()
 	return withWindowsPDF(load, file, func(document *pdfCOM, count uint32) error {
-		if job.first == 0 || job.last < job.first || job.last > count || count > printPageLimit {
+		if !validPrintRange(job.printPageRange, count) {
 			return errPrintFailed
 		}
 		if err := load.Err(); err != nil {
@@ -336,27 +247,4 @@ func drawPrintBitmap(dc uintptr, bitmap image.Image) error {
 		0, 0, uintptr(size.X), uintptr(size.Y), uintptr(unsafe.Pointer(&pixels.Pix[0])), uintptr(unsafe.Pointer(&header)),
 		0, 0x00CC0020) // DIB_RGB_COLORS, SRCCOPY
 	return gdiPrintError(r, err)
-}
-
-func gdiPrintError(result uintptr, err error) error {
-	if int32(result) > 0 {
-		return nil
-	}
-	if int32(result) == -3 || err == windows.ERROR_CANCELLED || err == windows.ERROR_PRINT_CANCELLED { // SP_USERABORT
-		return errPrintCancelled
-	}
-	return errPrintFailed
-}
-
-func windowsPrintStatus(err error) nativeui.EffectStatus {
-	switch {
-	case err == nil:
-		return nativeui.EffectCompleted
-	case errors.Is(err, errPDFUnavailable):
-		return nativeui.EffectUnsupported
-	case errors.Is(err, context.Canceled), errors.Is(err, errPrintCancelled):
-		return nativeui.EffectCancelled
-	default:
-		return nativeui.EffectFailed
-	}
 }

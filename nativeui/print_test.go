@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
 func TestPrintRequestValidation(t *testing.T) {
@@ -20,6 +21,9 @@ func TestPrintRequestValidation(t *testing.T) {
 	} {
 		if (PrintRequest{PDF: file}).Validate() == nil {
 			t.Errorf("accepted invalid PDF %q (%s, %d bytes)", file.Name, file.MediaType, len(file.Data))
+		}
+		if (ServiceRequest{ID: "print", Print: &PrintRequest{PDF: file}}).Validate() == nil {
+			t.Errorf("admitted invalid print service document %q (%s, %d bytes)", file.Name, file.MediaType, len(file.Data))
 		}
 	}
 	request := &ServiceRequest{ID: "print", Print: &PrintRequest{PDF: document}}
@@ -42,6 +46,115 @@ func TestPrintRequestValidation(t *testing.T) {
 	route := Route{Services: map[string]ServiceRespond{"print": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }}}
 	if _, err := new(App).result(t.Context(), route, Result{Service: request}, false); err == nil {
 		t.Fatal("a continuation can initiate printing")
+	}
+}
+
+func TestPrintActionPreservesDraft(t *testing.T) {
+	print := &ServiceRequest{ID: "print", Print: &PrintRequest{PDF: files.Document{
+		Name: "fixture.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4"),
+	}}}
+	for _, test := range []struct {
+		name, want string
+		commit     bool
+		saved      *SavedState
+		clear      bool
+	}{
+		{name: "normal action"},
+		{name: "commit action", want: "non-committing action", commit: true},
+		{name: "saved draft", want: "preserves the screen and editor", saved: &SavedState{Route: "/", DraftKey: "draft"}},
+		{name: "cleared draft", want: "preserves the screen and editor", clear: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/", Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Document", Actions: []Action{{ID: "print", Label: "Print PDF", Commit: test.commit}},
+						Form: &Form{Fields: []Field{{Key: "body", Kind: "text", Label: "Body"}}}}, nil
+				},
+				Actions: map[string]Handle{"print": func(context.Context, Request) (Result, error) {
+					return Result{Service: print, Saved: test.saved, ClearDraft: test.clear}, nil
+				}},
+				Services: map[string]ServiceRespond{"print": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := app.Dispatch(t.Context(), "/", "print", nil)
+			if test.want == "" {
+				if err != nil || response.Service == nil {
+					t.Fatalf("valid action did not request print: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("got %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestPrintContinuationRejectsScreenChangesAndOtherEffects(t *testing.T) {
+	print := &ServiceRequest{ID: "print", Print: &PrintRequest{PDF: files.Document{
+		Name: "fixture.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4"),
+	}}}
+	for _, test := range []struct {
+		name   string
+		result Result
+	}{
+		{"clear draft", Result{ClearDraft: true}},
+		{"navigate", Result{Navigation: &Navigation{Kind: "push", Route: "/other"}}},
+		{"request another service", Result{Service: &ServiceRequest{ID: "network", Network: &network.Request{Operation: network.Status}}}},
+		{"request files", Result{Files: &FileRequest{ID: "files", Export: &print.Print.PDF}}},
+		{"show a presentation", Result{Presentation: &Presentation{ID: "confirm", Kind: PresentationConfirmation,
+			Title: "Continue?", Choices: []PresentationChoice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}}}},
+		{"share text", Result{Share: "A new share"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			continuations := 0
+			app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Document", Text: "Print a PDF.", Actions: []Action{{ID: "print", Label: "Print PDF"}}}, nil
+			}, Actions: map[string]Handle{"print": func(context.Context, Request) (Result, error) {
+				return Result{Service: print}, nil
+			}},
+				Files: map[string]FileRespond{"files": func(context.Context, Request, FileResult) (Result, error) {
+					return Result{}, nil
+				}},
+				Presentations: map[string]Respond{"confirm": func(context.Context, Request, PresentationResult) (Result, error) {
+					return Result{}, nil
+				}},
+				Services: map[string]ServiceRespond{
+					"print": func(context.Context, Request, ServiceResult) (Result, error) {
+						continuations++
+						return test.result, nil
+					},
+					"network": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil },
+				}}, Route{Path: "/other", Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Other", Text: "Other screen."}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(cmd Command) Reply { return serviceCommand(t, t.Context(), runtime, cmd) }
+			hello := send(Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "gpu",
+				Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityPrint: SupportAvailable},
+				Operations:   map[Capability][]string{CapabilityPrint: {PrintPDFOperation}}}})
+			opened := send(Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			action := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "print", Action: "print", Revision: 1}
+			if got := send(action); got.Error != nil {
+				t.Fatal(got.Error)
+			}
+			action.Kind = "complete"
+			admitted := send(action)
+			if admitted.Error != nil || admitted.ServiceID == "" {
+				t.Fatalf("print admission failed: %+v", admitted)
+			}
+			action.Kind, action.RequestID, action.ServiceID = "service-result", "settle", admitted.ServiceID
+			action.ServiceResult = &ServiceResult{Status: EffectCompleted}
+			if got := send(action); got.Error == nil || continuations != 1 {
+				t.Fatalf("print exposed a continuation effect: %+v, calls=%d", got, continuations)
+			}
+		})
 	}
 }
 
