@@ -26,9 +26,20 @@ This repository holds two Go modules, tagged separately:
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
   Trusted Android WebView screens can also use `contacts/v1` `single-phone`
   to open the system contact picker after an explicit action.
+- Trusted Android WebView screens can use `notifications/v1` `status`,
+  `schedule` and `cancel` for one-shot local reminders. Go supplies the
+  reminder text, device-local time and tap route; only `schedule` can ask for
+  Android 13+ notification permission. The WebView app manifest now always
+  declares `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`, so the receiver
+  can restore pending reminders after a restart. See
+  [local reminders](docs/webview-hosting.md#local-reminders).
 - Native Android advertises `repeating-notifications/v1` for local reminders
   with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
   See [local reminders](docs/android.md#local-reminders).
+- Native Android screens can use `device/keepawake.Request` with the
+  `keep-awake/v1` `set` operation. The display override ends when the
+  app pauses or the user leaves the screen. No permission is needed.
+  See [Keep-awake](docs/android.md#keep-awake).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
@@ -183,6 +194,11 @@ This repository holds two Go modules, tagged separately:
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
+- AppKit advertises `sharing/v1` `text`. An explicit action can open the
+  system sharing chooser with one plain-text item and an optional subject,
+  anchored to the originating window or sheet. Attachments and shares from
+  continuations are refused. See
+  [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,

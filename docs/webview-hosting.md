@@ -40,6 +40,8 @@ Each operation is negotiated through the existing renderer hello.
 | `deviceinfo/v1` | `battery` | Power service available |
 | `network/v1` | `status` | `--network-status` and a connectivity service |
 | `contacts/v1` | `single-phone` | System Contact Picker or legacy phone row picker |
+| `notifications/v1` | `status` | Notification service available |
+| `notifications/v1` | `schedule`, `cancel` | Notification and alarm services available |
 
 `--network-status` declares `ACCESS_NETWORK_STATE`. The device and battery
 reads require no permissions. Discovery checks provider availability without
@@ -57,6 +59,25 @@ Backgrounding cancels pending snapshots. A contact pick can continue while
 the Android picker covers the activity. The host checks the document again
 on return and drops results for a replaced document.
 [AndroidX listener API](https://developer.android.com/reference/androidx/webkit/WebViewCompat.WebMessageListener)
+
+### Local reminders
+
+Go supplies the reminder identifier, text, device-local date and time, and
+registered tap route. The service channel sends only the operation and the
+admitted ID. The user confirms the operation in the service dialog.
+
+Only **Schedule reminder** can request Android 13+ notification permission.
+Status reports the stored reminder and whether Android permits its
+notifications. Cancel can remove the reminder even while notifications are
+disabled. A dismissal, denial, expired request, stopped activity or replaced
+document during the permission prompt cannot schedule a reminder.
+
+The Android host keeps up to 64 pending reminders per app. Scheduling the same
+identifier replaces its alarm. The manifest declares notification and boot
+permissions. The receiver restores future alarms after a restart or app update.
+Alarms are one-shot and inexact, so Android can delay delivery. A notification
+tap opens its local route, subject to the screen's departure check when the app
+is already open.
 
 The CLI downloads pinned AndroidX WebKit 1.7.0 and its dependencies from Google
 Maven, verifies their SHA-256 hashes, and keeps them in the build output's work
