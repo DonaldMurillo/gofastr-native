@@ -50,6 +50,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
 	}
+	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
+		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
+		return
+	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
 		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			// Older hosts treat every clipboard request as a text write.
@@ -206,7 +211,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, false)
+				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
 		}
 	}

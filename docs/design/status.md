@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android repeating reminders
+
+Native Android advertises `repeating-notifications/v1`. A local reminder can
+repeat every 24 hours or 7 days through the existing inexact alarm provider.
+The device resolves the first local date and time. Repeats stay on that fixed
+interval until the app cancels or replaces the identifier. See
+[local reminders](../android.md#local-reminders).
+
+Go checks cover request validation, capability admission and route registration.
+The controlled Java checks cover permission denial, replacement, cancellation,
+obsolete delivery and restore logic. The native renderer compiles against the
+Android SDK and generated Go bindings. Emulator service smoke, device
+scheduling and notification taps, reboot, and accessibility are **NOT RUN**.
+
 ## Android augmented reality
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
@@ -684,6 +698,16 @@ sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
 
+Win32 advertises the `multi-import` operation under `files/v1`. A
+`FileRequest.MultiPick` sets selection, per-file and combined byte limits.
+The host copies the selection into private snapshots and gives the Go
+continuation ordered handles after every copy succeeds. The importing
+window or sheet owns both dialogs. The Windows tests used controlled
+picker results on a private desktop. They checked the import order and
+bytes, copy cancellation, owner destruction, cleanup after a later file
+failed, and retention of the sheet draft and focus. Manual multi-file
+Open, hardware and accessibility checks were NOT RUN.
+
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
 clipboard text, clear the clipboard with empty text, or hand a validated
@@ -1010,6 +1034,26 @@ checks on other renderers are **NOT RUN**.
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
+
+### Sliders
+
+Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+The Gallery has a gain slider and a disabled reference. Win32 uses a native
+trackbar with a UI Automation provider that reports the range in app units.
+Windows GPU uses its existing slider and exposes the same value and step
+through RangeValue.
+
+The two Windows CLI builds succeeded. The hidden Win32 Gallery fixture sent
+keyboard messages and used a UI Automation client to read the label, bounds,
+step, and value and to set the gain. The GPU fixture exercised keyboard input
+and the RangeValue provider without opening a window. Both restored a draft
+and saved the current value through the Gallery action. Shared tests checked
+validation and refusal of fallback support. The two Windows synthetic
+profiles opened the slider. Other profiles refused it. Headless WebView
+Gallery refused the page in both phone layouts. The in-process Gallery test
+also checked the legacy POST refusal.
+Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
+and screen-reader speech are **NOT RUN**.
 
 ### Live updates
 

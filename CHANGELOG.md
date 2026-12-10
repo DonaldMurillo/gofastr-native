@@ -19,6 +19,9 @@ This repository holds two Go modules, tagged separately:
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
   Trusted Android WebView screens can also use `contacts/v1` `single-phone`
   to open the system contact picker after an explicit action.
+- Native Android advertises `repeating-notifications/v1` for local reminders
+  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
+  See [local reminders](docs/android.md#local-reminders).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
@@ -177,8 +180,15 @@ This repository holds two Go modules, tagged separately:
   The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Forms can declare a `slider` field with a bounded, whole-number
+  `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
+  WebView and other renderers without that capability refuse those forms.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
+- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+  Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
+  The continuation receives ordered opaque snapshots in `FileResult.Handles`
+  after every selected file copies successfully.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
   a named action in the focused pane or sheet on Windows Win32 and GPU.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen

@@ -1,9 +1,40 @@
 package notifications
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
+
+func TestRepeatIsOptionalAndOnlyValidForSchedules(t *testing.T) {
+	request := Request{Operation: Schedule, Identifier: "notes:1", Title: "Reminder", Route: "/notes/1", Date: "2028-02-29", Time: "09:00"}
+	for _, repeat := range []Repeat{"", RepeatEvery24Hours, RepeatEvery7Days} {
+		request.Repeat = repeat
+		if err := request.Validate(); err != nil {
+			t.Fatalf("repeat %q: %v", repeat, err)
+		}
+		data, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repeat == "" && strings.Contains(string(data), `"repeat"`) {
+			t.Fatalf("one-shot request includes repeat: %s", data)
+		}
+		var decoded Request
+		if err := json.Unmarshal(data, &decoded); err != nil || decoded != request {
+			t.Fatalf("request round trip: %+v, %v", decoded, err)
+		}
+	}
+	request.Repeat = Repeat("every-minute")
+	if request.Validate() == nil {
+		t.Fatal("accepted unsupported interval")
+	}
+	for _, operation := range []string{Cancel, Status} {
+		if err := (Request{Operation: operation, Identifier: request.Identifier, Repeat: RepeatEvery24Hours}).Validate(); err == nil {
+			t.Fatalf("%s accepted repeat", operation)
+		}
+	}
+}
 
 func TestRequestShapeAndDeviceLocalCalendar(t *testing.T) {
 	valid := Request{Operation: Schedule, Identifier: "notes:owned.note-1", Title: "Reminder", Body: "Body\nline", Route: "/notes/1", Date: "2028-02-29", Time: "23:59"}
