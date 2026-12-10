@@ -83,7 +83,7 @@ func TestWindowStreamFilesRoundTrip(t *testing.T) {
 			}
 			switch cmd.Kind {
 			case "hello":
-				if ops := cmd.Hello.Operations; len(ops) != 1 || !slices.Equal(ops[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation}) {
+				if ops := cmd.Hello.Operations; !slices.Equal(ops[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation}) {
 					t.Errorf("advertised operations %v", ops)
 				}
 			case "file-result":

@@ -1,8 +1,8 @@
-# Typed mobile file services
+# Typed file services
 
 The single Notes application now demonstrates **import, export, and private
-attachments** using shared Go screen/action definitions. UIKit and the mobile
-WebView renderer consume the same `nativeui.FileRequest`. Application authors
+attachments** using shared Go screen/action definitions. UIKit, AppKit and the
+mobile WebView renderer consume the same `nativeui.FileRequest`. Application authors
 write no JavaScript, Swift, HTML, CSS, or screen templates. The separate
 [photo capability](photos-services.md) also uses this lifecycle and private
 storage. Native Android uses the Storage Access Framework; see
@@ -142,7 +142,8 @@ cards. Storage alone does not add either representation to a screen.
 ## Renderer and runtime boundary
 
 - `files/v1` advertises compiled support, not a permission grant. UIKit supplies
-  document pickers; WebView explicitly advertises a browser fallback.
+  document pickers, AppKit supplies Open and Save As panels, and WebView
+  advertises a browser fallback.
 - Runtime issues an opaque `fileId` during read-only `complete` settlement.
   `file-result` requires the issuing connection, screen, request identity, and
   that exact pending ID. There is one foreground slot per connection, shared
@@ -154,6 +155,11 @@ cards. Storage alone does not add either representation to a screen.
 - UIKit reads/copies selected files off the UI thread and releases temporary
   access. Only bounded bytes and metadata cross the Go boundary. No paths, URLs,
   or arbitrary filesystem permissions are handed to application screens.
+- AppKit attaches each panel to the action's window or app sheet. It rechecks
+  the pick's extension and byte limit, coordinates reads and atomic writes on a
+  worker, and releases any security-scoped access after the transfer. It
+  reports cancellation and provider errors with shared result statuses. The
+  editor stays open after Save As and its draft remains available.
 - Browser selection/download needs an explicit user gesture after the Go
   response. The library supplies that dialog; a browser download means
   **download initiated**, not independently verified external persistence.
@@ -168,7 +174,8 @@ add remote executable presentation or upload attachments to a server.
   line becomes its title (an initial Markdown `# ` is removed); remaining text
   becomes the body. Empty, binary, oversized, or invalid notes do not save.
 - **Note → Export:** export the current title/body as Markdown, including
-  unsaved edits. Cancelling leaves the note and draft unchanged.
+  unsaved edits. On AppKit, Export is in the editor's More menu and opens Save As.
+  Cancelling leaves the note and draft unchanged.
 - **Saved note → More → Add file:** attach a file directly, then see its filename,
   type, and size below the note body. **More → Attachments** opens the full list.
   Opening a card shows its detail screen, export, and removal confirmation.

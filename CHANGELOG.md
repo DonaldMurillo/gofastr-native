@@ -91,6 +91,10 @@ This repository holds two Go modules, tagged separately:
   selection, whose row IDs go to the list's actions. `sheet` navigation
   opens a window sheet, and presentations (confirmations and option
   dialogs) open as alert sheets.
+- AppKit supports Open and Save As for `files/v1` documents up to 1 MiB.
+  A panel belongs to the initiating window or sheet. Save As exports the
+  submitted bytes and keeps the editor draft open. See
+  [typed file services](docs/files-services.md).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
@@ -197,6 +201,9 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
+- Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
+  and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
+  to the system URL handler while the editor keeps its draft.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
