@@ -35,6 +35,9 @@ type Screen struct {
 	// a StreamPick. Commit imported content in the file continuation. The
 	// action's button still opens the file picker.
 	FileDropAction string `json:"fileDropAction,omitempty"`
+	// NotificationAreaMenu adds entries to the opt-in Windows notification
+	// icon's context menu while this screen is active in the main window.
+	NotificationAreaMenu []MenuEntry `json:"notificationAreaMenu,omitempty"`
 }
 
 // Progress is a read-only, determinate indicator. Label names the task.

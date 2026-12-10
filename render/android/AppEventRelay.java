@@ -13,21 +13,20 @@ final class AppEventRelay {
     private final String connection;
     private final Call call;
     private final Executor main, control, waits;
-    private final Function<Consumer<JSONObject>, Runnable> observe;
-    private boolean closed, visible, ready, waiting;
+    private final Observation network, battery;
+    private boolean closed, visible, ready;
     private volatile long epoch;
-    private long generation;
-    private volatile Object observation;
-    private Runnable cancel;
 
     AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
-                  Function<Consumer<JSONObject>, Runnable> observe) {
+                  Function<Consumer<JSONObject>, Runnable> observeNetwork,
+                  Function<Consumer<JSONObject>, Runnable> observeBattery) {
         this.connection = connection;
         this.call = call;
         this.main = main;
         this.control = control;
         this.waits = waits;
-        this.observe = observe;
+        network = new Observation("network", observeNetwork);
+        battery = new Observation("battery", observeBattery);
     }
 
     void visibility(boolean visible) {
@@ -35,67 +34,98 @@ final class AppEventRelay {
         this.visible = visible;
         ready = false;
         long current = ++epoch;
-        generation = 0;
-        stopObserver();
+        network.reset();
+        battery.reset();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
                     "lifecycle", visible ? "foreground" : "background"));
-            if (visible && observe != null && reply != null && !reply.has("error")) {
+            if (visible && reply != null && !reply.has("error")) {
                 main.execute(() -> {
                     if (closed || current != epoch) return;
                     ready = true;
-                    poll();
+                    network.poll();
+                    battery.poll();
                 });
             }
         });
     }
 
-    private void poll() {
-        if (closed || !ready || waiting) return;
-        waiting = true;
-        long current = epoch, cursor = generation;
-        waits.execute(() -> {
-            JSONObject reply = current == epoch
-                    ? send(JSON.object("kind", "network-interest", "connection", connection, "eventGeneration", cursor))
-                    : null;
-            JSONObject demand = reply == null ? null : reply.optJSONObject("networkWatch");
-            main.execute(() -> interest(current, demand));
-        });
-    }
+    private final class Observation {
+        private final String kind;
+        private final Function<Consumer<JSONObject>, Runnable> observe;
+        private long generation;
+        private boolean waiting;
+        private volatile Object lease;
+        private Runnable cancel;
 
-    private void interest(long current, JSONObject demand) {
-        waiting = false;
-        if (closed || !ready) return;
-        if (current != epoch) {
+        Observation(String kind, Function<Consumer<JSONObject>, Runnable> observe) {
+            this.kind = kind;
+            this.observe = observe;
+        }
+
+        void poll() {
+            if (observe == null || closed || !ready || waiting) return;
+            waiting = true;
+            long current = epoch, cursor = generation;
+            waits.execute(() -> {
+                JSONObject reply = current == epoch
+                        ? send(JSON.object("kind", kind + "-interest", "connection", connection, "eventGeneration", cursor))
+                        : null;
+                JSONObject demand = reply == null ? null : reply.optJSONObject(kind + "Watch");
+                main.execute(() -> interest(current, demand));
+            });
+        }
+
+        private void interest(long current, JSONObject demand) {
+            waiting = false;
+            if (closed || !ready) return;
+            if (current != epoch) {
+                poll();
+                return;
+            }
+            if (demand == null) {
+                stop();
+                return;
+            }
+            long next = demand.optLong("generation");
+            if (next != generation) {
+                stop();
+                generation = next;
+                if (demand.optBoolean("active")) start(next);
+            }
             poll();
-            return;
         }
-        if (demand == null) {
-            stopObserver();
-            return;
-        }
-        long next = demand.optLong("generation");
-        if (next != generation) {
-            stopObserver();
-            generation = next;
-            if (demand.optBoolean("active")) {
-                Object lease = new Object();
-                observation = lease;
-                try {
-                    cancel = observe.apply(status -> {
-                        if (observation != lease) return;
-                        control.execute(() -> {
-                            if (observation == lease) send(JSON.object("kind", "network-change", "connection", connection,
-                                    "eventGeneration", next, "networkChange", status));
-                        });
+
+        private void start(long next) {
+            Object currentLease = new Object();
+            lease = currentLease;
+            try {
+                cancel = observe.apply(status -> {
+                    if (lease != currentLease) return;
+                    control.execute(() -> {
+                        if (lease == currentLease) send(JSON.object("kind", kind + "-change", "connection", connection,
+                                "eventGeneration", next, kind + "Change", status));
                     });
-                } catch (RuntimeException failure) {
-                    observation = null;
-                    Log.w("gofastr-native", "Could not observe network status", failure);
-                }
+                });
+            } catch (RuntimeException failure) {
+                lease = null;
+                Log.w("gofastr-native", "Could not observe " + kind + " status", failure);
             }
         }
-        poll();
+
+        void reset() {
+            generation = 0;
+            stop();
+        }
+
+        private void stop() {
+            lease = null;
+            Runnable previous = cancel;
+            cancel = null;
+            if (previous == null) return;
+            try { previous.run(); }
+            catch (RuntimeException failure) { Log.w("gofastr-native", "Could not stop " + kind + " observation", failure); }
+        }
     }
 
     private JSONObject send(JSONObject request) {
@@ -109,15 +139,7 @@ final class AppEventRelay {
     void close() {
         closed = true;
         epoch++;
-        stopObserver();
-    }
-
-    private void stopObserver() {
-        observation = null;
-        Runnable previous = cancel;
-        cancel = null;
-        if (previous == null) return;
-        try { previous.run(); }
-        catch (RuntimeException failure) { Log.w("gofastr-native", "Could not stop network observation", failure); }
+        network.reset();
+        battery.reset();
     }
 }

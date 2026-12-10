@@ -50,6 +50,8 @@ type Fixture struct {
 	First string
 	// AppMenu supplies menu groups for the fixture's tabbed screens.
 	AppMenu func(nativeui.Screen) []nativeui.MenuGroup
+	// NotificationAreaMenu supplies notification-area actions for tabbed screens.
+	NotificationAreaMenu func(nativeui.Screen) []nativeui.MenuEntry
 
 	// live guards the /live list's rows, data version and watch, which
 	// the runtime reads on its own goroutines.
@@ -76,6 +78,9 @@ func New(t testing.TB) *Fixture {
 		screen.Tabs, screen.ActiveTab = fixtureTabs, active
 		if f.AppMenu != nil {
 			screen.AppMenu = f.AppMenu(screen)
+		}
+		if f.NotificationAreaMenu != nil {
+			screen.NotificationAreaMenu = f.NotificationAreaMenu(screen)
 		}
 		return screen
 	}

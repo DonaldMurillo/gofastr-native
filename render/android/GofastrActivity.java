@@ -53,12 +53,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean biometricsEnabled() { return false; }
     protected boolean widgetsEnabled() { return false; }
     protected boolean backgroundRefreshEnabled() { return false; }
+    protected Map<String, Integer> backgroundJobIDs() { return java.util.Collections.emptyMap(); }
     protected IAP createIAP(BooleanSupplier foreground) { return null; }
     private static final ExecutorService lifecycle = Executors.newSingleThreadExecutor();
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
-    private final ExecutorService eventWaits = Executors.newSingleThreadExecutor();
+    // Network and battery each hold an independent long poll.
+    private final ExecutorService eventWaits = Executors.newFixedThreadPool(2);
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
     private boolean backendAcquired;
@@ -122,6 +124,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
+                caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
@@ -130,6 +133,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
+                operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -138,12 +142,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONObject contract = reply.optJSONObject("contract");
                 JSONObject acceptedOperations = contract == null ? null : contract.optJSONObject("operations");
                 JSONArray network = acceptedOperations == null ? null : acceptedOperations.optJSONArray("network/v1");
-                boolean canObserve = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
+                JSONArray deviceInfo = acceptedOperations == null ? null : acceptedOperations.optJSONArray("deviceinfo/v1");
+                boolean canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
+                boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
                 main.post(() -> {
                     if (destroyed) return;
                     if (eventSource) {
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
-                                canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null);
+                                canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
+                                canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null);
                         events.visibility(appVisible);
                     }
                     started = true;
@@ -318,6 +325,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // A binding built against an older Go runtime can still render.
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
             if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+            hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
             return command(JSON.object("kind", "hello", "hello", hello));
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.

@@ -661,6 +661,17 @@ copies bytes on a worker and reports the result through the runtime.
 Paths stay in the host. Save As installs the completed export after the
 source and temporary file close.
 
+Win32 also advertises the `drop` operation. `Screen.FileDropAction` opts
+the front pane or open modal sheet into a client-area drop of one file. The
+declared import action receives the current draft values. The window or
+sheet owns the same cancellable copy dialog used by Open. Gallery's Files
+pane uses its existing streamed import and accepts files up to 64 MiB.
+Win32 message fixtures checked drop registration, handle release, split
+pane and sheet ownership, stale revisions, size limits, cancellation,
+scratch cleanup, and draft and focus preservation. Manual Explorer drag
+and drop, real keyboard input, and assistive technology acceptance for
+file drops were NOT RUN.
+
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
 with Escape. Save As wrote the current draft, and the editor still marked it
@@ -680,6 +691,17 @@ HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
+
+Win32 and Windows GPU also advertise `read-image` and `write-image` for
+`clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
+read or copy the registered Windows `PNG` format, up to 1 MiB and 2048 pixels
+per side. Other clipboard formats are outside the image operation's support.
+Windows fixtures checked PNG transfer with local memory, missing formats,
+invalid data, busy access, foreground denial and owner loss. The controller
+test kept the current draft and settled an image read once after an
+acknowledgement was lost. Live clipboard and cross-application round trips,
+hardware acceptance, screen-reader checks and other-platform runtime
+acceptance for clipboard images: NOT RUN.
 
 On supported Windows systems, Win32 and GPU advertise `text` for
 `sharing/v1`. An explicit action hands bounded text and its optional title
@@ -714,13 +736,23 @@ and the window's icon. Open restores or activates the window or its active
 modal dialog. Close follows the main window's draft guard. An approved close
 stops the app and removes the icon.
 
+The active main-window screen can add declared actions through
+`NotificationAreaMenu`. Win32 restores the window before dispatch and uses
+the screen's current editor values. Modal ownership and pending commands
+block screen actions. Changed screens, changed menus, and re-registered
+icons invalidate older selections. Native Notes exposes **Save note** from
+its editor.
+
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
 `TaskbarCreated` message. The shell reported no icon after deletion. A
 private Windows desktop test sent activation callbacks to restore a
 minimized window and exercised Close on a dirty sheet. Keep Editing
 preserved the sheet and its text. Discard closed the app and removed the
-icon. Native Notes built through the CLI with and without the icon.
+icon. Native Notes built through the CLI with and without the icon. A
+private desktop fixture checked the popup's labels, active detail screen,
+submission of live editor text, and rejection after screen, owner, command,
+or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
@@ -1075,11 +1107,15 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-AppKit advertises `files/v1` for bounded documents. Actions open a
-single-file Open or Save As panel on the initiating window or app sheet.
-File I/O runs off the UI thread, enforces the requested pick limit and
-the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
-the draft open. See [typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents and single-file
+streams under `files/v1`. Actions open an Open or Save As panel on the
+initiating window or app sheet. File I/O runs off the UI thread and paths
+stay inside the host. Small documents retain the 1 MiB ceiling, while
+streams use bounded chunks and enforce the application's import limit.
+An import yields a process-owned Go handle. Save As keeps the draft open
+and replaces the destination after the streamed copy closes successfully.
+The owning window or app sheet holds the cancellable copy sheet. See
+[typed file services](../files-services.md).
 
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
@@ -1090,8 +1126,10 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look, streamed transfers, playback, and share and clipboard
-services remain unavailable in AppKit.
+Quick Look and playback remain unavailable. Clipboard, URL and sharing
+actions, drag and drop, application-defined menus and key equivalents,
+multiple windows, and a menu-bar item remain under
+[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1183,6 +1221,20 @@ The Swift SDK test covers transfer limits, provider error mapping,
 duplicate callbacks and settlement after a lost acknowledgement.
 File-action VoiceOver, full keyboard-only navigation, cloud-provider
 transfers and Intel runtime checks were NOT RUN.
+
+For streams, the AppKit executable fixture on macOS 27.2.1 with the
+macOS 27.2 SDK exported and re-imported 2,097,169 matching bytes through
+controlled chooser callbacks. It exercised copy-sheet ownership, chooser
+and copy cancellation, loss of the initiating app sheet, one result per
+operation, and removal of staging files. Cancellation and an export
+source error both preserved the prior destination bytes. The normal
+native CLI built and signed Gallery. A fixture linked to that Go framework
+exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
+Go import continuation.
+
+NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+cloud and sandboxed file providers, and macOS 14 or Intel runtime
+acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -1567,6 +1619,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - On Windows, `nativeui.Action.Shortcut` invokes screen actions from
   the focused pane or active sheet. See the [contract and Windows test
   coverage](#windows-native-renderer).
+- On Windows, `nativeui.Screen.AppMenu` shows the top screen's native menu
+  bar, including when the top screen is beside its list. A sheet, prompt
+  or pending command disables the bar. Selecting an item uses the screen's
+  current editor values. Notes offers Save note and Export in its File menu.
+  A Windows fixture selected menu items through the system menu loop on a
+  private desktop. It checked draft submission, modal ownership and release
+  of replaced menu handles. An opt-in DirectX fixture at 150% display
+  scaling kept the client and framebuffer sizes and editor focus through
+  menu attachment, selection and removal. Interactive GPU menu use, GPU
+  hardware and assistive technology acceptance: NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -1589,7 +1651,7 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window advertises clipboard reading and writing
+- On Windows, the GPU window advertises text and PNG clipboard reading and writing
   and external HTTP(S) handoff, plus text sharing when the chooser is available.
   It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
   service protocol as Win32. GPU screen tests with simulated handlers
@@ -2354,9 +2416,9 @@ Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
-requests on native Android without permissions or opt-in flags. The devicefeatures
-demo displays both snapshots. iOS and WebView return unsupported and do not
-advertise support. Android 14 emulator acceptance compared model/API with system
+requests on native Android and UIKit without permissions or opt-in flags. The
+devicefeatures demo displays both snapshots. WebView reports unsupported.
+Android 14 emulator acceptance compared model/API with system
 properties and displayed an injected 42% AC-charging battery snapshot.
 Physical-device acceptance is NOT RUN.
 
@@ -2389,6 +2451,15 @@ identifiers and its own Go API, passed forced runs on an Android 14 x86-64
 emulator, including one in a service-only process after `am kill` and schedule
 persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
+
+[Named background jobs](../background-refresh.md#named-jobs-on-android) use a
+separate native Android opt-in. Go contract tests and a controlled JVM scheduler
+fixture cover independent status, replacement, cancellation, constraints,
+stale delivery, restored scheduler records and legacy refresh compatibility.
+The named JobService compiles against the Android SDK and generated Go
+bindings. Android runtime, reboot, timing and accessibility acceptance are
+NOT RUN for named jobs.
+
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
@@ -2421,6 +2492,13 @@ device-features demo reads the latest event alongside its existing snapshot
 action. Go and mocked Android provider tests cover delivery and cancellation.
 Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
 accessibility acceptance for these subscriptions are **NOT RUN**.
+
+Native Android also advertises `deviceinfo.ObserveBattery` when the Go runtime
+owns app events. `AppEvents.SubscribeBattery` reports typed snapshots and
+distinct changes in the foreground. Its receiver is released on last unsubscribe,
+backgrounding, activity destruction or host loss. Go and JVM tests cover
+discovery, ordering and teardown. Emulator, physical battery and accessibility
+acceptance for battery observation are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
