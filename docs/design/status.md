@@ -665,6 +665,15 @@ could not be confirmed, keeping the newer typing. Validation errors show
 under their fields. A saved new item stays open with its row selected. A
 row or tab chosen while a request runs opens after it.
 
+Screens with `AppMenu` show a native menu bar for the top screen. Its
+commands use the current form values, including unsaved text. A sheet, leave
+prompt, or pending command disables the bar. The Notes editor offers
+Save note and Export under File. Windows tests check command mapping,
+draft submission, modal ownership and menu cleanup. On a private Windows
+desktop, the built Notes app entered native menu mode through
+`SC_KEYMENU` and ran Save note with posted Down and Enter keys.
+Physical keyboard, UI Automation and screen-reader checks are NOT RUN.
+
 Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
 150% scaling, in dark app mode:
 

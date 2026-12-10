@@ -98,6 +98,8 @@ This repository holds two Go modules, tagged separately:
   `build --platform windows --renderer native` writes `<Exe>.exe` and
   `run` starts it. See
   [status](docs/design/status.md#windows-native-renderer).
+- Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
+  offers Save note and Export in the editor's File menu.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or

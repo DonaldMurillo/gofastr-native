@@ -125,6 +125,9 @@ type window struct {
 	danger                       map[uintptr]bool // error messages
 	access                       *accessProps
 	reconciling                  bool
+	menu                         appMenu
+	menuTracking                 bool
+	menuPrompt                   bool
 	divider                      int
 	navWidth                     int
 	closing                      bool
@@ -599,6 +602,7 @@ func (w *window) update() {
 		frame = w.controller.Frame(true)
 	}
 	w.show(frame)
+	w.syncAppMenu()
 	w.updateSheet(frame.Sheet)
 }
 
@@ -1086,6 +1090,18 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmCommand:
 		w.command(int(uint16(wparam)), uint16(wparam>>16), lparam)
 		return 0
+	case wmMenuCommand:
+		w.menuCommand(lparam, wparam)
+		return 0
+	case wmEnterMenuLoop:
+		if w.menu.bar != 0 && wparam == 0 { // the menu bar, outside TrackPopupMenu
+			w.menuTracking = true
+		}
+	case wmExitMenuLoop:
+		if wparam == 0 && w.menuTracking {
+			w.menuTracking = false
+			w.post(w.syncAppMenu)
+		}
 	case wmNotify:
 		if lparam != 0 {
 			return w.notify(*(**notification)(unsafe.Pointer(&lparam)), lparam)
@@ -1465,6 +1481,8 @@ func (w *window) destroy() {
 		w.sheet.destroy()
 		w.sheet = nil
 	}
+	// DestroyWindow also destroys the attached menu bar and its submenus.
+	w.menu = appMenu{}
 	destroyWindow.Call(w.hwnd)
 	delete(windowsByHandle, w.hwnd)
 	if w.owner == nil {
