@@ -57,7 +57,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	android := make(map[string]string)
 	activity := read("render/android/GofastrActivity.java")
-	androidHello := block(activity, "Map<String,String> caps =", "caps.putAll(")
+	androidHello := block(activity, "Map<String,String> caps =", "Map<String,List<String>> operations =")
 	for _, match := range regexp.MustCompile(`"([a-z]+)"`).FindAllStringSubmatch(block(androidHello, "new String[]{", "}"), -1) {
 		android[match[1]+"/v1"] = "available"
 	}
@@ -72,6 +72,13 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android window brightness declaration")
 	}
 	android[brightnessCapability[1]] = brightnessSupport[1]
+	if strings.Contains(androidHello, "caps.put(BluetoothLE.CAPABILITY,") {
+		bluetooth := regexp.MustCompile(`CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/BluetoothLE.java"))
+		if len(bluetooth) != 2 {
+			t.Fatal("could not find the Android Bluetooth LE capability declaration")
+		}
+		android[bluetooth[1]] = ""
+	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
 	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
 	if len(oauth) != 2 || !strings.Contains(androidHello, "caps.put(OAuthLogin.CAPABILITY,") {
@@ -98,9 +105,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	webview["files/v1"] = files[1]
 
+	appkit := read("render/macos/GofastrMac.swift")
+	appkitOperations := make(map[string][]string)
+	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(block(appkit, "var operations = [", "let hello:"), -1) {
+		for _, operation := range quoted.FindAllStringSubmatch(match[2], -1) {
+			appkitOperations[match[1]] = append(appkitOperations[match[1]], operation[1])
+		}
+	}
 	declarations := map[string]map[string]string{
 		"android": android, "uikit": ios, "webview": webview,
-		"appkit": dictionaryFacts(block(read("render/macos/GofastrMac.swift"), "let capabilities = [", "]")),
+		"appkit": dictionaryFacts(block(appkit, "let capabilities = [", "]")),
 	}
 	constants := make(map[string]string)
 	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
@@ -114,6 +128,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
+			operations = windowsGPUOperations
+		} else if match[1] == "CapabilityOCR" {
 			operations = windowsGPUOperations
 		}
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
@@ -186,6 +202,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			}
 			if declared, ok := desktopOperations[profile.Name]; ok && !maps.EqualFunc(profile.Operations, declared, slices.Equal[[]string]) {
 				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, declared)
+			}
+			if profile.Name == "appkit" && !maps.EqualFunc(profile.Operations, appkitOperations, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, appkitOperations)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {
