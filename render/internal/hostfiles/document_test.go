@@ -5,6 +5,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -56,6 +57,32 @@ func TestTransferDocumentImport(t *testing.T) {
 			t.Fatalf("special-file import = %+v", result)
 		}
 	})
+}
+
+func TestOversizedDocumentImportUsesBoundedMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oversized.txt")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncateErr := file.Truncate(64 << 20)
+	closeErr := file.Close()
+	if truncateErr != nil || closeErr != nil {
+		t.Fatalf("create oversized fixture: truncate %v, close %v", truncateErr, closeErr)
+	}
+
+	request := nativeui.FileRequest{Pick: &files.Pick{Title: "Import", MaxBytes: 4}}
+	var start, end runtime.MemStats
+	runtime.ReadMemStats(&start)
+	result := TransferDocument(path, request)
+	runtime.ReadMemStats(&end)
+
+	if result.Status != nativeui.EffectFailed || result.File != nil {
+		t.Fatalf("oversized import = %+v, want failure without file data", result)
+	}
+	if allocated := end.TotalAlloc - start.TotalAlloc; allocated >= 1<<20 {
+		t.Fatalf("oversized import allocated %d bytes, want less than 1 MiB", allocated)
+	}
 }
 
 func TestTransferDocumentExport(t *testing.T) {
