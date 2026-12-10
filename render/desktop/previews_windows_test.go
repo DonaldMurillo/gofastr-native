@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"image"
 	"image/color"
 	"math"
 	"os"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )

@@ -57,12 +57,27 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	android := make(map[string]string)
 	activity := read("render/android/GofastrActivity.java")
-	androidHello := block(activity, "Map<String,String> caps =", "caps.putAll(")
+	androidHello := block(activity, "Map<String,String> caps =", "Map<String,List<String>> operations =")
 	for _, match := range regexp.MustCompile(`"([a-z]+)"`).FindAllStringSubmatch(block(androidHello, "new String[]{", "}"), -1) {
 		android[match[1]+"/v1"] = "available"
 	}
 	for _, match := range regexp.MustCompile(`caps\.put\("([a-z-]+/v1)",\s*(?:"(available|fallback|unavailable)")?`).FindAllStringSubmatch(androidHello, -1) {
 		android[match[1]] = match[2]
+	}
+	brightness := read("render/android/WindowBrightness.java")
+	brightnessCapability := regexp.MustCompile(`\bCAPABILITY\s*=\s*"([a-z-]+/v1)"`).FindStringSubmatch(brightness)
+	brightnessSupport := regexp.MustCompile(`caps\.put\(WindowBrightness\.CAPABILITY,\s*"(available|fallback|unavailable)"\)`).FindStringSubmatch(activity)
+	brightnessOps := regexp.MustCompile(`\bSET\s*=\s*"([a-z-]+)",\s*RESET\s*=\s*"([a-z-]+)"`).FindStringSubmatch(brightness)
+	if len(brightnessCapability) != 2 || len(brightnessSupport) != 2 || len(brightnessOps) != 3 {
+		t.Fatal("could not find the Android window brightness declaration")
+	}
+	android[brightnessCapability[1]] = brightnessSupport[1]
+	if strings.Contains(androidHello, "caps.put(BluetoothLE.CAPABILITY,") {
+		bluetooth := regexp.MustCompile(`CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/BluetoothLE.java"))
+		if len(bluetooth) != 2 {
+			t.Fatal("could not find the Android Bluetooth LE capability declaration")
+		}
+		android[bluetooth[1]] = ""
 	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
 	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
@@ -70,6 +85,18 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android OAuth capability declaration")
 	}
 	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
+	orientationSource := read("render/android/ScreenOrientation.java")
+	orientation := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(orientationSource)
+	if len(orientation) != 2 || !strings.Contains(androidHello, `caps.put(ScreenOrientation.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, "operations.put(ScreenOrientation.CAPABILITY, ScreenOrientation.operations())") {
+		t.Fatal("could not find the Android orientation capability and operations")
+	}
+	android[orientation[1]] = "available"
+	orientationConstants := block(orientationSource, "private static final String PORTRAIT", ";")
+	var orientationOperations []string
+	for _, match := range quoted.FindAllStringSubmatch(orientationConstants, -1) {
+		orientationOperations = append(orientationOperations, match[1])
+	}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -106,18 +133,23 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		constants[match[1]] = match[2]
 	}
 	windowsOperations := make(map[string][]string)
+	windowsGPUOperations := make(map[string][]string)
 	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
 	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
 		sourcePath := "device/" + match[2] + "/" + match[2] + ".go"
+		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
+		} else if match[1] == "CapabilityOCR" {
+			// OCR is Windows GPU only; both Windows renderers print.
+			operations = windowsGPUOperations
 		}
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
 		capability := constants[match[1]]
 		if len(operation) != 2 || capability == "" {
 			t.Fatalf("could not resolve %s", match[0])
 		}
-		windowsOperations[capability] = append(windowsOperations[capability], operation[1])
+		operations[capability] = append(operations[capability], operation[1])
 	}
 	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
 		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
@@ -132,7 +164,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
-	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsOperations}
+	maps.Copy(windowsGPUOperations, windowsOperations)
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations}
 	for renderer, operations := range desktopOperations {
 		for capability := range operations {
 			declarations[renderer][capability] = "available"
@@ -156,8 +189,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				return
 			}
 			if profile.Name == "android" {
+				if modes := profile.Operations[brightnessCapability[1]]; !slices.Equal(modes, brightnessOps[1:]) {
+					t.Errorf("brightness operations are %v in the profile and %v in the renderer", modes, brightnessOps[1:])
+				}
 				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
 					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
+				}
+				if modes := profile.Operations[orientation[1]]; !slices.Equal(modes, orientationOperations) {
+					t.Errorf("orientation operations are %v in the profile and %v in the renderer", modes, orientationOperations)
 				}
 			}
 			if profile.Name == "uikit" {

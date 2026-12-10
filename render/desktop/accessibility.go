@@ -59,12 +59,14 @@ func (r accRole) selectionItem() bool      { return r == accRowRole || r == accT
 type accElement struct {
 	Key       string // scene node key; the owning table's key for rows
 	Row       int    // -1 for controls, >= 0 for indexed children
+	RowID     string // identity independent of the index for reorderable rows
 	Role      accRole
 	Name      string
 	Value     string // committed field text, selected option, or row cells
 	Help      string // field error text, exposed as UIA HelpText
 	Enabled   bool
-	ReadOnly  bool
+	ReadOnly  bool // a field that takes the focus but refuses edits
+	Password  bool
 	Checked   bool
 	Selected  bool
 	Expanded  bool
@@ -99,12 +101,16 @@ type accSnapshot struct {
 type accKey struct {
 	key    string
 	row    int
+	rowID  string
 	static bool
 }
 
 func accID(key string, row int) accKey { return accKey{key: key, row: row} }
 
 func (e accElement) identity() accKey {
+	if e.RowID != "" {
+		return accKey{key: e.Key, rowID: e.RowID}
+	}
 	return accKey{key: e.Key, row: e.Row, static: e.static}
 }
 
@@ -162,6 +168,8 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			b := item.node.value.(Button)
 			add(accElement{
 				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Help:      item.node.help,
+				Selected:  item.node.listSelected,
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
@@ -258,13 +266,16 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				role = accAreaRole
 			}
 			caret, anchor := -1, -1
-			if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
+			value := f.Value
+			if f.secure {
+				value = ""
+			} else if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
 				b := item.state.edit
 				caret = utf8.RuneCountInString(f.Value[:b.cursor])
 				anchor = utf8.RuneCountInString(f.Value[:b.anchor])
 			}
 			add(accElement{
-				Key: item.node.key, Role: role, Name: name, Value: f.Value,
+				Key: item.node.key, Role: role, Name: name, Value: value, Password: f.secure,
 				Help: f.Error, Enabled: (f.Change != nil || f.ReadOnly) && !f.Disabled,
 				ReadOnly: f.ReadOnly, Caret: caret, Anchor: anchor,
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
@@ -287,10 +298,20 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			for r := 0; r < visible && item.state.viewport.top+r < t.Count; r++ {
 				row := item.state.viewport.top + r
 				text := t.rowText(row)
+				var rowID string
+				var focused bool
+				if item.node.rowID != nil {
+					rowID = item.node.rowID(row)
+					focused = row == t.Selected && s.focus == item.node.key
+					if focused {
+						snap.Elements[table].Focused = false
+					}
+				}
 				add(accElement{
-					Key: item.node.key, Row: row, Role: accRowRole,
+					Key: item.node.key, Row: row, RowID: rowID, Role: accRowRole,
 					Name: text, Value: text,
 					Enabled: t.Select != nil, Selected: row == t.Selected,
+					Focusable: rowID != "" && t.Select != nil, Focused: focused,
 					Box:    image.Rect(rows.Min.X, rows.Min.Y+r*height, rows.Max.X, rows.Min.Y+(r+1)*height),
 					Parent: table,
 				})
@@ -309,7 +330,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				})
 			}
 		case headingNode:
-			add(accElement{Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
+			add(accElement{Key: item.node.key, Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case statusNode:
 			add(accElement{Role: accStatusRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case textNode, paragraphNode:
@@ -328,7 +349,7 @@ func (s *accSnapshot) hash() {
 	structure, state := fnv.New64a(), fnv.New64a()
 	for i := range s.Elements {
 		e := &s.Elements[i]
-		fmt.Fprintf(structure, "%d|%s|%d|%d|%d;", i, e.Key, e.Row, e.Role, e.Parent)
+		fmt.Fprintf(structure, "%d|%s|%d|%s|%d|%d;", i, e.Key, e.Row, e.RowID, e.Role, e.Parent)
 		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d|%g,%g,%g,%g|%d,%d,%d,%d;",
 			i, e.Key, e.Role, e.Name, e.Value, e.Help,
 			e.Enabled, e.ReadOnly, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
@@ -356,5 +377,8 @@ func accFocusKey(s *accSnapshot) string {
 		return ""
 	}
 	e := &s.Elements[s.Focus]
+	if e.RowID != "" {
+		return e.Key + "/" + e.RowID
+	}
 	return fmt.Sprintf("%s/%d", e.Key, e.Row)
 }
