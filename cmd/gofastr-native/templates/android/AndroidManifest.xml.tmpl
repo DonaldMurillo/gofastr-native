@@ -39,6 +39,10 @@
 {{.LibraryQueries}}
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
+        <intent>
+            <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
+            <data android:scheme="package" />
+        </intent>
 {{if .CameraUsage}}        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
 {{end}}
 {{if .MicrophoneUsage}}        <intent><action android:name="android.speech.RecognitionService" /></intent>

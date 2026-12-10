@@ -105,6 +105,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "clipboard", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
+                boolean appSettings = AppSettings.available(this);
+                caps.put("app-settings/v1", appSettings ? "available" : "unavailable");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
@@ -124,6 +126,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
@@ -310,19 +313,32 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
-        hello.put("operations", new JSONObject(operations));
+        JSONObject advertised = hello.getJSONObject("capabilities");
+        JSONObject advertisedOperations = new JSONObject(operations);
+        hello.put("operations", advertisedOperations);
+        String appSettings = "app-settings/v1";
         try {
-            JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
-            JSONObject error = result.optJSONObject("error");
-            if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
-            // A binding built against an older Go runtime can still render.
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
-            return command(JSON.object("kind", "hello", "hello", hello));
+            while (true) {
+                JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
+                JSONObject error = result.optJSONObject("error");
+                if (error == null) return result;
+                // Omit capabilities that the older Go binding rejects by name.
+                String message = error.optString("message");
+                if (advertised.has(appSettings) && "nativeui: invalid capability \"app-settings/v1\"".equals(message)) {
+                    advertised.remove(appSettings);
+                    advertisedOperations.remove(appSettings);
+                } else if (advertised.has("lifecycle/v1") && "nativeui: invalid capability \"lifecycle/v1\"".equals(message)) {
+                    advertised.remove("lifecycle/v1");
+                    if (operations.containsKey("network/v1")) advertisedOperations.put("network/v1", new JSONArray(Collections.singletonList("status")));
+                } else {
+                    return result;
+                }
+            }
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            advertised.remove("lifecycle/v1");
+            advertised.remove(appSettings);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
