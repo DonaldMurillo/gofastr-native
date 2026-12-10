@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -57,6 +58,9 @@ const (
 	kindLoad    // Load More
 	kindDismiss // a sheet's Cancel or Close
 	kindMedia   // a linked attachment or image preview
+	kindOpenRow
+	kindMoveUp
+	kindMoveDown
 	kindPDFPage // a PDF preview or page button
 )
 
@@ -96,7 +100,9 @@ type pane struct {
 	// searchRoute is the screen whose search the box holds.
 	searchRoute string
 	// filter opens the Filter menu; loadMore reads the next page.
-	filter, loadMore *button
+	filter, loadMore          *button
+	openRow, moveUp, moveDown *button
+	moveTitle                 string
 	// selecting is set while a selection change waits to be read.
 	selecting bool
 	// clicked is when a click last opened a row. The list view follows
@@ -150,7 +156,7 @@ type window struct {
 	divider                      int
 	navWidth                     int
 	closing                      bool
-	notificationIcon             *notificationIcon
+	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
 	// the window a sheet belongs to. sheetButtons are a sheet's bottom
@@ -357,6 +363,12 @@ func (w *window) createControls() error {
 		p.flatList = keep(w.newList(lvsOwnerData))
 		p.groupedList = keep(w.newList(0))
 		p.list = p.flatList
+		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")
+		p.moveUp = w.newButton(kindMoveUp, 0, "Move up", i, "")
+		p.moveDown = w.newButton(kindMoveDown, 0, "Move down", i, "")
+		for _, b := range []*button{p.openRow, p.moveUp, p.moveDown} {
+			keep(b.hwnd)
+		}
 		p.loadMore = w.newButton(kindLoad, 0, "Load more", i, "")
 		p.empty = keep(w.create("STATIC", ssNoPrefix|ssCenter, ""))
 		p.footer = keep(w.create("STATIC", ssNoPrefix, ""))
@@ -944,7 +956,7 @@ func (w *window) updateCommands(p *pane, view nativeframe.PaneView) {
 
 func (w *window) hidePane(p *pane) {
 	p.shown = false
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd} {
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -1055,6 +1067,17 @@ func (w *window) layoutPane(p *pane, b rect) {
 			height := w.px(buttonEP)
 			bottom -= height
 			move(p.loadMore.hwnd, left, bottom, max(w.px(120), w.textWidth(list.More, w.fonts.body)+w.px(32)), height)
+			bottom -= w.px(tightEP)
+		}
+		if list.Reorder && len(list.Rows) > 0 {
+			height := w.px(buttonEP)
+			bottom -= height
+			x := left
+			for _, b := range []*button{p.openRow, p.moveUp, p.moveDown} {
+				width := w.textWidth(b.label, w.fonts.body) + w.px(28)
+				move(b.hwnd, x, bottom, width, height)
+				x += width + w.px(tightEP)
+			}
 			bottom -= w.px(tightEP)
 		}
 		if view.Text != "" {
@@ -1325,6 +1348,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 		w.act().CloseSheet()
 	case kindLoad:
 		w.act().LoadMore(p.view.Level)
+	case kindOpenRow, kindMoveUp, kindMoveDown:
+		if control == b.hwnd && !w.reconciling && w.sheet == nil {
+			w.reorderCommand(p, b.kind)
+		}
 	case kindMedia:
 		if b.hwnd == control && w.sheet == nil && !w.reconciling && !w.controller.Busy() {
 			setFocus.Call(b.hwnd)
@@ -1417,12 +1444,20 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 	case lvnODStateChanged:
 		if p.view.List.Multiple {
 			w.selectionChanged(p)
+		} else if p.view.List.Reorder {
+			w.reorderSelectionChanged(p)
 		}
 	case lvnItemChanged:
 		change := *(**listChange)(unsafe.Pointer(&lparam))
 		if p.view.List.Multiple {
 			if change.Changed&lvifState != 0 && (change.NewState^change.OldState)&lvisSelected != 0 {
 				w.selectionChanged(p)
+			}
+			break
+		}
+		if p.view.List.Reorder {
+			if change.Changed&lvifState != 0 && (change.NewState^change.OldState)&lvisSelected != 0 {
+				w.reorderSelectionChanged(p)
 			}
 			break
 		}
@@ -1433,6 +1468,16 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 	case nmClick, lvnItemActivate:
 		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
 		if activate.Item < 0 {
+			break
+		}
+		if p.view.List.Reorder {
+			if n.Code == lvnItemActivate && int(activate.Item) < len(rows) {
+				controller := w.act()
+				id := rows[activate.Item].ID
+				if controller.PickReorderRow(p.view.Level, p.view.Key, id) {
+					controller.OpenReorderRow(p.view.Level, p.view.Key, id)
+				}
+			}
 			break
 		}
 		if n.Code == nmClick {
@@ -1481,7 +1526,7 @@ func (w *window) translate(msg *message) bool {
 			if repeat && w.owner != nil {
 				return true // Held Enter may arrive after focus moves into a sheet.
 			}
-			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindPDFPage) {
+			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage) {
 				if !repeat {
 					send(b.hwnd, bmClick, 0, 0)
 				}
@@ -1489,7 +1534,12 @@ func (w *window) translate(msg *message) bool {
 			}
 			if p := w.paneOfList(msg.Window); p != nil {
 				if row := int(int32(send(p.list, lvmGetNextItem, ^uintptr(0), lvisFocused))); row >= 0 {
-					w.act().OpenRow(p.view.Level, row)
+					if list := p.view.List; list != nil && list.Reorder && row < len(list.Rows) {
+						w.act().PickReorderRow(p.view.Level, p.view.Key, list.Rows[row].ID)
+						w.act().OpenReorderRow(p.view.Level, p.view.Key, list.Rows[row].ID)
+					} else {
+						w.act().OpenRow(p.view.Level, row)
+					}
 				}
 				return true
 			}

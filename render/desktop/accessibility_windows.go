@@ -53,10 +53,11 @@ const (
 	accWMGetObject = 0x003D
 	accRootObject  = 0xFFFFFFE7 // UiaRootObjectId, (DWORD)-25
 
-	accHROk          = 0
-	accHRNoInterface = 0x80004002
-	accHRElementGone = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
-	accHRFalse       = 1
+	accHROk           = 0
+	accHRNoInterface  = 0x80004002
+	accHRElementGone  = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
+	accHRNotSupported = 0x80040204 // UIA_E_NOTSUPPORTED
+	accHRFalse        = 1
 
 	accProviderServerSide = 2 // ProviderOptions_ServerSideProvider
 
@@ -874,7 +875,7 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 	case accPropIsContent:
 		*out = accVarBool(el.Role != accSplitterRole)
 	case accPropIsPassword:
-		*out = accVarBool(false)
+		*out = accVarBool(el.Password)
 	case accPropIsOffscreen:
 		*out = accVarBool(el.Offscreen)
 	case accPropItemStatus:
@@ -882,8 +883,8 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 			*out = accVarBSTR(accButtonStatus(el.Selected))
 		}
 	case accPropValue:
-		switch el.Role {
-		case accInputRole, accAreaRole, accComboRole:
+		*out = accVariant{}
+		if !el.Password && (el.Role == accInputRole || el.Role == accAreaRole || el.Role == accComboRole) {
 			*out = accVarBSTR(el.Value)
 		}
 	case accPropReadOnly:
@@ -1195,7 +1196,7 @@ func accCbFragSetFocus(self unsafe.Pointer) uintptr {
 		case accMenuItemRole:
 			verb = "menu-focus"
 		}
-		obj.provider.enqueue(accPending{verb: verb, key: el.Key, row: el.Row})
+		obj.provider.enqueue(accPending{verb: verb, key: el.Key, row: el.Row, rowID: el.RowID})
 	}
 	return accHROk
 }
@@ -1318,9 +1319,13 @@ func accCbValueValue(self unsafe.Pointer, pbstr unsafe.Pointer) uintptr {
 	iface := (*accIface)(self)
 	obj := iface.el
 	obj.provider.mu.Lock()
-	value := obj.el.Value
+	el := obj.el
 	obj.provider.mu.Unlock()
-	accStorePtr(pbstr, accBSTRAlloc(value))
+	if el.Password {
+		accStorePtr(pbstr, 0)
+		return accHRNotSupported
+	}
+	accStorePtr(pbstr, accBSTRAlloc(el.Value))
 	return accHROk
 }
 
@@ -1392,7 +1397,7 @@ func accSelItemPick(self unsafe.Pointer) uintptr {
 	if !el.Enabled {
 		return accHRFalse
 	}
-	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row})
+	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row, rowID: el.RowID})
 	return accHROk
 }
 

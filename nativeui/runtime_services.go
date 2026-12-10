@@ -42,6 +42,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")
+		return
+	}
 	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
 		(session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
@@ -128,7 +133,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	screen := runtime.actionScreen(session)
 	session.active = true
 	session.mu.Unlock()
-	_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen)
+	_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen, false)
 	session.mu.Lock()
 	session.active = false
 	if err != nil {
@@ -266,7 +271,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	route, _, err := runtime.app.resolve(screen.Route, values)
 	var request Request
 	if err == nil {
-		_, request, err = runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen)
+		_, request, err = runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen, false)
 	}
 	response := Response{Version: 1}
 	if err == nil {
@@ -279,6 +284,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			result, err = continuation(ctx, request, outcome)
 			if err == nil && definition.Print != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
 				err = errors.New("nativeui: print results cannot change the draft or open another task")
+			}
+			if err == nil && definition.Orientation != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
+				err = errors.New("nativeui: orientation results cannot change the draft or open another task")
 			}
 			if err == nil && outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft) {
 				err = errors.New("nativeui: an unsuccessful service cannot commit editor state")

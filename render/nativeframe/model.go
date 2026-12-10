@@ -166,6 +166,10 @@ type ListView struct {
 	RowActions map[string][]nativeui.RowAction
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
+	// Reorder enables single selection independent of the open detail.
+	// MoveUp and MoveDown are available moves for the selected row.
+	Reorder          bool
+	MoveUp, MoveDown *RowMoveTarget
 	// Search is the search box above the list, or nil.
 	Search *SearchView
 	// Filters are the list's select and toggle filters, in the Filter menu.
@@ -239,6 +243,7 @@ type FieldView struct {
 	Options     []OptionView
 	Required    bool
 	Disabled    bool
+	ReadOnly    bool
 	Slider      nativeui.SliderRange
 	// Title marks a document's title field, drawn in a larger font.
 	Title bool
@@ -279,12 +284,12 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		}
 	}
 	if list := screen.List; list != nil {
-		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1}
+		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1, Reorder: r.reorders(list)}
 		if mapped.Empty == "" {
 			mapped.Empty = "Nothing here yet."
 		}
 		for _, row := range list.OrderedRows() {
-			view := RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
+			view := RowView{ID: row.ID, Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
 				Subtitle: row.Subtitle, Metadata: row.Metadata,
 				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled}
 			if len(list.Sections) != 0 {
@@ -368,10 +373,10 @@ func mapForm(form nativeui.Form) *FormView {
 	}
 	for _, field := range form.Fields {
 		mapped := FieldView{Key: field.Key, Label: field.Label, Kind: field.Kind, Placeholder: field.Placeholder, Value: field.Value,
-			Required: field.Required, Disabled: field.Disabled,
+			Required: field.Required, Disabled: field.Disabled, ReadOnly: field.ReadOnly,
 			Title: view.Document && field.Style == "title", Detail: view.Document && field.Style == "detail"}
 		switch mapped.Kind {
-		case "text", "multiline", "toggle", "select", "date", "time", "number":
+		case "text", "multiline", "toggle", "select", "date", "time", "number", nativeui.FieldSecureText:
 		case "slider":
 			if field.Slider != nil {
 				mapped.Slider = *field.Slider

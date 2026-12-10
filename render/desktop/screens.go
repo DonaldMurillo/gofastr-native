@@ -18,6 +18,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -57,6 +58,9 @@ func MainScreens(app nativeframe.App) int {
 func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("desktop: %w", err)
+	}
+	if runtime.GOOS == "windows" && app.NotificationAreaIcon && !wintray.ValidName(app.Name) {
+		return errors.New("desktop: a notification-area icon requires a valid App.Name")
 	}
 	dir, err := ScreensDataDir(app.ID)
 	if err != nil {
@@ -195,9 +199,11 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -344,7 +350,7 @@ func (w *screens) build() View {
 	}
 	return View{
 		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
-		appMenu: w.screenAppMenu(frame),
+		appMenu: w.screenAppMenu(frame), notificationArea: w.screenNotificationArea(frame),
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},
@@ -435,7 +441,7 @@ func (w *screens) focusRequest(frame nativeframe.Frame) string {
 	}
 	for _, field := range p.Form.Fields {
 		if field.Title && field.Value == "" && !field.Disabled && field.Kind != "multiline" {
-			return paneKey(p) + "-field-" + field.Key
+			return formFieldKey(p, field)
 		}
 	}
 	return ""
@@ -712,16 +718,49 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 			Trailing: field(func(r nativeframe.RowView) string { return r.Metadata }),
 			Select:   func(row int) { w.controller.OpenRow(level, row) },
 		})
+		if list.Reorder {
+			pick := table.value.(Table)
+			pick.Select = func(row int) { w.controller.PickReorderRow(level, p.Key, rows[row].ID) }
+			table.value = pick
+			table.rowID = func(row int) string { return p.Route + "/" + rows[row].ID }
+			table.activateRow = func(row int) { w.controller.OpenReorderRow(level, p.Key, rows[row].ID) }
+		}
 		if sheet {
 			table = table.Height(240)
 		}
 		nodes = append(nodes, table)
+		if list.Reorder {
+			nodes = append(nodes, w.reorderButtons(p))
+		}
 	}
 	nodes = append(nodes, textLines(list.Footer)...)
 	if list.More != "" {
 		nodes = append(nodes, PushButton(key+"-load-more", Button{Label: list.More, Disabled: list.Loading, Press: func() { w.controller.LoadMore(level) }}).Width(buttonWidth(list.More)))
 	}
 	return nodes
+}
+
+func (w *screens) reorderButtons(p nativeframe.PaneView) Node {
+	key, list := paneKey(p), p.List
+	var row nativeframe.RowView
+	if list.Selected >= 0 {
+		row = list.Rows[list.Selected]
+	}
+	open := PushButton(key+"-row-open:"+p.Key+":"+row.ID, Button{Label: "Open", Disabled: !row.Enabled,
+		Press: func() { w.controller.OpenReorderRow(p.Level, p.Key, row.ID) }}).Width(buttonWidth("Open"))
+	open.help = row.Title
+	move := func(id, label string, target *nativeframe.RowMoveTarget) Node {
+		button := Button{Label: label, Disabled: target == nil}
+		if target != nil {
+			id += ":" + p.Key + ":" + target.Key()
+			button.Press = func() { w.controller.MoveRow(*target) }
+		}
+		node := PushButton(key+id, button).Width(buttonWidth(label))
+		node.help = row.Title
+		node.returnFocus = key + "-rows"
+		return node
+	}
+	return HStack(8, open, move("-move-up", "Move up", list.MoveUp), move("-move-down", "Move down", list.MoveDown), Node{}).Height(34)
 }
 
 // filterNodes are a list's filters: a select box for a choice, a check
@@ -773,7 +812,7 @@ func (w *screens) choiceNode(key string, field nativeframe.FieldView, change fun
 }
 
 func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
-	key, level, form := paneKey(p), p.Level, p.Form
+	level, form := p.Level, p.Form
 	submit := func() {
 		if id := p.Default(); id != "" {
 			w.controller.Action(level, id)
@@ -787,7 +826,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			details = true
 			nodes = append(nodes, Heading(form.DetailsTitle).Height(32))
 		}
-		fieldKey := key + "-field-" + field.Key
+		fieldKey := formFieldKey(p, field)
 		edit := func(value string) { w.controller.Edit(level, field.Key, value) }
 		label := field.Label
 		if field.Required {
@@ -821,7 +860,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))
 			}
-		default: // text, date, time and number
+		default: // text, secure text, date, time and number
 			placeholder := field.Placeholder
 			if placeholder == "" && field.Kind == "date" {
 				placeholder = "YYYY-MM-DD"
@@ -829,7 +868,8 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if placeholder == "" && field.Kind == "time" {
 				placeholder = "HH:MM"
 			}
-			nodes = append(nodes, TextInput(fieldKey, Field{Label: label, Value: field.Value, Placeholder: placeholder, Error: field.Error, Disabled: field.Disabled, Change: edit, Submit: submit}))
+			nodes = append(nodes, TextInput(fieldKey, Field{Label: label, Value: field.Value, Placeholder: placeholder,
+				Error: field.Error, Disabled: field.Disabled, ReadOnly: field.ReadOnly, secure: field.Kind == nativeui.FieldSecureText, Change: edit, Submit: submit}))
 		}
 	}
 	nodes = append(nodes, textLines(form.Status)...)
@@ -969,6 +1009,15 @@ func textLines(text string) []Node {
 }
 
 func paneKey(p nativeframe.PaneView) string { return "pane" + strconv.Itoa(p.Level) }
+
+func formFieldKey(p nativeframe.PaneView, field nativeframe.FieldView) string {
+	if field.Kind == nativeui.FieldSecureText {
+		// Input method commits and accessibility actions can arrive late.
+		// A new form at the same level must get a different target.
+		return paneKey(p) + "-secure-field-" + p.Key + ":" + field.Key
+	}
+	return paneKey(p) + "-field-" + field.Key
+}
 
 // buttonWidth fits a button to its label: about 8 logical pixels a
 // character at the body size, with room for the padding.
