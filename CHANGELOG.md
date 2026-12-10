@@ -246,6 +246,8 @@ This repository holds two Go modules, tagged separately:
   handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support [opt-in collection grids](docs/design/desktop-renderers.md#opt-in-collection-grids).
+  Tiles reflow on resize and keep focus and selection by row ID as rows move.
 - Win32 and Windows GPU support read-only `Screen.RichText` with literal text
   and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Forms can declare a `slider` field with a bounded, whole-number
