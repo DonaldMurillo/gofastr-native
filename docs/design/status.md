@@ -25,6 +25,31 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android multi-page document scanning
+
+Native Android builds can opt into multi-page camera
+[document scanning](../android.md#document-scanning) with
+`--android-document-scan` when camera access is enabled. The renderer
+advertises `scan-document` alongside `stream` under `files/v1` when an
+installed camera activity resolves `ACTION_IMAGE_CAPTURE` without requesting
+camera permission during discovery. Each scan captures 1 to 8 pages through
+private `TransferProvider` URIs, normalizes EXIF orientation and strips source
+metadata, writes a multi-page PDF via `android.graphics.pdf.PdfDocument`, and
+streams it back to Go as a bounded `files.Handle` (`scan.pdf`,
+`application/pdf`, up to 16 MiB).
+
+Go checks cover `device/files.DocumentScan` bounds and metadata validation,
+`nativeui` capability/operation negotiation, explicit-action admission, PDF
+header and byte-limit validation, settlement outcomes, protected-screen lock
+revocation, CLI flag gating, and the Gallery demo. Controlled JVM fixtures
+exercise `DocumentScan.java`, `DocumentScanPdf.java`, `Bounded.java`,
+`Services.files` dispatch, and `GofastrActivity.connect` legacy-hello
+compatibility, including permission prompts, multi-page capture, chunked PDF
+streaming, swallowed write errors, pause, Back cancellation, owner loss, and
+disposal. The native Android renderer compiles against the Android SDK and
+generated Go bindings. Android emulator runtime and service smoke, physical
+camera capture, device PDF rendering, and TalkBack checks are **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)

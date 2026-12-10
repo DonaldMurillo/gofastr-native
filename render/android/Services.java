@@ -102,13 +102,13 @@ public final class Services {
         host.workers.execute(()->{try{JSONObject value=operation.get();host.main.post(()->finish(value));}catch(Exception e){host.main.post(()->failed(e));}});
     }
     interface ThrowingSupplier {JSONObject get() throws Exception;}
-    public void files(String id,JSONObject request,boolean admittedAction,Consumer<JSONObject> callback) {
+    public void files(String id,JSONObject request,boolean admittedAction,Object owner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         fileTask=true;
         try {
             JSONObject scan = request.optJSONObject("documentScan");
             if (scan != null) {
-                documentScan.start(id, scan.optInt("maxPages"), scan.optInt("maxBytes"), admittedAction,
+                documentScan.start(id, scan.optLong("maxPages", -1), scan.optLong("maxBytes", -1), admittedAction, owner,
                     status -> finish(JSON.object("status", status)));
                 return;
             }
@@ -428,7 +428,7 @@ public final class Services {
     void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;bluetoothLE.pause();documentScan.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);documentScan.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
     void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {

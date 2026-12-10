@@ -25,7 +25,7 @@ final class DocumentScanPdf {
     private DocumentScanPdf() {}
 
     static Bitmap readPage(File capture) throws IOException {
-        if (capture.length() > MAX_CAMERA_BYTES) throw new IOException("Camera image exceeds byte limit");
+        if (capture == null || capture.length() > MAX_CAMERA_BYTES) throw new IOException("Camera image exceeds byte limit");
         byte[] bytes = Bounded.read(new FileInputStream(capture), MAX_CAMERA_BYTES, "Camera image exceeds byte limit");
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
@@ -38,7 +38,7 @@ final class DocumentScanPdf {
         options.inPreferredConfig = Bitmap.Config.RGB_565;
         options.inSampleSize = 1;
         int edge = Math.max(bounds.outWidth, bounds.outHeight);
-        while (edge > MAX_EDGE * options.inSampleSize) options.inSampleSize *= 2;
+        while (edge > (long) MAX_EDGE * options.inSampleSize) options.inSampleSize *= 2;
         Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (decoded == null) throw new IOException("Invalid camera JPEG");
         Bitmap page = null;
@@ -71,12 +71,16 @@ final class DocumentScanPdf {
     static void write(List<Bitmap> pages, StreamFiles.Bridge bridge, String id, String cache,
                       int maxBytes, BooleanSupplier cancelled) throws Exception {
         checkCancelled(cancelled);
+        if (pages == null || pages.isEmpty()) throw new IOException("No scanned pages");
+        int chunkSize = bridge.chunkSize();
+        if (chunkSize < 1) throw new IOException("Invalid bridge chunk size");
         PdfDocument pdf = new PdfDocument();
         try {
             Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
             int number = 0;
             for (Bitmap bitmap : pages) {
                 checkCancelled(cancelled);
+                if (bitmap == null || bitmap.getWidth() < 1 || bitmap.getHeight() < 1) throw new IOException("Invalid scanned page");
                 int edge = Math.max(bitmap.getWidth(), bitmap.getHeight());
                 int width = Math.max(1, PDF_EDGE * bitmap.getWidth() / edge);
                 int height = Math.max(1, PDF_EDGE * bitmap.getHeight() / edge);
@@ -89,7 +93,7 @@ final class DocumentScanPdf {
             checkCancelled(cancelled);
             bridge.beginImport(id, cache, "scan.pdf", "application/pdf");
             class ImportOutput extends OutputStream {
-                final byte[] buffer = new byte[bridge.chunkSize()];
+                final byte[] buffer = new byte[chunkSize];
                 int remaining = maxBytes;
                 IOException failure;
 

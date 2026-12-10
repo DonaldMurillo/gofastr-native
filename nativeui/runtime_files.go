@@ -1,11 +1,13 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 
@@ -204,6 +206,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				reply.Error = commandFailure("validation", "The import did not finish reading the file.")
 				return reply
 			}
+			if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
+				outcome.Handle.Close()
+				reply.Error = commandFailure("validation", "The scanned document is not a valid PDF.")
+				return reply
+			}
 		}
 		if pending.definition.MultiPick != nil {
 			outcome.Handles = pending.transfer.BorrowMultiImport()
@@ -296,4 +303,20 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	reply.Response, reply.Error, reply.Editor = &record.response, record.failure, runtime.editorState(session)
 	return reply
+}
+
+func validScannedPDF(handle *filebridge.Handle) bool {
+	if handle == nil || handle.Info().Size < 5 {
+		return false
+	}
+	reader, err := handle.Open()
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	var header [5]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return false
+	}
+	return bytes.Equal(header[:], []byte("%PDF-"))
 }
