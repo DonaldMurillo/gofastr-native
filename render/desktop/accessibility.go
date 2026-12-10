@@ -301,7 +301,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				})
 			}
 		case headingNode:
-			add(accElement{Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
+			add(accElement{Key: item.node.key, Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case statusNode:
 			add(accElement{Role: accStatusRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case textNode, paragraphNode:

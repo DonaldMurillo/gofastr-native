@@ -140,7 +140,7 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "sectioned-list")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},

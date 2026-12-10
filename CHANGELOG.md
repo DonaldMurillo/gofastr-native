@@ -12,6 +12,10 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Go-authored lists can group rows under ordered headers with stable
+  section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
+  row focus and selection when sections reorder. The Gallery's **Sectioned
+  list** shows how a row action can move a task between sections.
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
