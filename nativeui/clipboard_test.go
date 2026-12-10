@@ -1,12 +1,76 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
+
+func TestClipboardImageRequiresMatchingOperation(t *testing.T) {
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	content := &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: data.Bytes()}
+	for _, test := range []struct {
+		request    sharing.Clipboard
+		advertised string
+	}{
+		{sharing.Clipboard{Operation: sharing.ClipboardReadImage}, sharing.ClipboardWriteImage},
+		{sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: content}, sharing.ClipboardReadImage},
+	} {
+		t.Run(test.request.Operation, func(t *testing.T) {
+			ctx := context.Background()
+			definition := &ServiceRequest{ID: "device", Clipboard: &test.request}
+			runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Fatal("unsupported clipboard image operation reached the continuation")
+				return Result{}, nil
+			}, nil, "win32", sharing.ClipboardRead, sharing.ClipboardWrite, test.advertised)
+			command.Kind, command.RequestID, command.Action = "action", "start", "start"
+			if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			if reply := serviceCommand(t, ctx, runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" ||
+				reply.ServiceID != "" || reply.Response.Service != nil {
+				t.Fatalf("unsupported operation was admitted: %+v", reply)
+			}
+		})
+	}
+}
+
+func TestClipboardImageResultType(t *testing.T) {
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	content := &sharing.ClipboardResult{Image: &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: data.Bytes()}}
+	read := ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}}
+	if err := read.accept(ServiceResult{Status: EffectCompleted, Clipboard: content}); err != nil {
+		t.Fatal(err)
+	}
+	for _, outcome := range []ServiceResult{
+		{Status: EffectCompleted},
+		{Status: EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "text"}},
+		{Status: EffectCompleted, Clipboard: &sharing.ClipboardResult{Image: &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType}}},
+		{Status: EffectDenied, Clipboard: content},
+	} {
+		if read.accept(outcome) == nil {
+			t.Fatalf("accepted invalid image read result: %+v", outcome)
+		}
+	}
+	for _, operation := range []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardWriteImage} {
+		request := ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: operation}}
+		if request.accept(ServiceResult{Status: EffectCompleted, Clipboard: content}) == nil {
+			t.Fatalf("accepted image content for %s", operation)
+		}
+	}
+}
 
 func TestClipboardReadRequiresAdvertisedOperation(t *testing.T) {
 	read := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}}

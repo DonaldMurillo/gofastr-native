@@ -84,12 +84,12 @@ func (m *Menu) addGroup(group nativeui.MenuGroup) bool {
 	if popup == 0 {
 		return false
 	}
-	if !appendMenuLabel(m.bar, mfPopup, popup, group.Label) {
+	if !AppendLabel(m.bar, mfPopup, popup, group.Label) {
 		destroyMenu.Call(popup)
 		return false
 	}
 	for i, entry := range group.Entries {
-		if !appendMenuLabel(popup, 0, uintptr(i+1), entry.Label) {
+		if !AppendLabel(popup, 0, uintptr(i+1), entry.Label) {
 			return false
 		}
 	}
@@ -97,8 +97,17 @@ func (m *Menu) addGroup(group nativeui.MenuGroup) bool {
 	return true
 }
 
-func appendMenuLabel(menu, flags, item uintptr, label string) bool {
-	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(label, "&", "&&"))
+// AppendLabel adds literal text to a native menu.
+func AppendLabel(menu, flags, item uintptr, label string) bool {
+	return AppendText(menu, flags, item, strings.ReplaceAll(label, "&", "&&"))
+}
+
+// AppendText adds native menu text, including any mnemonic markers.
+func AppendText(menu, flags, item uintptr, label string) bool {
+	text, err := windows.UTF16PtrFromString(label)
+	if err != nil {
+		return false
+	}
 	ok, _, _ := appendMenu.Call(menu, flags, item, uintptr(unsafe.Pointer(text)))
 	runtime.KeepAlive(text)
 	return ok != 0
