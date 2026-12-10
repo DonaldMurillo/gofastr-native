@@ -132,3 +132,54 @@ func TestAppMenuSizeLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationAreaMenuDefinition(t *testing.T) {
+	newEntry := nativeui.MenuEntry{ActionID: "bulk", Label: "Apply changes"}
+	saveEntry := nativeui.MenuEntry{ActionID: "save", Label: "Save"}
+	for _, test := range []struct {
+		name    string
+		entries []nativeui.MenuEntry
+		valid   bool
+	}{
+		{"omitted", nil, true},
+		{"ordered actions", []nativeui.MenuEntry{newEntry, saveEntry}, true},
+		{"blank label", []nativeui.MenuEntry{{ActionID: "bulk", Label: " "}}, false},
+		{"control character", []nativeui.MenuEntry{{ActionID: "bulk", Label: "Apply\tCtrl+A"}}, false},
+		{"undeclared screen action", []nativeui.MenuEntry{{ActionID: "hidden", Label: "Hidden"}}, false},
+		{"duplicate action", []nativeui.MenuEntry{newEntry, newEntry}, false},
+		{"too many entries", slices.Repeat([]nativeui.MenuEntry{newEntry}, 33), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				screen := componentList()
+				screen.Actions = append(screen.Actions, nativeui.Action{ID: "save", Label: "Save"})
+				screen.AppMenu = []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{saveEntry}}}
+				screen.NotificationAreaMenu = test.entries
+				return screen, nil
+			}, func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{}, nil
+			}, nil)
+			raw, err := app.RenderJSON(t.Context(), "/items", "")
+			if !test.valid {
+				var definition *nativeui.DefinitionError
+				if !errors.As(err, &definition) || definition.Part != "notification-area-menu" {
+					t.Fatalf("expected a notification-area menu definition error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.entries == nil && strings.Contains(raw, `"notificationAreaMenu"`) {
+				t.Fatalf("serialized an omitted notification-area menu: %s", raw)
+			}
+			var response nativeui.Response
+			if err := json.Unmarshal([]byte(raw), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Screen == nil || !slices.Equal(response.Screen.NotificationAreaMenu, test.entries) {
+				t.Fatalf("notification-area menu did not round-trip: %s", raw)
+			}
+		})
+	}
+}
