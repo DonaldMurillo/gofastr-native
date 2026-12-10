@@ -34,12 +34,22 @@ func TestAndroidBrowserManifest(t *testing.T) {
 }
 
 func TestAndroidBrowserProviderAndLifecycle(t *testing.T) {
+	runAndroidJavaFixture(t, "AndroidBrowserFixture", androidBrowserFixture(t, "", "Browser.java", "WebLinks.java"))
+}
+
+func androidBrowserFixture(t *testing.T, source string, sources ...string) string {
+	t.Helper()
 	fixture, err := os.ReadFile(filepath.Join("testdata", "androidbrowser.java"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := string(fixture)
-	for _, name := range []string{"Browser.java", "WebLinks.java"} {
+	if source == "" {
+		source = string(fixture)
+	} else {
+		_, stubs, _ := strings.Cut(string(fixture), "\nclass Activity extends Context")
+		source += "\nclass Activity extends Context" + stubs
+	}
+	for _, name := range sources {
 		data, err := renderandroid.Sources.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -51,5 +61,5 @@ func TestAndroidBrowserProviderAndLifecycle(t *testing.T) {
 		}
 		source += "\n" + prefix + body
 	}
-	runAndroidJavaFixture(t, "AndroidBrowserFixture", source)
+	return source
 }
