@@ -23,10 +23,25 @@ final class MapPresentation {
         }
     }
 
+    static final class Route {
+        final String id;
+        final MapViewport.Polyline line;
+
+        Route(String id, MapViewport.Polyline line) {
+            this.id = id;
+            this.line = line;
+        }
+
+        boolean sameAs(Route other) {
+            return other != null && id.equals(other.id) && line.sameAs(other.line);
+        }
+    }
+
     interface Surface {
         void camera(MapViewport.Region region);
         void pin(Pin pin, Runnable select);
         void removePin(String id);
+        void route(Route route);
         void selection(Pin pin, Runnable open);
         void active(boolean active);
         void locationButton(Runnable request);
@@ -44,6 +59,7 @@ final class MapPresentation {
     private final Position position;
     private Map<String, Pin> pins = new LinkedHashMap<>();
     private MapViewport.Region camera;
+    private Route route;
     private String selected;
     private Consumer<String> emit;
     private long pinGeneration, selectionGeneration, locationGeneration;
@@ -54,7 +70,7 @@ final class MapPresentation {
         this.position = position;
     }
 
-    void update(MapViewport.Region region, Collection<Pin> incoming, boolean location, Consumer<String> emit) {
+    void update(MapViewport.Region region, Collection<Pin> incoming, Route nextRoute, boolean location, Consumer<String> emit) {
         if (disposed) return;
         Map<String, Pin> next = new LinkedHashMap<>();
         for (Pin pin : incoming) next.put(pin.id, pin);
@@ -70,6 +86,10 @@ final class MapPresentation {
         if (!nextCamera.sameAs(camera)) {
             camera = nextCamera;
             surface.camera(camera);
+        }
+        if (route == null ? nextRoute != null : !route.sameAs(nextRoute)) {
+            route = nextRoute;
+            surface.route(route);
         }
         bindPins();
         syncLocation();
@@ -119,6 +139,7 @@ final class MapPresentation {
         disposed = true;
         emit = null;
         pins.clear();
+        route = null;
         surface.disposeSurface();
     }
 

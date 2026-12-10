@@ -50,6 +50,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
+- Native Android maps advertise `route-overlay` under `gofastr.maps/v1`
+  and can draw a route of up to 2,048 coordinates alongside pins.
+  See [route overlays](docs/maps.md#route-overlays).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).

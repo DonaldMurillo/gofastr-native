@@ -2284,6 +2284,13 @@ updates, location grant and denial, and cleanup. The Android 14 emulator exited
 before boot. Android emulator runtime acceptance, live tiles, physical-device
 location, TalkBack and hardware performance are NOT RUN.
 
+The shared map contract accepts one optional keyed polyline of up to 2,048
+points. Configured Android builds advertise the `route-overlay` operation and
+draw the line with the tile projection. iOS displays the map and pins and
+ignores the optional line. Go tests cover bounds and negotiation. JVM tests
+cover updates, removal, and projection. The Android adapter compiled against
+SDK 36 with generated Go bindings. Overlay runtime and accessibility are NOT RUN.
+
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
 surfaces, and route-only object navigation. Go validation, Foundation decoding
