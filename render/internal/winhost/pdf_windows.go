@@ -1,4 +1,4 @@
-package desktop
+package winhost
 
 import (
 	"context"
@@ -30,9 +30,8 @@ var (
 	iidAsyncInfo          = windows.GUID{Data1: 0x00000036, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 )
 
-func platformPDFDecoder() pdfDecoder { return decodeWindowsPDF }
-
-func decodeWindowsPDF(ctx context.Context, file *files.Document, index uint32) (bitmap image.Image, total uint32, err error) {
+// DecodePDF rasterizes one page on a Windows PDF worker.
+func DecodePDF(ctx context.Context, file *files.Document, index uint32) (bitmap image.Image, total uint32, err error) {
 	err = withWindowsPDF(ctx, file, func(document *pdfCOM, count uint32) error {
 		if index >= count {
 			return errors.New("PDF page does not exist")
@@ -73,14 +72,14 @@ func withWindowsPDF(ctx context.Context, file *files.Document, use func(*pdfCOM,
 func withWindowsPDFThread(use func() error) error {
 	for _, proc := range []*windows.LazyProc{pdfRoInitialize, pdfRoUninitialize, pdfCreateString, pdfDeleteString, pdfGetActivationFactory, pdfActivateInstance, pdfCreateStream, pdfWrapStream} {
 		if err := proc.Find(); err != nil {
-			return fmt.Errorf("%w: %v", errPDFUnavailable, err)
+			return fmt.Errorf("%w: %v", ErrPDFUnavailable, err)
 		}
 	}
 	// WinRT initialization and all interface calls stay on the worker's MTA thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if hr, _, _ := pdfRoInitialize.Call(1); int32(hr) < 0 { // RO_INIT_MULTITHREADED
-		return fmt.Errorf("%w: RoInitialize HRESULT %#08x", errPDFUnavailable, uint32(hr))
+		return fmt.Errorf("%w: RoInitialize HRESULT %#08x", ErrPDFUnavailable, uint32(hr))
 	}
 	defer pdfRoUninitialize.Call()
 
@@ -104,7 +103,7 @@ func windowsPDFFactory() (*pdfCOM, error) {
 	var factory *pdfCOM
 	hr, _, _ := pdfGetActivationFactory.Call(name, uintptr(unsafe.Pointer(&iidPDFDocumentStatics)), uintptr(unsafe.Pointer(&factory)))
 	if int32(hr) < 0 {
-		return nil, fmt.Errorf("%w: PdfDocument activation HRESULT %#08x", errPDFUnavailable, uint32(hr))
+		return nil, fmt.Errorf("%w: PdfDocument activation HRESULT %#08x", ErrPDFUnavailable, uint32(hr))
 	}
 	return factory, nil
 }
@@ -149,7 +148,7 @@ func windowsPDFRenderOptions() (*pdfCOM, error) {
 	defer pdfDeleteString.Call(name)
 	var instance *pdfCOM
 	if hr, _, _ := pdfActivateInstance.Call(name, uintptr(unsafe.Pointer(&instance))); int32(hr) < 0 {
-		return nil, fmt.Errorf("%w: PdfPageRenderOptions activation HRESULT %#08x", errPDFUnavailable, uint32(hr))
+		return nil, fmt.Errorf("%w: PdfPageRenderOptions activation HRESULT %#08x", ErrPDFUnavailable, uint32(hr))
 	}
 	defer instance.release()
 	return instance.query(&iidPDFRenderOptions)
@@ -266,7 +265,7 @@ func pdfClass(class string) (uintptr, error) {
 	var handle uintptr
 	hr, _, _ := pdfCreateString.Call(uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)-1), uintptr(unsafe.Pointer(&handle)))
 	if int32(hr) < 0 {
-		return 0, fmt.Errorf("%w: WindowsCreateString HRESULT %#08x", errPDFUnavailable, uint32(hr))
+		return 0, fmt.Errorf("%w: WindowsCreateString HRESULT %#08x", ErrPDFUnavailable, uint32(hr))
 	}
 	return handle, nil
 }
@@ -291,7 +290,7 @@ func pdfMemoryStream(data []byte) (*pdfCOM, *pdfCOM, error) {
 	hr, _, _ := pdfWrapStream.Call(uintptr(unsafe.Pointer(stream)), 0, uintptr(unsafe.Pointer(&iidRandomAccessStream)), uintptr(unsafe.Pointer(&random))) // BSOS_DEFAULT
 	if int32(hr) < 0 {
 		stream.release()
-		return nil, nil, fmt.Errorf("%w: CreateRandomAccessStreamOverStream HRESULT %#08x", errPDFUnavailable, uint32(hr))
+		return nil, nil, fmt.Errorf("%w: CreateRandomAccessStreamOverStream HRESULT %#08x", ErrPDFUnavailable, uint32(hr))
 	}
 	return stream, random, nil
 }

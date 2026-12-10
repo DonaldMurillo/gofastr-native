@@ -167,9 +167,9 @@ The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/wi
 
 ### Print a PDF on Windows
 
-Windows GPU advertises `print/v1` with the `pdf` operation when the Windows
-print dialog and PDF APIs are available. The capability check opens no dialog.
-The user selects a printer in Windows when they print.
+Win32 and Windows GPU advertise `print/v1` with the `pdf` operation when the
+Windows print dialog and PDF APIs are available. The capability check opens no
+dialog. The user selects a printer in Windows when they print.
 
 Check `contract.OperationSupport(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)`
 for `nativeui.SupportAvailable` before offering **Print PDF**. In the action,
@@ -187,8 +187,8 @@ to display it on the current screen. The action and continuation preserve the
 draft. The foreground service ID prevents duplicate dispatch in the window.
 
 The request accepts up to 1 MiB with `application/pdf` and a PDF header. The
-renderer parses the snapshot in memory before showing the window-owned
-`PrintDlgExW` dialog. It accepts up to 64 pages and uses the PDF preview limits
+renderer parses the snapshot in memory before opening `PrintDlgExW` for the
+window or sheet. It accepts up to 64 pages and uses the PDF raster limits
 above for each page. Windows accepts all pages or one page range. The adapter
 renders selected pages one at a time and sends them to the print destination
 the user selected. It opens no source path, starts no external PDF viewer, and
@@ -200,9 +200,10 @@ reports completion after `EndDoc` succeeds.
 That confirms job submission to Windows. Final printer delivery is unverified.
 [Print dialog outcomes](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-printdlgexw) · [EndDoc](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enddoc)
 
-In Notes, open a PDF attachment in Windows GPU and choose **More → Print PDF**.
-The open preview, control focus, and note draft remain in place when the job
-outcome is shown. Document scanning and OCR are tracked in
+In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
+attachment sheet, use the **Print PDF** button. The attachment, control focus
+and note draft stay in place when the print result is shown. Document scanning
+and OCR are tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
 
 ## Renderer and runtime boundary

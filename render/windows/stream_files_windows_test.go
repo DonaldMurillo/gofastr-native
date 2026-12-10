@@ -276,7 +276,7 @@ func TestWindowStreamImportInterrupted(t *testing.T) {
 					t.Errorf("chooser owner %#x, want sheet %#x", owner, sheet.hwnd)
 				}
 				if mode == "sheet destroyed in chooser" {
-					w.updateSheet(nil)
+					w.updateSheet(nil, "")
 				}
 				return input, nativeui.EffectCompleted
 			}
