@@ -47,11 +47,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
     protected boolean calendarProviderEnabled() { return false; }
+    @Override public boolean canUseLocation() { return locationEnabled(); }
     protected boolean secureStorageEnabled() { return false; }
     protected boolean networkStatusEnabled() { return false; }
     protected boolean biometricsEnabled() { return false; }
     protected boolean widgetsEnabled() { return false; }
     protected boolean backgroundRefreshEnabled() { return false; }
+    protected IAP createIAP(BooleanSupplier foreground) { return null; }
     private static final ExecutorService lifecycle = Executors.newSingleThreadExecutor();
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
@@ -82,7 +84,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onCreate(state);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
-        services = new Services(this, backend.streamFiles());
+        services = new Services(this, backend.streamFiles(), state);
         if (incomingSharesEnabled()) captureIncomingShare(getIntent(), state);
         shell = column(); shell.setBackgroundColor(background());
         shell.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -103,7 +105,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "clipboard", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
-                caps.put("browser/v1", "unavailable");
+                caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -113,17 +115,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 caps.put("oauth-web-login/v1", "unavailable");
-                caps.put("iap/v1", "unavailable");
+                caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
-                caps.put("contacts/v1", Contacts.available(this) ? "available" : "unavailable");
+                List<String> contactModes = Contacts.modes(this);
+                caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 operations.put("calendar/v1", calendarProviderEnabled()
-                    ? Arrays.asList("edit", "status", "read", "calendars", "add")
+                    ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
+                if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
@@ -158,11 +163,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override protected void onStop() {
         appVisible = false;
+        services.stopped();
         if (events != null) events.visibility(false);
         super.onStop();
     }
 
-    @Override protected void onResume() { super.onResume(); foreground=true; services.resume(); reopenLocked();if(current!=null){Frame frame=current;frame.recovered=false;if(frame.deferredResponse!=null){JSONObject response=frame.deferredResponse,reply=frame.deferredReply;frame.deferredResponse=null;frame.deferredReply=null;apply(frame,response,reply);}if(!frame.busy)watch(frame);} }
+    @Override protected void onResume() {
+        super.onResume();
+        foreground=true;
+        services.resume();
+        reopenLocked();
+        if(current!=null){
+            Frame frame=current;
+            frame.recovered=false;
+            if(frame.deferredResponse!=null){
+                JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
+                frame.deferredResponse=null;frame.deferredReply=null;
+                apply(frame,response,reply);
+            }
+            if(current!=null)current.resumeComponents();
+            if(!frame.busy)watch(frame);
+        }
+    }
     @Override public void onConfigurationChanged(Configuration configuration){super.onConfigurationChanged(configuration);setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);shell.setBackgroundColor(background());appearance.refresh();systemBars();for(ArrayList<Frame> stack:stacks.values())for(Frame frame:stack)frame.update();toolbar();}
     private void systemBars() {
         getWindow().setStatusBarColor(background());
@@ -177,6 +199,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        services.save(state);
         if(getIntent()!=null && getIntent().hasExtra(IncomingShares.TOKEN)) state.putString(IncomingShares.TOKEN, getIntent().getStringExtra(IncomingShares.TOKEN));
         if(current!=null) { JSONObject protection=current.screen.optJSONObject("protection");state.putString("route",protection==null?current.screen.optString("route"):protection.optString("lockRoute")); }
         checkpoint(current, null); super.onSaveInstanceState(state);
@@ -379,6 +402,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(android.os.Build.VERSION.SDK_INT>=33)dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->back());
             }
             frame.routeDialog.show();if(frame.routeDialog.getWindow()!=null){frame.routeDialog.getWindow().setGravity(Gravity.BOTTOM);frame.routeDialog.getWindow().setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*.86));}
+            if(foreground)frame.resumeComponents();
             toolbar();frame.scroll.post(()->{frame.scroll.scrollTo(0,frame.scrollY);frame.restoreFocus();});return;
         }
         // A refresh of the screen already on display keeps its views attached:
@@ -388,6 +412,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(frame.scroll.getParent()!=null) ((ViewGroup)frame.scroll.getParent()).removeView(frame.scroll);
             viewport.addView(frame.scroll);
         }
+        if(foreground)frame.resumeComponents();
         frame.scroll.post(() -> {frame.scroll.scrollTo(0,frame.scrollY);frame.restoreFocus();});
         toolbar(); if(foreground && !frame.busy) watch(frame);
     }
@@ -863,6 +888,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             reconcileComponents();
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
         }
+        private boolean componentsVisible;
         void reconcileComponents() {
             try {
                 JSONArray images=JSON.array(screen,"images"),files=JSON.array(screen,"attachments");JSONObject preview=screen.optJSONObject("filePreview");
@@ -873,23 +899,45 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             for(int i=0;i<models.length();i++) {
                 JSONObject model=models.optJSONObject(i);String id=model.optString("id"),name=model.optString("name");retained.add(id);
                 try {
-                    ComponentSlot slot=components.get(id);JSONObject routes=model.optJSONObject("destinations");
-                    Consumer<String> emit=key->{String route=routes==null?"":routes.optString(key);if(!route.isEmpty() && this==current)navigate(route);};
-                    if(slot==null || !slot.name.equals(name)) {
-                        if(slot!=null){slot.component.dispose();media.removeView(slot.component.view());}
+                    ComponentSlot previous=components.get(id);
+                    Object generation=new Object();
+                    JSONObject routes=model.optJSONObject("destinations");
+                    Consumer<String> emit=key->{
+                        ComponentSlot active=components.get(id);
+                        if(!componentsVisible || !foreground || this!=current || active==null || active.generation!=generation)return;
+                        String route=routes==null?"":routes.optString(key);
+                        if(!route.isEmpty())navigate(route);
+                    };
+                    if(previous==null || !previous.name.equals(name)) {
+                        if(previous!=null){components.remove(id);previous.component.dispose();media.removeView(previous.component.view());}
                         Extensions.Factory factory=Extensions.get(name);if(!(factory instanceof Extensions.ComponentFactory))throw new IllegalStateException("No compiled component adapter");
                         Extensions.Component component=((Extensions.ComponentFactory)factory).mount(GofastrActivity.this,new JSONObject(model.optString("payload")),emit);
-                        slot=new ComponentSlot(name,component);components.put(id,slot);media.addView(component.view());
-                    }else slot.component.update(new JSONObject(model.optString("payload")),emit);
+                        components.put(id,new ComponentSlot(name,component,generation));
+                        media.addView(component.view());
+                        if(componentsVisible)component.resume();
+                    }else {
+                        previous.generation=generation;
+                        previous.component.update(new JSONObject(model.optString("payload")),emit);
+                    }
                 } catch(Exception e) { failure("The attachment preview could not be displayed.",e); }
             }
             Iterator<Map.Entry<String,ComponentSlot>> iterator=components.entrySet().iterator();
-            while(iterator.hasNext()){Map.Entry<String,ComponentSlot> e=iterator.next();if(!retained.contains(e.getKey())){e.getValue().component.dispose();media.removeView(e.getValue().component.view());iterator.remove();}}
+            while(iterator.hasNext()){Map.Entry<String,ComponentSlot> e=iterator.next();if(!retained.contains(e.getKey())){ComponentSlot removed=e.getValue();iterator.remove();removed.component.dispose();media.removeView(removed.component.view());}}
         }
-        void suspend() { if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void resumeComponents() {
+            if(componentsVisible)return;
+            componentsVisible=true;
+            for(ComponentSlot slot:components.values())slot.component.resume();
+        }
+        void suspend() { componentsVisible=false;if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
+        void dispose() { componentsVisible=false;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
-    private static class ComponentSlot { final String name;final Extensions.Component component;ComponentSlot(String name,Extensions.Component component){this.name=name;this.component=component;} }
+    private static class ComponentSlot {
+        final String name;
+        final Extensions.Component component;
+        Object generation;
+        ComponentSlot(String name,Extensions.Component component,Object generation){this.name=name;this.component=component;this.generation=generation;}
+    }
     String optionLabel(JSONObject field,String value) { JSONArray options=JSON.array(field,"options");for(int i=0;i<options.length();i++){JSONObject o=options.optJSONObject(i);if(o.optString("value").equals(value))return o.optString("label");}return value; }
     static TextWatcher watcher(Consumer<String> changed) { return new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){} public void onTextChanged(CharSequence s,int start,int before,int count){changed.accept(s.toString());}public void afterTextChanged(Editable e){}}; }
     public int dp(int size){return Math.round(size*getResources().getDisplayMetrics().density);}

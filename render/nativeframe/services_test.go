@@ -6,8 +6,10 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -45,13 +47,141 @@ func TestServiceDiscoveryAndUnsupportedResult(t *testing.T) {
 		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardWrite}) ||
 		!slices.Equal(hello.Operations[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation}) ||
 		hello.Capabilities[nativeui.CapabilityOpenURL] == nativeui.SupportAvailable || len(hello.Operations[nativeui.CapabilityOpenURL]) != 0 ||
-		hello.Capabilities[nativeui.CapabilitySharing] == nativeui.SupportAvailable {
+		hello.Capabilities[nativeui.CapabilitySharing] == nativeui.SupportAvailable || len(hello.Operations[nativeui.CapabilitySharing]) != 0 {
 		t.Fatalf("unexpected hello: %+v", hello)
 	}
 	c.Action(0, "open")
+	c.Action(0, "read")
+	if c.Frame(true).Panes[0].Form.Status != "This window cannot read the clipboard." || len(f.Calls) != 1 {
+		t.Fatal("a read was issued to a write-only host")
+	}
 	c.Action(0, "copy")
 	if len(f.Calls) != 2 || f.Calls[0].Outcome.Status != nativeui.EffectUnsupported || f.Calls[1].Outcome.Status != nativeui.EffectCompleted {
 		t.Fatalf("outcomes and foreground ownership: %+v", f.Calls)
+	}
+}
+
+func TestClipboardReadHostOutcomes(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		outcome nativeui.ServiceResult
+		want    nativeui.EffectStatus
+		message string
+	}{
+		{"bounded", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: strings.Repeat("é", sharing.MaxTextBytes/2)}, Message: "Read text from the clipboard."}, nativeui.EffectCompleted, "Read text from the clipboard."},
+		{"empty text", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{}, Message: "The clipboard text is empty."}, nativeui.EffectCompleted, "The clipboard text is empty."},
+		{"nontext", nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard contains no text."}, nativeui.EffectFailed, "The clipboard contains no text."},
+		{"owner unavailable", nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "The app window is unavailable for clipboard access."}, nativeui.EffectUnsupported, "The app window is unavailable for clipboard access."},
+		{"busy", nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard is busy or unavailable."}, nativeui.EffectFailed, "The clipboard is busy or unavailable."},
+		{"denied", nativeui.ServiceResult{Status: nativeui.EffectDenied, Permission: "clipboard", Message: "Clipboard access was denied."}, nativeui.EffectDenied, "Clipboard access was denied."},
+		{"oversized", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: strings.Repeat("a", sharing.MaxTextBytes+1)}}, nativeui.EffectFailed, "The clipboard returned invalid text."},
+		{"NUL", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "a\x00b"}}, nativeui.EffectFailed, "The clipboard returned invalid text."},
+		{"invalid UTF-8", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "\xff"}}, nativeui.EffectFailed, "The clipboard returned invalid text."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := framefixture.NewServices(t)
+			app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+			reads := 0
+			surface := &serviceSurface{services: DesktopServices{
+				ReadClipboard: func() nativeui.ServiceResult { reads++; return test.outcome },
+				WriteClipboard: func(string) bool {
+					t.Error("reading the clipboard invoked a write")
+					return false
+				},
+			}}
+			c := NewController(testRenderer, app, surface, inline)
+			c.Start(t.TempDir())
+			t.Cleanup(func() {
+				if err := c.Shutdown(); err != nil {
+					t.Error(err)
+				}
+			})
+			initial, _ := c.State(0)
+			c.Edit(0, "body", "unsaved draft")
+			surface.fire()
+			if reads != 0 {
+				t.Fatal("opening and editing the form read the clipboard")
+			}
+			c.Action(0, "read")
+			state, _ := c.State(0)
+			if reads != 1 || len(f.Calls) != 1 || c.Busy() || state.Instance != initial.Instance || !state.Dirty || state.Values["body"] != "unsaved draft" {
+				t.Fatalf("read count %d, continuation count %d, editor %+v", reads, len(f.Calls), state)
+			}
+			got := f.Calls[0].Outcome
+			var wantClipboard *sharing.ClipboardResult
+			if test.want == nativeui.EffectCompleted {
+				wantClipboard = test.outcome.Clipboard
+			}
+			if got.Status != test.want || got.Permission != test.outcome.Permission ||
+				!reflect.DeepEqual(got.Clipboard, wantClipboard) || c.Frame(true).Status != test.message {
+				t.Fatalf("outcome %s, status %q", got.Status, c.Frame(true).Status)
+			}
+		})
+	}
+}
+
+func TestClipboardReadResultRecovery(t *testing.T) {
+	for _, delivered := range []bool{true, false} {
+		name := "result lost"
+		if delivered {
+			name = "acknowledgement lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := framefixture.NewServices(t)
+			app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root}
+			var results int
+			app.Command = func(payload string) (string, error) {
+				var command nativeui.Command
+				if err := json.Unmarshal([]byte(payload), &command); err != nil {
+					t.Fatal(err)
+				}
+				if command.Kind != "service-result" {
+					return f.Command(payload)
+				}
+				results++
+				if delivered {
+					if _, err := f.Command(payload); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return "", errors.New("lost service-result response")
+			}
+			const clipboard = "transient clipboard sample"
+			reads := 0
+			surface := &serviceSurface{services: DesktopServices{ReadClipboard: func() nativeui.ServiceResult {
+				reads++
+				return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: clipboard}, Message: "Read text from the clipboard."}
+			}}}
+			dir := t.TempDir()
+			c := NewController(testRenderer, app, surface, inline)
+			c.Start(dir)
+			initial, _ := c.State(0)
+			c.Edit(0, "body", "unsaved draft")
+			c.Action(0, "read")
+			state, _ := c.State(0)
+			wantCalls, wantMessage := 0, serviceUnconfirmed
+			frame := c.Frame(true)
+			message := frame.Panes[0].Form.Status
+			if delivered {
+				wantCalls, wantMessage, message = 1, "Read text from the clipboard.", frame.Status
+			}
+			if reads != 1 || results != 1 || len(f.Calls) != wantCalls || c.Busy() || message != wantMessage {
+				t.Fatalf("reads %d, result commands %d, continuation calls %d, status %q", reads, results, len(f.Calls), message)
+			}
+			if state.Instance != initial.Instance || state.Values["body"] != "unsaved draft" || !state.Dirty {
+				t.Fatalf("editor changed during recovery: %+v", state)
+			}
+			if err := c.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			c = NewController(testRenderer, app, surface, inline)
+			c.Start(dir)
+			defer c.Shutdown()
+			restored, _ := c.State(0)
+			if restored.Values["body"] != "unsaved draft" || reads != 1 {
+				t.Fatal("restoring the draft copied or reread clipboard text")
+			}
+		})
 	}
 }
 
@@ -245,16 +375,142 @@ func TestServiceSettlementAfterInvalidEdit(t *testing.T) {
 
 func TestServiceRejectsInvalidRequestsBeforeHandlers(t *testing.T) {
 	unreachable := func(value string) bool { t.Errorf("platform received %q", value); return true }
-	services := DesktopServices{WriteClipboard: unreachable, OpenURL: unreachable}
+	services := DesktopServices{WriteClipboard: unreachable, OpenURL: unreachable,
+		ShareText: func(_, text string, _ func(nativeui.EffectStatus)) { t.Errorf("platform received %d bytes", len(text)) },
+	}
 	for _, request := range []nativeui.ServiceRequest{
 		{ID: "open", OpenURL: &links.Open{URL: "file:///example"}},
 		{ID: "open", OpenURL: &links.Open{URL: "https://example.org/path\\other"}},
 		{ID: "open", OpenURL: &links.Open{URL: "https://user@example.org"}},
 		{ID: "copy", Clipboard: &sharing.Clipboard{Text: "bad\x00text"}},
 		{ID: "both", Clipboard: &sharing.Clipboard{}, OpenURL: &links.Open{URL: "https://example.org"}},
+		{ID: "share", Share: &sharing.Request{Text: "bad\x00text"}},
+		{ID: "share", Share: &sharing.Request{Text: strings.Repeat("x", sharing.MaxTextBytes+1)}},
+		{ID: "share", Share: &sharing.Request{Text: "text", Title: strings.Repeat("x", 201)}},
 	} {
-		if outcome := services.perform(request); outcome.Status != nativeui.EffectFailed {
-			t.Errorf("invalid service reported %+v", outcome)
+		services.perform(request, func(outcome nativeui.ServiceResult) {
+			if outcome.Status != nativeui.EffectFailed {
+				t.Errorf("invalid service reported %+v", outcome)
+			}
+		})
+	}
+}
+
+func TestShareServiceHandoffAndRepeat(t *testing.T) {
+	f := framefixture.NewServices(t)
+	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+	var answer func(nativeui.EffectStatus)
+	var sent []string
+	surface := &serviceSurface{services: DesktopServices{ShareText: func(title, text string, done func(nativeui.EffectStatus)) {
+		if title != "Editor text" {
+			t.Errorf("share title = %q", title)
 		}
+		sent = append(sent, text)
+		answer = done
+	}}}
+	hello := &nativeui.Hello{}
+	surface.services.advertise(hello)
+	if hello.Capabilities[nativeui.CapabilitySharing] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilitySharing], []string{sharing.ShareText}) ||
+		hello.Capabilities[nativeui.CapabilityShare] == nativeui.SupportAvailable {
+		t.Fatalf("sharing advertisement: %+v", hello)
+	}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	defer c.Shutdown()
+	initial, _ := c.State(0)
+	if answer != nil {
+		t.Fatal("opening the editor called the share host")
+	}
+
+	text := "first draft 🎵"
+	for _, test := range []struct {
+		status  nativeui.EffectStatus
+		message string
+	}{
+		{nativeui.EffectCompleted, "Text handed to the share chooser. Delivery is unconfirmed."},
+		{nativeui.EffectCancelled, "Sharing cancelled."},
+		{nativeui.EffectUnsupported, "The share chooser is unavailable."},
+		{nativeui.EffectFailed, "Could not hand text to the share chooser."},
+	} {
+		c.Edit(0, "body", text)
+		c.Action(0, "share")
+		if answer == nil || !c.Busy() || len(sent) != len(f.Calls)+1 {
+			t.Fatal("share did not own the foreground while awaiting the host")
+		}
+		c.Action(0, "share")
+		if len(sent) != len(f.Calls)+1 {
+			t.Fatal("a second share ran while the first was pending")
+		}
+		admitted := text
+		text += " edited"
+		c.Edit(0, "body", text)
+		before := len(f.Calls)
+		if test.status == nativeui.EffectCompleted {
+			c.Edit(0, "url", "")
+		}
+		answer(test.status)
+		answer(nativeui.EffectFailed)
+		if test.status == nativeui.EffectCompleted {
+			if !c.Busy() || len(f.Calls) != before || c.Frame(true).Panes[0].Form.Fields[1].Error == "" {
+				t.Fatal("the share outcome did not wait for a correctable editor error")
+			}
+			c.Edit(0, "url", "https://example.org/corrected")
+			surface.fire()
+		}
+		if c.Busy() || len(sent) != len(f.Calls) || sent[len(sent)-1] != admitted {
+			t.Fatalf("host calls %d, continuations %d, busy %v", len(sent), len(f.Calls), c.Busy())
+		}
+		call := f.Calls[len(f.Calls)-1]
+		if call.Request.ServiceValues["body"] != admitted || call.Request.Values["body"] != text ||
+			!reflect.DeepEqual(call.Outcome, nativeui.ServiceResult{Status: test.status, Message: test.message}) {
+			t.Fatalf("unexpected share continuation: %+v", call)
+		}
+		state, _ := c.State(0)
+		if state.Instance != initial.Instance || !state.Dirty || state.Values["body"] != text || c.Frame(true).Status != test.message {
+			t.Fatalf("editor after sharing: %+v, status %q", state, c.Frame(true).Status)
+		}
+		answer = nil
+	}
+}
+
+func TestShareWithAttachmentIsUnsupported(t *testing.T) {
+	services := DesktopServices{ShareText: func(_, _ string, _ func(nativeui.EffectStatus)) {
+		t.Fatal("a share containing an attachment reached the host")
+	}}
+	request := nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{Text: "text", Files: []files.Document{
+		{Name: "example.txt", MediaType: "text/plain", Data: []byte("file")},
+	}}}
+	services.perform(request, func(outcome nativeui.ServiceResult) {
+		if outcome.Status != nativeui.EffectUnsupported || outcome.Message != "This window cannot share attachments." {
+			t.Fatalf("share with attachments reported %+v", outcome)
+		}
+	})
+}
+
+func TestShareDropsAnswerWhenRuntimeHolderCloses(t *testing.T) {
+	f := framefixture.NewServices(t)
+	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+	var answer func(nativeui.EffectStatus)
+	surface := &serviceSurface{services: DesktopServices{
+		ShareText:      func(_, _ string, done func(nativeui.EffectStatus)) { answer = done },
+		WriteClipboard: func(string) bool { return true },
+	}}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	defer c.Shutdown()
+	c.Action(0, "share")
+	if answer == nil {
+		t.Fatal("the share was not dispatched")
+	}
+	c.closeFrom(0)
+	answer(nativeui.EffectCancelled)
+	if c.Busy() || c.servicePending || len(f.Calls) != 0 {
+		t.Fatal("a late share answer kept the foreground or ran a closed continuation")
+	}
+	c.open(app.Root(), nil, func(s *session) { c.stack = []*session{s} }, func(message string) { t.Fatal(message) })
+	c.Action(0, "copy")
+	if len(f.Calls) != 1 || f.Calls[0].Outcome.Status != nativeui.EffectCompleted {
+		t.Fatal("the closed share holder blocked a new foreground action")
 	}
 }

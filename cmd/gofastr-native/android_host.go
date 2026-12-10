@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/maps"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 	renderarcore "github.com/DonaldMurillo/gofastr-native/render/android/arcore"
+	renderbilling "github.com/DonaldMurillo/gofastr-native/render/android/billing"
 	renderfcm "github.com/DonaldMurillo/gofastr-native/render/android/fcm"
 )
 
@@ -49,6 +51,25 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		sources = append(sources, dst)
 	}
 	var factories []string
+	if a.PlayBillingConfig != "" {
+		entries, err := renderbilling.Sources.ReadDir(".")
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			dst := filepath.Join(dir, "renderer", "billing", entry.Name())
+			if err := r.do("copy Android Play Billing provider "+entry.Name(), func() error {
+				content, err := renderbilling.Sources.ReadFile(entry.Name())
+				if err != nil {
+					return err
+				}
+				return writeSource(dst, content)
+			}); err != nil {
+				return nil, err
+			}
+			sources = append(sources, dst)
+		}
+	}
 	if a.ARCoreAAR != "" {
 		entries, err := renderarcore.Sources.ReadDir(".")
 		if err != nil {
@@ -91,6 +112,13 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	for index, definition := range a.Extensions {
+		var args string
+		if definition.manifest.Name == maps.Name {
+			if a.androidMapConfig == "" {
+				continue
+			}
+			args = strconv.Quote(a.androidMapConfig)
+		}
 		adapter := definition.manifest.Android
 		if adapter == nil {
 			return nil, fmt.Errorf("extension %s has no native Android adapter", definition.manifest.Name)
@@ -100,7 +128,7 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 			return nil, fmt.Errorf("duplicate Android extension factory %s", class)
 		}
 		seen[class] = true
-		factories = append(factories, "        Extensions.install("+strconv.Quote(definition.manifest.Name)+", new "+extension.JavaClass(adapter.Factory)+"());\n")
+		factories = append(factories, "        Extensions.install("+strconv.Quote(definition.manifest.Name)+", new "+class+"("+args+"));\n")
 		for _, source := range adapter.Sources {
 			dst := filepath.Join(dir, fmt.Sprintf("extension-%d", index), filepath.Base(source))
 			if err := r.do("copy Android extension "+source, func() error {

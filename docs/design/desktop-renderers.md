@@ -91,6 +91,7 @@ selected item beside the list rather than pushed over it.
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
 | `Text` | Read-only `NSTextView` |
+| Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request a single file through `NSOpenPanel` or export the submitted buffer through `NSSavePanel`. The panel attaches to the window or the active app sheet that owns the action. |
 
@@ -101,6 +102,19 @@ a worker, submits one accepted `file-result`, and observes settlement
 with `complete`. A pick carries a filename, media type and bytes, and
 Save As carries only its outcome. Export leaves the editor and draft
 open. See [typed file services](../files-services.md#renderer-and-runtime-boundary).
+
+AppKit renders the direct screen media fields and advertises the compiled
+`gofastr.media/v1` adapter through the component handshake. A component
+card activates its registered event. Opening a card checkpoints a dirty
+editor and attaches a preview sheet to the originating window or app
+sheet. The preview runs its screen's Go actions. Closing it returns to
+the mounted pane and restores focus. A media refresh uses the original
+screen instance and updates the media section in place.
+
+Image previews use bounded JPEG data, and file previews use metadata
+and up to 16 KiB of plain text. AppKit renders these from the screen
+snapshot. Quick Look integration, audio playback, and streamed file
+transfer remain outside the AppKit preview support.
 
 ## Windows: Win32 controls
 
@@ -143,6 +157,21 @@ generated main package placed through `-overlay`. The go command does not
 read `.syso` files through an overlay, so the manifest is a committed
 resource object per architecture in `render/windows/manifest`, which the
 generated package imports. An app icon is not built yet.
+
+Set `NotificationAreaIcon: true` and supply `Name` in `windows.App` to show
+an icon in the Windows notification area. With the CLI, add
+`--notification-area-icon` to `build` or `run` with `--platform windows
+--renderer native`. The shell uses the app name for the icon's tooltip and
+the main window's icon for its image. The default image is the Windows
+application icon.
+
+Click the icon or activate it with Enter or Space to restore or bring the
+current window forward. The icon's context menu offers Open and Close.
+Open brings the active modal window forward when one is open. Close uses
+the main window's normal draft prompts. While a system dialog is open, the
+icon brings that dialog forward so it can be answered first. Closing the
+main window stops the app and removes the icon. The renderer registers
+the icon again when the taskbar is recreated.
 
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
