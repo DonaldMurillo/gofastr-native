@@ -202,13 +202,18 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
 }
 
+const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
+
 const listReorderUnavailable = "List reordering is available in the Windows native and GPU renderers."
 
 func unavailableLegacyScreen(screen nativeui.Screen) string {
 	for _, requirement := range screen.Requires {
 		switch requirement.Capability {
 		case nativeui.CapabilityNumberField:
-			return "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+			return numberFieldUnavailable
+		case nativeui.CapabilitySlider:
+			return sliderUnavailable
 		case nativeui.CapabilityListReorder:
 			return listReorderUnavailable
 		}
