@@ -20,6 +20,10 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar = true
+	a.OAuthRedirect, err = parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme)
+	if err != nil {
+		t.Fatal(err)
+	}
 	directory, sources := androidHostSources(t, &a)
 	for _, kind := range []string{"file", "component", "service"} {
 		files, err := scaffoldFiles("example.android-"+kind+"/v1", kind, "adapter")
@@ -40,7 +44,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "CalendarEvents", "MotionSensors", "MotionEventRelay"} {
+	for _, class := range []string{"DeviceLocation", "CalendarEvents", "MotionSensors", "MotionEventRelay", "OAuthLogin", "OAuthCallbackActivity"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
@@ -66,34 +70,39 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wellFormed(t, "native Android manifest", manifest)
-	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS"} {
+	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity"} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
 		}
 	}
 }
 
-// TestNativeAndroidContactsPickerManifest checks package visibility for the
-// row and session pickers without granting broad address-book access.
-func TestNativeAndroidContactsPickerManifest(t *testing.T) {
-	a := nativeApp(t).forAndroid(34)
-	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wellFormed(t, "native Android manifest", manifest)
-	if bytes.Contains(manifest, []byte("READ_CONTACTS")) {
-		t.Fatal("picker must not request broad contacts access")
-	}
-	for _, kind := range []string{
-		"vnd.android.cursor.dir/phone_v2",
-		"vnd.android.cursor.dir/email_v2",
-		"vnd.android.cursor.dir/postal-address_v2",
-		"android.provider.action.PICK_CONTACTS",
-	} {
-		if !bytes.Contains(manifest, []byte(kind)) {
-			t.Errorf("missing picker visibility query: %s", kind)
-		}
+func TestAndroidContactsPickerManifest(t *testing.T) {
+	for _, renderer := range []string{"native", "webview"} {
+		t.Run(renderer, func(t *testing.T) {
+			a := nativeApp(t).forAndroid(34)
+			a.Renderer = renderer
+			manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wellFormed(t, renderer+" Android manifest", manifest)
+			for _, permission := range []string{"READ_CONTACTS", "WRITE_CONTACTS", "GET_ACCOUNTS"} {
+				if bytes.Contains(manifest, []byte(permission)) {
+					t.Errorf("picker manifest declares %s", permission)
+				}
+			}
+			for _, query := range []string{"vnd.android.cursor.dir/phone_v2", "android.provider.action.PICK_CONTACTS"} {
+				if !bytes.Contains(manifest, []byte(query)) {
+					t.Errorf("missing picker visibility query: %s", query)
+				}
+			}
+			for _, query := range []string{"vnd.android.cursor.dir/email_v2", "vnd.android.cursor.dir/postal-address_v2"} {
+				if bytes.Contains(manifest, []byte(query)) != (renderer == "native") {
+					t.Errorf("unexpected visibility for %s", query)
+				}
+			}
+		})
 	}
 }
 
