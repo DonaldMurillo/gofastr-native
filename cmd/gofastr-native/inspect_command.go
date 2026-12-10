@@ -163,10 +163,10 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
-		}
-		if name == "windows-gpu" {
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+		}
+		if name == "windows-gpu" {
 			// Assume a Windows OCR recognizer is installed for this profile.
 			setSupport(caps, "available", "ocr")
 			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}
