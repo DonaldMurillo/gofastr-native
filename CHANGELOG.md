@@ -20,6 +20,8 @@ This repository holds two Go modules, tagged separately:
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
   supporting libraries from Google Maven. See
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
+  Trusted Android WebView screens can also use `contacts/v1` `single-phone`
+  to open the system contact picker after an explicit action.
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
