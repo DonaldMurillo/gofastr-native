@@ -44,6 +44,7 @@ func TestScanResultMatchesRequest(t *testing.T) {
 	request := Request{Operation: Scan, ServiceUUIDs: []string{heartRate}, DurationMillis: 500, MaxResults: 2}
 	first := Device{ID: "ble-0123456789abcdef0123456789abcdef", ServiceUUIDs: []string{heartRate}, RSSI: -127}
 	second := Device{ID: "ble-0123456789abcdef0123456789abcde0", ServiceUUIDs: []string{heartRate}, RSSI: 126}
+	third := Device{ID: "ble-0123456789abcdef0123456789abcde1", ServiceUUIDs: []string{heartRate}, RSSI: -61}
 	valid := []Device{first, second}
 	for _, devices := range [][]Device{{}, valid} {
 		if err := request.Accept(Result{Devices: devices}); err != nil {
@@ -51,7 +52,7 @@ func TestScanResultMatchesRequest(t *testing.T) {
 		}
 	}
 	for _, devices := range [][]Device{
-		nil, {first, first}, {first, second, first},
+		nil, {first, first}, {first, second, third},
 		{{ID: "00:11:22:aa:bb:cc", ServiceUUIDs: first.ServiceUUIDs, RSSI: -61}},
 		{{ID: first.ID, ServiceUUIDs: []string{battery}}},
 		{{ID: first.ID, ServiceUUIDs: []string{heartRate, heartRate}}},
