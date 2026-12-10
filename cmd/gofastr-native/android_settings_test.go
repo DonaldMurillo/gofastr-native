@@ -18,7 +18,7 @@ func TestAndroidAppSettingsWiring(t *testing.T) {
 			`if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));`,
 		},
 		"Services.java": {
-			`else if(request.has("appSettings")) finish(AppSettings.perform(host, request.getJSONObject("appSettings"), foreground));`,
+			`else if(request.has("appSettings")) finish(AppSettings.perform(host, request.getJSONObject("appSettings"), admittedAction && foreground));`,
 		},
 	} {
 		source, err := renderandroid.Sources.ReadFile(file)

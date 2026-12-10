@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
 )
@@ -75,5 +76,38 @@ func TestAppSettingsRequiresAdvertisedAndroidOperation(t *testing.T) {
 				t.Fatalf("settings task was not refused: %+v", reply)
 			}
 		})
+	}
+}
+
+func TestAppSettingsRefusesServiceContinuation(t *testing.T) {
+	hello := serviceHello("android")
+	hello.Capabilities[CapabilityAppSettings] = SupportAvailable
+	hello.Operations = map[Capability][]string{
+		CapabilityOpenURL:     {links.OpenOperation},
+		CapabilityAppSettings: {settings.OpenApp},
+	}
+	definition := &ServiceRequest{ID: "device", OpenURL: &links.Open{URL: "https://example.com"}}
+	runtime, command := serviceFixtureWithHello(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+		return Result{Service: &ServiceRequest{ID: "device", AppSettings: &settings.Request{Operation: settings.OpenApp}}}, nil
+	}, nil, hello)
+	command.Kind, command.RequestID, command.Action = "action", "start", "start"
+	if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	command.Kind = "complete"
+	openReply := serviceCommand(t, context.Background(), runtime, command)
+	if openReply.Error != nil || openReply.ServiceID == "" {
+		t.Fatalf("openURL action failed: %+v", openReply)
+	}
+	settle := command
+	settle.Kind, settle.RequestID, settle.Action = "service-result", "settle-open", ""
+	settle.ServiceID, settle.ServiceResult = openReply.ServiceID, &ServiceResult{Status: EffectCompleted}
+	if reply := serviceCommand(t, context.Background(), runtime, settle); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	settle.Kind = "complete"
+	reply := serviceCommand(t, context.Background(), runtime, settle)
+	if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || (reply.Response != nil && reply.Response.Service != nil) {
+		t.Fatalf("service continuation was allowed to open app settings: %+v", reply)
 	}
 }

@@ -80,7 +80,12 @@ func TestCalendarEditOutcomes(t *testing.T) {
 
 func serviceConnection(t *testing.T, runtime *Runtime) string {
 	t.Helper()
-	return connectServiceFixture(t, runtime, serviceHello("webview"))
+	return serviceConnectionForRenderer(t, runtime, "webview")
+}
+
+func serviceConnectionForRenderer(t *testing.T, runtime *Runtime, renderer string, clipboardOperations ...string) string {
+	t.Helper()
+	return connectServiceFixture(t, runtime, serviceHello(renderer, clipboardOperations...))
 }
 
 func serviceHello(renderer string, clipboardOperations ...string) *Hello {

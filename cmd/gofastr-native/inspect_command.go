@@ -156,19 +156,19 @@ func inspectProfiles() []inspectProfile {
 			}
 		}
 		if renderer == "win32" {
-			setSupport(caps, "available", "files")
+			setSupport(caps, "available", "files", "secondary-windows")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
-		}
-		if name == "windows-gpu" {
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+		}
+		if name == "windows-gpu" {
 			// Assume a Windows OCR recognizer is installed for this profile.
 			setSupport(caps, "available", "ocr")
 			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}

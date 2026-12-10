@@ -720,6 +720,28 @@ CLI builds passed.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
 queries against a running GPU window and screen reader checks are NOT RUN.
 
+Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
+Windows fixtures checked tile activation and kept focus and selection on the
+same tile through data reorder and layout changes. The Win32 fixture queried
+the system UI Automation provider for names, enabled and checked state, Toggle
+and Invoke. The GPU fixture exercised the renderer's UI Automation provider
+callbacks. Portable controller tests cover arrow, Home and End movement over
+row and column edges and disabled tiles, column counts in narrow panes, the
+grid guards under a sheet or on a blocked screen, and finding the open tile
+by ID after a reorder, including an open deferred while busy. Portable GPU
+tests grant the capability on a cloned renderer and cover the keyboard,
+reflow and reveal, scroll height and the open tile's help text. The Windows
+fixtures run only on Windows, and CI has no Windows job. Interactive
+keyboard and pointer checks, live GPU UI Automation client checks, and
+screen reader acceptance are NOT RUN.
+
+Screen readers do not hear grid positions. On both renderers each tile is a
+separate button, or a check box when the list has a selection. Neither
+renderer gives the container a Grid pattern or a tile a GridItem row and
+column, so a screen reader cannot announce a tile's position, the grid's
+size or which way an arrow key moved.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -844,6 +866,24 @@ submission of live editor text, and rejection after screen, owner, command,
 or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
+
+Win32 advertises `secondary-windows/v1`. Gallery's **Open draft in new
+window** button uses `Action.WindowRoute` to open its draft form in a
+secondary window. Both windows share one Go app lifecycle. Each window
+has its own runtime connection, screen stack, and dialog owner. Closing
+the secondary window ends its connection and leaves the primary
+window open. A draft key can have only one window owner at a time.
+The notification-area icon and its menu stay with the primary window, so a
+secondary window's `NotificationAreaMenu` entries do not appear.
+
+A private Windows desktop fixture is the only test for these Win32 window
+decisions. It checks that the app opens at most one secondary window, refuses
+a different route while that window is open, and restores the existing window
+when asked for the same route. It checks that closing the primary window prompts
+the secondary editor first, and that Keep Editing cancels the close.
+The fixture also checks file chooser ownership, failed opens, draft recovery,
+and app shutdown. Physical keyboard and mouse input, UI Automation, and
+screen-reader checks for secondary windows were NOT RUN.
 
 Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -1918,17 +1958,20 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   checked the retained editor and draft. The native decoder test exercised a
   corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
   picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
-- Windows GPU advertises `print/v1` for a bounded PDF when its local print
-  and PDF APIs are available. Notes exposes **More → Print PDF** on the
-  attachment detail. An explicit action opens the window-owned Windows print
-  dialog. The adapter keeps one rasterized page in memory at a time and
-  reports submission only after Windows accepts the job via `EndDoc`.
+- Win32 and Windows GPU advertise `print/v1` for a bounded PDF when their
+  local print and PDF APIs are available. Notes exposes **More → Print PDF**
+  on the attachment detail and a **Print PDF** button on Win32 attachment
+  sheets. The action opens the Windows print dialog for its window or sheet.
+  The shared adapter rasterizes one page at a time and reports submission
+  after `EndDoc` succeeds.
   [Print a PDF on Windows](../files-services.md#print-a-pdf-on-windows)
   documents the result statuses and limits. Windows tests used a controlled
   chooser and submission to check validation, cancellation, unavailable
-  providers, and confirmation. The Notes fixture checked that printing kept
-  the preview, control focus and draft. Native print dialog UI, live spooler
-  submission, physical printing, and screen-reader verification: NOT RUN.
+  providers, and confirmation. The private-desktop Win32 Notes fixture checked
+  window and sheet ownership, focus, and the retained editor draft across
+  cancellation, failure and simulated job acceptance. The GPU Notes fixture
+  checked the open preview, focus and draft. Native print dialog UI, live
+  spooler submission, physical printing, and print accessibility: NOT RUN.
 - Windows GPU advertises `ocr/v1` with `recognize` after activating the
   Windows OCR engine for a profile language. An explicit action supplies one
   private PNG or JPEG. Worker cancellation and owner closure revoke the
@@ -2588,15 +2631,18 @@ selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
 hardware runs are **NOT RUN**.
 
-WebView advertises `scanner/v1` with the `image` operation when the browser
-reports compatible formats and the document has the picker and bitmap APIs.
-The image stays on the device. The Go continuation receives the code and
-format, cancellation, or an explicit failure for a code-free image. The
-Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
-and a controlled barcode detector. Both browsers reported native detection
-unavailable and returned `unsupported`. Native barcode decoding, WebView2,
-WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
-are **NOT RUN**.
+WebView advertises `scanner/v1` with the operations its secure document and
+browser detector support. `image` uses the local picker and bitmap APIs. `live`
+requires camera APIs and opens the camera only after **Start camera** in the
+Go-admitted dialog. The renderer stops the video tracks on settlement or loss
+of foreground ownership. Images and frames stay on the device. A completed Go
+continuation receives the value and symbology.
+
+Headless Chromium checks on Windows used a controlled detector with real PNG
+decoding and a synthetic camera stream. They covered negotiation, explicit
+start, cancellation, camera denial, track cleanup and typed Go results. Native
+barcode decoding, WebView2, WKWebView, WebKitGTK, Android WebView, physical
+cameras and accessibility are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter

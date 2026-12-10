@@ -164,6 +164,31 @@ func (s *session) send(command nativeui.Command) nativeui.Reply {
 	return reply
 }
 
+func TestGridDemoNegotiatesAnOrdinaryList(t *testing.T) {
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "/lists/grid"
+	legacy, err := app.Render(t.Context(), route, nil)
+	if err != nil || legacy.List == nil || legacy.List.Grid != nil {
+		t.Fatalf("legacy grid demo: %+v, %v", legacy, err)
+	}
+	for _, renderer := range []string{"webview", "win32"} {
+		caps := everything()
+		if renderer == "webview" {
+			caps[nativeui.CapabilityGrid] = nativeui.SupportFallback
+		}
+		s := connect(t, app, renderer, caps)
+		reply := s.send(nativeui.Command{Kind: "open", Route: route})
+		if reply.Error != nil || reply.Screen == nil || reply.Screen.List == nil ||
+			(reply.Screen.List.Grid != nil) != (renderer == "win32") ||
+			!slices.EqualFunc(legacy.List.Rows, reply.Screen.List.Rows, func(a, b nativeui.Row) bool { return a.ID == b.ID }) {
+			t.Fatalf("%s grid demo: %+v", renderer, reply)
+		}
+	}
+}
+
 func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	calls := &recorder{}
 	app, err := newApp(calls.record)
@@ -205,7 +230,9 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			values["name"] = "Ada"
 		}
 		for _, action := range screen.Actions {
-			attempts = append(attempts, attempt{id: action.ID, form: values})
+			if action.WindowRoute == "" {
+				attempts = append(attempts, attempt{id: action.ID, form: values})
+			}
 		}
 		if screen.List != nil {
 			if screen.List.ReorderAction != "" {

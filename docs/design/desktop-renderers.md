@@ -211,6 +211,26 @@ after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
 the window thread, in the order they were made.
 
+### Secondary windows on Win32
+
+Use a screen action with `WindowRoute` to open a registered literal route.
+The action takes no Go handler. Win32 shows it after negotiating
+`secondary-windows/v1`. Other renderers omit the action.
+
+```go
+nativeui.Action{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}
+```
+
+An app can open one secondary window at a time. Invoking the same action
+brings the existing window forward. Each window has its own navigation
+and editor state. If one window owns a draft, the other can open it after
+that owner closes the editor. Closing the secondary window uses its
+normal draft prompt and leaves the app running. Closing the primary
+window closes the secondary through its draft prompt before stopping the
+app. Keep Editing cancels the close. The notification-area icon and its
+menu belong to the primary window, so a screen's `NotificationAreaMenu`
+entries appear only while it is open there.
+
 ### Reorder a list with the keyboard
 
 On a reorderable list, use the arrow keys to select a row and Tab to reach
@@ -247,6 +267,47 @@ An open sheet owns the shortcuts until it closes. Composition, menus
 and popup controls take precedence. Invoking a shortcut uses the same
 action handler, form values and pending-action guards as the button.
 Bindings live inside the app window.
+
+### Opt-in collection grids
+
+Win32 and Windows GPU advertise `grid/v1`. Set
+`List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
+Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
+columns in narrow panes. Each response can contain up to 128 tiles. Every tile
+needs a unique, stable `Row.ID`. The grid uses the list's title and detail
+text, destination, disabled state, query controls and selection. Screen
+actions receive the same selection value as they do for a list. Swipe actions
+belong to ordinary lists.
+
+Tab moves through enabled controls. The arrow keys move through the grid
+and skip disabled tiles. Home and End focus the first and last enabled
+tiles. Enter opens a tile that has a destination. With collection selection,
+Space toggles the focused tile and **Open** activates its destination.
+Resizing or reading the same collection again keeps focus and selection on
+the same IDs while those tiles remain available.
+
+UI Automation sees each tile as a separate button, or a check box when the
+list has a selection, named by its title and detail text. Neither renderer
+implements the Grid or GridItem pattern, so screen readers do not announce a
+tile's row and column, the grid's size, or the direction an arrow key moved.
+Put what a person needs to tell tiles apart in the title and detail text.
+
+A grid cannot have sections or list reordering.
+
+The screen automatically requires available `grid/v1` when it declares a
+grid. To provide a regular list on other renderers, use the same list
+definition and set Grid only when the negotiated renderer advertises support.
+
+```go
+if contract, ok := nativeui.RendererContract(ctx); ok &&
+	contract.Capabilities[nativeui.CapabilityGrid] == nativeui.SupportAvailable {
+	list.Grid = &nativeui.GridLayout{Columns: 4}
+}
+```
+
+Keep Grid unset when the renderer contract is absent, including legacy
+render calls. A screen that always declares a grid is refused when the
+capability is absent or marked as fallback.
 
 ## Linux: GTK 4
 
