@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -43,7 +44,7 @@ func Run(app App) error {
 	if err != nil {
 		return err
 	}
-	w.controller = nativeframe.NewController(renderer, app, &fileWindow{window: w, dataDir: dir}, w.runner)
+	w.bindController(dir)
 	w.update()
 	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
 	w.controller.Start(dir)
@@ -52,6 +53,13 @@ func Run(app App) error {
 		defer w.removeNotificationIcon()
 	}
 	return w.loop()
+}
+
+func (w *window) bindController(dir string) {
+	w.files = &fileWindow{window: w, dataDir: dir}
+	r := renderer
+	r.FileDrop = winhost.ShellDropsAvailable()
+	w.controller = nativeframe.NewController(r, w.app, w.files, w.runner)
 }
 
 // DataDir is the app's private data directory, %LOCALAPPDATA%\<id>,
