@@ -1,10 +1,13 @@
 package winhost
 
 import (
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"golang.org/x/sys/windows"
 )
 
 func TestReadNetworkStatusFromWindows(t *testing.T) {
@@ -51,5 +54,29 @@ func TestServicesInstallNetworkStatus(t *testing.T) {
 	}
 	if err := (network.Request{Operation: network.Status}).Accept(got); err != nil {
 		t.Fatalf("contract rejected %+v: %v", got, err)
+	}
+}
+
+func TestReadNetworkStatusOnSTAThread(t *testing.T) {
+	done := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		switch err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err {
+		case nil, syscall.Errno(windows.S_FALSE):
+			defer windows.CoUninitialize()
+		default:
+			done <- err
+			return
+		}
+		result, err := readNetworkStatus()
+		if err != nil {
+			done <- err
+			return
+		}
+		done <- (network.Request{Operation: network.Status}).Accept(result)
+	}()
+	if err := <-done; err != nil {
+		t.Fatalf("STA thread snapshot failed: %v", err)
 	}
 }

@@ -38,6 +38,8 @@ func TestNetworkProbeStatus(t *testing.T) {
 			want: network.Result{Connected: true, Transport: "cellular", Metered: true, Validated: true}},
 		{name: "over data limit", connectivity: nlmIPv4Internet, route: wifi, cost: nlmCostVariable | nlmCostOverDataLimit,
 			want: network.Result{Connected: true, Transport: "wifi", Metered: true, Validated: true}},
+		{name: "over data limit alone", connectivity: nlmIPv4Internet, route: wifi, cost: nlmCostOverDataLimit,
+			want: network.Result{Connected: true, Transport: "wifi", Metered: true, Validated: true}},
 		{name: "congested is unmetered", connectivity: nlmIPv4Internet, route: wifi, cost: 0x1 | 0x20000,
 			want: network.Result{Connected: true, Transport: "wifi", Validated: true}},
 		{name: "route unknown", connectivity: nlmIPv4Internet, routeErr: failure, cost: nlmCostVariable,
@@ -77,9 +79,11 @@ func TestNetworkTransport(t *testing.T) {
 	}{
 		{networkInterface{Type: ifTypeIEEE80211}, "wifi"},
 		{networkInterface{Type: ifTypeEthernet, PhysicalMedium: ndisMediumNative80211}, "wifi"},
+		{networkInterface{Type: ifTypeEthernet, PhysicalMedium: ndisMediumWirelessLAN}, "wifi"},
 		{networkInterface{Type: ifTypeWWANPP}, "cellular"},
 		{networkInterface{Type: ifTypeWWANPP2}, "cellular"},
 		{networkInterface{Type: ifTypeEthernet, PhysicalMedium: ndisMediumWirelessWAN}, "cellular"},
+		{networkInterface{Type: ifTypePPP, PhysicalMedium: ndisMediumWirelessWAN}, "cellular"},
 		{networkInterface{Type: ifTypePPP}, "vpn"},
 		{networkInterface{Type: ifTypeTunnel}, "vpn"},
 		{networkInterface{Type: ifTypePropVirtual}, "vpn"},
@@ -152,5 +156,30 @@ func TestNetworkServiceTimesOut(t *testing.T) {
 	}
 	if answers != 1 || !errors.Is(got, errNetworkTimeout) {
 		t.Fatalf("answers %d, error %v", answers, got)
+	}
+}
+
+func TestNetworkServiceForwardsErrorOnce(t *testing.T) {
+	posted := make(chan func(), 2)
+	wantErr := errors.New("network: COM HRESULT 0x80004005")
+	service := networkService(func(apply func()) { posted <- apply }, func() (network.Result, error) {
+		return network.Result{Connected: true, Transport: "wifi"}, wantErr
+	}, time.Minute)
+	var gotErr error
+	answers := 0
+	service(func(_ network.Result, err error) { answers++; gotErr = err })
+	select {
+	case apply := <-posted:
+		apply()
+	case <-time.After(5 * time.Second):
+		t.Fatal("error snapshot never posted")
+	}
+	select {
+	case <-posted:
+		t.Fatal("error snapshot posted twice")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if answers != 1 || !errors.Is(gotErr, wantErr) {
+		t.Fatalf("answers %d, error %v", answers, gotErr)
 	}
 }

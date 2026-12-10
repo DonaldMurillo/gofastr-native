@@ -40,6 +40,7 @@ const (
 	ifTypeWWANPP      = 243
 	ifTypeWWANPP2     = 244
 
+	ndisMediumWirelessLAN = 1
 	ndisMediumWirelessWAN = 8
 	ndisMediumNative80211 = 9
 )
@@ -90,7 +91,7 @@ func (probe networkProbe) status() (network.Result, error) {
 // clients that present an Ethernet adapter are reported as Ethernet.
 func networkTransport(route networkInterface) string {
 	switch {
-	case route.Type == ifTypeIEEE80211 || route.PhysicalMedium == ndisMediumNative80211:
+	case route.Type == ifTypeIEEE80211 || route.PhysicalMedium == ndisMediumNative80211 || route.PhysicalMedium == ndisMediumWirelessLAN:
 		return "wifi"
 	case route.Type == ifTypeWWANPP || route.Type == ifTypeWWANPP2 || route.PhysicalMedium == ndisMediumWirelessWAN:
 		return "cellular"
