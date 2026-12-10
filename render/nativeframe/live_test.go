@@ -96,6 +96,51 @@ func TestLiveChangeRefreshesTheList(t *testing.T) {
 	}
 }
 
+func TestProgressUpdatesKeepPaneIdentity(t *testing.T) {
+	f := framefixture.New(t)
+	f.First = "/progress"
+	surface := &recorder{}
+	renderer := testRenderer
+	renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
+	c := NewController(renderer, appOf(f), surface, inline)
+	c.Start(t.TempDir())
+	before := c.Frame(false).Panes[0]
+	if before.Progress == nil || before.Progress.Value != 0 {
+		t.Fatalf("initial pane = %+v", before)
+	}
+	check := func(value int32) {
+		t.Helper()
+		pane := c.Frame(false).Panes[0]
+		if pane.Key != before.Key || c.Depth() != 1 || pane.Progress == nil || pane.Progress.Value != value {
+			t.Fatalf("pane = %+v, depth = %d, progress = %+v, want key %q and value %d", pane, c.Depth(), pane.Progress, before.Key, value)
+		}
+	}
+	c.Action(0, "advance")
+	check(1)
+	f.SetProgress(8)
+	surface.fire()
+	check(8)
+}
+
+func TestProgressActionKeepsUnsubmittedFormValues(t *testing.T) {
+	f := framefixture.New(t)
+	f.First = "/progress?form=yes"
+	renderer := testRenderer
+	renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
+	c := NewController(renderer, appOf(f), &recorder{}, inline)
+	c.Start(t.TempDir())
+	before := c.Frame(false).Panes[0]
+	instance := c.stack[0].instance
+	c.Edit(0, "folder", "Work in progress")
+	c.Action(0, "advance")
+	pane := c.Frame(false).Panes[0]
+	if pane.Key != before.Key || c.stack[0].instance != instance || pane.Form == nil || pane.Form.Fields[0].Value != "Work in progress" || pane.Progress == nil || pane.Progress.Value != 1 {
+		t.Fatalf("pane = %+v, form = %+v, progress = %+v", pane, pane.Form, pane.Progress)
+	}
+}
+
 func TestLiveRefreshKeepsTheRowOpenBesideIt(t *testing.T) {
 	f, c, surface := liveStarted(t, inline)
 	c.Frame(true)
