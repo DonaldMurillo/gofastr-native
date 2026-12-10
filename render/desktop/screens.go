@@ -204,6 +204,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityGrid] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
 	}
@@ -374,6 +375,9 @@ func (w *screens) refocus(frame nativeframe.Frame, content Node) string {
 		p := frame.Panes[0]
 		key := paneKey(p)
 		keys = append(keys, key+"-rows")
+		if p.Table != nil {
+			keys = append(keys, screenTableKey(p))
+		}
 		if p.List != nil {
 			if p.List.Grid != nil {
 				keys = append(keys, gridFocusKey(p))
@@ -556,7 +560,7 @@ func (w *screens) dropFile(pane nativeframe.PaneView) func(string) {
 // form, media without a list, or a list drawn as check boxes.
 // A list with single selection is a table, which scrolls its own rows.
 func scrolls(p nativeframe.PaneView) bool {
-	return p.Form != nil || (p.List != nil && (p.List.Multiple || p.List.Grid != nil || p.List.Key != "")) || (p.List == nil && len(p.Media) > 0)
+	return p.Form != nil || (p.List != nil && (p.List.Multiple || p.List.Grid != nil || p.List.Key != "")) || (p.List == nil && p.Table == nil && len(p.Media) > 0)
 }
 
 func bodyKey(p nativeframe.PaneView) string {
@@ -647,12 +651,16 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	if p.List != nil {
 		nodes = append(nodes, w.listNodes(p, sheet, narrow)...)
 	}
+	if p.Table != nil {
+		nodes = append(nodes, w.tableNodes(p, sheet)...)
+	}
 	if p.Form != nil {
 		nodes = append(nodes, w.formNodes(p, sheet)...)
 	}
 	if media := w.mediaNodes(p); len(media) != 0 {
-		if !sheet && p.List != nil && !p.List.Multiple && p.List.Grid == nil && p.List.Key == "" {
-			// Keep the list's table and viewport independent of the cards.
+		if !sheet && (p.Table != nil || p.List != nil && !p.List.Multiple && p.List.Grid == nil && p.List.Key == "") {
+			// The table, the list's table and viewport, and the media cards
+			// scroll independently.
 			stack := VStack(8, media...)
 			media = []Node{Scroll(paneKey(p)+"-media-scroll:"+p.Key, stack).Height(min(192, scrollHeight(stack)))}
 		}
@@ -660,7 +668,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	}
 	// Without a table, a lone note field or a paragraph to fill the
 	// height, an empty node takes the rest of it.
-	fills := (p.List != nil && (p.List.Grid != nil || len(p.List.Rows) > 0 && !p.List.Multiple && p.List.Key == "")) ||
+	fills := p.Table != nil || (p.List != nil && (p.List.Grid != nil || len(p.List.Rows) > 0 && !p.List.Multiple && p.List.Key == "")) ||
 		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil) || p.RichText != nil
 	if !sheet && !fills {
 		nodes = append(nodes, Node{})
