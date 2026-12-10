@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -31,7 +30,7 @@ func TestWindowShellFileDrop(t *testing.T) {
 	var admissions, results []nativeui.Command
 	var imported []string
 	const importID = "import"
-	actions := []nativeui.Action{{ID: importID, Label: "Import"}}
+	importAction := nativeui.Action{ID: importID, Label: "Import"}
 	handlers := map[string]nativeui.Handle{importID: func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		return nativeui.Result{Files: &nativeui.FileRequest{ID: importID, StreamPick: &files.StreamPick{
 			Title: "Open data", Extensions: []string{".bin"}, MaxBytes: int64(len(data)),
@@ -59,23 +58,19 @@ func TestWindowShellFileDrop(t *testing.T) {
 	editor := func(path string) nativeui.Route {
 		return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Files", FileDropAction: importID,
-				Actions: append(slices.Clone(actions), nativeui.Action{ID: "sheet", Label: "Open sheet"}),
-				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "body", Label: "Body", Kind: "multiline"}},
-					Draft: &nativeui.Draft{Key: path[1:]}}}, nil
+				Actions: []nativeui.Action{importAction},
+				Form:    &nativeui.Form{Fields: []nativeui.Field{{Key: "body", Label: "Body", Kind: "multiline"}}}}, nil
 		}, Actions: handlers, Files: respond}
 	}
 	app, err := nativeui.New("/", nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-		return nativeui.Screen{Title: "Root", FileDropAction: importID, Actions: actions,
-			List: &nativeui.List{Rows: []nativeui.Row{{ID: "detail", Title: "Detail", Destination: "/detail"}}}}, nil
+		return nativeui.Screen{Title: "Root", FileDropAction: importID,
+			Actions: []nativeui.Action{importAction, {ID: "sheet", Label: "Open sheet"}},
+			List:    &nativeui.List{Rows: []nativeui.Row{{ID: "detail", Title: "Detail", Destination: "/detail"}}}}, nil
 	}, Actions: handlers, Files: respond}, editor("/detail"), editor("/sheet"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	drafts, err := behavior.NewFileDraftStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: drafts})
+	backend, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +136,9 @@ func TestWindowShellFileDrop(t *testing.T) {
 	}
 	drop(w, detail, input)
 	pump(t, w)
+	if !slices.Equal(imported, []string{"detail draft"}) {
+		t.Fatalf("detail drop imported drafts %v, file outcomes %+v, status %q", imported, results, w.frame.Status)
+	}
 	state, _ := w.controller.State(1)
 	if len(admissions) != 1 || !admissions[0].FileDrop || admissions[0].Instance != state.Instance ||
 		admissions[0].Values["body"] != "detail draft" || !state.Dirty || state.Values["body"] != "detail draft" || focused() != edit {
@@ -153,7 +151,8 @@ func TestWindowShellFileDrop(t *testing.T) {
 	if len(admissions) != 1 {
 		t.Fatal("a drop captured before the edit reached the app")
 	}
-	w.controller.Action(1, "sheet")
+	// Open from the master list so the unsaved detail remains under the sheet.
+	w.controller.Action(0, "sheet")
 	pump(t, w)
 	sheet := w.sheet
 	if sheet == nil {
@@ -169,6 +168,9 @@ func TestWindowShellFileDrop(t *testing.T) {
 	setText(edit, "sheet draft")
 	drop(sheet, sheet.panes[0], input)
 	pump(t, w)
+	if !slices.Equal(imported, []string{"detail draft", "sheet draft"}) {
+		t.Fatalf("sheet drop imported drafts %v, file outcomes %+v, status %q", imported, results, w.frame.Status)
+	}
 	rootState, _ := w.controller.State(1)
 	sheetState, _ := w.controller.State(2)
 	if len(admissions) != 2 || admissions[1].Instance != sheetState.Instance || !admissions[1].FileDrop || w.sheet != sheet ||
@@ -178,8 +180,8 @@ func TestWindowShellFileDrop(t *testing.T) {
 	}
 	drop(sheet, sheet.panes[0], tooBig)
 	pump(t, w)
-	if choices != 0 || !slices.Equal(imported, []string{"detail draft", "sheet draft"}) {
-		t.Fatalf("drops used %d choosers and imported drafts %v", choices, imported)
+	if choices != 0 {
+		t.Fatalf("drops used %d choosers", choices)
 	}
 	sheet.acting().Action(2, importID)
 	pump(t, w)
