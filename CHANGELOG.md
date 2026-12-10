@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android builds can opt into multi-page camera document scanning with
+  `--android-document-scan` (requires `--renderer native` and enabled camera
+  access). Go screens discover `scan-document` under `files/v1`, request up to
+  8 pages and 16 MiB via `files.DocumentScan`, and receive a validated PDF
+  `files.Handle` through the private stream bridge. The Gallery's **Device →
+  Scan document** exercises the workflow. See
+  [document scanning](docs/android.md#document-scanning) and
+  [typed file services](docs/files-services.md#scan-documents-on-android).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

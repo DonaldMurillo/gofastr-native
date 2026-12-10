@@ -871,7 +871,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
         if(response.has("files")) {
             String id=reply.optString("fileId");
-            services.files(id,response.optJSONObject("files"),admittedAction,result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
+            services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");

@@ -33,7 +33,8 @@ final class DocumentScan {
     DocumentScan(GofastrActivity host, StreamFiles.Bridge bridge, Bundle state) {
         this.host = host;
         this.bridge = bridge;
-        nextCode = state == null ? FIRST_CODE : state.getInt(NEXT_CODE, FIRST_CODE);
+        int saved = state == null ? FIRST_CODE : state.getInt(NEXT_CODE, FIRST_CODE);
+        nextCode = saved < FIRST_CODE ? FIRST_CODE : saved;
     }
 
     void save(Bundle state) { state.putInt(NEXT_CODE, nextCode); }
@@ -53,12 +54,16 @@ final class DocumentScan {
         return intent;
     }
 
-    void start(String id, int maxPages, int maxBytes, boolean admittedAction, Consumer<String> settlement) {
-        Task task = new Task(id, maxPages, maxBytes, settlement);
+    void start(String id, long maxPages, long maxBytes, boolean admittedAction, Object owner, Consumer<String> settlement) {
+        if (active != null) { settlement.accept("failed"); return; }
+        String taskId = id == null ? "" : id;
+        int pages = maxPages >= 1 && maxPages <= 8 ? (int) maxPages : 0;
+        int bytes = maxBytes >= 1 && maxBytes <= (16L << 20) ? (int) maxBytes : 0;
+        Task task = new Task(taskId, pages, bytes, owner, settlement);
         active = task;
-        if (!admittedAction || !foreground) { finish(task, "cancelled"); return; }
-        if (id.isEmpty() || !available()) { finish(task, "unsupported"); return; }
-        if (maxPages < 1 || maxPages > 8 || maxBytes < 1 || maxBytes > (16 << 20)) {
+        if (!admittedAction || owner == null || !foreground) { finish(task, "cancelled"); return; }
+        if (taskId.isEmpty() || !available()) { finish(task, "unsupported"); return; }
+        if (pages == 0 || bytes == 0) {
             finish(task, "failed");
             return;
         }
@@ -92,7 +97,8 @@ final class DocumentScan {
         Task task = active;
         if (task == null || task.phase != Phase.PERMISSION || code != task.code) return false;
         task.code = 0;
-        if (grants.length == 0 || grants[0] != PackageManager.PERMISSION_GRANTED) finish(task, "denied");
+        if (grants == null || grants.length == 0) finish(task, "cancelled");
+        else if (grants[0] != PackageManager.PERMISSION_GRANTED) finish(task, "denied");
         else {
             task.phase = Phase.READY;
             if (foreground) capture(task);
@@ -111,14 +117,19 @@ final class DocumentScan {
             return true;
         }
         task.phase = Phase.READING;
-        host.workers.execute(() -> {
-            Bitmap page = null;
-            try { if (!task.cancelled) page = DocumentScanPdf.readPage(capture); }
-            catch (Exception ignored) {}
-            finally { TransferProvider.remove(capture); }
-            Bitmap read = page;
-            host.main.post(() -> pageRead(task, read));
-        });
+        try {
+            host.workers.execute(() -> {
+                Bitmap page = null;
+                try { if (!task.cancelled) page = DocumentScanPdf.readPage(capture); }
+                catch (Exception ignored) {}
+                finally { TransferProvider.remove(capture); }
+                Bitmap read = page;
+                host.main.post(() -> pageRead(task, read));
+            });
+        } catch (RuntimeException e) {
+            TransferProvider.remove(capture);
+            finish(task, "failed");
+        }
         return true;
     }
 
@@ -156,22 +167,28 @@ final class DocumentScan {
 
     private void write(Task task) {
         dismiss(task);
+        if (task.pages.isEmpty()) { finish(task, "failed"); return; }
         task.phase = Phase.WRITING;
         List<Bitmap> pages = new ArrayList<>(task.pages);
         task.pages.clear();
         task.dialog = new AlertDialog.Builder(host).setTitle("Creating PDF")
             .setNegativeButton("Cancel scan", (dialog, button) -> { if (task.dialog == dialog) cancel(); })
             .setOnCancelListener(dialog -> { if (task.dialog == dialog) cancel(); }).show();
-        host.workers.execute(() -> {
-            String status = "failed";
-            try {
-                DocumentScanPdf.write(pages, bridge, task.id, host.getCacheDir().getAbsolutePath(), task.maxBytes, () -> task.cancelled);
-                status = "completed";
-            } catch (Exception ignored) {
-            } finally { pages.forEach(Bitmap::recycle); }
-            String outcome = status;
-            host.main.post(() -> finish(task, outcome));
-        });
+        try {
+            host.workers.execute(() -> {
+                String status = "failed";
+                try {
+                    DocumentScanPdf.write(pages, bridge, task.id, host.getCacheDir().getAbsolutePath(), task.maxBytes, () -> task.cancelled);
+                    status = "completed";
+                } catch (Exception ignored) {
+                } finally { pages.forEach(Bitmap::recycle); }
+                String outcome = status;
+                host.main.post(() -> finish(task, outcome));
+            });
+        } catch (RuntimeException e) {
+            pages.forEach(Bitmap::recycle);
+            finish(task, "failed");
+        }
     }
 
     void resume() {
@@ -184,6 +201,10 @@ final class DocumentScan {
     void pause() {
         foreground = false;
         if (active != null && active.phase != Phase.CAMERA && active.phase != Phase.PERMISSION) cancel();
+    }
+
+    void ownerLost(Object owner) {
+        if (active != null && active.owner == owner) cancel();
     }
 
     boolean cancel() {
@@ -222,6 +243,7 @@ final class DocumentScan {
     private static final class Task {
         final String id;
         final int maxPages, maxBytes;
+        final Object owner;
         final Consumer<String> settlement;
         final List<Bitmap> pages = new ArrayList<>();
         Phase phase = Phase.READY;
@@ -230,10 +252,11 @@ final class DocumentScan {
         AlertDialog dialog;
         volatile boolean cancelled;
 
-        Task(String id, int maxPages, int maxBytes, Consumer<String> settlement) {
+        Task(String id, int maxPages, int maxBytes, Object owner, Consumer<String> settlement) {
             this.id = id;
             this.maxPages = maxPages;
             this.maxBytes = maxBytes;
+            this.owner = owner;
             this.settlement = settlement;
         }
     }
