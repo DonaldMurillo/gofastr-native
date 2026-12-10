@@ -997,6 +997,20 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Read-only rich text
+
+Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
+optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
+reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+
+The Windows CLI built both Gallery executables. The Win32 fixture checked
+wrapping, bold ranges after a line break and a supplementary character,
+focus and selection during a refresh, and text read by a UI Automation
+client. The GPU fixture checked measured wrapping, focus and selection
+during a refresh, and the read-only value returned by the UI Automation
+provider. Manual checks, screen-reader speech, and end-to-end GPU UI
+Automation are **NOT RUN**.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the

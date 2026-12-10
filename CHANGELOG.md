@@ -160,6 +160,8 @@ This repository holds two Go modules, tagged separately:
   The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support read-only `Screen.RichText` with literal text
+  and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to

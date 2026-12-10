@@ -144,6 +144,8 @@ func Outline(app *App, screen Screen) ScreenOutline {
 		outline.Content = "file-preview"
 	case screen.Text != "":
 		outline.Content = "text"
+	case screen.RichText != nil:
+		outline.Content = "rich-text"
 	case len(screen.Components) != 0:
 		outline.Content = "components"
 	default:

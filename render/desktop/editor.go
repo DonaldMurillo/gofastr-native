@@ -64,6 +64,23 @@ func (w *gpuWindow) fieldPaintFace(item placedNode) *text.GoTextFace {
 	return w.paintTheme.body
 }
 
+func (w *gpuWindow) fieldAdvance(item placedNode, start, end int) float64 {
+	value := item.state.edit.value
+	face := w.fieldFace(item)
+	if len(item.node.bold) == 0 {
+		return text.Advance(value[start:end], face)
+	}
+	var width float64
+	textParts(value, item.node.bold, start, end, func(part string, bold bool) {
+		runFace := face
+		if bold {
+			runFace = w.theme.heading
+		}
+		width += text.Advance(part, runFace)
+	})
+	return width
+}
+
 func visibleTextLines(item placedNode) int { return max(1, item.textClip().Dy()/textLineHeight) }
 
 // wrapText wraps a text area's lines to its width, so a long line reads on
@@ -74,7 +91,9 @@ func (w *gpuWindow) wrapText(item placedNode) {
 		return
 	}
 	face := w.fieldFace(item)
-	item.state.edit.wrap(item.textClip().Dx()-2, face, func(s string) float64 { return text.Advance(s, face) })
+	item.state.edit.wrap(item.textClip().Dx()-2, face, item.node.bold, func(start, end int) float64 {
+		return w.fieldAdvance(item, start, end)
+	})
 }
 
 func (w *gpuWindow) caret(item placedNode) image.Point {
@@ -82,7 +101,7 @@ func (w *gpuWindow) caret(item placedNode) image.Point {
 	b := item.state.edit
 	clip := item.textClip()
 	line := b.line(b.cursor)
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
+	x := int(w.fieldAdvance(item, b.lines[line], b.cursor))
 	return image.Pt(clip.Min.X+x-b.scrollX, clip.Min.Y+(line-b.scrollLine)*textLineHeight)
 }
 
@@ -99,7 +118,7 @@ func (w *gpuWindow) keepCaret(item placedNode) {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
+	x := int(w.fieldAdvance(item, b.lines[line], b.cursor))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 }
@@ -136,10 +155,9 @@ func (w *gpuWindow) stopNear(item placedNode, line int, x float64) int {
 	start, end := b.lines[line], b.lineEnd(line)
 	left, _ := slices.BinarySearch(b.stops, start)
 	right, _ := slices.BinarySearch(b.stops, end)
-	face := w.fieldFace(item)
 	i := sort.Search(right-left, func(i int) bool {
-		a := text.Advance(b.value[start:b.stops[left+i]], face)
-		z := text.Advance(b.value[start:b.stops[left+i+1]], face)
+		a := w.fieldAdvance(item, start, b.stops[left+i])
+		z := w.fieldAdvance(item, start, b.stops[left+i+1])
 		return (a+z)/2 >= x
 	})
 	return b.stops[left+i]
@@ -153,7 +171,7 @@ func (w *gpuWindow) verticalPosition(item placedNode, delta int) int {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	if !b.keepGoal {
-		b.goalX = text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item))
+		b.goalX = w.fieldAdvance(item, b.lines[line], b.cursor)
 	}
 	next := max(0, min(len(b.lines)-1, line+delta))
 	if next == line {
