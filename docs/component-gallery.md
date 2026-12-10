@@ -31,9 +31,10 @@ On a device or simulator, bind `gallerynative` the same way as Notes:
 gofastr-native run --platform android-emu --renderer native --pkg ./examples/gallery/gallerynative
 ```
 
-On Windows GPU, run `gofastr-native run --platform windows --renderer gpu
---pkg ./examples/gallery/gallerynative`. On either of these renderers, open
-**Device → Files**, export the 2 MiB sample, then import that file with
+On AppKit, run `gofastr-native run --platform macos --renderer native
+--pkg ./examples/gallery/gallerynative`. On Windows GPU, run
+`gofastr-native run --platform windows --renderer gpu --pkg ./examples/gallery/gallerynative`.
+Open **Device → Files**, export the 2 MiB sample, then import that file with
 **Import large file**. Compare the reported size and SHA-256 with the
 saved file.
 
