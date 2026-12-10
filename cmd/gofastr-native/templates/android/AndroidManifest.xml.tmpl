@@ -37,6 +37,7 @@
         <intent><action android:name="com.google.android.play.core.install.BIND_INSTALL_SERVICE" /></intent>
 {{end}}
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
 {{if .CameraUsage}}        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
 {{end}}
 {{if .MicrophoneUsage}}        <intent><action android:name="android.speech.RecognitionService" /></intent>
@@ -48,6 +49,11 @@
             <action android:name="android.intent.action.PICK" />
             <data android:mimeType="vnd.android.cursor.dir/email_v2" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.PICK" />
+            <data android:mimeType="vnd.android.cursor.dir/postal-address_v2" />
+        </intent>
+        <intent><action android:name="android.provider.action.PICK_CONTACTS" /></intent>
     </queries>
 {{end}}
     <application

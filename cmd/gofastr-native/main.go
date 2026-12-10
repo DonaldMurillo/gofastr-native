@@ -38,7 +38,7 @@ Usage:
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
   gofastr-native plugin init --name <name> --out <new-directory> [--package <go-package>] [--dry-run]
-  gofastr-native inspect --pkg <bind package> [--profile uikit|android|webview|minimal|all]
+  gofastr-native inspect --pkg <bind package> [--profile <name>]
                         [--route /path] [--depth 4] [--max-screens 200] [--json] [--dry-run]
   gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
   gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
