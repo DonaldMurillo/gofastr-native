@@ -19,9 +19,11 @@ was added. Existing files/photos and legacy `share/v1` remain compatible.
 - `device/sharing.Request{Title, Text string; Files []files.Document}` exposes
   `Validate() error`: nonempty text or files, title at most 200 bytes, text at
   most 64 KiB, at most four documents, each at most 1 MiB, and **combined decoded
-  bytes at most 1 MiB**. `sharing.Clipboard{Text string}.Validate()` checks a
-  write-only, explicit UTF-8 clipboard write with the same text bound; empty
-  text is an explicit clear. These values never accept arbitrary device paths.
+  bytes at most 1 MiB**. `sharing.Clipboard` describes an explicit clipboard
+  operation. An omitted operation or `sharing.ClipboardWrite` writes text.
+  An empty write clears the clipboard. `sharing.ClipboardRead` reads text and
+  takes no input text. Clipboard input and output must be valid UTF-8 without
+  NUL bytes and at most 64 KiB. These values never accept arbitrary device paths.
 - `device/audio.Request{Title string; MaxSeconds, MaxBytes int}` exposes
   `Validate() error` and `Accept(files.Document, durationMillis int) error`.
   Zero limits use `DefaultMaxSeconds` (60) / `DefaultMaxBytes` (1 MiB); positive
@@ -59,7 +61,9 @@ unsupported playback/recording must be disclosed, not transcoded silently.
 `Identifier` strings (each at most 512 UTF-8 bytes without control characters),
 optional `File *files.Document`, and `DurationMillis int`. An identifier, when
 present, must match the admitted reminder. Non-audio and unsuccessful results
-must contain **neither file nor duration**. There is no clipboard-read result.
+must contain **neither file nor duration**. A completed clipboard read must
+include `Clipboard *sharing.ClipboardResult` with a `text` field. It can be an
+empty string. A write or unsuccessful read has no clipboard content.
 
 1. Explicit registered `action` returns `Result.Service`. The runtime validates
    and deep-copies the exact request. Do not execute its OS work yet.
@@ -88,6 +92,42 @@ when support is unavailable: the adapter returns `unsupported` through the
 typed result so Go can render status. `Screen.Requires` still enforces hard
 capability requirements before a screen opens.
 
+### Reading clipboard text
+
+Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
+`contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
+using the contract from `nativeui.RendererContract(ctx)` when building an
+action that needs to read text. The runtime refuses a read before sending it
+to a renderer that has not advertised `read`. This protects the clipboard
+when a legacy renderer interprets every clipboard request as a write.
+
+Return the following service request from a user-chosen action and register
+its ID in `Route.Services`.
+
+```go
+nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID:        "read-clipboard",
+    Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead},
+}}
+```
+
+The continuation receives `outcome.Clipboard.Text` when `outcome.Status` is
+`nativeui.EffectCompleted`. The Windows host opens the clipboard once using the
+originating window or sheet and reads Unicode text. An empty string in the
+text format is a successful read. An empty clipboard or one without text
+returns a failure without a text result. Clipboard contention, unreadable
+data and text over the byte limit also return failures. A missing window
+returns `unsupported`.
+
+The renderer leaves the editor and its draft in place. Clipboard text travels
+only in the typed outcome. Keep it out of logs, status messages and automatic
+saves. A lost acknowledgement can be checked with `complete` using the
+service-result request ID. The renderer reports when it cannot confirm the
+result and does not read the clipboard again during recovery. The ordinary
+editor Paste command still inserts text with the editor's existing behavior.
+
+### Foreground ownership and recovery
+
 The per-connection foreground owner is shared with presentations and files.
 The owner is held until service-result **completion**, not just receipt. Closing
 releases the owner, but late results stay invalid. `Commit` continuations share
@@ -98,7 +138,7 @@ and requires inspecting/reconciling data rather than blind retries.
 Recovery may repeat read-only `complete`. A repeated service-result with the
 same request identity must match the original service ID, observed result,
 revision and values; it only returns the recorded outcome. Neither path repeats
-OS work or a Go write. Hosts must not rerun a share, clipboard write, recording,
+OS work or a Go write. Hosts must not rerun a share, clipboard operation, recording,
 notification schedule or continuation to recover uncertain transport. The
 one-shot ledger is process-local, capped at 64 actions per retained instance,
 with a result slot required before admitting OS work; it is not durable

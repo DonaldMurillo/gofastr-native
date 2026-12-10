@@ -10,8 +10,8 @@ from an explicit Go action with a registered service continuation.
 | `read` | Return up to `Limit` events overlapping `[From, To)` | Yes | With `--calendar` |
 | `edit` | Open the system editor prefilled for a new event | Yes | Yes |
 | `calendars` | List up to 100 writable event calendars | Yes | With `--calendar` |
-| `update` | Update an existing nonrecurring event and optionally move it | Yes | Unsupported |
-| `delete` | Remove an existing nonrecurring event | Yes | Unsupported |
+| `update` | Update an existing nonrecurring event | Yes, including moves | With `--calendar`, in the current calendar |
+| `delete` | Remove an existing nonrecurring event | Yes | With `--calendar` |
 
 WebView reports the service as unsupported. Check operation support before
 offering an action. Availability describes features of the renderer. The
@@ -67,10 +67,11 @@ grants only read, the status describes the missing write grant. A read can
 still succeed in that state.
 
 Send `read` or `calendars` from an explicit user action to request read
-access if needed. `add` requests missing read and write access so it can
-check the destination before inserting. Android may require users to restore
-a grant in system settings. A refused grant or provider security rejection
-returns `denied`. An interrupted permission request returns `cancelled`.
+access if needed. `add`, `update` and `delete` request any missing read or
+write grants so they can check the calendar before writing. Android may
+require users to restore a grant in system settings. A refused grant or
+provider security rejection returns `denied`. An interrupted permission
+request returns `cancelled`.
 A missing provider returns `unsupported`, and a provider with no matching
 rows returns an empty read or calendar list.
 
@@ -79,10 +80,9 @@ calendars that grant access to event details. The window is at most 366 days.
 It returns up to 20 events by default or up to 100 at the requested limit,
 ordered by start time. A zero-duration event at
 `From` is included. A positive-duration event ending at `From` is outside
-the window. Recurring occurrences can share an event identifier. Android
-leaves `Event.CanModify` false. The adapter examines up to 1,000 rows per
-read or calendar list and skips rows whose text or dates exceed the wire
-bounds.
+the window. Recurring occurrences can share an event identifier. The
+adapter examines up to 1,000 rows per read or calendar list and skips rows
+whose text or dates exceed the wire bounds.
 
 Use `Result.Calendars` to offer provider calendars with contributor access
 or higher. Pass the chosen opaque identifier in `Request.CalendarIdentifier`
@@ -94,6 +94,20 @@ after the provider returns a new event row URI. This confirms a provider
 insert. Account sync is provider-dependent. A failed call can leave the
 save outcome unknown if the provider lost its reply, so inspect the calendar
 before retrying. Treat identifiers as local to the provider and device.
+
+Read results set `Event.CanModify` for active, standalone events on writable
+calendars when the calendar owner is the organizer or guests can edit the event.
+For `update` and `delete`, pass the opaque event identifier in
+`Request.Identifier`. An update replaces the title, dates, all-day flag,
+location and notes. Omit `CalendarIdentifier` or pass the event's current
+writable calendar. Recurring events and exceptions are ineligible. Android
+updates in place because changing the calendar ID can disrupt account sync.
+See the [Android Events API](https://developer.android.com/reference/android/provider/CalendarContract.Events).
+
+The adapter rechecks event eligibility before each write. A successful update
+returns the same identifier. A successful delete returns an empty calendar
+result. Both require the provider to confirm one affected row. If a write
+fails, inspect the calendar before retrying.
 
 ## iOS writable calendars and existing events
 
@@ -129,10 +143,11 @@ Dates use RFC 3339 timestamps. End may equal start for timed events. All-day
 `edit` and `update` requests need midnight boundaries in their own offsets
 with an exclusive end on a later date. iOS applies those wall dates in the
 device's time zone. Android requires the same bounds for all-day `add`,
-uses UTC midnight of each wall date for inserts and the editor, and returns
-UTC midnight for all-day occurrences. Timed Android events use millisecond
-precision. Direct timed inserts store the supplied instants and the device's
-time zone.
+uses UTC midnight of each wall date for provider writes and the editor, and
+returns UTC midnight for all-day occurrences. Timed Android events use
+millisecond precision. Direct timed inserts and conversions from all-day to timed use
+the device's time zone. Updates to timed events keep their existing time
+zones when the event stays timed.
 
 ## Acceptance
 
@@ -146,9 +161,11 @@ hardware and accessibility, is **NOT RUN**. See the
 The generated Android host compiles against the Android SDK and Go bindings.
 An executable JDK fixture runs the adapter against a controlled provider and
 permission controller. It covers scoped prompting, denial and interruption,
-missing providers, bounded reads, calendar selection, all-day dates, insert
-confirmation and failed inserts. An earlier epoch-millisecond editor revision
-passed on an Android API 34 emulator with Etar 1.0.57. It showed the prefilled
-event and saved the expected row. The emulator exited before boot during
-current checks. Current-wire editor and provider runtime acceptance, Google
-Calendar, hardware and accessibility are **NOT RUN**.
+missing providers, bounded reads, calendar selection, all-day dates, event
+eligibility and confirmation of provider writes. It also exercises concurrent
+eligibility changes and activity disposal during a pending write. An earlier
+epoch-millisecond editor revision passed on an Android API 34 emulator with
+Etar 1.0.57. It showed the prefilled event and saved the expected row. The
+Android 14 emulator exited before boot on two attempts. Current-wire editor
+and provider runtime acceptance, Google Calendar, hardware and accessibility
+are **NOT RUN**.

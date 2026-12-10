@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Android WebView screens can read `network/v1` status and
+  `deviceinfo/v1` info and battery snapshots. WebView builds accept
+  `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
+  supporting libraries from Google Maven. See
+  [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
@@ -20,9 +25,16 @@ This repository holds two Go modules, tagged separately:
   single postal address when a provider supports it. Go apps can query
   `contacts/v1` for the `single-phone`, `single-email`, `single-postal`,
   and `session` operations. See [contacts](docs/contacts-services.md).
+- Native Android apps can opt into Google Play Billing for non-consumable
+  one-time products. Use `play-billing-libraries` to prepare the dependencies
+  and pass `--play-billing-config` and `--play-billing-libraries` when building.
+  See [in-app purchases](docs/iap.md).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
+- Native Android apps built with `--calendar` can update and delete eligible
+  nonrecurring events with provider confirmation. Updates keep the event's
+  current calendar. See [calendar events](docs/calendar-events.md).
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
@@ -239,6 +251,9 @@ This repository holds two Go modules, tagged separately:
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.
+- Win32 and Windows GPU screens can request clipboard text through
+  `sharing.ClipboardRead`. The `inspect` command offers a `windows-gpu`
+  profile for Windows GPU capabilities.
 - Native Windows apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
   close through the app's existing draft and dialog checks.

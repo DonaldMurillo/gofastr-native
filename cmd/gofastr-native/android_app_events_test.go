@@ -31,6 +31,7 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
+		`eventWaits = Executors.newFixedThreadPool(2);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
 		`canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");`,

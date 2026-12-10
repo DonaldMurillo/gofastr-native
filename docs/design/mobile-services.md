@@ -21,8 +21,10 @@ iOS and WebView return unsupported and do not advertise the capability.
 
 Reminder fields do not schedule anything implicitly. Device-local wall time is
 interpreted by the device, not Go's timezone. Scheduling can fail or be denied.
-A share-sheet completion does not establish recipient delivery. Clipboard reads
-are not implemented. No background recording or remote sync is promised.
+A share-sheet completion does not establish recipient delivery. The mobile
+renderers implement clipboard writes. Windows clipboard reads use the
+[typed device service](device-services.md#reading-clipboard-text).
+No background recording or remote sync is promised.
 
 Recording defaults to at most 60 seconds/1 MiB in the service contract. Notes
 uses 60 seconds/**512 KiB** to fit its versioned duration/content envelope in
