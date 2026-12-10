@@ -806,6 +806,14 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 }
 
+func TestInspectGridProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			t.Errorf("%s: unexpected collection grid support", profile.Name)
+		}
+	}
+}
+
 func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1", "secure-text": "secure-text-field/v1"} {
 		if !slices.Contains(inspectFieldKinds, kind) {
