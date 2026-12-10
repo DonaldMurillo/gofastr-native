@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,12 +81,14 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		unknownRoute(called),
 		tabRoot("/lists", "lists", "Lists", "List contracts: search, filters, paging, row actions, selection, empty and live lists.", []nativeui.Row{
 			{ID: "browse", Title: "Search, filter and page", Subtitle: "60 generated rows", Destination: "/lists/browse"},
+			{ID: "grid", Title: "Grid", Subtitle: "Select items and reverse their order", Destination: "/lists/grid"},
 			{ID: "actions", Title: "Row actions", Subtitle: "Leading and trailing swipe actions", Destination: "/lists/actions"},
 			{ID: "select", Title: "Selection", Subtitle: "Pick up to three rows", Destination: "/lists/select"},
 			{ID: "empty", Title: "Empty list", Destination: "/lists/empty"},
 			{ID: "live", Title: "Live list", Subtitle: "Refreshes when Go data changes", Destination: "/lists/live"},
 		}, called),
 		browseRoute(called),
+		gridRoute(called),
 		{Path: "/lists/rows/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
 			called("/lists/rows/{id} screen")
 			number, err := strconv.Atoi(request.Params["id"])
@@ -418,6 +421,42 @@ func selectRoute(called func(string)) nativeui.Route {
 	}}}
 }
 
+func gridRoute(called func(string)) nativeui.Route {
+	const route = "/lists/grid"
+	var mu sync.Mutex
+	reversed := false
+	return nativeui.Route{Path: route, Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		rows := []nativeui.Row{
+			{ID: "pears", Title: "Pears", Subtitle: "Four ripe", Destination: "/lists/rows/1"},
+			{ID: "plums", Title: "Plums", Subtitle: "Out of stock", Disabled: true},
+			{ID: "apples", Title: "Apples", Subtitle: "Six left", Destination: "/lists/rows/3"},
+			{ID: "oranges", Title: "Oranges", Subtitle: "Three left", Destination: "/lists/rows/4"},
+			{ID: "figs", Title: "Figs", Subtitle: "From the garden", Destination: "/lists/rows/5"},
+			{ID: "lemons", Title: "Lemons", Subtitle: "Two left", Destination: "/lists/rows/6"},
+		}
+		mu.Lock()
+		if reversed {
+			slices.Reverse(rows)
+		}
+		mu.Unlock()
+		list := &nativeui.List{Selection: &nativeui.Selection{Key: "selected", Maximum: 3}, Rows: rows}
+		title, prompt := "Fruit list", "Select up to three items."
+		if contract, ok := nativeui.RendererContract(ctx); ok && contract.Capabilities[nativeui.CapabilityGrid] == nativeui.SupportAvailable {
+			list.Grid = &nativeui.GridLayout{Columns: 4}
+			title, prompt = "Fruit grid", "Select up to three items. Use the arrow keys to move between tiles."
+		}
+		return nativeui.Screen{Title: title, Prompt: prompt, List: list,
+			Actions: []nativeui.Action{{ID: "reverse", Label: "Reverse order", Primary: true}}}, nil
+	}, Actions: map[string]nativeui.Handle{"reverse": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		called(route + " reverse")
+		mu.Lock()
+		reversed = !reversed
+		mu.Unlock()
+		return nativeui.Result{Announcement: "Order reversed."}, nil
+	}}}
+}
+
 func liveRoute(demo *state, called func(string)) nativeui.Route {
 	version := func() string {
 		demo.mu.Lock()
@@ -725,7 +764,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityGrid, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

@@ -640,6 +640,15 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
+Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
+Windows fixtures checked tile activation and kept focus and selection on the
+same tile through data reorder and layout changes. The Win32 fixture queried
+the system UI Automation provider for names, enabled and checked state, Toggle
+and Invoke. The GPU fixture exercised the renderer's UI Automation provider
+callbacks. Interactive keyboard and pointer checks, live GPU UI Automation
+client checks, and screen reader acceptance are NOT RUN.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host

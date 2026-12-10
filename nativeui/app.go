@@ -371,6 +371,9 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if screen.Form != nil && slices.ContainsFunc(screen.Form.Fields, func(field Field) bool { return field.Kind == "number" }) {
 		screen.requireAvailable(CapabilityNumberField)
 	}
+	if screen.List != nil && screen.List.Grid != nil {
+		screen.requireAvailable(CapabilityGrid)
+	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)
 	}

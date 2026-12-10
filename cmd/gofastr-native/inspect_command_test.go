@@ -780,13 +780,15 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectNumberFieldProfiles(t *testing.T) {
+func TestInspectWindowsControlProfiles(t *testing.T) {
 	if !slices.Contains(inspectFieldKinds, "number") {
 		t.Fatal("numeric fields are missing from inspect output")
 	}
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["number-field/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
-			t.Errorf("%s: unexpected numeric field support", profile.Name)
+		for _, capability := range []string{"number-field/v1", "grid/v1"} {
+			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+				t.Errorf("%s: unexpected %s support", profile.Name, capability)
+			}
 		}
 	}
 }

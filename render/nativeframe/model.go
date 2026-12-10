@@ -157,6 +157,7 @@ type ListView struct {
 	Footer string
 	Empty  string
 	Rows   []RowView
+	Grid   *GridView
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
 	// Search is the search box above the list, or nil.
@@ -186,6 +187,7 @@ type SearchView struct {
 
 // RowView is one list row: a title line and a secondary detail line.
 type RowView struct {
+	ID    string // stable identity for a grid tile
 	Title string
 	// Detail is Subtitle and Metadata on one line, for a renderer that
 	// shows a row as one line of columns.
@@ -265,13 +267,20 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 	}
 	if list := screen.List; list != nil {
 		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1}
+		if list.Grid != nil {
+			mapped.Grid = &GridView{Columns: list.Grid.Columns}
+		}
 		if mapped.Empty == "" {
 			mapped.Empty = "Nothing here yet."
 		}
 		for _, row := range list.Rows {
-			mapped.Rows = append(mapped.Rows, RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
+			view := RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
 				Subtitle: row.Subtitle, Metadata: row.Metadata,
-				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled})
+				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled}
+			if mapped.Grid != nil {
+				view.ID = row.ID
+			}
+			mapped.Rows = append(mapped.Rows, view)
 		}
 		if list.SearchKey != "" {
 			placeholder := list.SearchPlaceholder

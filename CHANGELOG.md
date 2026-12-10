@@ -163,6 +163,8 @@ This repository holds two Go modules, tagged separately:
   The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support [opt-in collection grids](docs/design/desktop-renderers.md#opt-in-collection-grids).
+  Tiles reflow on resize and keep focus and selection by row ID as rows move.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to

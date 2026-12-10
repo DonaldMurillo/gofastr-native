@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
@@ -631,6 +633,7 @@ func (w *gpuWindow) changeChoice(item placedNode, i int) {
 func (w *gpuWindow) press(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
+		item.rememberGridFocus()
 		item.node.value.(Button).Press()
 		w.refresh()
 	}
@@ -698,6 +701,9 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	}
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok {
+		return
+	}
+	if item.grid != nil && w.gridKeys(item, ev) {
 		return
 	}
 	// Page Up and Page Down scroll the area holding the focus, unless the
@@ -816,10 +822,51 @@ func (w *gpuWindow) dismissDialog(item placedNode) {
 func (w *gpuWindow) pressToggle(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
+		item.rememberGridFocus()
 		toggle := item.node.value.(Toggle)
 		toggle.Change(!toggle.Checked)
 		w.refresh()
 	}
+}
+
+func (w *gpuWindow) gridKeys(item placedNode, ev keyEvents) bool {
+	tile := item.grid
+	var direction nativeframe.GridDirection
+	switch {
+	case ev.left:
+		direction = nativeframe.GridLeft
+	case ev.right:
+		direction = nativeframe.GridRight
+	case ev.up:
+		direction = nativeframe.GridUp
+	case ev.down:
+		direction = nativeframe.GridDown
+	case ev.home:
+		direction = nativeframe.GridFirst
+	case ev.end:
+		direction = nativeframe.GridLast
+	case ev.enter && item.node.kind == checkboxNode && tile.grid.list.Rows[tile.index].Enabled:
+		for _, other := range w.scene.items {
+			if other.grid != nil && other.grid.grid.list == tile.grid.list && other.grid.index == tile.index && other.grid.open {
+				other.node.value.(Button).Press()
+				w.refresh()
+				break
+			}
+		}
+		return true
+	default:
+		return false
+	}
+	index := nativeframe.MoveGridFocus(tile.grid.list.Rows, tile.columns, tile.index, direction)
+	if index >= 0 {
+		for _, other := range w.scene.items {
+			if other.grid != nil && other.grid.grid.list == tile.grid.list && other.grid.index == index && !other.grid.open {
+				w.scene.request(other.node.key)
+				break
+			}
+		}
+	}
+	return true
 }
 
 func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
