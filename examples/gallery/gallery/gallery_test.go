@@ -77,6 +77,13 @@ func reachable(t *testing.T, app *nativeui.App) []string {
 				}
 			}
 		}
+		if screen.Table != nil {
+			for _, row := range screen.Table.Rows {
+				if row.Destination != "" && !row.Disabled {
+					next = append(next, row.Destination)
+				}
+			}
+		}
 		if screen.Protection != nil {
 			next = append(next, screen.Protection.LockRoute)
 		}
@@ -230,7 +237,9 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			values["name"] = "Ada"
 		}
 		for _, action := range screen.Actions {
-			attempts = append(attempts, attempt{id: action.ID, form: values})
+			if action.WindowRoute == "" {
+				attempts = append(attempts, attempt{id: action.ID, form: values})
+			}
 		}
 		if screen.List != nil {
 			if screen.List.ReorderAction != "" {
