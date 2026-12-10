@@ -55,7 +55,16 @@ func (w *window) pickFile(owner uintptr, request nativeui.FileRequest) (string, 
 // StreamFile holds the controller's file slot across the chooser and the
 // cancellable copy. Both dialogs belong to the window that initiated it.
 func (w *fileWindow) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
-	owner := w.dialogOwner()
+	w.streamFile(w.dialogOwner(), id, "", request, answer)
+}
+
+// streamFile copies a selection from Open, Save As or a shell drop. A
+// non-empty path comes from a drop and bypasses the chooser.
+func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	if path != "" && request.StreamPick == nil {
+		answer(nativeui.FileResult{Status: nativeui.EffectFailed})
+		return
+	}
 	releaseStreamFile(owner)
 	if ok, _, _ := setWindowSubclass.Call(owner, streamOwnerCallback, 0, 0); ok == 0 {
 		filebridge.Release(id)
@@ -67,7 +76,7 @@ func (w *fileWindow) StreamFile(id string, request nativeui.FileRequest, answer 
 	task := &streamTask{id: id, ctx: ctx, cancel: cancel, commit: make(chan func()), done: make(chan struct{})}
 	streamsByOwner[owner] = task
 
-	var status nativeui.EffectStatus
+	status := nativeui.EffectCompleted
 	var copyFile func() nativeui.EffectStatus
 	var focus uintptr
 	title := "Exporting file"
@@ -84,8 +93,9 @@ func (w *fileWindow) StreamFile(id string, request nativeui.FileRequest, answer 
 			return hostfiles.TransferMultiImport(id, paths, w.dataDir, *pick)
 		}
 	} else {
-		var path string
-		path, status = w.pickFile(owner, request)
+		if path == "" {
+			path, status = w.pickFile(owner, request)
+		}
 		if request.StreamPick != nil {
 			title = "Importing file"
 		}
