@@ -75,6 +75,7 @@ const (
 	accPropHelp               = 30013
 	accPropIsControl          = 30016
 	accPropIsOffscreen        = 30022
+	accPropItemStatus         = 30026
 	accPropIsContent          = 30017
 	accPropIsPassword         = 30019
 	accPropValue              = 30045
@@ -655,11 +656,15 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			if e.Role == accProgressRole && (old.RangeValue != e.RangeValue || old.Max != e.Max || old.Name != e.Name) {
 				changes = append(changes, change{obj, "progress", old, *e})
 			}
-			if e.Selected && !old.Selected {
-				changes = append(changes, change{obj, "selected", old, *e})
-			}
-			if old.Selected && !e.Selected {
-				changes = append(changes, change{obj, "removed", old, *e})
+			if e.Selected != old.Selected {
+				kind := "removed"
+				switch {
+				case e.Role == accButtonRole:
+					kind = "item status"
+				case e.Selected:
+					kind = "selected"
+				}
+				changes = append(changes, change{obj, kind, old, *e})
 			}
 		}
 	}
@@ -707,6 +712,12 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			accBSTRFree(uintptr(newV.Val))
 		case "progress":
 			accRaiseProgressChange(c.obj, c.old, c.ne)
+		case "item status":
+			oldV, newV := accVarBSTR(accButtonStatus(c.old.Selected)), accVarBSTR(accButtonStatus(c.ne.Selected))
+			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropItemStatus,
+				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
+			accBSTRFree(uintptr(oldV.Val))
+			accBSTRFree(uintptr(newV.Val))
 		case "selected":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventItemSelected)
 		case "removed":
@@ -806,6 +817,13 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 	return accHROk
 }
 
+func accButtonStatus(selected bool) string {
+	if selected {
+		return "Selected"
+	}
+	return ""
+}
+
 func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer) uintptr {
 	iface := (*accIface)(self)
 	obj := iface.el
@@ -844,6 +862,10 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 		*out = accVarBool(false)
 	case accPropIsOffscreen:
 		*out = accVarBool(el.Offscreen)
+	case accPropItemStatus:
+		if el.Role == accButtonRole {
+			*out = accVarBSTR(accButtonStatus(el.Selected))
+		}
 	case accPropValue:
 		switch el.Role {
 		case accInputRole, accAreaRole, accComboRole:
