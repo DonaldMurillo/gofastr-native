@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/jobs"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
@@ -51,6 +52,7 @@ type ServiceRequest struct {
 	Print          *PrintRequest           `json:"print,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
+	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
 	IncomingShare  *sharein.Request        `json:"incomingShare,omitempty"`
@@ -114,7 +116,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -159,6 +161,8 @@ func (request ServiceRequest) Validate() error {
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
 		return request.OpenURL.Validate()
+	case request.KeepAwake != nil:
+		return nil
 	case request.IncomingShare != nil:
 		return request.IncomingShare.Validate()
 	case request.SecureStorage != nil:
@@ -224,6 +228,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityClipboard
 	case request.OpenURL != nil:
 		return CapabilityOpenURL
+	case request.KeepAwake != nil:
+		return CapabilityKeepAwake
 	case request.IncomingShare != nil:
 		return CapabilityIncomingShares
 	case request.SecureStorage != nil:

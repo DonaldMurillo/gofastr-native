@@ -808,6 +808,19 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 	}
 }
 
+func TestInspectAppKitSharingProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "appkit" {
+			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text"}) ||
+				profile.Caps["share/v1"] == "available" {
+				t.Fatalf("AppKit should advertise only the typed text share: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AppKit profile")
+}
+
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"

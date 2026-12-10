@@ -534,7 +534,7 @@ final class MacSession {
 
 private struct MacPreviewOrigin {
     let session: MacSession
-    let focus: MacPreviewFocus
+    let focus: MacPaneFocus
 }
 
 private final class MacSheetLayer {
@@ -562,6 +562,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let backend: GofastrMacBackend
     private let filePanel: MacFilePanel
     private let services: MacDesktopServices
+    private let textShare: MacTextShare
+    private let isForeground: (NSWindow) -> Bool
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
     private let split = NSSplitViewController()
@@ -605,10 +607,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         self.init(backend: backend, filePanel: MacFilePanel())
     }
 
-    init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices()) {
+    init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
+         textShare: MacTextShare = MacTextShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
         self.backend = backend
         self.filePanel = filePanel
         self.services = services
+        self.textShare = textShare
+        self.isForeground = isForeground
         super.init()
     }
 
@@ -701,8 +706,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
-                            "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available"]
-        var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"]]
+                            "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
+                            "sharing/v1": "available"]
+        var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
@@ -734,28 +740,37 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Commands
 
     /// Sends one runtime command and hands the reply to done on the main thread.
-    private func command(_ fields: [String: Any], done: @escaping (Result<MacReply, Error>) -> Void) {
+    private func command(_ fields: [String: Any], retryTransport: Bool = false,
+                         done: @escaping (Result<MacReply, Error>) -> Void) {
         var payload = fields
         payload["version"] = 1
         payload["connection"] = connection
         queue.async { [backend] in
             let result = Result { () throws -> MacReply in
                 let data = try JSONSerialization.data(withJSONObject: payload)
-                return try decodeReply(backend.command(String(decoding: data, as: UTF8.self)))
+                let wire = String(decoding: data, as: UTF8.self)
+                do {
+                    return try decodeReply(backend.command(wire))
+                } catch where retryTransport {
+                    // Only for commands that Go can deduplicate. Retrying here
+                    // keeps a later editor checkpoint behind this exact payload.
+                    return try decodeReply(backend.command(wire))
+                }
             }
             DispatchQueue.main.async { done(result) }
         }
     }
 
     /// Sends a command for an open screen with its current buffer.
-    private func send(_ session: MacSession, _ kind: String, extra: [String: Any] = [:], done: @escaping (Result<MacReply, Error>) -> Void) {
+    private func send(_ session: MacSession, _ kind: String, extra: [String: Any] = [:], retryTransport: Bool = false,
+                      done: @escaping (Result<MacReply, Error>) -> Void) {
         switch kind {
         case "action", "respond", "file-result", "service-result": session.actionCommands += 1
         default: break
         }
         var fields: [String: Any] = ["kind": kind, "instance": session.instance, "revision": session.revision, "values": session.values]
         fields.merge(extra) { _, new in new }
-        command(fields, done: done)
+        command(fields, retryTransport: retryTransport, done: done)
     }
 
     /// Opens a screen instance. A failure goes to failed as a message.
@@ -1082,9 +1097,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         guard let index = sheets.firstIndex(where: { $0.window === window }) else { return }
         let removed = Array(sheets[index...])
         sheets.removeSubrange(index...)
-        // A platform dismissal can take the owner away during a file copy.
-        // Let that task settle before closing its instance in Go.
+        // A platform dismissal can take the owner away during a file copy
+        // or share. Settle the task before closing its instance in Go.
         retiredSheets += removed.flatMap(\.stack)
+        for layer in removed { textShare.ownerLost(layer.window) }
         for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
         if let pending = serviceRetry, retiredSheets.contains(where: { $0 === pending.session }) {
             serviceRetry = nil
@@ -1114,7 +1130,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         if source.editor?.pending == true || source.editor?.unknown == true {
             return notify(source, "Resolve the pending or unconfirmed save before opening this attachment.")
         }
-        let origin = MacPreviewOrigin(session: source, focus: MacPreviewFocus(window: owner, card: card))
+        let origin = MacPreviewOrigin(session: source, focus: MacPaneFocus(window: owner, card: card))
         let revision = source.revision
         mediaOpening = true
 
@@ -1428,9 +1444,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     return self.report(MacActionError(code: "protocol", message: "The device service could not be confirmed.", fields: nil),
                                        in: session, column: column)
                 }
-                let outcome = self.ownsService(session, in: column) ? self.services.perform(service)
-                    : MacServiceOutcome(status: .cancelled, message: "The window that requested the service closed or became unavailable.")
-                return self.serviceResult(outcome, id: id, session: session, column: column, values: values)
+                return self.performService(service, id: id, session: session, column: column, values: values)
             }
             if reply.error == nil, let files = reply.response?.files {
                 guard let id = reply.fileId, !id.isEmpty else {
@@ -1505,25 +1519,51 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     // MARK: Desktop services
 
-    private func ownsService(_ session: MacSession, in column: MacColumn) -> Bool {
+    private func serviceAnchor(_ session: MacSession, in column: MacColumn) -> NSView? {
         guard !windowClosed, self.session(column) === session, allowsInteraction(in: column),
-              let owner = pane(session)?.view.window, owner === alertWindow, owner.isVisible else { return false }
-        return column != .sheet || owner.sheetParent?.attachedSheet === owner
+              let anchor = pane(session)?.view, let owner = anchor.window, owner === alertWindow,
+              owner.isVisible, column != .sheet || owner.sheetParent?.attachedSheet === owner else { return nil }
+        return anchor
+    }
+
+    private func performService(_ service: MacServiceRequest, id: String, session: MacSession, column: MacColumn,
+                                values: [String: String]) {
+        let anchor = serviceAnchor(session, in: column)
+        guard let share = service.share, service.clipboard == nil, service.openURL == nil else {
+            return serviceResult(anchor == nil ? .ownerLost : services.perform(service),
+                                 id: id, session: session, column: column, values: values)
+        }
+        let settle = { (outcome: MacServiceOutcome) in
+            self.serviceResult(outcome, id: id, session: session, column: column, values: values, isShare: true)
+        }
+        guard let anchor, let owner = anchor.window, isForeground(owner) else { return settle(.ownerLost) }
+        let focus = MacPaneFocus(window: owner)
+        textShare.show(share, on: anchor) { [weak owner] outcome in
+            guard let owner, !self.windowClosed, owner.isVisible, self.session(column) === session,
+                  column != .sheet || owner.sheetParent?.attachedSheet === owner else { return settle(.ownerLost) }
+            if self.serviceAnchor(session, in: column)?.window === owner,
+               owner.firstResponder == nil || owner.firstResponder === owner {
+                focus.restore(in: owner)
+            }
+            settle(outcome)
+        }
     }
 
     private func serviceResult(_ outcome: MacServiceOutcome, id: String, session: MacSession, column: MacColumn,
-                               values: [String: String]) {
+                               values: [String: String], isShare: Bool = false) {
         session.checkpoint?.cancel()
         session.checkpoint = nil
         let request = UUID().uuidString
         let sent = session.revision
         let submitted = session.isForm ? values.merging(session.values) { $1 } : values
         send(session, "service-result", extra: ["requestId": request, "serviceId": id,
-                                                "serviceResult": outcome.wire, "values": submitted]) { [self, session] result in
+                                                "serviceResult": outcome.wire, "values": submitted],
+             retryTransport: isShare) { [self, session] result in
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
                 let current = !self.windowClosed && self.session(column) === session
                 let fields = Set(session.screen.form?.fields.map(\.key) ?? [])
-                if current, error.code == "validation", let invalid = error.fields, fields.contains(where: { invalid[$0] != nil }) {
+                if !isShare, current, error.code == "validation", let invalid = error.fields,
+                   fields.contains(where: { invalid[$0] != nil }) {
                     // Keep the observed outcome while the live inputs are corrected.
                     // Go refused this result before invoking its continuation.
                     let settle = { [weak self, weak session] in
@@ -2044,10 +2084,20 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         windowClosed = true
         waiting = nil
         filePanel.ownerLost(window)
+        cancelWindowShare()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
         }
         if !busy { NSApp.terminate(nil) }
+    }
+
+    public func windowDidMiniaturize(_ notification: Notification) {
+        cancelWindowShare()
+    }
+
+    private func cancelWindowShare() {
+        textShare.ownerLost(window)
+        for layer in sheets { textShare.ownerLost(layer.window) }
     }
 }

@@ -1220,6 +1220,13 @@ The typed result reports the observed OS outcome. An outcome-only
 continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
+AppKit advertises `text` under `sharing/v1`. A Go-admitted action opens the
+system chooser in its foreground window or app sheet. The provider can
+receive up to 64 KiB of plain text and an optional subject. AppKit reports
+provider handoff, cancellation or failure through the typed continuation.
+Outcome-only responses leave the draft, selection and focus in place.
+See [AppKit text sharing](device-services.md#appkit-text-sharing).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1229,7 +1236,7 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard, system sharing,
+Quick Look and playback remain unavailable. Image clipboard, attachment sharing,
 drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
@@ -1346,6 +1353,17 @@ acknowledgement, and retention of the live draft and first responder. The
 normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
 interactive general-pasteboard and browser handoff, macOS pasteboard permission
 prompts, keyboard and accessibility verification, and other hardware or OS versions.
+
+The text sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
+27.2 SDK exercised admission, pane and sheet ownership, provider callbacks,
+chooser dismissal, timeout and owner loss. They checked a byte-identical
+result retry after acknowledgement loss, one Go continuation, and retention
+of the live draft, text selection and first responder. A separate AppKit
+probe opened the system chooser from an app sheet after an asynchronous
+callback. The native CLI built and ad-hoc signed Gallery, and strict
+signature verification passed.
+NOT RUN for sharing: manual chooser and provider interaction, recipient
+delivery, keyboard-only use, VoiceOver, Intel and other macOS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -2682,6 +2700,13 @@ suppression and teardown. The renderer compiles against the Android SDK and
 generated Go bindings. The Android 14 emulator exited before boot. Emulator
 services smoke, physical-device and accessibility checks are **NOT RUN**.
 
+Native Android advertises [keep-awake](../android.md#keep-awake) through
+`keep-awake/v1`. An explicit service action sets the foreground screen's window
+flag. Releasing the request, replacing the screen, pausing, or destroying the
+activity clears the renderer's flag. Go admission tests, JVM window flag
+checks, and SDK compilation cover the operation. Emulator, physical-device,
+and accessibility acceptance are **NOT RUN**.
+
 [Thermal status](../deviceinfo.md#thermal-status-on-android) is available on
 native Android API 29 and later through `deviceinfo.ReadThermal` and
 `AppEvents.SubscribeThermal`. The listener runs while a visible activity has
@@ -3044,3 +3069,20 @@ verified the original phone picker, Back cancellation and reopening.
 Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
 exited before coming online, and no Android 17 system image was installed.
 Physical device and accessibility acceptance are NOT RUN.
+
+## Android WebView reminders
+
+The trusted Android WebView advertises `status`, `schedule` and `cancel`
+individually under `notifications/v1`. Go supplies each one-shot request.
+The host checks the current main document before performing it and again after
+any notification permission prompt. A stopped activity or replaced document
+retires pending work. Both Android renderers use the same inexact alarm store.
+Only WebView scheduling limits it to 64 pending reminders per app.
+
+Go, JVM and WebView tests cover admission, discovery, denial, cancellation,
+stale callbacks, interrupted permission prompts and one-shot settlement. A Go
+test checks that the rendered shell routes permission results and `onStop` to
+the WebView services. Manifest and SDK compilation checks
+cover the Android WebView shell with generated Go bindings. Emulator acceptance,
+notification delivery, restart and tap behavior on Android, physical device
+and accessibility acceptance are **NOT RUN**.

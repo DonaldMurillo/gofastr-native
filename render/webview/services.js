@@ -26,6 +26,10 @@
     deviceInfo: { capability: 'deviceinfo/v1', operations: { info: 'device-info', battery: 'battery' }, label: 'Device snapshot' },
   };
   const contactPicker = { capability: 'contacts/v1', operations: { 'single-phone': 'contact-phone' } };
+  const reminders = { capability: 'notifications/v1', operations: {
+    status: 'reminder-status', schedule: 'reminder-schedule', cancel: 'reminder-cancel',
+  } };
+  const reminderLabels = { status: 'Check reminder status', schedule: 'Schedule reminder', cancel: 'Cancel reminder' };
   let snapshotSequence = 0;
   let snapshotPending;
   let snapshotDiscovery;
@@ -35,8 +39,16 @@
     return new Promise(resolve => {
       const id = ++snapshotSequence;
       const readyEvent = 'gofastr-android-snapshot-ready';
-      const picking = operation === contactPicker.operations['single-phone'];
-      const pending = { id, serviceId, picking, started: () => clearTimeout(timer), finish: result => {
+      const reminderPermission = operation === reminders.operations.schedule;
+      const interactive = reminderPermission || operation === contactPicker.operations['single-phone'];
+      let acknowledged = false;
+      const pending = { id, serviceId, interactive, started: () => {
+        if (acknowledged) return;
+        acknowledged = true;
+        clearTimeout(timer);
+        // Give the host time to return its cancellation after the permission deadline.
+        if (reminderPermission) timer = setTimeout(() => pending.finish(), 65000);
+      }, finish: result => {
         if (snapshotPending !== pending) return;
         snapshotPending = null;
         clearTimeout(timer);
@@ -67,10 +79,10 @@
     try {
       const reply = JSON.parse(event.data);
       const pending = snapshotPending;
-      if (!pending || pending.id !== reply.id) return;
-      if (pending.picking) {
-        if (pending.token !== window.__gofastrAndroidSnapshotDocument) return;
-        if (reply.started === true) { pending.started(); return; }
+      if (!pending || pending.id !== reply.id || pending.token !== window.__gofastrAndroidSnapshotDocument) return;
+      if (reply.started === true) {
+        if (pending.interactive) pending.started();
+        return;
       }
       pending.finish(reply.result);
     } catch (_) {}
@@ -83,7 +95,7 @@
     return snapshotDiscovery ||= snapshotRequest('capabilities').then(facts => {
       snapshotCommitMissing = !!snapshotChannel && !facts && typeof window.__gofastrAndroidSnapshotDocument !== 'string';
       const result = {};
-      for (const { capability, operations } of [...Object.values(snapshotKinds), contactPicker]) {
+      for (const { capability, operations } of [...Object.values(snapshotKinds), contactPicker, reminders]) {
         if (!Array.isArray(facts?.[capability])) continue;
         const supported = Object.keys(operations).filter(operation => facts[capability].includes(operation));
         if (supported.length) result[capability] = supported;
@@ -164,6 +176,7 @@
     const [core, discoveredOperations] = await Promise.all([coreCapabilities(), operations()]);
     const result = { ...extensionCapabilities(), ...core, [scannerCapability]: 'unavailable' };
     for (const { capability } of Object.values(snapshotKinds)) delete result[capability];
+    if (snapshotChannel) result[reminders.capability] = 'unavailable';
     for (const capability of Object.keys(discoveredOperations)) result[capability] = 'available';
     return { capabilities: result, operations: discoveredOperations };
   };
@@ -249,7 +262,7 @@
     if (!current || current.root !== root) return;
     const view = current;
     current = null;
-    if (view.androidContact && snapshotPending?.serviceId === view.serviceId) snapshotPending.finish();
+    if (snapshotPending?.serviceId === view.serviceId) snapshotPending.finish();
     cleanupAudio(view);
     cleanupScan(view);
     for (const url of view.downloadURLs) URL.revokeObjectURL(url);
@@ -675,13 +688,31 @@
       } else if (kind === 'browser') {
         feedback(view, 'The in-app browser is unavailable in this renderer. No page was opened.');
         button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'The in-app browser requires a supported native renderer. No page was opened.' }));
-      } else if (view.host) button(view, { notification: request.notification?.operation === 'schedule' ? 'Schedule reminder' : request.notification?.operation === 'cancel' ? 'Cancel reminder' : 'Check reminder status', share: 'Share…', clipboard: 'Copy text', contacts: 'Pick contact…', audio: 'Record audio…' }[kind], 'data-gfw-service-perform', () => void performHost(view));
+      } else if (kind === 'notification' && snapshotChannel) {
+        const operation = request.notification.operation;
+        const supported = async () => (await snapshotOperations())[reminders.capability]?.includes(operation);
+        const message = 'This device cannot perform the requested reminder action.';
+        view.androidService = true;
+        view.host = { perform: async () => {
+          if (!await supported()) return { status: 'unsupported', message };
+          if (current !== view || document.hidden) return { status: 'cancelled' };
+          return snapshotRequest(reminders.operations[operation], serviceId);
+        } };
+        const control = button(view, Object.hasOwn(reminderLabels, operation) ? reminderLabels[operation] : 'Continue',
+          'data-gfw-service-perform', () => void performHost(view));
+        void supported().then(available => {
+          if (!available) {
+            feedback(view, message);
+            control.textContent = 'Continue';
+          }
+        });
+      } else if (view.host) button(view, { notification: reminderLabels[request.notification?.operation] || reminderLabels.status, share: 'Share…', clipboard: 'Copy text', contacts: 'Pick contact…', audio: 'Record audio…' }[kind], 'data-gfw-service-perform', () => void performHost(view));
       else if (kind === 'contacts' && snapshotChannel) {
         const { multiple, fields } = view.request.contacts;
         const singlePhone = multiple !== true && Array.isArray(fields) && fields.length === 1 && fields[0] === 'phone';
         const supported = async () => singlePhone && (await operations())[contactPicker.capability]?.includes('single-phone');
         const message = singlePhone ? 'No contact picker is available on this device.' : 'Android WebView supports picking one contact by phone number.';
-        view.androidContact = true;
+        view.androidService = true;
         view.host = { perform: async () => {
           if (!await supported()) return { status: 'unsupported', message };
           if (current !== view || document.hidden) return { status: 'cancelled' };
@@ -777,7 +808,7 @@
   };
   const interrupt = (leaving = false) => {
     releasePlayback(null, false, true);
-    if (snapshotPending?.serviceId && !snapshotPending.picking) snapshotPending.finish({ status: 'cancelled' });
+    if (snapshotPending?.serviceId && !snapshotPending.interactive) snapshotPending.finish({ status: 'cancelled' });
     if (current?.kind === 'audio' && !current.host && !current.sent) cancel(current);
     if (current?.kind === 'scan' && (leaving || current.started)) cancel(current);
   };
@@ -797,7 +828,7 @@
     }
   });
   window.addEventListener('pagehide', () => {
-    if (current?.androidContact) close(current.root, false);
+    if (current?.androidService) close(current.root, false);
     interrupt(true);
   });
   window.addEventListener('pageshow', resumePlayback);

@@ -1,3 +1,4 @@
+import java.net.URI;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -224,14 +225,22 @@ class ReminderProviderFixture {
     }
     static class Uri {
         final List<String> path;
-        Uri(List<String> path) { this.path = List.copyOf(path); }
+        final String scheme, authority;
+        Uri(List<String> path, String scheme, String authority) {
+            this.path = List.copyOf(path);
+            this.scheme = scheme;
+            this.authority = authority;
+        }
         List<String> getPathSegments() { return path; }
+        String getScheme() { return scheme; }
+        String getAuthority() { return authority; }
         static class Builder {
             final List<String> path = new ArrayList<>();
-            Builder authority(String value) { return this; }
-            Builder scheme(String value) { return this; }
+            String scheme, authority;
+            Builder authority(String value) { authority = value; return this; }
+            Builder scheme(String value) { scheme = value; return this; }
             Builder appendPath(String value) { path.add(value); return this; }
-            Uri build() { return new Uri(path); }
+            Uri build() { return new Uri(path, scheme, authority); }
         }
     }
     static class Intent {
@@ -248,6 +257,8 @@ class ReminderProviderFixture {
         Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
         String getAction() { return action; }
         Uri getData() { return data; }
+        boolean getBooleanExtra(String key, boolean fallback) { return (boolean) extras.getOrDefault(key, fallback); }
+        String getStringExtra(String key) { return (String) extras.get(key); }
     }
     static class PendingIntent {
         static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4;
@@ -282,11 +293,12 @@ class ReminderProviderFixture {
         void cancel(PendingIntent intent) { active.remove(intent); }
     }
     static class NotificationManager {
-        static final int IMPORTANCE_DEFAULT = 0;
+        static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
         boolean enabled = true;
         int posts;
         String title, tapRoute, cancelled;
         boolean areNotificationsEnabled() { return enabled; }
+        NotificationChannel getNotificationChannel(String id) { return null; }
         void createNotificationChannel(NotificationChannel channel) {}
         void cancel(String id, int number) { cancelled = id; }
         void notify(String id, int number, Notification n) {
@@ -296,7 +308,11 @@ class ReminderProviderFixture {
             tapRoute = (String) n.tap.intent.extras.get("route");
         }
     }
-    static class NotificationChannel { NotificationChannel(String id, String name, int importance) {} }
+    static class NotificationChannel {
+        final int importance;
+        NotificationChannel(String id, String name, int importance) { this.importance = importance; }
+        int getImportance() { return importance; }
+    }
     static class Notification {
         String title;
         PendingIntent tap;
