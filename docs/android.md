@@ -166,6 +166,49 @@ GOWORK=off go run ./cmd/gofastr-native run --platform android-emu --renderer nat
 python scripts/android_speech_smoke.py --serial emulator-5554
 ```
 
+## In-app browsing
+
+Return a `nativeui.ServiceRequest` with `Browser: &browser.Request{URL: url}`
+from an explicit Go action and register its ID in the route's `Services` map.
+`browser/v1` is available when an installed browser can open a Custom Tab.
+Discovery queries the package manager at connection time. Each open checks
+again for a provider that handles the URL. It prefers the default browser if
+it supports Custom Tabs and otherwise uses an installed Custom Tabs browser.
+Without a provider, the request returns `unsupported`. If Android blocks the
+launch, the request returns `failed`. Custom Tabs require no build flag,
+runtime permission or additional SDK library. The build retains its API 24
+minimum. See the [Custom Tabs intent guide](https://developer.chrome.com/docs/android/custom-tabs/howto-custom-tab-low-level-api)
+and [Android package visibility guide](https://developer.android.com/training/package-visibility/use-cases#custom-tabs).
+
+Use an absolute HTTP(S) URL of up to 2048 UTF-8 bytes, with an ASCII or
+punycode host and an optional port from 1 to 65535. Credentials, whitespace
+and control characters are invalid. The Android provider controls its own
+toolbar. `ReaderMode` and the `done`, `close` and `cancel` values of
+`DismissLabel` are accepted as portable request options. Android ignores
+both options.
+
+`completed` reports the tab activity's return after it covered the host.
+Page-load success and browsing history are outside the service contract.
+An immediate activity result before the host stops returns `failed`.
+The task stays pending if the app is backgrounded or the tab is minimized.
+If the editor is visible while the tab is pending, Android Back cancels the
+service and asks the provider to close the tab. The renderer checkpoints the
+draft when it pauses and keeps the editor in place. Protected editors follow
+their privacy policy on pause. Activity teardown abandons the task, and stale
+results cannot settle another request.
+
+Build the native Starter example and choose **New item**, enter text, then
+choose **Open docs**. Close the tab to return to the same draft. The About
+screen also offers **Open docs** and shows the result on a separate screen.
+
+```powershell
+$env:GOWORK = 'off'
+go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg ./examples/starter/starter --out dist/mobile/android-browser
+```
+
+`open-url/v1` is the external handoff. Android OAuth sign-in is tracked
+in [issue #111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
+
 ## Opening web URLs and receiving Android App Links
 
 A Go action can return a `nativeui.Result` with a `ServiceRequest` whose
@@ -179,7 +222,6 @@ credentials (use punycode for internationalized hosts), the same rules as
 A completed result means Android accepted the handoff, not that a page loaded.
 No handler returns `unsupported`. Use Go navigation for destinations inside
 the same app. Native iOS has its own [system handoff and Universal Link setup](ios-web-links.md).
-Android reports the in-app `browser/v1` service unavailable.
 
 Inbound Android App Links are separate and opt-in:
 
