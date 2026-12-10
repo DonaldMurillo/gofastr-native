@@ -2090,7 +2090,7 @@ ticks.
 
 ## External presentation prototype
 
-The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
+The [maps component](../maps.md) adds retained MapKit maps on iOS, keyed pins,
 route-only callout navigation and purpose-gated when-in-use location. Go validation,
 Foundation decoding and simulator compilation are automated; physical location,
 device permission UX and VoiceOver acceptance remain NOT RUN.
@@ -2098,6 +2098,15 @@ Simulator XCUITest acceptance passed on iPhone 17/iOS 27.0: three labelled pins,
 callout-to-detail navigation and a preauthorized simulated user-location annotation
 plus first-time when-in-use authorization across renderer suspension
 (four tests, zero failures). Physical-device gates remain.
+
+The same Go map screen builds for native Android with an explicit HTTPS XYZ
+raster tile provider. Without `--android-map-config`, the Android build omits the
+adapter and map screens require an unavailable capability. Maps-enabled and
+default Gallery APKs compiled with generated Go bindings on Windows using SDK 36.
+Controlled JVM tests cover pin selection and activation, region and keyed pin
+updates, location grant and denial, and cleanup. The Android 14 emulator exited
+before boot. Android emulator runtime acceptance, live tiles, physical-device
+location, TalkBack and hardware performance are NOT RUN.
 
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped

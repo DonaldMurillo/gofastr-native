@@ -68,11 +68,14 @@ public interface ExtensionHost {
     /** Whether the app was built with microphone access (build --microphone-usage). */
     boolean canUseMicrophone();
 
+    /** Whether the app opted into foreground location at build time. */
+    default boolean canUseLocation() { return false; }
+
     /**
      * Asks for Android runtime permissions after an explicit user action. The
      * answer arrives on main, including when Android recreates the activity
-     * while the dialog is open. Declare the permissions in the manifest's
-     * android.permissions.
+     * while the dialog is open. Declare permissions in the manifest's
+     * android.permissions or enable the corresponding host build feature.
      */
     void requestExtensionPermissions(String[] names, Consumer<Map<String, Boolean>> done);
 
