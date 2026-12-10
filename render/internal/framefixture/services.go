@@ -39,7 +39,7 @@ func NewServices(t testing.TB) *Services {
 				{ID: "open", Label: "Open link", Icon: nativeui.IconInfo},
 			}, Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "body", Kind: "multiline", Label: "Text", Value: "saved text"},
-				{Key: "url", Kind: "text", Label: "URL", Value: "https://example.org/help"},
+				{Key: "url", Kind: "text", Label: "URL", Value: "https://example.org/help", Required: true},
 			}, Draft: &nativeui.Draft{Key: "editor"}}}, nil
 		},
 		Actions: map[string]nativeui.Handle{

@@ -88,6 +88,7 @@ type session struct {
 	cancelCheckpoint func()
 	closed           bool
 	services         map[string]bool // opaque service IDs already dispatched
+	retryService     func()          // settles an observed outcome after a corrected edit
 	// pending is a list's query (search, filters and page) waiting to be
 	// opened; nil when the shown rows match the query. It stays out of
 	// values, which the runtime checks against the opened instance.
@@ -611,14 +612,18 @@ func (c *Controller) checkpoint(s *session) {
 	}
 	revision := s.revision
 	c.send(s, "checkpoint", nil, func(reply nativeui.Reply, err error) {
-		if err != nil || reply.Error != nil || reply.Editor == nil || reply.Revision != s.revision || s.closed {
+		if s.closed || revision != s.revision {
 			return
 		}
-		s.editor = reply.Editor
-		if revision == s.revision {
+		if err == nil && reply.Error == nil && reply.Editor != nil && reply.Revision == revision {
+			s.editor = reply.Editor
 			s.changed = false
+			c.changed()
 		}
-		c.changed()
+		if retry := s.retryService; retry != nil {
+			s.retryService = nil
+			retry()
+		}
 	})
 }
 

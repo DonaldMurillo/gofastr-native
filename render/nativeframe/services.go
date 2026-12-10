@@ -79,18 +79,37 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	s.services[id] = true
 	c.filePending, c.servicePending = false, true
 	c.busy = true
-	outcome := c.services.perform(service)
+	c.settleService(s, values, id, c.services.perform(service))
+}
 
+func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult) {
 	s.stopCheckpoint()
 	submitted := maps.Clone(values)
 	if s.isForm() {
 		maps.Copy(submitted, s.values)
 	}
+	sent := s.revision
 	request := requestID()
 	c.send(s, "service-result", func(command *nativeui.Command) {
 		command.RequestID, command.ServiceID, command.ServiceResult, command.Values = request, id, &outcome, submitted
 	}, func(reply nativeui.Reply, err error) {
+		if s.closed {
+			return
+		}
 		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
+			if s.isForm() && reply.Error.Code == "validation" && len(reply.Error.Fields) != 0 {
+				// Go rejected the editor values before running the continuation.
+				// Keep the OS outcome and retry settlement after the next edit.
+				retry := func() { c.settleService(s, values, id, outcome) }
+				if s.revision != sent {
+					retry()
+					return
+				}
+				s.retryService = retry
+				s.errors = reply.Error.Fields
+				c.notify(s, reply.Error.Message)
+				return
+			}
 			c.servicePending = false
 			c.report(s, reply.Error)
 			return
