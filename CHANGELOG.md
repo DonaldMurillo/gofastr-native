@@ -201,6 +201,10 @@ This repository holds two Go modules, tagged separately:
   previews from shared screens and `gofastr.media/v1`, which Notes uses.
   Cards open a preview sheet and return focus when it closes. Files without
   a supported preview still show their name, type and size.
+- The Win32 window draws attachment cards, image thumbnails and read-only
+  text previews from shared screens and `gofastr.media/v1`. Cards open an
+  owned sheet over the current screen and regain focus when it closes.
+  Unsupported files show their name, type, size and a preview notice.
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.

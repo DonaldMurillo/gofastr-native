@@ -910,6 +910,30 @@ failed watch; they start again when the list is next opened or read for a
 new query. The controller tests and the GPU window's tests cover this on
 the fixture's live list. NOT RUN in this window on Windows.
 
+### Attachment cards and previews
+
+Win32 draws `Screen.Attachments`, `Screen.Images`, `Screen.FilePreview`
+and the `gofastr.media/v1` component. Linked cards open registered preview
+screens in the window's owned sheet. The current editor and list stay open.
+A dirty editor checkpoints its draft before opening the sheet. Escape or
+Close returns focus to the card. The media section scrolls when it needs
+more room, and Tab brings each card into view.
+
+The sheet draws image previews and read-only text, including Markdown
+source. Files without a supported preview show the name, type, size and
+an unavailable message. A linked card exposes a named button with UI
+Automation Invoke. A passive image exposes its alternative text and the
+image role. The preview text exposes its name and read-only value.
+
+On Windows 10, `TestWindowAttachmentPreviews` drove an app fixture with
+preloaded attachments through real Win32 controls. It checked thumbnail
+and full preview pixels, a click at the edge of a thumbnail, Tab, Enter,
+Space, Escape, UI Automation and a held Enter after the sheet opened.
+Removing an attachment left the existing editor and its unsaved text in
+place. `TestWindowAttachmentReturnsToLiveList` checked that a live refresh
+after dismissal kept the query, scroll position, selection and card focus.
+File dialog use and screen-reader listening for this change are NOT RUN.
+
 ## macOS native renderer (AppKit)
 
 `build --platform macos --renderer native` turns a `nativeui` app package
