@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
@@ -138,5 +139,56 @@ func TestOCRSourceRequiresAdmittedDesktopOperation(t *testing.T) {
 				t.Fatalf("OCR completion did not release owner: %+v", reply)
 			}
 		})
+	}
+}
+
+func TestDraftTakeoverRevokesPreviousOwnerOCR(t *testing.T) {
+	ctx := t.Context()
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	request := &ServiceRequest{ID: "device", OCR: &ocr.Request{Operation: ocr.Recognize, Image: files.Document{
+		Name: "scan.png", MediaType: "image/png", Data: pngBytes.Bytes(),
+	}}}
+	app, err := New("/device", Route{Path: "/device", Screen: func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Device", Actions: []Action{{ID: "start", Label: "Start"}},
+			Form: &Form{Fields: []Field{{Key: "body", Label: "Body", Kind: "multiline", Value: "saved"}}, Draft: &Draft{Key: "scan"}}}, nil
+	}, Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) { return Result{Service: request}, nil }},
+		Services: map[string]ServiceRespond{"device": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{Drafts: drafts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "gpu",
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityDrafts: SupportAvailable, CapabilityOCR: SupportAvailable},
+		Operations:   map[Capability][]string{CapabilityOCR: {ocr.Recognize}},
+	}})
+	if connected.Error != nil {
+		t.Fatal(connected.Error)
+	}
+	open := func() Reply {
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/device"})
+		if opened.Error != nil {
+			t.Fatal(opened.Error)
+		}
+		return opened
+	}
+	first := open()
+	admitted := admitService(t, runtime, Command{Connection: connected.Connection, Instance: first.Instance, Revision: 1, Values: map[string]string{"body": "draft"}})
+	defer ocrbridge.Release(admitted.ServiceID)
+	worker, _, ok := ocrbridge.Take(admitted.ServiceID)
+	if !ok || worker.Err() != nil {
+		t.Fatal("OCR was not admitted to the draft owner")
+	}
+	if second := open(); second.Instance == first.Instance || worker.Err() == nil {
+		t.Fatal("a newer draft owner left the previous owner's OCR running")
 	}
 }

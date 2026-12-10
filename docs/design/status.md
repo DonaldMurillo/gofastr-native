@@ -865,6 +865,24 @@ or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
+Win32 advertises `secondary-windows/v1`. Gallery's **Open draft in new
+window** button uses `Action.WindowRoute` to open its draft form in a
+secondary window. Both windows share one Go app lifecycle. Each window
+has its own runtime connection, screen stack, and dialog owner. Closing
+the secondary window ends its connection and leaves the primary
+window open. A draft key can have only one window owner at a time.
+The notification-area icon and its menu stay with the primary window, so a
+secondary window's `NotificationAreaMenu` entries do not appear.
+
+A private Windows desktop fixture is the only test for these Win32 window
+decisions. It checks that the app opens at most one secondary window, refuses
+a different route while that window is open, and restores the existing window
+when asked for the same route. It checks that closing the primary window prompts
+the secondary editor first, and that Keep Editing cancels the close.
+The fixture also checks file chooser ownership, failed opens, draft recovery,
+and app shutdown. Physical keyboard and mouse input, UI Automation, and
+screen-reader checks for secondary windows were NOT RUN.
+
 Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
 date and time pickers for `date` and `time` (with a check box when the

@@ -46,6 +46,11 @@ On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
 Progress indicator**. Focus **Advance** and press it to step from zero to
 four files copied. The next press resets the bar. Focus stays on the button.
 
+On Win32, run `gofastr-native run --platform windows --renderer native
+--pkg ./examples/gallery/gallerynative`. In **Controls**, choose **Open
+draft in new window**. Enter text in the second window and close it with
+**Keep draft**. Use the same button to reopen the draft.
+
 Open **Device → Text recognition** in Win32 or Windows GPU and choose
 **Recognize text** to read the bundled image with the local Windows recognizer.
 The action appears when Windows has a recognizer for a profile language.

@@ -63,7 +63,7 @@ type Tab struct {
 	Icon  Icon   `json:"icon,omitempty"`
 }
 
-// Action names a registered Go handler exposed in a screen's navigation bar.
+// Action names a Go handler or a secondary-window destination.
 type Action struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
@@ -74,6 +74,9 @@ type Action struct {
 	// Shortcut is an optional Windows desktop key chord, such as "Ctrl+S"
 	// or "Ctrl+Shift+S". The active pane or sheet owns the binding.
 	Shortcut string `json:"shortcut,omitempty"`
+	// WindowRoute opens a registered literal route in a secondary window.
+	// The renderer handles this action without invoking a Go action handler.
+	WindowRoute string `json:"windowRoute,omitempty"`
 }
 
 // Icon is a semantic mobile icon, mapped to platform assets by the renderer.
