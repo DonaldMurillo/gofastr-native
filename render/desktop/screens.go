@@ -62,6 +62,7 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 		return err
 	}
 	w := newScreens(app, dir, nil, nil, platformFileDialog())
+	w.services = platformServices()
 	err = Run(ctx, w.view, w.updates)
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
@@ -109,6 +110,7 @@ type screens struct {
 	fileDialog   fileDialog
 	fileTransfer string
 	fileWorkers  sync.WaitGroup
+	services     nativeframe.DesktopServices
 
 	mu     sync.Mutex
 	posted []func()
@@ -209,6 +211,9 @@ func (w *screens) drain() {
 
 // Changed implements nativeframe.Surface.
 func (w *screens) Changed() { w.signal() }
+
+// DesktopServices exposes the capabilities installed by RunScreens.
+func (w *screens) DesktopServices() nativeframe.DesktopServices { return w.services }
 
 // Alert implements nativeframe.Surface.
 func (w *screens) Alert(message string) {

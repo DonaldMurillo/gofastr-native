@@ -12,6 +12,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 )
 
+// OpenOperation is the operation advertised for an external web URL handoff.
+const OpenOperation = "open"
+
 // Open requests a handoff to the operating system's HTTP(S) handler.
 type Open struct {
 	URL string `json:"url"`

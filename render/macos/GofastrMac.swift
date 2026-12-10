@@ -37,6 +37,7 @@ struct MacReply: Decodable {
     let editor: MacEditor?
     let error: MacActionError?
     let presentationId: String?
+    let fileId: String?
 }
 
 struct MacEditor: Decodable {
@@ -84,6 +85,7 @@ struct MacResponse: Decodable {
     let announcement: String?
     let saved: MacSaved?
     let presentation: MacPresentation?
+    let files: MacFiles?
 }
 
 /// A short task Go asks for: a confirmation, or a choice among options.
@@ -525,6 +527,7 @@ final class MacSession {
 /// stays on the main thread.
 public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private let backend: GofastrMacBackend
+    private let filePanel: MacFilePanel
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
     private let split = NSSplitViewController()
@@ -554,8 +557,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var waiting: (() -> Void)?
     private var closing = false
 
-    public init(backend: GofastrMacBackend) {
+    public convenience init(backend: GofastrMacBackend) {
+        self.init(backend: backend, filePanel: MacFilePanel())
+    }
+
+    init(backend: GofastrMacBackend, filePanel: MacFilePanel) {
         self.backend = backend
+        self.filePanel = filePanel
         super.init()
     }
 
@@ -633,6 +641,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
+        guard !busy else { return .terminateCancel }
         guard anyDirty else { return .terminateNow }
         leaveAll({ NSApp.reply(toApplicationShouldTerminate: true) },
                  cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
@@ -641,7 +650,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
-                            "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available"]
+                            "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
+                            "files/v1": "available"]
         command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities]]) { result in
             self.busy = false
             switch result {
@@ -1048,8 +1058,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var alertWindow: NSWindow { sheetWindow ?? window }
 
     private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
-        guard let top = session, top.dirty else { return proceed() }
         guard !busy else { return cancelled() }
+        guard let top = session, top.dirty else { return proceed() }
         top.checkpoint?.cancel()
         top.revision += 1
         let sent = top.revision
@@ -1164,12 +1174,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     /// Reads an action's settled result. The action itself never runs twice.
-    /// values are the ones the action ran with; an answer to a presentation
-    /// it asks for sends them again.
-    private func complete(_ request: String, session: MacSession, column: MacColumn, values: [String: String], retries: Int) {
+    /// Values keep the action's original row and selection for a continuation.
+    private func complete(_ request: String, session: MacSession, column: MacColumn, values: [String: String],
+                          retries: Int, fileOutcome: MacFileOutcome? = nil) {
         let sent = session.revision
         send(session, "complete", extra: ["requestId": request]) { result in
             guard case .success(let reply) = result else {
+                if fileOutcome != nil, retries > 0 {
+                    return self.complete(request, session: session, column: column, values: values,
+                                         retries: retries - 1, fileOutcome: fileOutcome)
+                }
                 self.busy = false
                 return self.report(MacActionError(code: "unknown", message: "The outcome is unconfirmed. It was not retried; check what was saved.", fields: nil),
                                    in: session, column: column)
@@ -1178,8 +1192,18 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             // an older buffer. Asking again settles the result against the
             // newest one, so newer edits are neither reverted nor closed.
             let outdated = reply.error?.code == "stale" || (reply.error == nil && session.revision != sent)
-            if outdated, retries > 0 {
-                return self.complete(request, session: session, column: column, values: values, retries: retries - 1)
+            let unobservedFile = fileOutcome != nil && reply.error?.code == "pending" && reply.response == nil
+            if reply.error == nil, let files = reply.response?.files {
+                guard let id = reply.fileId, !id.isEmpty else {
+                    self.busy = false
+                    return self.report(MacActionError(code: "protocol", message: "The file task could not be shown.", fields: nil),
+                                       in: session, column: column)
+                }
+                return self.showFile(files, id: id, session: session, column: column, values: values)
+            }
+            if (outdated || unobservedFile), retries > 0 {
+                return self.complete(request, session: session, column: column, values: values,
+                                     retries: retries - 1, fileOutcome: fileOutcome)
             }
             // A question stays modal: nothing else runs until it is answered.
             if reply.error == nil, let presentation = reply.response?.presentation {
@@ -1191,6 +1215,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 return self.ask(presentation, id: id, note: nil, session: session, column: column, values: values)
             }
             self.busy = false
+            if unobservedFile {
+                return self.report(MacActionError(code: "unknown", message: "The file result is unconfirmed. It was not repeated.", fields: nil),
+                                   in: session, column: column)
+            }
             if outdated {
                 return self.report(MacActionError(code: "unknown", message: "The result could not be confirmed for your newest edits. They are kept; check what was saved.", fields: nil),
                                    in: session, column: column)
@@ -1210,12 +1238,48 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.pane(session)?.showErrors([:])
                 self.pane(session)?.showStatus(session)
             }
-            if let announcement = response.announcement, !announcement.isEmpty {
+            if let announcement = response.announcement ?? (fileOutcome == .saved ? "File saved" : nil), !announcement.isEmpty {
                 self.note(announcement, for: response, from: column, session: session)
                 NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
                                      userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
-            self.apply(response, from: column, session: session)
+            // Only an import can run a Go continuation and change its screen.
+            switch fileOutcome {
+            case .none, .some(.picked): self.apply(response, from: column, session: session)
+            default: break
+            }
+        }
+    }
+
+    // MARK: Files
+
+    private func showFile(_ files: MacFiles, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
+        let owner = column == .sheet ? sheetWindow : window
+        filePanel.show(files, on: owner) { outcome in
+            session.checkpoint?.cancel()
+            session.checkpoint = nil
+            let submitted = session.isForm ? values.merging(session.values) { $1 } : values
+            self.fileResult(outcome, id: id, session: session, column: column, values: submitted)
+        }
+    }
+
+    private func fileResult(_ outcome: MacFileOutcome, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
+        let request = UUID().uuidString
+        send(session, "file-result", extra: ["requestId": request, "fileId": id,
+                                             "fileResult": outcome.wire, "values": values]) { result in
+            if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
+                if case .picked = outcome, error.code == "validation" {
+                    // Go rejected the bytes or inputs before invoking the
+                    // continuation. Release this admission with no payload.
+                    return self.fileResult(.failed, id: id, session: session, column: column, values: values)
+                }
+                self.busy = false
+                session.editor = reply.editor ?? session.editor
+                return self.report(error, in: session, column: column)
+            }
+            // A lost acknowledgement can still have run the continuation.
+            // Only read completion after a potentially accepted result.
+            self.complete(request, session: session, column: column, values: values, retries: 1, fileOutcome: outcome)
         }
     }
 
@@ -1650,6 +1714,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Window
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard !busy else { return false }
         guard !closing, anyDirty else { return true }
         leaveAll {
             self.closing = true

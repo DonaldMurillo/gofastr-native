@@ -99,6 +99,7 @@ type window struct {
 	app        App
 	hwnd       uintptr
 	controller *nativeframe.Controller
+	services   nativeframe.DesktopServices
 	// ask, when set, answers leave prompts instead of a task dialog.
 	ask func(nativeframe.LeavePrompt) string
 	// present, when set, answers presentations instead of a dialog.
@@ -213,7 +214,12 @@ func newWindow(app App) (*window, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newTopLevel(app, nil, instance)
+	w, err := newTopLevel(app, nil, instance)
+	if err != nil {
+		return nil, err
+	}
+	w.services = w.platformServices()
+	return w, nil
 }
 
 // newTopLevel creates a top-level window of the registered class, hidden:
