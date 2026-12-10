@@ -45,6 +45,7 @@ type gpuWindow struct {
 	text       gpuTextInput
 	previews   previewTextures
 	appMenu    gpuAppMenu
+	tray       gpuNotificationArea
 	drops      fileDropHost
 	tableClick tableClick
 }
@@ -251,6 +252,11 @@ func (w *gpuWindow) refresh() {
 		w.drag = ""
 	}
 	w.scene.layout(w.scene.size)
+	if w.text.key != "" {
+		if _, ok := w.scene.find(w.text.key); !ok {
+			w.confirmInput()
+		}
+	}
 	if asked {
 		w.scene.request(next.Focus)
 	}
@@ -280,6 +286,7 @@ func (w *gpuWindow) refresh() {
 			w.drag = ""
 		}
 	}
+	w.notificationAreaSync()
 }
 
 // closeRequested reports whether the window closes now. A request goes
@@ -312,6 +319,7 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
+			w.notificationAreaClose()
 			w.appMenuClose()
 			w.closeFileDrops()
 			w.accessibilityClose()
@@ -337,6 +345,9 @@ func (w *gpuWindow) Update() (err error) {
 	x, y := ebiten.CursorPositionF()
 	w.pointer(w.deviceScale.logicalPoint(x, y))
 	w.keyboard()
+	if w.err == nil && w.notificationAreaUpdate() {
+		return ebiten.Termination
+	}
 	if w.err == nil && ebiten.IsWindowVisible() {
 		w.accessibilityUpdate()
 		w.appMenuUpdate()
@@ -654,6 +665,9 @@ func (w *gpuWindow) press(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
 		item.node.value.(Button).Press()
+		if item.node.returnFocus != "" {
+			w.scene.focus = item.node.returnFocus
+		}
 		w.refresh()
 	}
 }
@@ -720,6 +734,10 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	}
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok {
+		return
+	}
+	if item.node.listRow && (ev.up || ev.down || ev.home || ev.end) {
+		w.scene.moveListRow(item, ev)
 		return
 	}
 	// Page Up and Page Down scroll the area holding the focus, unless the
@@ -867,6 +885,9 @@ func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 		w.selectRow(item, 0)
 	case ev.end:
 		w.selectRow(item, table.Count-1)
+	case ev.enter && item.node.activateRow != nil && table.Selected >= 0 && table.Selected < table.Count:
+		item.node.activateRow(table.Selected)
+		w.refresh()
 	case ev.controlC:
 		w.copyMessage(table.Copy)
 	}

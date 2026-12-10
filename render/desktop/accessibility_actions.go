@@ -12,24 +12,25 @@ type accPending struct {
 	verb  string // one of the cases in accActions.run
 	key   string
 	row   int
+	rowID string
 	end   int // edittext: replace runes [row, end) with text
 	text  string
 	value float64
 }
 
 type accActions struct {
-	Wake           func()
-	Invoke         func(key string)
-	MenuItem       func(key string, index int)
-	MenuFocus      func(key string, index int)
-	SetMenu        func(key string, expanded bool)
-	Toggle         func(key string)
-	SetText        func(key, value string)
-	EditText       func(key string, start, end int, insert string)
-	Select         func(key string, row int)
-	SelectTableRow func(key, id string)
-	SetFocus       func(key string)
-	SetRange       func(key string, value float64)
+	Wake      func()
+	Invoke    func(key string)
+	MenuItem  func(key string, index int)
+	MenuFocus func(key string, index int)
+	SetMenu   func(key string, expanded bool)
+	Toggle    func(key string)
+	SetText   func(key, value string)
+	EditText  func(key string, start, end int, insert string)
+	Select    func(key string, row int)
+	SelectID  func(key, id string, focus bool)
+	SetFocus  func(key string)
+	SetRange  func(key string, value float64)
 }
 
 // run performs one queued action. Call it on the UI thread.
@@ -64,15 +65,15 @@ func (a accActions) run(it accPending) {
 			a.EditText(it.key, it.row, it.end, it.text)
 		}
 	case "select":
-		if a.Select != nil {
+		if it.rowID != "" && a.SelectID != nil {
+			a.SelectID(it.key, it.rowID, false)
+		} else if a.Select != nil {
 			a.Select(it.key, it.row)
 		}
-	case "select-table-row":
-		if a.SelectTableRow != nil {
-			a.SelectTableRow(it.key, it.text)
-		}
 	case "focus":
-		if a.SetFocus != nil {
+		if it.rowID != "" && a.SelectID != nil {
+			a.SelectID(it.key, it.rowID, true)
+		} else if a.SetFocus != nil {
 			a.SetFocus(it.key)
 		}
 	case "setrange":
@@ -169,6 +170,9 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			if f, ok := item.node.value.(Field); ok && f.editable() {
 				w.confirmInput()
 				w.scene.focus = key
+				if f.secure {
+					value = cleanInput(value, false)
+				}
 				f.Change(value)
 				w.refresh()
 			}
@@ -178,7 +182,7 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			if !ok {
 				return
 			}
-			if f, ok := item.node.value.(Field); ok && f.editable() {
+			if f, ok := item.node.value.(Field); ok && f.editable() && !f.secure {
 				w.confirmInput()
 				w.scene.focus = key
 				f.Change(accSplice(f.Value, start, end, insert))
@@ -197,13 +201,25 @@ func (w *gpuWindow) accDefaultActions() accActions {
 				}
 			}
 		},
-		SelectTableRow: func(key, id string) {
+		SelectID: func(key, id string, focus bool) {
 			w.confirmInput()
-			if item, ok := w.accessibleControl(key); ok && item.node.table != nil {
-				if row := item.node.table.Index(id); item.canSelectRow(row) {
+			item, ok := w.accessibleControl(key)
+			if !ok || item.node.rowID == nil {
+				return
+			}
+			for row := range item.node.value.(Table).Count {
+				if item.node.rowID(row) == id {
+					if !item.canSelectRow(row) {
+						return
+					}
 					w.openChoice, w.openMenu = "", ""
-					w.scene.focus = key
+					// A shared table takes focus with its selection, so
+					// Enter opens the row a client selected.
+					if focus || item.node.table != nil {
+						w.scene.focus = key
+					}
 					w.selectRow(item, row)
+					return
 				}
 			}
 		},

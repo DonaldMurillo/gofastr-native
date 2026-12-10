@@ -10,12 +10,10 @@ import (
 )
 
 const (
-	lvmDeleteAllItems = lvmFirst + 9
-	lvmDeleteColumn   = lvmFirst + 28
-	lvmSetTextColor   = lvmFirst + 36
-	lvmInsertItem     = lvmFirst + 77 // Unicode
-	lvmSetItemText    = lvmFirst + 116
-	lvnItemChanging   = -100
+	lvmDeleteColumn = lvmFirst + 28
+	lvmSetTextColor = lvmFirst + 36
+	lvmSetItemText  = lvmFirst + 116
+	lvnItemChanging = -100
 )
 
 type tableHeader struct {

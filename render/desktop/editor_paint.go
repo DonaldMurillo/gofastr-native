@@ -56,7 +56,7 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 		drawCaret := focused && item.focusable() && caretLine == line
 		caretX := x
 		if drawCaret {
-			caretX += int(text.Advance(b.value[lo:b.cursor], face))
+			caretX += int(text.Advance(item.displayText(b.value[lo:b.cursor]), face))
 		}
 		var preeditX, clauseLeft, clauseRight int
 		if composing && drawCaret {
@@ -65,25 +65,25 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 			// composition on the caret's line.
 			var at int
 			value, at = composedLine(value, w.text.preedit, start, end, lo, hi)
-			preeditX = x + int(text.Advance(value[:at], face))
-			caretX = preeditX + int(text.Advance(w.text.preedit, face))
+			preeditX = x + int(text.Advance(item.displayText(value[:at]), face))
+			caretX = preeditX + int(text.Advance(item.displayText(w.text.preedit), face))
 			p.fill(image.Rect(preeditX, y+18, caretX, y+20).Intersect(clip), accent)
 			// Highlight the clause the IME is currently converting.
-			clauseLeft = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditStart], face))
-			clauseRight = preeditX + int(text.Advance(w.text.preedit[:w.text.preeditEnd], face))
+			clauseLeft = preeditX + int(text.Advance(item.displayText(w.text.preedit[:w.text.preeditStart]), face))
+			clauseRight = preeditX + int(text.Advance(item.displayText(w.text.preedit[:w.text.preeditEnd]), face))
 			if clauseRight > clauseLeft {
 				p.fill(image.Rect(clauseLeft, y+2, clauseRight, y+18).Intersect(clip), selected)
 			}
 		} else if focused && start < end && start <= hi && end > lo {
 			from, to := max(lo, start), min(hi, end)
-			left := x + int(text.Advance(b.value[lo:from], face))
-			right := x + int(text.Advance(b.value[lo:to], face))
+			left := x + int(text.Advance(item.displayText(b.value[lo:from]), face))
+			right := x + int(text.Advance(item.displayText(b.value[lo:to]), face))
 			if end > hi {
 				right += 6
 			}
 			p.fill(image.Rect(left, y, right, y+textLineHeight).Intersect(clip), selected)
 		}
-		p.drawText(clip, value, paintFace, ink, float64(x), float64(y)+lift)
+		p.drawText(clip, item.displayText(value), paintFace, ink, float64(x), float64(y)+lift)
 		if drawCaret {
 			p.fill(image.Rect(caretX, y+2, caretX+1, y+18).Intersect(clip), accent)
 		}

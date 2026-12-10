@@ -45,6 +45,7 @@ const (
 	packageGetProperties     = 7
 	packageSetOperation      = 9
 	packageSetText           = 16
+	packageSetStorageItems   = 23
 	packageAddShareCompleted = 6
 	packageAddShareCanceled  = 6
 	propertiesSetTitle       = 7
@@ -54,7 +55,7 @@ const (
 const shareManagerClass = "Windows.ApplicationModel.DataTransfer.DataTransferManager"
 
 type shareCOM struct {
-	vtable *[packageSetText + 1]uintptr
+	vtable *[packageSetStorageItems + 1]uintptr
 }
 
 func (obj *shareCOM) call(slot int, args ...uintptr) uint32 {
@@ -102,8 +103,8 @@ func newHString(text string) uintptr {
 	return out
 }
 
-func shareFactory(iid *windows.GUID) *shareCOM {
-	name := newHString(shareManagerClass)
+func shareFactory(class string, iid *windows.GUID) *shareCOM {
+	name := newHString(class)
 	if name == 0 {
 		return nil
 	}
@@ -116,12 +117,12 @@ func shareFactory(iid *windows.GUID) *shareCOM {
 	return out
 }
 
-// ShareAvailable checks the platform before the renderer advertises sharing.
+// shareSupport checks the platform before the renderer advertises sharing.
 // A particular window or Windows configuration can still refuse a launch.
-func ShareAvailable() bool {
+func shareSupport() (text, files bool) {
 	for _, proc := range []*windows.LazyProc{roInitialize, roUninitialize, roGetFactory, windowsCreateString, windowsDeleteString} {
 		if proc.Find() != nil {
-			return false
+			return false, false
 		}
 	}
 	runtime.LockOSThread()
@@ -130,21 +131,29 @@ func ShareAvailable() bool {
 	if int32(hr) >= 0 {
 		defer roUninitialize.Call()
 	} else if uint32(hr) != 0x80010106 { // RPC_E_CHANGED_MODE: an apartment already exists.
-		return false
+		return false, false
 	}
-	interop := shareFactory(&iidShareInterop)
+	interop := shareFactory(shareManagerClass, &iidShareInterop)
 	if interop == nil {
-		return false
+		return false, false
 	}
 	interop.release()
-	statics := shareFactory(&iidShareStatics)
+	statics := shareFactory(shareManagerClass, &iidShareStatics)
 	if statics == nil {
-		return false
+		return false, false
 	}
 	defer statics.release()
 	var supported byte
 	hr, _, _ = syscall.SyscallN(statics.vtable[shareIsSupported], uintptr(unsafe.Pointer(statics)), uintptr(unsafe.Pointer(&supported)))
-	return int32(hr) >= 0 && supported != 0
+	if int32(hr) < 0 || supported == 0 {
+		return false, false
+	}
+	storage := shareFactory(storageFileClass, &iidStorageFileStatics)
+	if storage == nil {
+		return true, false
+	}
+	storage.release()
+	return true, true
 }
 
 // WinRT keeps each delegate's address until its last Release. The vtable is

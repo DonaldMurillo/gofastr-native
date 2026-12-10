@@ -38,7 +38,7 @@ func TestGPUSharedTableHeaderAndStableUIASelection(t *testing.T) {
 	provider := accNewTestProvider(w.accDefaultActions())
 	provider.Publish(w.scene.accSnapshot())
 	header := provider.objs[accID(headerKey, -1)]
-	boxes := provider.objs[accKey{key: tableKey, id: "boxes"}]
+	boxes := provider.objs[accKey{key: tableKey, rowID: "boxes"}]
 	if header == nil || boxes == nil || accPropString(t, header, accPropName) != "Count" {
 		t.Fatal("table header or row is missing")
 	}
