@@ -136,6 +136,18 @@ func TestAppMenuSizeLimits(t *testing.T) {
 func TestNotificationAreaMenuDefinition(t *testing.T) {
 	newEntry := nativeui.MenuEntry{ActionID: "bulk", Label: "Apply changes"}
 	saveEntry := nativeui.MenuEntry{ActionID: "save", Label: "Save"}
+	handler := func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		return nativeui.Result{}, nil
+	}
+	handlers := map[string]nativeui.Handle{"bulk": handler, "save": handler, "hidden": handler}
+	actions := []nativeui.Action{{ID: "bulk", Label: "Apply changes"}, {ID: "save", Label: "Save"}}
+	var entries []nativeui.MenuEntry
+	for i := range 33 {
+		id, label := fmt.Sprintf("action-%d", i), fmt.Sprintf("Action %d", i)
+		handlers[id] = handler
+		actions = append(actions, nativeui.Action{ID: id, Label: label})
+		entries = append(entries, nativeui.MenuEntry{ActionID: id, Label: label})
+	}
 	for _, test := range []struct {
 		name    string
 		entries []nativeui.MenuEntry
@@ -147,18 +159,18 @@ func TestNotificationAreaMenuDefinition(t *testing.T) {
 		{"control character", []nativeui.MenuEntry{{ActionID: "bulk", Label: "Apply\tCtrl+A"}}, false},
 		{"undeclared screen action", []nativeui.MenuEntry{{ActionID: "hidden", Label: "Hidden"}}, false},
 		{"duplicate action", []nativeui.MenuEntry{newEntry, newEntry}, false},
-		{"too many entries", slices.Repeat([]nativeui.MenuEntry{newEntry}, 33), false},
+		{"maximum entries", entries[:32], true},
+		{"too many entries", entries, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				screen := componentList()
-				screen.Actions = append(screen.Actions, nativeui.Action{ID: "save", Label: "Save"})
-				screen.AppMenu = []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{saveEntry}}}
-				screen.NotificationAreaMenu = test.entries
-				return screen, nil
-			}, func(context.Context, nativeui.Request) (nativeui.Result, error) {
-				return nativeui.Result{}, nil
-			}, nil)
+			app, err := nativeui.New("/items", nativeui.Route{Path: "/items", Actions: handlers, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Items", Text: "Actions", Actions: actions,
+					AppMenu:              []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{saveEntry}}},
+					NotificationAreaMenu: test.entries}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
 			raw, err := app.RenderJSON(t.Context(), "/items", "")
 			if !test.valid {
 				var definition *nativeui.DefinitionError
