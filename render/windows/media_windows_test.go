@@ -276,7 +276,8 @@ func TestWindowAttachmentPreviews(t *testing.T) {
 	if w.sheet == nil {
 		t.Fatal("held Enter activated the sheet's Remove action")
 	}
-	mediaKeyDown(t, w.sheet, focused(), 0x1b, 0)
+	setFocus.Call(text.hwnd)
+	mediaKeyDown(t, w.sheet, text.hwnd, 0x1b, 0)
 	pump(t, w)
 	after, _ := w.controller.State(p.view.Level)
 	draft, found, err := fixture.drafts.Load(t.Context(), "note")

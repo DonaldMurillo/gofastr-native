@@ -15,13 +15,6 @@ import (
 func init() { renderer.MediaComponent = media.Name }
 
 const (
-	mediaFile = iota
-	mediaImage
-	mediaLabel
-	mediaText
-)
-
-const (
 	bmClick       = 0x00f5
 	ssOwnerDraw   = 0x000d
 	ssBitmap      = 0x000e

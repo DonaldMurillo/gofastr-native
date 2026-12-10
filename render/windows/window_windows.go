@@ -1359,12 +1359,13 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 		switch msg.WParam {
-		case 0x1b: // Escape dismisses the owned sheet.
-			if w.owner != nil {
-				if msg.LParam&(1<<30) == 0 {
+		case 0x1b: // Escape from a read-only multiline preview.
+			if item := w.mediaItem(msg.Window); item != nil {
+				handled, dismiss := previewEscape(w.owner != nil, item.spec.kind, msg.LParam&(1<<30) != 0)
+				if dismiss {
 					w.act().CloseSheet()
 				}
-				return true
+				return handled
 			}
 		case 0xa6: // VK_BROWSER_BACK
 			w.act().Back()
