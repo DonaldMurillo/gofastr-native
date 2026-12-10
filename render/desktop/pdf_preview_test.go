@@ -9,6 +9,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,11 +104,23 @@ func TestScreensNotesPDFPreview(t *testing.T) {
 		if sentPDF || len(pane.Media) != 1 || pane.Media[0].Preview == nil || pane.Media[0].Preview.PDF != nil {
 			t.Fatalf("expected metadata without PDF bytes: %+v", pane.Media)
 		}
+		if slices.ContainsFunc(pane.More, func(action nativeframe.ActionView) bool { return action.ID == "print" }) {
+			t.Fatal("Notes offered Print PDF without a print provider")
+		}
 	})
 	decode := func(_ context.Context, _ *files.Document, _ uint32) (image.Image, uint32, error) {
 		return image.NewRGBA(image.Rect(0, 0, 2, 2)), 2, nil
 	}
 	w := newScreens(app, dir, inline, nil, chooseFile, decode)
+	var printAnswer func(nativeui.EffectStatus)
+	printCalls := 0
+	w.services.PrintPDF = func(request nativeui.PrintRequest, answer func(nativeui.EffectStatus)) {
+		printCalls++
+		if request.PDF.Name != "two-pages.pdf" || !bytes.Equal(request.PDF.Data, data) {
+			t.Fatal("print did not receive the authorized PDF bytes")
+		}
+		printAnswer = answer
+	}
 	t.Cleanup(func() { _ = w.controller.Shutdown() })
 	window, err := newGPUWindow(t.Context(), w.view)
 	if err != nil {
@@ -188,6 +201,56 @@ func TestScreensNotesPDFPreview(t *testing.T) {
 		invoke(pdf + "-previous")
 		if w.pdf.page.index != 0 || w.pdf.err != nil {
 			t.Fatalf("previous page: %+v", w.pdf)
+		}
+		closeSheet()
+	})
+
+	t.Run("print the open attachment", func(t *testing.T) {
+		pdf := openSheet()
+		invoke(pdf + "-open")
+		preview := w.pdf
+		if preview == nil || preview.page == nil || printCalls != 0 {
+			t.Fatal("opening and previewing the attachment must only open the PDF viewer")
+		}
+		sheet := w.controller.Frame(true).Sheet.Pane
+		more := paneKey(sheet) + "-more"
+		for _, example := range []struct {
+			status  nativeui.EffectStatus
+			message string
+		}{
+			{nativeui.EffectCancelled, "Printing cancelled."},
+			{nativeui.EffectUnsupported, "PDF printing is unavailable in this window."},
+			{nativeui.EffectFailed, "Could not confirm print submission."},
+			{nativeui.EffectCompleted, "Print job submitted."},
+		} {
+			window.scene.request(more)
+			window.handleKeys(keyEvents{enter: true})
+			item, ok := window.scene.find(more)
+			if !ok || window.openMenu != more {
+				t.Fatal("could not open the attachment menu")
+			}
+			index := slices.IndexFunc(item.node.value.(Menu).Items, func(item MenuItem) bool { return item.Label == "Print PDF" })
+			if index < 0 {
+				t.Fatal("the attachment menu did not offer Print PDF")
+			}
+			for steps := 0; item.state.menu != index && steps < len(item.node.value.(Menu).Items); steps++ {
+				window.handleKeys(keyEvents{down: true})
+			}
+			if item.state.menu != index {
+				t.Fatal("could not focus Print PDF")
+			}
+			prior := printCalls
+			window.handleKeys(keyEvents{enter: true})
+			w.controller.Action(sheet.Level, "print")
+			if printCalls != prior+1 || !w.controller.Busy() || printAnswer == nil {
+				t.Fatal("Print PDF must own one foreground task")
+			}
+			printAnswer(example.status)
+			printAnswer(nativeui.EffectFailed)
+			window.refresh()
+			if frame := w.controller.Frame(true); frame.Busy || frame.Status != example.message || frame.Sheet == nil || frame.Sheet.Pane.Key != sheet.Key || window.scene.focus != more || w.pdf != preview {
+				t.Fatalf("print changed the attachment preview or focus: status %q, focus %q", frame.Status, window.scene.focus)
+			}
 		}
 		closeSheet()
 	})
