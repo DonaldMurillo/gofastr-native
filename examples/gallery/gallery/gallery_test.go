@@ -11,6 +11,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -168,11 +169,16 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+	android := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
 		nativeui.CapabilityFiles: {nativeui.FileStreamOperation},
 	})
+	gpu := connectOperations(t, app, "gpu", everything(), map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}})
 	dispatched := map[string]bool{}
 	for _, destination := range reachable(t, app) {
+		s := android
+		if destination == "/device/ocr" {
+			s = gpu
+		}
 		opened := s.send(nativeui.Command{Kind: "open", Route: destination})
 		if opened.Error != nil {
 			t.Fatalf("open %s: %+v", destination, opened.Error)

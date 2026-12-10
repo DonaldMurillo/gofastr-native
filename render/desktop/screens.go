@@ -308,6 +308,9 @@ func (w *screens) build() View {
 	if p := w.presenting; p != nil {
 		content = DialogLayer("present", w.presentDialog(p), content)
 	}
+	if w.controller.RecognizingText() {
+		content = DialogLayer("ocr", Dialog{Title: "Recognizing text", Cancel: "Cancel", OnCancel: w.controller.CancelTextRecognition}, content)
+	}
 	if a := w.asking; a != nil {
 		content = DialogLayer("ask", w.askDialog(a), content)
 	}

@@ -256,6 +256,11 @@ func (app *App) result(ctx context.Context, route Route, result Result) (Respons
 			}
 		}
 		response.Service = cloneService(result.Service)
+		if source := result.Service.OCR; source != nil {
+			// Keep the snapshot with the action until the runtime admits it.
+			response.Service.OCR.Image = source.Image
+			response.Service.OCR.Image.Data = slices.Clone(source.Image.Data)
+		}
 	}
 	if result.Files != nil {
 		if err := validateFiles(*result.Files, route.Files, app.extensions); err != nil {
