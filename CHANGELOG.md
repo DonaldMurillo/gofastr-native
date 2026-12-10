@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android maps can display regions and selectable pins using an
+  explicitly configured HTTPS raster provider. Builds with `--location`
+  can offer a foreground position indicator. See [maps](docs/maps.md).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
