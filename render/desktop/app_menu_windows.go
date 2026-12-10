@@ -43,6 +43,7 @@ type gpuAppMenu struct {
 	state    winmenu.State
 	tracking bool
 	syncing  bool
+	sizing   bool
 	pending  struct{ popup, position uintptr }
 }
 
@@ -121,16 +122,32 @@ func (m *gpuAppMenu) sync(view screenAppMenu) {
 	m.state.WindowEnabled = m.windowEnabled()
 	before := m.bar.Handle()
 	var client rect
+	maximized := false
 	if !m.tracking && !m.bar.Matches(m.pane) && (before != 0 || len(m.pane.AppMenu) != 0) {
 		iconic, _, _ := menuIsIconic.Call(m.hwnd)
-		zoomed, _, _ := menuIsZoomed.Call(m.hwnd)
-		if iconic == 0 && zoomed == 0 {
+		if iconic == 0 {
 			client = appMenuClient(m.hwnd)
+			zoomed, _, _ := menuIsZoomed.Call(m.hwnd)
+			maximized = zoomed != 0
 		}
 	}
+	// SetMenu changes the client area before we can adjust the outer window.
+	// GLFW reacts to WM_SIZE immediately and can resize the window again
+	// from inside SetMenu. Let it see only the settled client size.
+	m.sizing = client.Bottom > 0
 	m.bar.SyncWindow(m.hwnd, m.pane, m.state.Allowed() && m.state.WindowEnabled, m.tracking)
-	if before != m.bar.Handle() && client.Bottom > 0 {
+	if before != m.bar.Handle() && m.sizing && !maximized {
 		preserveMenuClientHeight(m.hwnd, client.Bottom)
+	}
+	if m.sizing {
+		m.sizing = false
+		if actual := appMenuClient(m.hwnd); actual != client {
+			kind := uintptr(0) // SIZE_RESTORED
+			if maximized {
+				kind = 2 // SIZE_MAXIMIZED
+			}
+			send(m.hwnd, wmSize, kind, uintptr(uint16(actual.Right))|uintptr(uint16(actual.Bottom))<<16)
+		}
 	}
 }
 
@@ -159,6 +176,10 @@ func gpuMenuProc(hwnd, msg, wparam, lparam, _, _ uintptr) uintptr {
 		switch msg {
 		case menuNCDestroy:
 			m.detach()
+		case wmSize:
+			if m.sizing {
+				return 0
+			}
 		case menuSysCommand:
 			if wparam&0xfff0 == menuSysKey && m.bar.Handle() != 0 && m.state.Allowed() && m.state.WindowEnabled {
 				// GLFW suppresses SC_KEYMENU. Let Windows handle Alt and F10

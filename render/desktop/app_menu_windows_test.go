@@ -1,15 +1,112 @@
 package desktop
 
 import (
+	"context"
 	"fmt"
+	"image"
 	"runtime"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"github.com/hajimehoshi/ebiten/v2"
 	"golang.org/x/sys/windows"
 )
+
+// Run this opt-in test from TestMain so Ebitengine owns the main thread.
+// The native window test below also runs without DirectX.
+func testDirectXAppMenu() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	shown, selected, finished := false, false, false
+	const draft = "latest draft"
+	typed, saved := "", ""
+	window, err := newGPUWindow(ctx, func() View {
+		v := View{Title: "DirectX app menu fixture", Content: TextInput("editor", Field{
+			Value: typed, Change: func(s string) { typed = s },
+		}).Height(50)}
+		if shown {
+			v.appMenu = screenAppMenu{
+				pane: nativeframe.PaneView{Key: "editor", AppMenu: []nativeui.MenuGroup{{Label: "File",
+					Entries: []nativeui.MenuEntry{{Label: "Save", ActionID: "save"}},
+				}}},
+				state: winmenu.State{HasController: true},
+				action: func(_ int, id string) {
+					if id == "save" {
+						saved, shown = typed, false
+					}
+				},
+			}
+		}
+		return v
+	})
+	if err != nil {
+		return err
+	}
+	getMenu := user32.NewProc("GetMenu")
+	var before rect
+	var failure error
+	game := &gpuTestGame{gpuWindow: window, afterDraw: func(screen *ebiten.Image) {
+		var hwnd, bar uintptr
+		var client rect
+		ebiten.RunOnMainThread(func() {
+			if hwnd = findGPUWindow(); hwnd != 0 {
+				client = appMenuClient(hwnd)
+				bar, _, _ = getMenu.Call(hwnd)
+			}
+		})
+		if hwnd == 0 {
+			return
+		}
+		if !shown && !selected {
+			before = client
+			window.scene.request("editor")
+			shown = true
+			window.dirty.Store(true)
+			ebiten.ScheduleFrame()
+			return
+		}
+		var info ebiten.DebugInfo
+		ebiten.ReadDebugInfo(&info)
+		if client != before || screen.Bounds().Size() != image.Pt(int(client.Right), int(client.Bottom)) || info.GraphicsLibrary != ebiten.GraphicsLibraryDirectX {
+			failure = fmt.Errorf("menu changed client %+v to %+v, buffer %v, renderer %v", before, client, screen.Bounds(), info.GraphicsLibrary)
+			cancel()
+			return
+		}
+		if saved == draft && bar == 0 {
+			if window.scene.focus != "editor" {
+				failure = fmt.Errorf("menu moved focus to %q", window.scene.focus)
+			}
+			finished = true
+			cancel()
+			return
+		}
+		if bar != 0 && !selected {
+			editor, ok := window.scene.find("editor")
+			if !ok {
+				failure = fmt.Errorf("editor is missing")
+				cancel()
+				return
+			}
+			window.replaceInput(editor, 0, 0, draft)
+			selected = true
+			ebiten.RunOnMainThread(func() { selectNativeGPUMenu(hwnd) })
+		}
+	}}
+	if err := runGPUWindow(window, nil, game); err != nil {
+		return err
+	}
+	if failure != nil {
+		return failure
+	}
+	if !finished {
+		return fmt.Errorf("menu action or removal did not finish. Saved value: %q", saved)
+	}
+	return nil
+}
 
 func TestGPUAppMenuNativeSelection(t *testing.T) {
 	hwnd := openAppMenuTestWindow(t)
@@ -150,19 +247,7 @@ func openAppMenuTestWindow(t *testing.T) uintptr {
 
 func selectTestGPUMenu(t *testing.T, hwnd uintptr, menu *gpuAppMenu, keys ...uintptr) {
 	t.Helper()
-	for _, key := range append(append([]uintptr{0x28}, keys...), 0x0d) { // VK_DOWN, VK_RETURN
-		postMessage.Call(hwnd, 0x0100, key, 0) // WM_KEYDOWN
-	}
-	// Unwind the native menu loop if Windows cannot process the input.
-	done := make(chan struct{})
-	timer := time.AfterFunc(time.Second, func() {
-		postMessage.Call(hwnd, 0x001f, 0, 0) // WM_CANCELMODE
-		close(done)
-	})
-	send(hwnd, menuSysCommand, menuSysKey, 0)
-	if !timer.Stop() {
-		<-done
-	}
+	selectNativeGPUMenu(hwnd, keys...)
 	// Windows can post WM_MENUCOMMAND after unwinding the menu loop.
 	var msg message
 	peekMessage := user32.NewProc("PeekMessageW")
@@ -175,6 +260,22 @@ func selectTestGPUMenu(t *testing.T, hwnd uintptr, menu *gpuAppMenu, keys ...uin
 	}
 	if menu.tracking || menu.pending.popup == 0 {
 		t.Fatal("Windows did not finish the menu selection")
+	}
+}
+
+func selectNativeGPUMenu(hwnd uintptr, keys ...uintptr) {
+	for _, key := range append(append([]uintptr{0x28}, keys...), 0x0d) { // VK_DOWN, VK_RETURN
+		postMessage.Call(hwnd, 0x0100, key, 0) // WM_KEYDOWN
+	}
+	// Unwind the native menu loop if Windows cannot process the input.
+	done := make(chan struct{})
+	timer := time.AfterFunc(time.Second, func() {
+		postMessage.Call(hwnd, 0x001f, 0, 0) // WM_CANCELMODE
+		close(done)
+	})
+	send(hwnd, menuSysCommand, menuSysKey, 0)
+	if !timer.Stop() {
+		<-done
 	}
 }
 
