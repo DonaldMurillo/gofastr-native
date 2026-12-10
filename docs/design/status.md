@@ -1095,11 +1095,15 @@ fields on the same form. See the [field contract](component-contracts.md#secure-
 and the Gallery's **Secure text field**.
 
 Both regular Windows Gallery builds passed. The private-desktop Win32 test
-checked the password style and native UI Automation value protection. The
-portable GPU tests cover masking, direct character input, refusal to start a
-composition session, copy and cut protection, and the accessibility
-snapshot. A Windows-only provider test checks UI Automation password
-properties. Portable controller and runtime tests cover action admission,
+checked the password style and native UI Automation value protection. Only
+that Windows-only test covers the read-only style and the message filter
+that blocks copy, cut, the context menu and reveal. The portable GPU tests
+cover masking, copy and cut protection, the accessibility snapshot and
+refusal to start a composition session. They also run the keyboard loop
+with a stand-in keyboard and input method: typed characters and editing keys
+reach a focused secure field without a composer update, both on a fresh
+window and after an ordinary field left its composer behind. A Windows-only
+provider test checks UI Automation password properties. Portable controller and runtime tests cover action admission,
 clearing, draft recovery, checkpoints, file drops, and file and service
 continuations. Manual clipboard, keyboard, input-method and screen-reader
 checks and an end-to-end GPU UI Automation client check are **NOT RUN**.

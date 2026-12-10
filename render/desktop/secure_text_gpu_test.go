@@ -14,6 +14,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/exp/textinput"
 )
 
 func TestGPUSecureTextField(t *testing.T) {
@@ -192,5 +194,77 @@ func TestGPUSecureTextCapabilityIsWindowsOnly(t *testing.T) {
 	screens.view()
 	if got != (runtime.GOOS == "windows") {
 		t.Fatalf("secure-text-field capability on %s: %t", runtime.GOOS, got)
+	}
+}
+
+// testKeyboard stands in for the keyboard and the input method while
+// inputKeys runs. updates counts composer updates. sessions counts the
+// updates whose composer would open an input-method session.
+type testKeyboard struct {
+	chars             []rune
+	key               ebiten.Key
+	pressed           bool
+	updates, sessions int
+}
+
+func useTestKeyboard(t *testing.T) *testKeyboard {
+	t.Helper()
+	saved := gpuKeyboard
+	t.Cleanup(func() { gpuKeyboard = saved })
+	k := &testKeyboard{}
+	gpuKeyboard.focused = func() bool { return true }
+	gpuKeyboard.chars = func(chars []rune) []rune { return append(chars, k.chars...) }
+	gpuKeyboard.justPressed = func(key ebiten.Key) bool { return k.pressed && key == k.key }
+	gpuKeyboard.pressed = func(ebiten.Key) bool { return false }
+	gpuKeyboard.update = func(c *textinput.Composer) (bool, error) {
+		k.updates++
+		// A composer without OnNewSession still starts a session with
+		// default options, so it counts as one too.
+		if c.OnNewSession == nil || c.OnNewSession() != nil {
+			k.sessions++
+		}
+		return false, nil
+	}
+	return k
+}
+
+// frame runs one keyboard frame with chars typed or key just pressed.
+func (k *testKeyboard) frame(w *gpuWindow, chars string, key ebiten.Key, pressed bool) bool {
+	k.chars, k.key, k.pressed = []rune(chars), key, pressed
+	return w.inputKeys()
+}
+
+func TestGPUSecureFieldKeyboardLoopSkipsTheInputMethod(t *testing.T) {
+	for _, earlier := range []bool{false, true} {
+		k := useTestKeyboard(t)
+		secret := ""
+		w, focus := newIMETestWindow(t, func() Node {
+			return VStack(4,
+				TextInput("ordinary", Field{Change: func(string) {}}),
+				TextInput("secure", Field{secure: true, Value: secret, Change: func(value string) { secret = value }}))
+		})
+		if earlier {
+			focus("ordinary")
+			k.frame(w, "", 0, false)
+			if w.text.key != "ordinary" || k.updates != 1 || k.sessions != 1 {
+				t.Fatalf("the ordinary field did not update its composer: %+v", *k)
+			}
+			k.updates, k.sessions = 0, 0
+		}
+		focus("secure")
+		if !k.frame(w, "blue", 0, false) || secret != "blue" {
+			t.Fatalf("earlier field %t: typed characters did not reach the secure field", earlier)
+		}
+		for _, key := range []ebiten.Key{ebiten.KeyBackspace, ebiten.KeyArrowLeft, ebiten.KeyDelete, ebiten.KeyEnd} {
+			if !k.frame(w, "", key, true) {
+				t.Fatalf("earlier field %t: %s was not handled", earlier, key)
+			}
+		}
+		if secret != "bl" {
+			t.Fatalf("earlier field %t: editing keys left %q", earlier, secret)
+		}
+		if k.updates != 0 || k.sessions != 0 || w.text.key != "" {
+			t.Fatalf("earlier field %t: the secure field reached the input method: %+v", earlier, *k)
+		}
 	}
 }
