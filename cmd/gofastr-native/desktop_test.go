@@ -62,7 +62,7 @@ func TestMacOSBuildPlan(t *testing.T) {
 	if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	for _, want := range []string{"bind -target=macos -macosversion=14.0", "-module-name GofastrHost", "GofastrMac.swift", "codesign --force --sign -"} {
+	for _, want := range []string{"bind -target=macos -macosversion=14.0", "/render/macos/macfilebind", "-module-name GofastrHost", "GofastrMac.swift", "codesign --force --sign -"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("plan lacks %q:\n%s", want, stdout.String())
 		}
@@ -81,7 +81,7 @@ func TestMacOSWebBuildPlan(t *testing.T) {
 			t.Errorf("plan lacks %q:\n%s", want, plan)
 		}
 	}
-	if strings.Contains(plan, "GofastrMac.swift") {
+	if strings.Contains(plan, "GofastrMac.swift") || strings.Contains(plan, "/render/macos/macfilebind") {
 		t.Errorf("the web host compiles the AppKit renderer:\n%s", plan)
 	}
 }

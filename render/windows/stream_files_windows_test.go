@@ -249,7 +249,7 @@ func TestStreamCancelAfterRename(t *testing.T) {
 }
 
 func TestWindowStreamImportInterrupted(t *testing.T) {
-	for _, mode := range []string{"cancel", "sheet destroyed in chooser"} {
+	for _, mode := range []string{"cancel", "cancel drop", "sheet destroyed in chooser"} {
 		t.Run(mode, func(t *testing.T) {
 			input := filepath.Join(t.TempDir(), "input.bin")
 			if err := os.WriteFile(input, []byte("input"), 0o600); err != nil {
@@ -269,6 +269,9 @@ func TestWindowStreamImportInterrupted(t *testing.T) {
 			enableWindow.Call(w.hwnd, 0)
 			showWindow.Call(sheet.hwnd, 1)
 			w.chooseFile = func(owner uintptr, _ nativeui.FileRequest) (string, nativeui.EffectStatus) {
+				if mode == "cancel drop" {
+					t.Error("the dropped file opened a chooser")
+				}
 				if owner != sheet.hwnd {
 					t.Errorf("chooser owner %#x, want sheet %#x", owner, sheet.hwnd)
 				}
@@ -296,10 +299,16 @@ func TestWindowStreamImportInterrupted(t *testing.T) {
 			defer filebridge.Release(id)
 			var outcomes []nativeui.EffectStatus
 			adapter := &fileWindow{window: w, dataDir: privateDir}
-			adapter.StreamFile(id, nativeui.FileRequest{StreamPick: &files.StreamPick{Title: "Open data", MaxBytes: 1 << 20}}, func(result nativeui.FileResult) {
+			request := nativeui.FileRequest{StreamPick: &files.StreamPick{Title: "Open data", MaxBytes: 1 << 20}}
+			answer := func(result nativeui.FileResult) {
 				outcomes = append(outcomes, result.Status)
-			})
-			if !slices.Equal(outcomes, []nativeui.EffectStatus{nativeui.EffectCancelled}) || started != (mode == "cancel") {
+			}
+			if mode == "cancel drop" {
+				adapter.streamFile(sheet.hwnd, id, input, request, answer)
+			} else {
+				adapter.StreamFile(id, request, answer)
+			}
+			if !slices.Equal(outcomes, []nativeui.EffectStatus{nativeui.EffectCancelled}) || started != (mode != "sheet destroyed in chooser") {
 				t.Fatalf("outcomes %v, import opened %t", outcomes, started)
 			}
 			if handle := transfer.TakeImport(); handle != nil {

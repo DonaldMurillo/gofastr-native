@@ -26,6 +26,10 @@ Opt-in [background refresh](background-refresh.md) runs the bound package's
 an activity. Enable `--background-refresh` for the native renderer. No
 WorkManager, AndroidX, or Gradle dependency is added.
 
+Use [named background jobs](background-refresh.md#named-jobs-on-android) for
+independent one-shot or periodic Go handlers. Declare their names with
+`--android-background-jobs`.
+
 - Native lists, search, collapsed filters, refresh, accumulated paging,
   stable-ID selection, row action menus, and declared swipe actions.
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
@@ -62,10 +66,11 @@ WorkManager, AndroidX, or Gradle dependency is added.
 - The media library owns its compiled factory. Keyed images and attachment cards
   update without replacing editors. Local audio has play/pause/seek controls and
   releases playback on backgrounding, navigation, or component removal.
-- [Device and battery snapshots](deviceinfo.md) expose model, manufacturer, OS/API,
+- [Device and battery information](deviceinfo.md) exposes model, manufacturer, OS/API,
   locale, app version, battery percentage, charging source/state and power-save
-  mode through `deviceinfo/v1`. No permission or build flag is required; reads
-  are snapshots, not subscriptions.
+  mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery
+  changes while the activity is visible and Go has a subscriber. Reads and
+  subscriptions need no permission or build flag.
 - [Network status](network-status.md) offers snapshots and advertises
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
