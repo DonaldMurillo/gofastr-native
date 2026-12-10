@@ -65,10 +65,11 @@ implicitly when sharing is unavailable.
 
 ## Plain-browser behavior
 
-- [Barcode scanning](../../../docs/scanner.md#webview-selected-images) uses a
-  local image picker and the browser's supported barcode formats. The renderer
-  hello advertises `scanner/v1` with operation `image` when the document has the
-  required browser APIs.
+- [Barcode scanning](../../../docs/scanner.md#webview-scanning) advertises
+  `image` for the local picker and `live` for a camera preview when the document
+  and detector support each mode. **Start camera** requests video access and
+  scans one frame at a time. Settlement, retirement and hiding the document
+  stop the preview and release the camera.
 - Reminders are unavailable. Continue settles `unsupported`; no page timer or
   Notification API pretends to schedule a system reminder.
 - Rich sharing uses Web Share only from **Share…**, including files only when
@@ -153,6 +154,7 @@ the current query; after failed paging, Load more remains available explicitly.
 | `[data-gfw-service-download]` | Explicit per-file/text download. |
 | `[data-gfw-service-download-link]` | Ephemeral Blob download anchor, exempt from app navigation. |
 | `[data-gfw-scan-input]` | Single-image input for barcode scanning. |
+| `[data-gfw-scan-start]`, `[data-gfw-scan-preview]` | Explicit camera start and local live preview. |
 | `[data-gfw-audio-record]`, `[data-gfw-audio-pause]`, `[data-gfw-audio-resume]`, `[data-gfw-audio-stop]`, `[data-gfw-audio-accept]` | Browser recorder actions. |
 | `[data-gfw-audio-preview]` | Uncommitted native audio preview controls. |
 | `[data-gfw-audio-playback="attachment-id"]` | Saved attachment native controls. |

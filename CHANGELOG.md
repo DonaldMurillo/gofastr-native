@@ -111,6 +111,9 @@ This repository holds two Go modules, tagged separately:
 - WebView screens can scan barcodes in a selected JPEG or PNG through
   `scanner/v1` when the browser provides barcode detection. See
   [selected-image scanning](docs/scanner.md#webview-selected-images).
+- WebView screens can request `scanner/v1` live camera scanning when the
+  document supports video capture and the browser provides barcode detection.
+  See [live camera scanning](docs/scanner.md#webview-live-camera).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
