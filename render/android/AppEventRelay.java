@@ -13,13 +13,14 @@ final class AppEventRelay {
     private final String connection;
     private final Call call;
     private final Executor main, control, waits;
-    private final Observation network, battery;
+    private final Observation network, battery, thermal;
     private boolean closed, visible, ready;
     private volatile long epoch;
 
     AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
                   Function<Consumer<JSONObject>, Runnable> observeNetwork,
-                  Function<Consumer<JSONObject>, Runnable> observeBattery) {
+                  Function<Consumer<JSONObject>, Runnable> observeBattery,
+                  Function<Consumer<JSONObject>, Runnable> observeThermal) {
         this.connection = connection;
         this.call = call;
         this.main = main;
@@ -27,6 +28,7 @@ final class AppEventRelay {
         this.waits = waits;
         network = new Observation("network", observeNetwork);
         battery = new Observation("battery", observeBattery);
+        thermal = new Observation("thermal", observeThermal);
     }
 
     void visibility(boolean visible) {
@@ -36,6 +38,7 @@ final class AppEventRelay {
         long current = ++epoch;
         network.reset();
         battery.reset();
+        thermal.reset();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
                     "lifecycle", visible ? "foreground" : "background"));
@@ -45,6 +48,7 @@ final class AppEventRelay {
                     ready = true;
                     network.poll();
                     battery.poll();
+                    thermal.poll();
                 });
             }
         });
@@ -141,5 +145,6 @@ final class AppEventRelay {
         epoch++;
         network.reset();
         battery.reset();
+        thermal.reset();
     }
 }

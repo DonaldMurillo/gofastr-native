@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
@@ -38,6 +39,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
+		return
+	}
+	if definition.DeviceInfo != nil && definition.DeviceInfo.Operation == deviceinfo.ReadThermal &&
+		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
