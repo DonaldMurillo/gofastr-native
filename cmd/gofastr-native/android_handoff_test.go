@@ -84,3 +84,35 @@ func TestAndroidHandoffIntentsAndOutcomes(t *testing.T) {
 		"\nclass HandoffHost extends HandoffHostFixture {\n"+
 		strings.Replace(connect, "private ", "", 1)+strings.Replace(admit, "private ", "", 1)+"\n}")
 }
+
+func TestAndroidHandoffWiring(t *testing.T) {
+	services, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dispatch = `else if(request.has("handoff")) finish(SystemHandoff.open(host, request.optJSONObject("handoff"), foreground && !disposed));`
+	if !bytes.Contains(services, []byte(dispatch)) {
+		t.Fatalf("Services.java is missing handoff dispatch %q", dispatch)
+	}
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate := androidJavaSection(t, string(activity), "private void mutate(", "private void fenceNavigation(")
+	const recoveryMarker = `JSONObject recovery=request(f,"complete");`
+	_, afterRecovery, found := strings.Cut(mutate, recoveryMarker)
+	if !found {
+		t.Fatalf("GofastrActivity.java mutate() is missing %q", recoveryMarker)
+	}
+	recoveryBlock, normalBlock, found := strings.Cut(afterRecovery, "return;")
+	if !found {
+		t.Fatal("GofastrActivity.java mutate() recovery branch is missing return")
+	}
+	const call = "applyMutation(f,response,settled,req,"
+	if !strings.Contains(recoveryBlock, call) {
+		t.Fatalf("GofastrActivity.java recovery path does not call %q", call)
+	}
+	if !strings.Contains(normalBlock, call) {
+		t.Fatalf("GofastrActivity.java normal reply path does not call %q", call)
+	}
+}

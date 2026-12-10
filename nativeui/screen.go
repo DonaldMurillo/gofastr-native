@@ -63,7 +63,7 @@ type Tab struct {
 	Icon  Icon   `json:"icon,omitempty"`
 }
 
-// Action names a registered Go handler exposed in a screen's navigation bar.
+// Action names a Go handler or a secondary-window destination.
 type Action struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
@@ -74,6 +74,9 @@ type Action struct {
 	// Shortcut is an optional Windows desktop key chord, such as "Ctrl+S"
 	// or "Ctrl+Shift+S". The active pane or sheet owns the binding.
 	Shortcut string `json:"shortcut,omitempty"`
+	// WindowRoute opens a registered literal route in a secondary window.
+	// The renderer handles this action without invoking a Go action handler.
+	WindowRoute string `json:"windowRoute,omitempty"`
 }
 
 // Icon is a semantic mobile icon, mapped to platform assets by the renderer.
@@ -96,15 +99,17 @@ const (
 
 // List uses platform list, search and refresh controls.
 type List struct {
-	Header            string     `json:"header,omitempty"`
-	Footer            string     `json:"footer,omitempty"`
-	Empty             string     `json:"empty,omitempty"`
-	SearchKey         string     `json:"searchKey,omitempty"`
-	SearchPlaceholder string     `json:"searchPlaceholder,omitempty"`
-	Refreshable       bool       `json:"refreshable,omitempty"`
-	Filters           []Field    `json:"filters,omitempty"`
-	Selection         *Selection `json:"selection,omitempty"`
-	Paging            *Paging    `json:"paging,omitempty"`
+	// Grid opts into a responsive tile layout. A grid requires grid/v1.
+	Grid              *GridLayout `json:"grid,omitempty"`
+	Header            string      `json:"header,omitempty"`
+	Footer            string      `json:"footer,omitempty"`
+	Empty             string      `json:"empty,omitempty"`
+	SearchKey         string      `json:"searchKey,omitempty"`
+	SearchPlaceholder string      `json:"searchPlaceholder,omitempty"`
+	Refreshable       bool        `json:"refreshable,omitempty"`
+	Filters           []Field     `json:"filters,omitempty"`
+	Selection         *Selection  `json:"selection,omitempty"`
+	Paging            *Paging     `json:"paging,omitempty"`
 	// ReorderAction opts an ordinary list into Move up and Move down on
 	// supported renderers. Name a registered action used only for moves.
 	// The handler receives "row" and either "moveBefore" or "moveAfter",
@@ -114,6 +119,14 @@ type List struct {
 	// Sections replaces Rows. The renderer displays sections and their rows
 	// in slice order and omits headers for empty sections.
 	Sections []ListSection `json:"sections,omitempty"`
+}
+
+// GridLayout presents up to 128 rows as tiles in row-major order. Columns
+// is the maximum number of columns (1–6). Narrow panes use fewer columns.
+// Each row needs a stable ID. Swipe actions are available on ordinary lists.
+// A grid cannot have sections or reordering.
+type GridLayout struct {
+	Columns int `json:"columns"`
 }
 
 // ListSection groups rows under a plain-text heading. IDs are stable and
@@ -142,7 +155,7 @@ type Paging struct {
 	Label string `json:"label"`
 }
 
-// Row is an accessible, full-width navigation destination.
+// Row is an accessible list item or grid tile.
 type Row struct {
 	ID              string      `json:"id"`
 	Title           string      `json:"title"`
