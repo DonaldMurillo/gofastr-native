@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -53,6 +54,18 @@ func TestAndroidSnapshotCommandRequiresMatchingCompletion(t *testing.T) {
 		{"invalid service", func(e *exchange) { e.reply.Response.Service.ID = "" }},
 		{"not a snapshot", func(e *exchange) {
 			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "hello"}}
+		}},
+		{"names only", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "pick", Contacts: &contacts.Request{}}
+		}},
+		{"multiple contacts", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "pick", Contacts: &contacts.Request{Multiple: true, Fields: []contacts.Field{contacts.Phone}}}
+		}},
+		{"email contact", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "pick", Contacts: &contacts.Request{Fields: []contacts.Field{contacts.Email}}}
+		}},
+		{"extra contact field", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "pick", Contacts: &contacts.Request{Fields: []contacts.Field{contacts.Phone, contacts.Organization}}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -109,6 +122,10 @@ func TestAndroidSnapshotBridgeRequiresDefaultOrigin(t *testing.T) {
 
 func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 	const document = testSnapshotDocument
+	phone := nativeui.ServiceRequest{ID: "snapshot", Contacts: &contacts.Request{Fields: []contacts.Field{contacts.Phone}}}
+	selection := &contacts.Selection{Contacts: []contacts.Contact{{
+		ID: "opaque", GivenName: "Ada", Phones: []contacts.Labeled{{Label: "Mobile", Value: "5550100"}},
+	}}}
 	for _, test := range []struct {
 		operation string
 		service   nativeui.ServiceRequest
@@ -120,13 +137,16 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 			nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Info: &deviceinfo.Info{Platform: "android", APILevel: 34, Locale: "en-US"}}}},
 		{"battery", nativeui.ServiceRequest{ID: "snapshot", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}},
 			nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Battery: &deviceinfo.Battery{State: deviceinfo.Charging, PowerSource: deviceinfo.USB}}}},
+		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Contacts: selection}},
+		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectDenied}},
+		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
 	} {
-		t.Run(test.operation, func(t *testing.T) {
+		t.Run(test.operation+"/"+string(test.result.Status), func(t *testing.T) {
 			var settled int
 			screens, err := nativeui.New("/", nativeui.Route{
 				Path: "/",
 				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-					return nativeui.Screen{Title: "Snapshot", Text: "Request a snapshot.", Actions: []nativeui.Action{{ID: "read", Label: "Read"}}}, nil
+					return nativeui.Screen{Title: "Device service", Text: "Request a device service.", Actions: []nativeui.Action{{ID: "read", Label: "Run service"}}}, nil
 				},
 				Actions: map[string]nativeui.Handle{"read": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 					return nativeui.Result{Service: &test.service}, nil
@@ -179,14 +199,18 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 				Capabilities: map[nativeui.Capability]nativeui.Support{
 					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
 					nativeui.CapabilityNetwork: nativeui.SupportAvailable, nativeui.CapabilityDeviceInfo: nativeui.SupportAvailable,
+					nativeui.CapabilityContacts: nativeui.SupportAvailable,
 				},
 				Operations: map[nativeui.Capability][]string{
 					nativeui.CapabilityNetwork: {network.Status}, nativeui.CapabilityDeviceInfo: {"info", "battery"},
+					nativeui.CapabilityContacts: {"single-phone"},
 				},
 			}})
 			if hello.Contract.OperationSupport(nativeui.CapabilityNetwork, network.Status) != nativeui.SupportAvailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityNetwork, network.Observe) != nativeui.SupportUnavailable ||
-				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, "battery") != nativeui.SupportAvailable {
+				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, "battery") != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "single-phone") != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "session") != nativeui.SupportUnavailable {
 				t.Fatalf("unexpected operation contract: %+v", hello.Contract)
 			}
 			opened, _ := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/"})

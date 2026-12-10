@@ -33,6 +33,7 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", MultiF
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
 	nativeui.CapabilityFiles:        nativeui.SupportAvailable,
 	nativeui.CapabilityLive:         nativeui.SupportAvailable,
+	nativeui.CapabilityProgress:     nativeui.SupportAvailable,
 }}
 
 // Glyphs map nativeui icons to code points shared by Segoe Fluent Icons

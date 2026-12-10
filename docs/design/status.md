@@ -640,6 +640,20 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
+Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+The read-only bar has a task label and an integer range from zero to `Max`.
+Action refreshes and `Live` updates keep the pane's key and the focused control.
+The desktop controller pauses live updates while a form or sheet is open.
+The Win32 private-desktop fixture checked keyboard focus and read the bar's
+name, control type, current value, range and read-only state through Windows
+UI Automation at zero, after an action and at completion. The Win32 bar skips
+Tab traversal. Its native UI Automation proxy reports it as focusable.
+The GPU fixture checked focus, element identity and the read-only range
+through the provider callbacks without opening a GPU window. Both Gallery
+CLI builds passed.
+Interactive Gallery runs, DirectX drawing, Windows UI Automation client
+queries against a running GPU window and screen reader checks are NOT RUN.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -1113,6 +1127,14 @@ and replaces the destination after the streamed copy closes successfully.
 The owning window or app sheet holds the cancellable copy sheet. See
 [typed file services](../files-services.md).
 
+AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
+and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
+the active window or app sheet can read up to 64 KiB of UTF-8 text, write
+text, clear with an empty write, or hand a validated link to macOS.
+The typed result reports the observed OS outcome. An outcome-only
+continuation leaves the live editor and focus in place. See
+[AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1122,8 +1144,8 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Clipboard, URL and sharing
-actions, drag and drop, application-defined menus and key equivalents,
+Quick Look and playback remain unavailable. Image clipboard, system sharing,
+drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
@@ -1132,8 +1154,7 @@ the list in the content column, not for a list in the detail column or a
 sheet. A search or filter change keeps the selected rows that are still
 listed (iOS clears the selection). An option list is not scrolled, so a
 presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Service and share results, and `protection`, are
-not handled yet.
+cannot be cleared. Legacy share effects and `protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1231,6 +1252,15 @@ Go import continuation.
 NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+The clipboard and link executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
+a controlled URL handler. It checked text bounds, clear and read outcomes,
+handoff acceptance and rejection, window and sheet ownership, lost result
+acknowledgement, and retention of the live draft and first responder. The
+normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
+interactive general-pasteboard and browser handoff, macOS pasteboard permission
+prompts, keyboard and accessibility verification, and other hardware or OS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -2280,6 +2310,13 @@ updates, location grant and denial, and cleanup. The Android 14 emulator exited
 before boot. Android emulator runtime acceptance, live tiles, physical-device
 location, TalkBack and hardware performance are NOT RUN.
 
+The shared map contract accepts one optional keyed polyline of up to 2,048
+points. Configured Android builds advertise the `route-overlay` operation and
+draw the line with the tile projection. iOS displays the map and pins and
+ignores the optional line. Go tests cover bounds and negotiation. JVM tests
+cover updates, removal, and projection. The Android adapter compiled against
+SDK 36 with generated Go bindings. Overlay runtime and accessibility are NOT RUN.
+
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
 surfaces, and route-only object navigation. Go validation, Foundation decoding
@@ -2838,10 +2875,10 @@ and complete device/accessibility acceptance remain roadmap work.
 
 ## Contact picker
 
-The [contact picker](../contacts-services.md) works through `contacts/v1` on iOS and the
-native Android renderer. iOS supports explicit single or multiple selection
-with requested fields only; its native and WebView hosts reuse the service
-runner. No Contacts authorization or `NSContactsUsageDescription` is needed
+The [contact picker](../contacts-services.md) works through `contacts/v1` on
+iOS, native Android, and Android WebView. iOS supports explicit single or
+multiple selection with requested fields only. Its native and WebView hosts
+reuse the service runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
 The native Android renderer supports names-only, single, and multiple picks
@@ -2850,7 +2887,16 @@ combination of phone, email, postal and organization data. The older row
 picker can return a single phone number, email address or postal address when
 the matching picker resolves. Neither picker requires `READ_CONTACTS`.
 Discovery reports the modes available on the device. Gallery's Device tab has
-a **Choose contact** demo. Android WebView does not advertise `contacts/v1`.
+a **Choose contact** demo.
+
+Android WebView advertises only `single-phone` when the AndroidX listener and
+a matching picker are available. Go must admit the action before the user can
+open the system picker. The host sends the selected contact only to the
+initiating main document and drops callbacks after that document changes.
+Controlled Go, Java, and WebView tests cover discovery, one-shot settlement,
+denial, cancellation, and stale callbacks. Manifest tests check picker
+visibility without broad contact permissions. Android WebView emulator,
+provider, physical device, and accessibility acceptance are **NOT RUN**.
 
 Synthetic picker and provider tests passed, along with SDK 36 compilation and
 packaging against generated Go bindings. An earlier Android 15 arm64 run

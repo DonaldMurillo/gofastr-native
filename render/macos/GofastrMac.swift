@@ -41,6 +41,7 @@ struct MacReply: Decodable {
     let error: MacActionError?
     let presentationId: String?
     let fileId: String?
+    let serviceId: String?
 }
 
 struct MacEditor: Decodable {
@@ -89,6 +90,7 @@ struct MacResponse: Decodable {
     let saved: MacSaved?
     let presentation: MacPresentation?
     let files: MacFiles?
+    let service: MacServiceRequest?
 }
 
 /// A short task Go asks for: a confirmation, or a choice among options.
@@ -488,7 +490,7 @@ struct MacLeavePrompt: Equatable {
 /// One open screen: the runtime's instance of it and, for a form, the live
 /// editing buffer. The buffer stays here; Go sees it at checkpoints.
 final class MacSession {
-    let instance: String
+    private(set) var instance: String
     var screen: MacScreen
     var editor: MacEditor?
     var values: [String: String]
@@ -498,6 +500,16 @@ final class MacSession {
     /// Edits made since the runtime last acknowledged a checkpoint.
     var changed = false
     var checkpoint: DispatchWorkItem?
+    var handledServices: Set<String> = []
+    var actionCommands = 0
+    // Go keeps at most 64 action records. Leave room for continuations.
+    var needsActionRenewal: Bool { actionCommands >= 48 }
+
+    func renewInstance(_ instance: String) {
+        self.instance = instance
+        actionCommands = 0
+        handledServices.removeAll()
+    }
     /// The revision a leave was approved at. Typing after it, while the
     /// next screen opens, is checkpointed before the screen closes.
     var leftAt: Int?
@@ -549,6 +561,7 @@ private final class MacSheetLayer {
 public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private let backend: GofastrMacBackend
     private let filePanel: MacFilePanel
+    private let services: MacDesktopServices
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
     private let split = NSSplitViewController()
@@ -586,14 +599,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var windowClosed = false
     private var dataDirectory = ""
     private var retiredSheets: [MacSession] = []
+    private var serviceRetry: (session: MacSession, settle: () -> Void)?
 
     public convenience init(backend: GofastrMacBackend) {
         self.init(backend: backend, filePanel: MacFilePanel())
     }
 
-    init(backend: GofastrMacBackend, filePanel: MacFilePanel) {
+    init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices()) {
         self.backend = backend
         self.filePanel = filePanel
+        self.services = services
         super.init()
     }
 
@@ -686,10 +701,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
-                            "files/v1": "available"]
-        var hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
-                                    "components": [MacMediaComponent.name]]
-        if backend.fileStreams != nil { hello["operations"] = ["files/v1": ["stream"]] }
+                            "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available"]
+        var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"]]
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
+        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
+                                    "components": [MacMediaComponent.name], "operations": operations]
         command(["kind": "hello", "hello": hello]) { result in
             self.busy = false
             switch result {
@@ -733,6 +749,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Sends a command for an open screen with its current buffer.
     private func send(_ session: MacSession, _ kind: String, extra: [String: Any] = [:], done: @escaping (Result<MacReply, Error>) -> Void) {
+        switch kind {
+        case "action", "respond", "file-result", "service-result": session.actionCommands += 1
+        default: break
+        }
         var fields: [String: Any] = ["kind": kind, "instance": session.instance, "revision": session.revision, "values": session.values]
         fields.merge(extra) { _, new in new }
         command(fields, done: done)
@@ -1066,6 +1086,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         // Let that task settle before closing its instance in Go.
         retiredSheets += removed.flatMap(\.stack)
         for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
+        if let pending = serviceRetry, retiredSheets.contains(where: { $0 === pending.session }) {
+            serviceRetry = nil
+            busy = false
+        }
         runWaiting()
     }
 
@@ -1167,6 +1191,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         session.changed = true
         pane(session)?.showStatus(session)
         session.checkpoint?.cancel()
+        if let retry = serviceRetry, retry.session === session {
+            serviceRetry = nil
+            return retry.settle()
+        }
         // Go sees the buffer at most four times a second, not per keystroke.
         let work = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session else { return }
@@ -1300,7 +1328,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func perform(_ action: String, extra: [String: String], from column: MacColumn) {
-        guard !busy, allowsInteraction(in: column), let session = session(column) else { return }
+        guard !busy, !windowClosed, allowsInteraction(in: column), let session = session(column) else { return }
+        if session.needsActionRenewal, serviceRetry?.session !== session,
+           session.editor?.pending != true, session.editor?.unknown != true {
+            return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
+        }
         var extra = extra
         // An action on the list acts on its selected rows.
         if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
@@ -1326,26 +1358,80 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
+    /// Renew the Go instance behind the existing controls and keep subsequent
+    /// actions on the live editing buffer. Reopening the route runs its Go
+    /// screen loader again.
+    private func renewActionSession(_ session: MacSession, in column: MacColumn, then next: @escaping () -> Void) {
+        let previous = session.instance
+        let reopen = {
+            self.open(session.screen.route, values: { self.listQuery(session) },
+                      failed: { self.report(MacActionError(code: "expired", message: $0, fields: nil), in: session, column: column) }) { fresh in
+                guard !self.windowClosed, self.session(column) === session else { return self.close(fresh) }
+                guard fresh.instance != previous else {
+                    return self.report(MacActionError(code: "protocol", message: "The screen could not be renewed.", fields: nil),
+                                       in: session, column: column)
+                }
+                session.renewInstance(fresh.instance)
+                if session.isForm, let editor = fresh.editor {
+                    session.editor = editor
+                    session.changed = session.values != editor.values
+                    self.pane(session)?.showStatus(session)
+                }
+                self.command(["kind": "close", "instance": previous]) { _ in }
+                next()
+            }
+        }
+        guard session.isForm else { return reopen() }
+        session.checkpoint?.cancel()
+        session.checkpoint = nil
+        busy = true
+        send(session, "checkpoint") { result in
+            self.busy = false
+            guard !self.windowClosed, self.session(column) === session else { return }
+            guard case .success(let reply) = result, reply.error == nil,
+                  reply.editor?.pending != true, reply.editor?.unknown != true else {
+                let message = (try? result.get())?.error?.message ?? "The draft could not be kept before renewing the screen."
+                return self.report(MacActionError(code: "draft", message: message, fields: nil), in: session, column: column)
+            }
+            reopen()
+        }
+    }
+
     /// Reads an action's settled result. The action itself never runs twice.
     /// Values keep the action's original row and selection for a continuation.
     private func complete(_ request: String, session: MacSession, column: MacColumn, values: [String: String],
-                          retries: Int, fileOutcome: MacFileOutcome? = nil) {
+                          retries: Int, fileOutcome: MacFileOutcome? = nil, serviceOutcome: MacServiceOutcome? = nil) {
         let sent = session.revision
-        send(session, "complete", extra: ["requestId": request]) { result in
+        let current = session.isForm ? values.merging(session.values) { $1 } : values
+        send(session, "complete", extra: ["requestId": request, "values": current]) { result in
             guard case .success(let reply) = result else {
-                if fileOutcome != nil, retries > 0 {
+                if retries > 0 {
                     return self.complete(request, session: session, column: column, values: values,
-                                         retries: retries - 1, fileOutcome: fileOutcome)
+                                         retries: retries - 1, fileOutcome: fileOutcome, serviceOutcome: serviceOutcome)
                 }
                 self.busy = false
-                return self.report(MacActionError(code: "unknown", message: "The outcome is unconfirmed. It was not retried; check what was saved.", fields: nil),
-                                   in: session, column: column)
+                guard !self.windowClosed, self.session(column) === session else { return }
+                let message = serviceOutcome == nil ? "The outcome is unconfirmed. It was not retried; check what was saved."
+                    : "The app could not confirm the service result."
+                return self.report(MacActionError(code: "unknown", message: message, fields: nil), in: session, column: column)
             }
             // An edit made while the request ran makes this reply describe
             // an older buffer. Asking again settles the result against the
             // newest one, so newer edits are neither reverted nor closed.
             let outdated = reply.error?.code == "stale" || (reply.error == nil && session.revision != sent)
             let unobservedFile = fileOutcome != nil && reply.error?.code == "pending" && reply.response == nil
+            let unobservedService = serviceOutcome != nil && reply.error?.code == "pending" && reply.response == nil
+            if reply.error == nil, let service = reply.response?.service {
+                guard let id = reply.serviceId, !id.isEmpty, session.handledServices.insert(id).inserted else {
+                    self.busy = false
+                    guard !self.windowClosed, self.session(column) === session else { return }
+                    return self.report(MacActionError(code: "protocol", message: "The device service could not be confirmed.", fields: nil),
+                                       in: session, column: column)
+                }
+                let outcome = self.ownsService(session, in: column) ? self.services.perform(service)
+                    : MacServiceOutcome(status: .cancelled, message: "The window that requested the service closed or became unavailable.")
+                return self.serviceResult(outcome, id: id, session: session, column: column, values: values)
+            }
             if reply.error == nil, let files = reply.response?.files {
                 guard let id = reply.fileId, !id.isEmpty else {
                     self.busy = false
@@ -1354,11 +1440,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 }
                 return self.showFile(files, id: id, session: session, column: column, values: values)
             }
-            if (outdated || unobservedFile), retries > 0 {
+            if (outdated || unobservedFile || unobservedService), retries > 0 {
                 return self.complete(request, session: session, column: column, values: values,
-                                     retries: retries - 1, fileOutcome: fileOutcome)
+                                     retries: retries - 1, fileOutcome: fileOutcome, serviceOutcome: serviceOutcome)
             }
-            if fileOutcome != nil, self.windowClosed || self.session(column) !== session {
+            if fileOutcome != nil || serviceOutcome != nil, self.windowClosed || self.session(column) !== session {
                 self.busy = false
                 return
             }
@@ -1376,6 +1462,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 return self.report(MacActionError(code: "unknown", message: "The file result is unconfirmed. It was not repeated.", fields: nil),
                                    in: session, column: column)
             }
+            if unobservedService {
+                return self.report(MacActionError(code: "unknown", message: "The app could not confirm the service result.", fields: nil),
+                                   in: session, column: column)
+            }
             if outdated {
                 return self.report(MacActionError(code: "unknown", message: "The result could not be confirmed for your newest edits. They are kept; check what was saved.", fields: nil),
                                    in: session, column: column)
@@ -1388,18 +1478,21 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 session.changed = false
                 // A clean editor shows the values Go saved, which may be
                 // normalized; newer typing is never replaced.
-                if !editor.dirty {
+                if !editor.dirty, serviceOutcome == nil || response.saved != nil {
                     session.values = session.values.merging(editor.values) { $1 }
                     self.pane(session)?.setValues(session.values)
                 }
                 self.pane(session)?.showErrors([:])
                 self.pane(session)?.showStatus(session)
             }
-            if let announcement = response.announcement ?? (fileOutcome == .saved ? "File saved" : nil), !announcement.isEmpty {
+            if let announcement = response.announcement ?? serviceOutcome?.message ?? (fileOutcome == .saved ? "File saved" : nil),
+               !announcement.isEmpty {
                 self.note(announcement, for: response, from: column, session: session)
                 NSAccessibility.post(element: self.window as Any, notification: .announcementRequested,
                                      userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
+            // An outcome alone leaves the mounted editor, list and focus in place.
+            if serviceOutcome != nil, response.navigation == nil, response.screen == nil, response.saved == nil { return }
             // Only an import can run a Go continuation and change its screen.
             switch fileOutcome {
             case .none, .some(.picked), .some(.imported):
@@ -1407,6 +1500,47 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.apply(response, from: column, session: session)
             default: break
             }
+        }
+    }
+
+    // MARK: Desktop services
+
+    private func ownsService(_ session: MacSession, in column: MacColumn) -> Bool {
+        guard !windowClosed, self.session(column) === session, allowsInteraction(in: column),
+              let owner = pane(session)?.view.window, owner === alertWindow, owner.isVisible else { return false }
+        return column != .sheet || owner.sheetParent?.attachedSheet === owner
+    }
+
+    private func serviceResult(_ outcome: MacServiceOutcome, id: String, session: MacSession, column: MacColumn,
+                               values: [String: String]) {
+        session.checkpoint?.cancel()
+        session.checkpoint = nil
+        let request = UUID().uuidString
+        let sent = session.revision
+        let submitted = session.isForm ? values.merging(session.values) { $1 } : values
+        send(session, "service-result", extra: ["requestId": request, "serviceId": id,
+                                                "serviceResult": outcome.wire, "values": submitted]) { [self, session] result in
+            if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
+                let current = !self.windowClosed && self.session(column) === session
+                let fields = Set(session.screen.form?.fields.map(\.key) ?? [])
+                if current, error.code == "validation", let invalid = error.fields, fields.contains(where: { invalid[$0] != nil }) {
+                    // Keep the observed outcome while the live inputs are corrected.
+                    // Go refused this result before invoking its continuation.
+                    let settle = { [weak self, weak session] in
+                        guard let self, let session else { return }
+                        self.serviceResult(outcome, id: id, session: session, column: column, values: values)
+                    }
+                    if session.revision != sent { return settle() }
+                    self.serviceRetry = (session, settle)
+                    session.editor = reply.editor ?? session.editor
+                    return self.report(error, in: session, column: column)
+                }
+                self.busy = false
+                guard current else { return }
+                session.editor = reply.editor ?? session.editor
+                return self.report(error, in: session, column: column)
+            }
+            self.complete(request, session: session, column: column, values: values, retries: 1, serviceOutcome: outcome)
         }
     }
 
@@ -1910,6 +2044,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         windowClosed = true
         waiting = nil
         filePanel.ownerLost(window)
+        if serviceRetry != nil {
+            serviceRetry = nil
+            busy = false
+        }
         if !busy { NSApp.terminate(nil) }
     }
 }
