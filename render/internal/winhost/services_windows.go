@@ -44,6 +44,19 @@ func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.Desk
 			return ok
 		},
 	}
+	if format := clipboardPNGFormat(); format != 0 {
+		clipboard := windowsPNGClipboard(format)
+		services.ReadClipboardImage = func() nativeui.ServiceResult {
+			outcome := clipboardImageFailure(errClipboardOwner)
+			withOwner(func(hwnd uintptr) { outcome = clipboard.read(hwnd) })
+			return outcome
+		}
+		services.WriteClipboardImage = func(image sharing.ClipboardImage) nativeui.ServiceResult {
+			outcome := clipboardImageFailure(errClipboardOwner)
+			withOwner(func(hwnd uintptr) { outcome = clipboard.write(hwnd, image) })
+			return outcome
+		}
+	}
 	if ShareAvailable() {
 		services.ShareText = func(title, text string, answer func(nativeui.EffectStatus)) {
 			if (sharing.Request{Title: title, Text: text}).Validate() != nil {

@@ -1359,7 +1359,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     /// Renew the Go instance behind the existing controls and keep subsequent
-    /// actions on the live editing buffer.
+    /// actions on the live editing buffer. Reopening the route runs its Go
+    /// screen loader again.
     private func renewActionSession(_ session: MacSession, in column: MacColumn, then next: @escaping () -> Void) {
         let previous = session.instance
         let reopen = {
