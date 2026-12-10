@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android repeating reminders
+
+Native Android advertises `repeating-notifications/v1`. A local reminder can
+repeat every 24 hours or 7 days through the existing inexact alarm provider.
+The device resolves the first local date and time. Repeats stay on that fixed
+interval until the app cancels or replaces the identifier. See
+[local reminders](../android.md#local-reminders).
+
+Go checks cover request validation, capability admission and route registration.
+The controlled Java checks cover permission denial, replacement, cancellation,
+obsolete delivery and restore logic. The native renderer compiles against the
+Android SDK and generated Go bindings. Emulator service smoke, device
+scheduling and notification taps, reboot, and accessibility are **NOT RUN**.
+
 ## Android augmented reality
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
@@ -683,6 +697,16 @@ and exported 1,375,015 bytes with matching SHA-256 hashes, kept the
 sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
+
+Win32 advertises the `multi-import` operation under `files/v1`. A
+`FileRequest.MultiPick` sets selection, per-file and combined byte limits.
+The host copies the selection into private snapshots and gives the Go
+continuation ordered handles after every copy succeeds. The importing
+window or sheet owns both dialogs. The Windows tests used controlled
+picker results on a private desktop. They checked the import order and
+bytes, copy cancellation, owner destruction, cleanup after a later file
+failed, and retention of the sheet draft and focus. Manual multi-file
+Open, hardware and accessibility checks were NOT RUN.
 
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
