@@ -1,0 +1,65 @@
+package mobilehost
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+type bridgeSnapshot struct {
+	Document  string `json:"document"`
+	ServiceID string `json:"serviceId"`
+	Operation string `json:"operation,omitempty"`
+}
+
+func androidSnapshotCommand(in BridgeRequest, header http.Header, body []byte, response *FetchResponse) *bridgeSnapshot {
+	const actionURL = DefaultOrigin + "/_mobile/actions"
+	if in.Navigate || len(in.AndroidSnapshotDocument) != 36 || in.Method != http.MethodPost || in.URL != actionURL || response.URL != actionURL ||
+		response.Redirected || response.Status != http.StatusOK || header.Get("X-GoFastr-Mobile-Protocol") != "1" {
+		return nil
+	}
+	var command struct {
+		Version   int    `json:"version"`
+		Kind      string `json:"kind"`
+		RequestID string `json:"requestId"`
+		ServiceID string `json:"serviceId"`
+	}
+	if err := json.Unmarshal(body, &command); err != nil || command.Version != nativeui.ProtocolVersion || command.RequestID == "" {
+		return nil
+	}
+	switch command.Kind {
+	case "service-result":
+		// Once a trusted document submits settlement, it can never use the
+		// same admission for another read, even if the result is rejected.
+		if command.ServiceID != "" {
+			return &bridgeSnapshot{Document: in.AndroidSnapshotDocument, ServiceID: command.ServiceID}
+		}
+	case "complete":
+		var reply nativeui.Reply
+		if err := json.Unmarshal(response.Body, &reply); err != nil || reply.Version != nativeui.ProtocolVersion ||
+			reply.Error != nil || reply.RequestID != command.RequestID || reply.ServiceID == "" ||
+			reply.Response == nil || reply.Response.Service == nil {
+			return nil
+		}
+		service := reply.Response.Service
+		if err := service.Validate(); err != nil {
+			return nil
+		}
+		snapshot := &bridgeSnapshot{Document: in.AndroidSnapshotDocument, ServiceID: reply.ServiceID}
+		switch {
+		case service.Network != nil && service.Network.Operation == network.Status:
+			snapshot.Operation = "network-status"
+		case service.DeviceInfo != nil && service.DeviceInfo.Operation == deviceinfo.ReadInfo:
+			snapshot.Operation = "device-info"
+		case service.DeviceInfo != nil && service.DeviceInfo.Operation == deviceinfo.ReadBattery:
+			snapshot.Operation = "battery"
+		default:
+			return nil
+		}
+		return snapshot
+	}
+	return nil
+}
