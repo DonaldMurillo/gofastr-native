@@ -314,9 +314,19 @@ func (w *gpuWindow) resumeInput(item placedNode) {
 	w.startInput(item.node.key)
 }
 
+// gpuKeyboard reads the keyboard and updates the input method for
+// inputKeys. Tests replace it to run the keyboard loop without a game.
+var gpuKeyboard = struct {
+	focused     func() bool
+	chars       func([]rune) []rune
+	justPressed func(ebiten.Key) bool
+	pressed     func(ebiten.Key) bool
+	update      func(*textinput.Composer) (bool, error)
+}{ebiten.IsFocused, ebiten.AppendInputChars, inpututil.IsKeyJustPressed, ebiten.IsKeyPressed, (*textinput.Composer).Update}
+
 func (w *gpuWindow) inputKeys() bool {
 	item, ok := w.scene.find(w.scene.focus)
-	if !ok || !item.isText() || !item.focusable() || !ebiten.IsFocused() {
+	if !ok || !item.isText() || !item.focusable() || !gpuKeyboard.focused() {
 		w.confirmInput()
 		return false
 	}
@@ -325,12 +335,12 @@ func (w *gpuWindow) inputKeys() bool {
 	}
 	if item.node.value.(Field).secure {
 		w.confirmInput()
-		if w.insertSecureInput(item.node.key, ebiten.AppendInputChars(nil)) {
+		if w.insertSecureInput(item.node.key, gpuKeyboard.chars(nil)) {
 			return true
 		}
 	} else {
 		w.resumeInput(item)
-		handled, err := w.text.composer.Update()
+		handled, err := gpuKeyboard.update(&w.text.composer)
 		if err != nil {
 			w.err = err
 			return true
@@ -343,8 +353,8 @@ func (w *gpuWindow) inputKeys() bool {
 	if !ok || !item.isText() || !item.focusable() {
 		return false
 	}
-	just := inpututil.IsKeyJustPressed
-	ctrl, shift := ebiten.IsKeyPressed(shortcutKey), ebiten.IsKeyPressed(ebiten.KeyShift)
+	just := gpuKeyboard.justPressed
+	ctrl, shift := gpuKeyboard.pressed(shortcutKey), gpuKeyboard.pressed(ebiten.KeyShift)
 	w.wrapText(item)
 	b := item.state.edit
 	start, end := b.selection()
@@ -434,7 +444,7 @@ func (w *gpuWindow) inputKeys() bool {
 	if next, ok := w.scene.find(w.scene.focus); w.err == nil && w.text.key == "" && ok && next.isText() && next.focusable() {
 		w.startInput(next.node.key)
 		if w.text.key != "" {
-			_, w.err = w.text.composer.Update()
+			_, w.err = gpuKeyboard.update(&w.text.composer)
 		}
 	}
 	return true
