@@ -3,13 +3,12 @@ package main
 import "testing"
 
 func TestAndroidAppEventRelayWithFakeBatteryBroadcasts(t *testing.T) {
-	sources := androidDeviceEventStubs()
-	sources["BatteryEventChecks.java"] = androidBatteryEventChecks
-	runAndroidAppEventChecks(t, "BatteryEventChecks", []string{"DeviceInfo.java"}, sources)
+	runAndroidDeviceEventChecks(t, "BatteryEventChecks", androidBatteryEventChecks)
 }
 
-func androidDeviceEventStubs() map[string]string {
-	return map[string]string{
+func runAndroidDeviceEventChecks(t *testing.T, class, source string) {
+	t.Helper()
+	runAndroidAppEventChecks(t, class, []string{"DeviceInfo.java", "ThermalStatus.java", "DeviceLocale.java"}, map[string]string{
 		"BroadcastReceiver.java": `package android.content;
 public abstract class BroadcastReceiver {
     public boolean initial;
@@ -22,7 +21,7 @@ import android.os.PowerManager;
 public class Context {
     public static final String POWER_SERVICE = "power";
     public static final int RECEIVER_NOT_EXPORTED = 4;
-    public final PowerManager power = new PowerManager();
+    public PowerManager power = new PowerManager();
     public final Resources resources = new Resources();
     public Intent sticky;
     public BroadcastReceiver receiver, timeZoneReceiver;
@@ -121,13 +120,9 @@ public class BatteryManager {
     public static final int BATTERY_STATUS_CHARGING=2, BATTERY_STATUS_DISCHARGING=3, BATTERY_STATUS_NOT_CHARGING=4, BATTERY_STATUS_FULL=5;
     public static final int BATTERY_PLUGGED_AC=1, BATTERY_PLUGGED_USB=2, BATTERY_PLUGGED_WIRELESS=4;
 }`,
-		"PowerManager.java": `package android.os;
-public class PowerManager {
-    public static final String ACTION_POWER_SAVE_MODE_CHANGED = "power-save";
-    public boolean saving;
-    public boolean isPowerSaveMode() { return saving; }
-}`,
-	}
+		"PowerManager.java": androidEventPowerManager,
+		class + ".java":     source,
+	})
 }
 
 const androidBatteryEventChecks = `
@@ -150,7 +145,7 @@ public class BatteryEventChecks {
     final List<String> phases = new ArrayList<>();
     final List<JSONObject> changes = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            null, change -> DeviceInfo.observeBattery(context, change), null, null);
+            null, change -> DeviceInfo.observeBattery(context, change), null, null, null);
     long generation = 1;
     boolean wanted, hostLost;
 

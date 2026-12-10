@@ -27,9 +27,7 @@ func TestAndroidLocaleConfigurationManifest(t *testing.T) {
 }
 
 func TestAndroidAppEventRelayWithFakeLocaleChanges(t *testing.T) {
-	sources := androidDeviceEventStubs()
-	sources["LocaleEventChecks.java"] = androidLocaleEventChecks
-	runAndroidAppEventChecks(t, "LocaleEventChecks", []string{"DeviceLocale.java"}, sources)
+	runAndroidDeviceEventChecks(t, "LocaleEventChecks", androidLocaleEventChecks)
 }
 
 const androidLocaleEventChecks = `package dev.gofastr.nativeui;
@@ -54,7 +52,7 @@ public class LocaleEventChecks {
     final DeviceLocale locale = new DeviceLocale(context);
     final List<JSONObject> changes = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("owner", this::call, main::post, control::add, waits::add,
-            null, null, locale::observe, null);
+            null, null, null, locale::observe, null);
     long generation = 1;
     boolean wanted, expired;
 
