@@ -490,7 +490,7 @@ struct MacLeavePrompt: Equatable {
 /// One open screen: the runtime's instance of it and, for a form, the live
 /// editing buffer. The buffer stays here; Go sees it at checkpoints.
 final class MacSession {
-    let instance: String
+    private(set) var instance: String
     var screen: MacScreen
     var editor: MacEditor?
     var values: [String: String]
@@ -501,6 +501,15 @@ final class MacSession {
     var changed = false
     var checkpoint: DispatchWorkItem?
     var handledServices: Set<String> = []
+    var actionCommands = 0
+    // Go keeps at most 64 action records. Leave room for continuations.
+    var needsActionRenewal: Bool { actionCommands >= 48 }
+
+    func renewInstance(_ instance: String) {
+        self.instance = instance
+        actionCommands = 0
+        handledServices.removeAll()
+    }
     /// The revision a leave was approved at. Typing after it, while the
     /// next screen opens, is checkpointed before the screen closes.
     var leftAt: Int?
@@ -740,6 +749,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Sends a command for an open screen with its current buffer.
     private func send(_ session: MacSession, _ kind: String, extra: [String: Any] = [:], done: @escaping (Result<MacReply, Error>) -> Void) {
+        switch kind {
+        case "action", "respond", "file-result", "service-result": session.actionCommands += 1
+        default: break
+        }
         var fields: [String: Any] = ["kind": kind, "instance": session.instance, "revision": session.revision, "values": session.values]
         fields.merge(extra) { _, new in new }
         command(fields, done: done)
@@ -1316,6 +1329,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func perform(_ action: String, extra: [String: String], from column: MacColumn) {
         guard !busy, !windowClosed, allowsInteraction(in: column), let session = session(column) else { return }
+        if session.needsActionRenewal, serviceRetry?.session !== session,
+           session.editor?.pending != true, session.editor?.unknown != true {
+            return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
+        }
         var extra = extra
         // An action on the list acts on its selected rows.
         if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
@@ -1338,6 +1355,44 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             default:
                 self.complete(request, session: session, column: column, values: values, retries: 1)
             }
+        }
+    }
+
+    /// Renew the Go instance behind the existing controls and keep subsequent
+    /// actions on the live editing buffer.
+    private func renewActionSession(_ session: MacSession, in column: MacColumn, then next: @escaping () -> Void) {
+        let previous = session.instance
+        let reopen = {
+            self.open(session.screen.route, values: { self.listQuery(session) },
+                      failed: { self.report(MacActionError(code: "expired", message: $0, fields: nil), in: session, column: column) }) { fresh in
+                guard !self.windowClosed, self.session(column) === session else { return self.close(fresh) }
+                guard fresh.instance != previous else {
+                    return self.report(MacActionError(code: "protocol", message: "The screen could not be renewed.", fields: nil),
+                                       in: session, column: column)
+                }
+                session.renewInstance(fresh.instance)
+                if session.isForm, let editor = fresh.editor {
+                    session.editor = editor
+                    session.changed = session.values != editor.values
+                    self.pane(session)?.showStatus(session)
+                }
+                self.command(["kind": "close", "instance": previous]) { _ in }
+                next()
+            }
+        }
+        guard session.isForm else { return reopen() }
+        session.checkpoint?.cancel()
+        session.checkpoint = nil
+        busy = true
+        send(session, "checkpoint") { result in
+            self.busy = false
+            guard !self.windowClosed, self.session(column) === session else { return }
+            guard case .success(let reply) = result, reply.error == nil,
+                  reply.editor?.pending != true, reply.editor?.unknown != true else {
+                let message = (try? result.get())?.error?.message ?? "The draft could not be kept before renewing the screen."
+                return self.report(MacActionError(code: "draft", message: message, fields: nil), in: session, column: column)
+            }
+            reopen()
         }
     }
 

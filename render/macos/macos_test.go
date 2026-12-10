@@ -205,6 +205,7 @@ expect(macParseDate(time.value, kind: "time") != nil, "a required time always ha
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
+try checkServiceHistoryRenewal(in: filesTemp)
 print("ok")
 `
 
