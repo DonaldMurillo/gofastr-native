@@ -24,11 +24,24 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	}
 	sources := []string{activity}
 	if a.Renderer != "native" {
-		return sources, nil
+		if a.HostTemplate != "" {
+			return sources, nil
+		}
+		webViewSources, err := prepareAndroidWebViewSources(r, dir)
+		return append(sources, webViewSources...), err
 	}
 	if a.BackgroundRefresh {
 		service := filepath.Join(filepath.Dir(activity), "BackgroundService.java")
 		if err := r.do("generate background refresh job binding", func() error { return writeRendered("templates/android/BackgroundService.java.tmpl", service, a) }); err != nil {
+			return nil, err
+		}
+		sources = append(sources, service)
+	}
+	if len(a.AndroidBackgroundJobs) > 0 {
+		service := filepath.Join(filepath.Dir(activity), "NamedBackgroundService.java")
+		if err := r.do("generate named background job binding", func() error {
+			return writeRendered("templates/android/NamedBackgroundService.java.tmpl", service, a)
+		}); err != nil {
 			return nil, err
 		}
 		sources = append(sources, service)
@@ -171,6 +184,9 @@ func (a app) androidRuntimeBindPackages() []string {
 	packages := a.androidBindPackages()
 	if a.Renderer == "native" {
 		packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/android/streambind")
+		if len(a.AndroidBackgroundJobs) > 0 {
+			packages = append(packages, "github.com/DonaldMurillo/gofastr-native/device/jobs")
+		}
 	}
 	return packages
 }
@@ -182,7 +198,7 @@ func (a app) AndroidExtensionPermissions() []string {
 		"android.permission.ACCESS_FINE_LOCATION": a.Location,
 		"android.permission.INTERNET":             true, "android.permission.POST_NOTIFICATIONS": true,
 		"android.permission.RECEIVE_BOOT_COMPLETED": true, "android.permission.RECORD_AUDIO": a.MicrophoneUsage != "",
-		"android.permission.USE_BIOMETRIC": a.SecureStorage && a.BiometricUsage != "", "android.permission.ACCESS_NETWORK_STATE": a.NetworkStatus,
+		"android.permission.USE_BIOMETRIC": a.SecureStorage && a.BiometricUsage != "", "android.permission.ACCESS_NETWORK_STATE": a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
 		"android.permission.CAMERA": a.ARCoreAAR != ""}
 	var permissions []string
 	for _, definition := range a.Extensions {

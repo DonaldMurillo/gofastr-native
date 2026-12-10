@@ -28,6 +28,7 @@ type buildFlags struct {
 	playBillingConfig, playBillingLibs                              *string
 	arcoreAAR                                                       *string
 	androidMapConfig                                                *string
+	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
@@ -68,6 +69,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		widgets:           fs.Bool("widgets", false, "package a home-screen widget"),
 		signInWithApple:   fs.Bool("sign-in-with-apple", false, "enable Sign in with Apple (native iOS)"),
 		backgroundRefresh: fs.Bool("background-refresh", false, "enable periodic background refresh (iOS, Android)"),
+		androidJobNames:   fs.String("android-background-jobs", "", "comma-separated background job names (native Android)"),
 		push:              fs.Bool("push", false, "enable iOS APNs registration"),
 		appGroup:          fs.String("app-group", "", "iOS app-group identifier"),
 		pushConfig:        fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
@@ -134,6 +136,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-oauth-redirect-uri") {
 			fmt.Fprintln(stderr, "--android-oauth-redirect-uri applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-background-jobs") {
+			fmt.Fprintln(stderr, "--android-background-jobs applies only to build, run, and dev")
 			return 2
 		}
 		if *f.debugTrace {
@@ -302,6 +308,11 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.NetworkStatus = *f.networkStatus
 	a.SignInWithApple = *f.signInWithApple
 	a.BackgroundRefresh = *f.backgroundRefresh
+	a.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs(*f.androidJobNames)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return app{}, 2
+	}
 	a.Push = *f.push
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup
 	for _, value := range []struct{ flag, dst *string }{

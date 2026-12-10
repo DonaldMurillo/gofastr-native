@@ -20,8 +20,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture/shelldrop"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
-	"golang.org/x/sys/windows"
 )
 
 func TestWindowsFileDrop(t *testing.T) {
@@ -157,7 +157,7 @@ func TestWindowsFileDrop(t *testing.T) {
 		func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
 			chooserCalls++
 			return "", nativeui.EffectCancelled
-		})
+		}, nil)
 	h.refresh()
 	h.w.controller.OpenRow(0, 0)
 	h.refresh()
@@ -182,7 +182,7 @@ func TestWindowsFileDrop(t *testing.T) {
 		publish()
 		box := h.s.fileDrops[target].box
 		pt := scale.pixel(float64(box.Min.X+1), float64(box.Min.Y+1))
-		sendDropFiles(t, hwnd, pt.X, pt.Y, false, paths...)
+		shelldrop.SendShellDrop(t, hwnd, pt.X, pt.Y, false, paths...)
 		deliver()
 	}
 	if !h.s.request("pane1-field-body") {
@@ -200,8 +200,8 @@ func TestWindowsFileDrop(t *testing.T) {
 	}
 	publish()
 	pt := scale.rect(h.s.fileDrops[1].box).Min
-	sendDropFiles(t, hwnd, pt.X, pt.Y, false, large)
-	sendDropFiles(t, hwnd, pt.X, pt.Y, false, oversized)
+	shelldrop.SendShellDrop(t, hwnd, pt.X, pt.Y, false, large)
+	shelldrop.SendShellDrop(t, hwnd, pt.X, pt.Y, false, oversized)
 	h.typeInto("pane1-field-body", "edited after drop")
 	deliver()
 	oldLeft(large)
@@ -225,9 +225,9 @@ func TestWindowsFileDrop(t *testing.T) {
 		t.Fatal("drop behind the modal sheet was admitted")
 	}
 	publish()
-	sendDropFiles(t, hwnd, 1, 1, false, large)
+	shelldrop.SendShellDrop(t, hwnd, 1, 1, false, large)
 	pt = scale.rect(h.s.fileDrops[0].box).Min
-	sendDropFiles(t, hwnd, pt.X, pt.Y, true, large)
+	shelldrop.SendShellDrop(t, hwnd, pt.X, pt.Y, true, large)
 	if host.take().drop != nil {
 		t.Fatal("drop outside the sheet or client area reached a target")
 	}
@@ -272,42 +272,5 @@ func TestWindowsFileDrop(t *testing.T) {
 	}
 	if wakes != len(admissions) {
 		t.Fatalf("got %d native wakes for %d admissions including picker and stale drop", wakes, len(admissions))
-	}
-}
-
-func sendDropFiles(t *testing.T, hwnd uintptr, x, y int, nonClient bool, paths ...string) {
-	t.Helper()
-	const headerBytes = 20 // DROPFILES: offset, POINT, fNC, fWide
-	data := []uint16{headerBytes, 0, uint16(x), uint16(x >> 16), uint16(y), uint16(y >> 16), uint16(flag(nonClient)), 0, 1, 0}
-	for _, path := range paths {
-		wide, err := windows.UTF16FromString(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data = append(data, wide...)
-	}
-	data = append(data, 0)
-	size := uintptr(len(data)) * 2
-	handle, _, err := kernel32.NewProc("GlobalAlloc").Call(2, size) // GMEM_MOVEABLE
-	if handle == 0 {
-		t.Fatal(err)
-	}
-	free := kernel32.NewProc("GlobalFree")
-	address, _, err := kernel32.NewProc("GlobalLock").Call(handle)
-	if address == 0 {
-		free.Call(handle)
-		t.Fatal(err)
-	}
-	var written uintptr
-	writeErr := windows.WriteProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&data[0])), size, &written)
-	kernel32.NewProc("GlobalUnlock").Call(handle)
-	if writeErr != nil {
-		free.Call(handle)
-		t.Fatal(writeErr)
-	}
-	sendMessage.Call(hwnd, wmDropFiles, handle, 0)
-	if remaining, _, _ := kernel32.NewProc("GlobalSize").Call(handle); remaining != 0 {
-		free.Call(handle)
-		t.Fatal("Windows drop handle was not released")
 	}
 }

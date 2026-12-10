@@ -54,11 +54,22 @@ func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
 		t.Fatalf("network bootstrap missing: %v", err)
 	}
 	a.Renderer = "webview"
-	if validateDeviceFeatures(a, "android-emu") == nil {
-		t.Fatal("network accepted on WebView")
+	if err := validateDeviceFeatures(a, "android-emu"); err != nil {
+		t.Fatal(err)
+	}
+	webManifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+	if err != nil || bytes.Count(webManifest, []byte("ACCESS_NETWORK_STATE")) != 1 {
+		t.Fatalf("WebView network permission missing or duplicated: %v", err)
+	}
+	if bytes.Contains(webManifest, []byte("POST_NOTIFICATIONS")) || bytes.Contains(webManifest, []byte("RECEIVE_BOOT_COMPLETED")) {
+		t.Fatal("WebView manifest includes native background or notification permission")
+	}
+	a.NetworkStatus = false
+	webManifest, _ = render("templates/android/AndroidManifest.xml.tmpl", a)
+	if bytes.Contains(webManifest, []byte("ACCESS_NETWORK_STATE")) {
+		t.Fatal("WebView network permission requires an opt-in")
 	}
 	a.Renderer = "native"
-	a.NetworkStatus = false
 	if err := validateDeviceFeatures(a, "android-emu"); err != nil {
 		t.Fatal(err)
 	}

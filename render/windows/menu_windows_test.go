@@ -8,7 +8,13 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
+
+const (
+	mfGrayed     = 0x0001
+	mfByPosition = 0x0400
 )
 
 var (
@@ -52,21 +58,21 @@ func TestWindowAppMenuTracksActiveScreen(t *testing.T) {
 	pump(t, w)
 	root, file := testMenuGroup(t, w, 0, "File && notes", 1)
 	_, help := testMenuGroup(t, w, 1, "Help", 1)
-	send(w.hwnd, wmCommand, 1<<16|1, 0)  // an accelerator notification
-	send(w.hwnd, wmMenuCommand, 1, file) // beyond the end of File
-	send(w.hwnd, wmMenuCommand, 0, root) // the bar is not a popup
+	send(w.hwnd, wmCommand, 1<<16|1, 0)          // an accelerator notification
+	send(w.hwnd, winmenu.WMMenuCommand, 1, file) // beyond the end of File
+	send(w.hwnd, winmenu.WMMenuCommand, 0, root) // the bar is not a popup
 	if w.controller.Busy() {
 		t.Fatal("invalid notification dispatched an action")
 	}
 
-	send(w.hwnd, wmMenuCommand, 0, file)
+	send(w.hwnd, winmenu.WMMenuCommand, 0, file)
 	pump(t, w)
 	if route := routeAt(w, 1); route != "/notes/new" {
 		t.Fatalf("File > New note opened %q", route)
 	}
 	editor, editFile := testMenuGroup(t, w, 0, "File", 2)
 	assertMenusDestroyed(t, root, file, help)
-	send(w.hwnd, wmMenuCommand, 0, file)
+	send(w.hwnd, winmenu.WMMenuCommand, 0, file)
 	if w.controller.Busy() {
 		t.Fatal("a command from the retired File menu ran on the editor")
 	}
@@ -77,7 +83,7 @@ func TestWindowAppMenuTracksActiveScreen(t *testing.T) {
 	if bar, _, _ := getMenu.Call(w.hwnd); bar != editor {
 		t.Fatal("editing rebuilt the menu")
 	}
-	send(w.hwnd, wmMenuCommand, 1, editFile)
+	send(w.hwnd, winmenu.WMMenuCommand, 1, editFile)
 	pump(t, w)
 	if len(f.Saved) != 1 || f.Saved[0]["body"] != "boots\nsocks" || f.Saved[0]["title"] != "Packing list" {
 		t.Fatalf("File > Save note submitted %v", f.Saved)
@@ -111,9 +117,9 @@ func TestWindowAppMenuRespectsWindowOwnership(t *testing.T) {
 				t.Fatalf("item in %#x is not grayed: %#x", h, state)
 			}
 		}
-		send(w.hwnd, wmMenuCommand, 0, rows)
+		send(w.hwnd, winmenu.WMMenuCommand, 0, rows)
 	}
-	send(w.hwnd, wmMenuCommand, 1, rows)
+	send(w.hwnd, winmenu.WMMenuCommand, 1, rows)
 	if !w.controller.Busy() {
 		t.Fatal("Rows > Open sheet did not dispatch")
 	}
@@ -123,7 +129,7 @@ func TestWindowAppMenuRespectsWindowOwnership(t *testing.T) {
 		t.Fatal("Rows > Open sheet did not open its modal sheet")
 	}
 	blocked()
-	send(w.sheet.hwnd, wmMenuCommand, 0, rows)
+	send(w.sheet.hwnd, winmenu.WMMenuCommand, 0, rows)
 	if w.controller.Busy() {
 		t.Fatal("a command ran while the sheet owned the window")
 	}
@@ -141,7 +147,7 @@ func TestWindowAppMenuRespectsWindowOwnership(t *testing.T) {
 		return ""
 	}
 	w.Ask(nativeframe.LeavePrompt{}, func(string) {})
-	send(w.hwnd, wmMenuCommand, 0, rows)
+	send(w.hwnd, winmenu.WMMenuCommand, 0, rows)
 	pump(t, w)
 	if f.Counted != "[]" {
 		t.Fatal("the menu did not recover after modal ownership ended")
