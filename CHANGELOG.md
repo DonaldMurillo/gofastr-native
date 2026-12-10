@@ -247,6 +247,9 @@ This repository holds two Go modules, tagged separately:
   Cards open a preview sheet and return focus when it closes. Files without
   a supported preview still show their name, type and size.
 - Windows GPU screens can preview pages of bounded PDF attachments.
+- Windows GPU screens can recognize text in one app-owned PNG or JPEG through
+  `ocr/v1` when Windows has a recognizer for a profile language. See
+  [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
 - The Win32 window draws attachment cards, image thumbnails and read-only

@@ -63,6 +63,10 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	if err != nil {
 		return nil, err
 	}
+	ocrDemo, err := ocrRoute(called)
+	if err != nil {
+		return nil, err
+	}
 	controls := append([]nativeui.Row{
 		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
 		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
@@ -125,6 +129,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		tabRoot("/device", "device", "Device", "Device contracts. The capability matrix shows what this renderer advertised.", []nativeui.Row{
 			{ID: "capabilities", Title: "Capability matrix", Destination: "/device/capabilities"},
 			{ID: "files", Title: "Files", Subtitle: "Export and import", Icon: nativeui.IconFile, Destination: "/device/files"},
+			{ID: "ocr", Title: "Text recognition", Destination: "/device/ocr"},
 			{ID: "calendar", Title: "Add to calendar", Destination: "/device/calendar"},
 			{ID: "contacts", Title: "Contacts", Subtitle: "Choose one phone number", Destination: "/device/contacts"},
 			{ID: "clipboard", Title: "Clipboard", Destination: "/device/clipboard"},
@@ -137,6 +142,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Capability matrix", Text: Matrix(ctx)}, nil
 		}},
 		filesRoute(called),
+		ocrDemo,
 		serviceRoute("/device/calendar", "Add to calendar", "Opens an editable one-hour event. Closing the editor does not confirm a save.", "calendar", "Add to calendar", nativeui.CapabilityCalendar, nativeui.ServiceRequest{ID: "calendar", Calendar: &calendar.Request{Operation: calendar.Edit}}, called),
 		contactsRoute(demo),
 		serviceRoute("/device/clipboard", "Clipboard", "Copies a fixed sentence to the clipboard. The result shows the status the OS reported.", "copy", "Copy text",
@@ -729,7 +735,7 @@ var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nat
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
-	nativeui.CapabilityCalendar, nativeui.CapabilityAR}
+	nativeui.CapabilityCalendar, nativeui.CapabilityAR, nativeui.CapabilityOCR}
 
 func demoImages() ([]nativeui.Image, error) {
 	draw := func(pixel func(x, y int) color.Color) ([]byte, error) {

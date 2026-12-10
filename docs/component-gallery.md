@@ -42,6 +42,10 @@ In a Windows native or GPU window, drop the exported file from Explorer onto
 the Files pane to run the same import and check the digest again. The pane
 accepts one file up to 64 MiB.
 
+Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
+to read the bundled image with the local Windows recognizer. The action appears
+when Windows has a recognizer for a profile language.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -73,6 +77,7 @@ The root has four tabs.
 | `/feedback/text`, `/feedback/images` | Plain text; two PNGs drawn by Go | none |
 | `/device/capabilities` | The negotiated contract as text | none |
 | `/device/files` | Small-file import and export, plus streams where advertised | files |
+| `/device/ocr` | Read a bundled sample image using the local Windows recognizer | `ocr/v1` with `recognize` for the action |
 | `/device/clipboard`, `/device/share-text` | Clipboard and system share through device services | clipboard, sharing |
 | `/device/protected` | A protected screen with a lock route | privacy |
 

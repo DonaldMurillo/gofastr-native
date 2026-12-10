@@ -1650,6 +1650,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   checked the retained editor and draft. The native decoder test exercised a
   corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
   picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
+- Windows GPU advertises `ocr/v1` with `recognize` after activating the
+  Windows OCR engine for a profile language. An explicit action supplies one
+  private PNG or JPEG. Worker cancellation and owner closure revoke the
+  image handoff. Go tests checked operation negotiation, byte and dimension
+  limits, continuation settlement, late results, draft retention and focus
+  restoration. The local recognizer on Windows 10 build 19045 with `en-US`
+  read `SAMPLE TEXT` from the Gallery image. The Windows GPU CLI built
+  Gallery. Manual OCR window, other Windows versions and languages, and
+  screen-reader testing: NOT RUN. See
+  [local text recognition](../files-services.md#local-text-recognition-on-windows).
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
   form, sheet or dialog is open. The controller watches its data through
