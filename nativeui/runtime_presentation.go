@@ -131,7 +131,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		var request Request
 		route, _, err = runtime.app.resolve(routeName, values)
 		if err == nil {
-			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen)
+			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
 		}
 		if err == nil {
 			var effects Result
@@ -142,7 +142,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 				effects, err = continuation(ctx, request, response)
 			}
 			if err == nil {
-				result, err = runtime.app.result(ctx, route, effects, false)
+				result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
 			}
 		}
 		if definition.Commit {

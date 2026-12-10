@@ -61,12 +61,12 @@ func TestTextSelectionSurvivesKeyedViewUpdate(t *testing.T) {
 }
 
 // tenPixels measures every byte as ten pixels wide.
-func tenPixels(s string) float64 { return float64(10 * len(s)) }
+func tenPixels(start, end int) float64 { return float64(10 * (end - start)) }
 
 func TestTextAreaWrapsAtSpacesAndInsideLongWords(t *testing.T) {
 	var b textBuffer
 	b.sync("one two three\nabcdefghij\nshort", true)
-	b.wrap(80, "face", tenPixels) // eight characters a line
+	b.wrap(80, "face", nil, tenPixels) // eight characters a line
 	want := []struct {
 		text string
 		soft bool
@@ -94,8 +94,8 @@ func TestTextAreaWrapsAtSpacesAndInsideLongWords(t *testing.T) {
 	}
 	// Wrapping again for the same width and face changes nothing; a new
 	// width wraps again, and an edit goes back to whole lines until then.
-	b.wrap(80, "face", func(string) float64 { t.Fatal("measured again"); return 0 })
-	b.wrap(200, "face", tenPixels)
+	b.wrap(80, "face", nil, func(int, int) float64 { t.Fatal("measured again"); return 0 })
+	b.wrap(200, "face", nil, tenPixels)
 	if len(b.lines) != 3 {
 		t.Fatalf("at twenty characters a line: %v", b.lines)
 	}
@@ -108,20 +108,20 @@ func TestTextAreaWrapsAtSpacesAndInsideLongWords(t *testing.T) {
 func TestTextAreaWrapKeepsItsScroll(t *testing.T) {
 	var b textBuffer
 	b.sync("aaaa aaaa aaaa aaaa\nb", true)
-	b.wrap(50, "face", tenPixels)
+	b.wrap(50, "face", nil, tenPixels)
 	b.scrollLine = 3
 	// A new value, as a log that grew, keeps the scroll until it wraps.
 	b.sync("aaaa aaaa aaaa aaaa\nb\nc", true)
 	if b.scrollLine != 3 {
 		t.Fatalf("scroll before wrapping = %d", b.scrollLine)
 	}
-	b.wrap(50, "face", tenPixels)
+	b.wrap(50, "face", nil, tenPixels)
 	if b.scrollLine != 3 || len(b.lines) != 6 {
 		t.Fatalf("scroll %d of %d lines", b.scrollLine, len(b.lines))
 	}
 	// A wider area keeps the same text at the top: the fourth "aaaa"
 	// is now on the second line.
-	b.wrap(100, "face", tenPixels)
+	b.wrap(100, "face", nil, tenPixels)
 	if b.scrollLine != 1 || len(b.lines) != 4 {
 		t.Fatalf("at ten characters a line: scroll %d of %d lines", b.scrollLine, len(b.lines))
 	}
@@ -133,9 +133,9 @@ func TestTextAreaWrapMeasuresEachLineOnly(t *testing.T) {
 	var b textBuffer
 	b.sync(strings.Repeat("abcd ", 2000), true)
 	measured := 0
-	b.wrap(80, "face", func(s string) float64 {
-		measured += len(s)
-		return tenPixels(s)
+	b.wrap(80, "face", nil, func(start, end int) float64 {
+		measured += end - start
+		return tenPixels(start, end)
 	})
 	if len(b.lines) != 2000 { // one "abcd " a line
 		t.Fatalf("%d lines", len(b.lines))

@@ -21,14 +21,16 @@ package desktop
 // Pattern actions run through the same renderer code paths as keyboard
 // input, on the UI thread: Invoke presses buttons and cycles choices, Toggle
 // flips checkboxes and switches, SetValue commits field text, Select chooses
-// tabs and table rows, and SetFocus moves keyboard focus.
+// tabs and table rows, RangeValue sets sliders, and SetFocus moves keyboard
+// focus.
 //
 // Semantics exposed per element: name, control type, enabled state, keyboard
 // focus, help text (field errors), live region for status lines, bounding
 // rectangle in screen coordinates, and the patterns Invoke (buttons, combo
 // cycling, detail copy, menu items), ExpandCollapse (menu buttons), Toggle
 // (checkboxes and switches), Value (text fields and read-only choices),
-// Selection (tab groups and tables), and SelectionItem (tabs and visible rows).
+// RangeValue (sliders), Selection (tab groups and tables), and SelectionItem
+// (tabs and visible rows).
 // UI Automation sees the table's visible rows.
 
 import (
@@ -40,6 +42,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winrange"
 	"github.com/hajimehoshi/ebiten/v2"
 	"golang.org/x/sys/windows"
 )
@@ -50,10 +53,11 @@ const (
 	accWMGetObject = 0x003D
 	accRootObject  = 0xFFFFFFE7 // UiaRootObjectId, (DWORD)-25
 
-	accHROk          = 0
-	accHRNoInterface = 0x80004002
-	accHRElementGone = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
-	accHRFalse       = 1
+	accHROk           = 0
+	accHRNoInterface  = 0x80004002
+	accHRElementGone  = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
+	accHRNotSupported = 0x80040204 // UIA_E_NOTSUPPORTED
+	accHRFalse        = 1
 
 	accProviderServerSide = 2 // ProviderOptions_ServerSideProvider
 
@@ -75,6 +79,7 @@ const (
 	accPropHelp               = 30013
 	accPropIsControl          = 30016
 	accPropIsOffscreen        = 30022
+	accPropItemStatus         = 30026
 	accPropIsContent          = 30017
 	accPropIsPassword         = 30019
 	accPropValue              = 30045
@@ -345,7 +350,8 @@ type accElementObj struct {
 	expand        accIface
 	toggle        accIface
 	value         accIface
-	rangeValue    accIface
+	rangeValue    winrange.Provider
+	progressRange accIface
 	selection     accIface
 	selectionItem accIface
 }
@@ -358,7 +364,11 @@ func (o *accElementObj) init(p *accProvider) {
 	o.expand = accIface{vt: &accVTExpand, el: o}
 	o.toggle = accIface{vt: &accVTToggle, el: o}
 	o.value = accIface{vt: &accVTValue, el: o}
-	o.rangeValue = accIface{vt: &accVTProgressRange, el: o}
+	if o.role == accSliderRole {
+		o.initRange()
+	} else if o.role == accProgressRole {
+		o.progressRange = accIface{vt: &accVTProgressRange, el: o}
+	}
 	o.selection = accIface{vt: &accVTSelection, el: o}
 	o.selectionItem = accIface{vt: &accVTSelItem, el: o}
 }
@@ -431,6 +441,8 @@ func accElementQueryInterface(o *accElementObj, riid, ppv unsafe.Pointer) uintpt
 	case accSameIID(riid, accIIDValue) && value:
 		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.value)))
 	case accSameIID(riid, accIIDRangeValue) && o.role == accProgressRole:
+		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.progressRange)))
+	case accSameIID(riid, winrange.IID) && o.role == accSliderRole:
 		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.rangeValue)))
 	case accSameIID(riid, accIIDSelect) && selection:
 		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.selection)))
@@ -655,11 +667,15 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			if e.Role == accProgressRole && (old.RangeValue != e.RangeValue || old.Max != e.Max || old.Name != e.Name) {
 				changes = append(changes, change{obj, "progress", old, *e})
 			}
-			if e.Selected && !old.Selected {
-				changes = append(changes, change{obj, "selected", old, *e})
-			}
-			if old.Selected && !e.Selected {
-				changes = append(changes, change{obj, "removed", old, *e})
+			if e.Selected != old.Selected {
+				kind := "removed"
+				switch {
+				case e.Role == accButtonRole:
+					kind = "item status"
+				case e.Selected:
+					kind = "selected"
+				}
+				changes = append(changes, change{obj, kind, old, *e})
 			}
 		}
 	}
@@ -700,13 +716,15 @@ func (p *accProvider) Publish(snap accSnapshot) {
 		case "live":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventLiveChanged)
 		case "value":
-			oldV, newV := accVarBSTR(c.old.Value), accVarBSTR(c.ne.Value)
-			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropValue,
+			c.obj.raiseValueChanged(c.old, c.ne)
+		case "progress":
+			accRaiseProgressChange(c.obj, c.old, c.ne)
+		case "item status":
+			oldV, newV := accVarBSTR(accButtonStatus(c.old.Selected)), accVarBSTR(accButtonStatus(c.ne.Selected))
+			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropItemStatus,
 				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
 			accBSTRFree(uintptr(oldV.Val))
 			accBSTRFree(uintptr(newV.Val))
-		case "progress":
-			accRaiseProgressChange(c.obj, c.old, c.ne)
 		case "selected":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventItemSelected)
 		case "removed":
@@ -769,6 +787,18 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 	if dead {
 		return accHRElementGone
 	}
+	if pattern == winrange.PatternID {
+		switch obj.role {
+		case accSliderRole:
+			accStorePtr(ppv, uintptr(unsafe.Pointer(&obj.rangeValue)))
+		case accProgressRole:
+			accStorePtr(ppv, uintptr(unsafe.Pointer(&obj.progressRange)))
+		default:
+			return accHROk
+		}
+		obj.refs.add(obj)
+		return accHROk
+	}
 	invoke, toggle, value, selection, selItem := obj.patterns()
 	var target *accIface
 	switch pattern {
@@ -780,8 +810,6 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 		target = &obj.toggle
 	case accPatValue:
 		target = &obj.value
-	case accPatRangeValue:
-		target = &obj.rangeValue
 	case accPatSelection:
 		target = &obj.selection
 	case accPatSelectionItem:
@@ -795,7 +823,6 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 		target == &obj.expand && obj.role == accMenuButtonRole,
 		toggle && target == &obj.toggle,
 		value && target == &obj.value,
-		obj.role == accProgressRole && target == &obj.rangeValue,
 		selection && target == &obj.selection,
 		selItem && target == &obj.selectionItem:
 	default:
@@ -804,6 +831,13 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 	accStorePtr(ppv, uintptr(unsafe.Pointer(target)))
 	obj.refs.add(obj)
 	return accHROk
+}
+
+func accButtonStatus(selected bool) string {
+	if selected {
+		return "Selected"
+	}
+	return ""
 }
 
 func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer) uintptr {
@@ -841,12 +875,16 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 	case accPropIsContent:
 		*out = accVarBool(el.Role != accSplitterRole)
 	case accPropIsPassword:
-		*out = accVarBool(false)
+		*out = accVarBool(el.Password)
 	case accPropIsOffscreen:
 		*out = accVarBool(el.Offscreen)
+	case accPropItemStatus:
+		if el.Role == accButtonRole {
+			*out = accVarBSTR(accButtonStatus(el.Selected))
+		}
 	case accPropValue:
-		switch el.Role {
-		case accInputRole, accAreaRole, accComboRole:
+		*out = accVariant{}
+		if !el.Password && (el.Role == accInputRole || el.Role == accAreaRole || el.Role == accComboRole) {
 			*out = accVarBSTR(el.Value)
 		}
 	case accPropReadOnly:
@@ -856,9 +894,11 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 		case accInputRole, accAreaRole:
 			*out = accVarBool(!el.Enabled || el.ReadOnly)
 		}
-	case accPropRangeValue, accPropRangeReadOnly, accPropRangeMin, accPropRangeMax, accPropRangeLarge, accPropRangeSmall:
+	case winrange.ValueProperty, winrange.ReadOnlyProperty, winrange.MaxProperty, winrange.MinProperty, winrange.LargeProperty, winrange.SmallProperty:
 		if el.Role == accProgressRole {
 			*out = accProgressProperty(el, prop)
+		} else {
+			*out = rangeProperty(el, prop)
 		}
 	case accPropSelection:
 		if el.Role.selectionContainer() {
@@ -1156,7 +1196,7 @@ func accCbFragSetFocus(self unsafe.Pointer) uintptr {
 		case accMenuItemRole:
 			verb = "menu-focus"
 		}
-		obj.provider.enqueue(accPending{verb: verb, key: el.Key, row: el.Row})
+		obj.provider.enqueue(accPending{verb: verb, key: el.Key, row: el.Row, rowID: el.RowID})
 	}
 	return accHROk
 }
@@ -1279,9 +1319,13 @@ func accCbValueValue(self unsafe.Pointer, pbstr unsafe.Pointer) uintptr {
 	iface := (*accIface)(self)
 	obj := iface.el
 	obj.provider.mu.Lock()
-	value := obj.el.Value
+	el := obj.el
 	obj.provider.mu.Unlock()
-	accStorePtr(pbstr, accBSTRAlloc(value))
+	if el.Password {
+		accStorePtr(pbstr, 0)
+		return accHRNotSupported
+	}
+	accStorePtr(pbstr, accBSTRAlloc(el.Value))
 	return accHROk
 }
 
@@ -1353,7 +1397,7 @@ func accSelItemPick(self unsafe.Pointer) uintptr {
 	if !el.Enabled {
 		return accHRFalse
 	}
-	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row})
+	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row, rowID: el.RowID})
 	return accHROk
 }
 
