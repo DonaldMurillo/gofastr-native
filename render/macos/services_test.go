@@ -55,18 +55,17 @@ func checkDesktopServices() throws {
                     #"{"clipboard":{},"openURL":{"url":"https://example.org"}}"#] {
         expect(try perform(request).status == .failed, "unsupported clipboard format or malformed request fails")
     }
-    expect(try perform(#"{"share":{"text":"x"}}"#).status == .unsupported, "system sharing remains unavailable")
     for value in ["https://example.org/a%20b?q=x%2By#section", "HTTP://[::1]:8080/", "https://example.org/café"] {
-        let outcome = services.perform(MacServiceRequest(clipboard: nil, openURL: .init(url: value)))
+        let outcome = services.perform(MacServiceRequest(clipboard: nil, openURL: .init(url: value), share: nil))
         expect(outcome.status == .completed && outcome.wire["clipboard"] == nil, "a web handoff reports only acceptance")
     }
     expect(targets.first?.absoluteString == "https://example.org/a%20b?q=x%2By#section", "handoff preserves the web target")
     expect(targets.last?.absoluteString == "https://example.org/caf%C3%A9", "Foundation encodes an admitted Unicode path")
     acceptLink = false
-    expect(services.perform(.init(clipboard: nil, openURL: .init(url: "https://example.org"))).status == .failed, "a rejected handoff reports failure")
+    expect(services.perform(.init(clipboard: nil, openURL: .init(url: "https://example.org"), share: nil)).status == .failed, "a rejected handoff reports failure")
     for value in ["file:///tmp/fixture", "https://user@example.org", "https://example.org:0", "https://example.org:",
                   "https://example.org/a b", "https://example.org/?q=%GG", "https:///missing-host", "https://bücher.example"] {
-        expect(services.perform(.init(clipboard: nil, openURL: .init(url: value))).status == .failed, "unsafe URL stays inside the app")
+        expect(services.perform(.init(clipboard: nil, openURL: .init(url: value), share: nil)).status == .failed, "unsafe URL stays inside the app")
     }
     expect(targets.count == 4 && pasteboardRequests == before, "unsupported and URL requests cannot access the pasteboard or hand off twice")
 }
@@ -102,9 +101,9 @@ func checkServiceWiring(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as! [String: Any]
             let caps = hello["capabilities"] as! [String: String]
-            expect(caps["clipboard/v1"] == "available" && caps["open-url/v1"] == "available" && caps["sharing/v1"] == nil,
+            expect(caps["clipboard/v1"] == "available" && caps["open-url/v1"] == "available" && caps["sharing/v1"] == "available",
                    "AppKit advertises text clipboard and external links")
-            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"]],
+            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text"]],
                    "only the supported operations are advertised")
             return try reply(["connection": "conn"])
         case "open":
