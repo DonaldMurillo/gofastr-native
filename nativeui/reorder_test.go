@@ -40,6 +40,10 @@ func TestListReorderDefinition(t *testing.T) {
 			s.List.Rows[0].TrailingActions = []nativeui.RowAction{{ID: "move", Label: "Move"}}
 		}},
 		{"ordered subset", func(s *nativeui.Screen) { s.List.Paging = &nativeui.Paging{Key: "page", Label: "More"} }},
+		{"sections", func(s *nativeui.Screen) {
+			s.List.Sections = []nativeui.ListSection{{ID: "all", Header: "All steps", Rows: s.List.Rows}}
+			s.List.Rows = nil
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := reorderApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -99,6 +103,11 @@ func TestRuntimeListReorderChecksDisplayedAndCurrentOrder(t *testing.T) {
 		{"row": "missing", "moveAfter": "a"},
 		{"row": "b", "moveBefore": "c"},
 		{"row": "b", "moveBefore": "a", "moveAfter": "c"},
+		// Move down must name the row below, not any row.
+		{"row": "a", "moveAfter": "c"},
+		// An empty neighbor matches the missing neighbor at either end.
+		{"row": "a", "moveBefore": ""},
+		{"row": "c", "moveAfter": ""},
 	} {
 		command.RequestID, command.Values = fmt.Sprint(i), inputs
 		if reply := r.Handle(t.Context(), command); reply.Error == nil || reply.Error.Code != "conflict" || len(received) != 0 {
@@ -141,5 +150,34 @@ func TestRuntimeListReorderChecksDisplayedAndCurrentOrder(t *testing.T) {
 	}
 	if len(received) != 1 || !maps.Equal(received[0], valid) {
 		t.Fatalf("handler received %v", received)
+	}
+}
+
+func TestListReorderHandlerMayOnlyAnnounce(t *testing.T) {
+	valid := map[string]string{"row": "b", "moveBefore": "a"}
+	for _, tc := range []struct {
+		name   string
+		result nativeui.Result
+		ok     bool
+	}{
+		{"announcement", nativeui.Result{Announcement: "Moved Second up"}, true},
+		{"nothing", nativeui.Result{}, true},
+		{"navigation", nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/steps"}}, false},
+		{"saved", nativeui.Result{Saved: &nativeui.SavedState{Route: "/steps"}}, false},
+		{"presentation", nativeui.Result{Presentation: &nativeui.Presentation{Kind: "alert", Title: "Moved"}}, false},
+		{"clear draft", nativeui.Result{ClearDraft: true, Announcement: "Moved"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := reorderApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return reorderScreen(), nil
+			}, func(context.Context, nativeui.Request) (nativeui.Result, error) { return tc.result, nil })
+			response, err := app.Dispatch(t.Context(), "/steps", "move", valid)
+			if tc.ok && (err != nil || response.Announcement != tc.result.Announcement) {
+				t.Fatalf("announcement-only move: %+v, %v", response, err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatalf("a reorder handler returned %+v without an error", tc.result)
+			}
+		})
 	}
 }
