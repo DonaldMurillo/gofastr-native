@@ -27,6 +27,7 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", Capabi
 	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
 	nativeui.CapabilityNumberField:  nativeui.SupportAvailable,
+	nativeui.CapabilityTable:        nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,

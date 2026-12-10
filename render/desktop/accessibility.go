@@ -56,6 +56,7 @@ func (r accRole) selectionItem() bool      { return r == accRowRole || r == accT
 type accElement struct {
 	Key       string // scene node key; the owning table's key for rows
 	Row       int    // -1 for controls, >= 0 for indexed children
+	RowID     string // stable identity for a shared table row
 	Role      accRole
 	Name      string
 	Value     string // committed field text, selected option, or row cells
@@ -95,12 +96,16 @@ type accSnapshot struct {
 type accKey struct {
 	key    string
 	row    int
+	id     string
 	static bool
 }
 
 func accID(key string, row int) accKey { return accKey{key: key, row: row} }
 
 func (e accElement) identity() accKey {
+	if e.RowID != "" {
+		return accKey{key: e.Key, id: e.RowID}
+	}
 	return accKey{key: e.Key, row: e.Row, static: e.static}
 }
 
@@ -157,7 +162,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		case buttonNode:
 			b := item.node.value.(Button)
 			add(accElement{
-				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Key: item.node.key, Role: accButtonRole, Name: firstNonEmpty(item.node.accessName, b.Label),
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
@@ -267,25 +272,45 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			for c := range t.Columns {
 				columns[c] = t.Columns[c].Title
 			}
+			name := strings.Join(columns, ", ")
+			screen := item.node.table
+			if screen != nil {
+				name = screen.name
+			}
 			table := add(accElement{
 				Key: item.node.key, Role: accListRole,
-				Name:      strings.Join(columns, ", "),
+				Name:      name,
 				Enabled:   item.focusable(),
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 			rows, _ := item.tableBounds()
 			height := t.rowHeight()
 			visible := rows.Dy() / height
-			for r := 0; r < visible && item.state.viewport.top+r < t.Count; r++ {
-				row := item.state.viewport.top + r
+			top := item.state.viewport.top
+			start, end := top, min(t.Count, top+visible)
+			if screen != nil {
+				start, end = 0, t.Count
+			}
+			for row := start; row < end; row++ {
+				r := row - top
 				text := t.rowText(row)
-				add(accElement{
+				element := accElement{
 					Key: item.node.key, Row: row, Role: accRowRole,
 					Name: text, Value: text,
-					Enabled: t.Select != nil, Selected: row == t.Selected,
+					Enabled: item.canSelectRow(row), Selected: row == t.Selected,
 					Box:    image.Rect(rows.Min.X, rows.Min.Y+r*height, rows.Max.X, rows.Min.Y+(r+1)*height),
 					Parent: table,
-				})
+				}
+				if screen != nil {
+					element.RowID = screen.Rows[row].ID
+					element.Focusable = element.Enabled
+					element.Offscreen = r < 0 || r >= visible
+					element.Focused = !element.Offscreen && element.Selected && s.focus == item.node.key
+					if element.Focused {
+						snap.Elements[table].Focused = false
+					}
+				}
+				add(element)
 			}
 		case detailNode:
 			d := item.node.value.(Detail)
@@ -320,7 +345,7 @@ func (s *accSnapshot) hash() {
 	structure, state := fnv.New64a(), fnv.New64a()
 	for i := range s.Elements {
 		e := &s.Elements[i]
-		fmt.Fprintf(structure, "%d|%s|%d|%d|%d;", i, e.Key, e.Row, e.Role, e.Parent)
+		fmt.Fprintf(structure, "%d|%s|%d|%q|%d|%d;", i, e.Key, e.Row, e.RowID, e.Role, e.Parent)
 		fmt.Fprintf(state, "%d|%s|%d|%q|%q|%q|%t|%t|%t|%t|%t|%t|%t|%t|%d,%d|%g,%g,%g|%d,%d,%d,%d;",
 			i, e.Key, e.Role, e.Name, e.Value, e.Help,
 			e.Enabled, e.ReadOnly, e.Checked, e.Selected, e.Expanded, e.Focusable, e.Focused, e.Offscreen,
@@ -348,5 +373,8 @@ func accFocusKey(s *accSnapshot) string {
 		return ""
 	}
 	e := &s.Elements[s.Focus]
+	if e.RowID != "" {
+		return e.Key + "/row/" + e.RowID
+	}
 	return fmt.Sprintf("%s/%d", e.Key, e.Row)
 }

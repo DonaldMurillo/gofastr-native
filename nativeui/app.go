@@ -361,6 +361,11 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		list.Rows = []Row{}
 		screen.List = &list
 	}
+	if screen.Table != nil && screen.Table.Rows == nil {
+		table := *screen.Table
+		table.Rows = []TableRow{}
+		screen.Table = &table
+	}
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
 	}
@@ -374,8 +379,20 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			}
 		}
 	}
+	if table := screen.Table; table != nil {
+		for _, row := range table.Rows {
+			if row.Destination != "" {
+				if _, err := app.Resolve(row.Destination); err != nil {
+					return Screen{}, definitionAt(route.Path, "row-destination", fmt.Errorf("nativeui: invalid table row destination: %w", err))
+				}
+			}
+		}
+	}
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
+	}
+	if screen.Table != nil {
+		screen.requireAvailable(CapabilityTable)
 	}
 	if screen.Form != nil && slices.ContainsFunc(screen.Form.Fields, func(field Field) bool { return field.Kind == "number" }) {
 		screen.requireAvailable(CapabilityNumberField)
@@ -490,13 +507,13 @@ func decodeValues(payload string) (map[string]string, error) {
 }
 
 func validateScreen(screen Screen, actions map[string]Handle) error {
-	if screen.List != nil && len(screen.Attachments) != 0 {
+	if (screen.List != nil || screen.Table != nil) && len(screen.Attachments) != 0 {
 		return definitionPart("attachments", errors.New("nativeui: file attachments require form or text content"))
 	}
 	if err := validateAttachments(screen.Attachments); err != nil {
 		return definitionPart("attachments", err)
 	}
-	if screen.List != nil && len(screen.Images) != 0 {
+	if (screen.List != nil || screen.Table != nil) && len(screen.Images) != 0 {
 		return definitionPart("images", errors.New("nativeui: image previews require form or text content"))
 	}
 	if err := validateImages(screen.Images); err != nil {
@@ -507,6 +524,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		content++
 		if err := validateList(*screen.List, actions); err != nil {
 			return definitionPart("list", err)
+		}
+	}
+	if screen.Table != nil {
+		content++
+		if err := validateTable(*screen.Table); err != nil {
+			return definitionPart("table", err)
 		}
 	}
 	if screen.Form != nil {

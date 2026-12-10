@@ -57,6 +57,8 @@ The root has four tabs.
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32 and Windows GPU) |
+| `/gallery/table/{id}` | A stock note with draft recovery | editor |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -77,6 +79,11 @@ The root has four tabs.
 | `/device/protected` | A protected screen with a lock route | privacy |
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
+
+In **Controls → Sortable table**, use Tab to reach a sortable header, then
+press Enter or Space to change the order. Use the arrow keys in the table to
+select a row. Press Enter to open its stock note. In a wide window, type a
+note, then sort or use **Refresh counts** while the editor is still open.
 
 A screen whose requirement the renderer lacks is refused before any handler runs. Under the `webview` profile of `gofastr-native inspect`, `/device/protected`, `/device/clipboard` and `/device/share-text` are refused for privacy, clipboard and sharing. `TestInspectGalleryUnderSyntheticProfiles` checks this.
 

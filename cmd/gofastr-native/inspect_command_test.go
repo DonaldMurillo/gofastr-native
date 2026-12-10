@@ -767,7 +767,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			opened++
 		}
 	}
-	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1"} {
+	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1", "/gallery/table": "table/v1"} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
 		}
@@ -777,6 +777,14 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 	if _, ok := refused["/feedback/sheet"]; ok {
 		t.Error("sheet screen allows the fallback but was refused")
+	}
+}
+
+func TestInspectTableProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			t.Errorf("%s: unexpected shared table support", profile.Name)
+		}
 	}
 }
 

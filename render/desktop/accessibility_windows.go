@@ -29,7 +29,7 @@ package desktop
 // cycling, detail copy, menu items), ExpandCollapse (menu buttons), Toggle
 // (checkboxes and switches), Value (text fields and read-only choices),
 // Selection (tab groups and tables), and SelectionItem (tabs and visible rows).
-// UI Automation sees the table's visible rows.
+// UI Automation sees bounded screen tables and the visible rows of workspace tables.
 
 import (
 	"fmt"
@@ -645,6 +645,9 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			if e.Role == accStatusRole && old.Name != e.Name {
 				changes = append(changes, change{obj, "live", old, *e})
 			}
+			if e.Role == accButtonRole && old.Name != e.Name {
+				changes = append(changes, change{obj, "name", old, *e})
+			}
 			if old.Value != e.Value {
 				changes = append(changes, change{obj, "value", old, *e})
 			}
@@ -692,6 +695,12 @@ func (p *accProvider) Publish(snap accSnapshot) {
 				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
 		case "live":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventLiveChanged)
+		case "name":
+			oldV, newV := accVarBSTR(c.old.Name), accVarBSTR(c.ne.Name)
+			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropName,
+				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
+			accBSTRFree(uintptr(oldV.Val))
+			accBSTRFree(uintptr(newV.Val))
 		case "value":
 			oldV, newV := accVarBSTR(c.old.Value), accVarBSTR(c.ne.Value)
 			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropValue,
@@ -1127,6 +1136,10 @@ func accCbFragSetFocus(self unsafe.Pointer) uintptr {
 		return accHRElementGone
 	}
 	if el.Focusable {
+		if el.RowID != "" {
+			obj.provider.enqueue(accPending{verb: "select-table-row", key: el.Key, text: el.RowID})
+			return accHROk
+		}
 		verb := "focus"
 		switch el.Role {
 		case accTabItemRole:
@@ -1331,7 +1344,11 @@ func accSelItemPick(self unsafe.Pointer) uintptr {
 	if !el.Enabled {
 		return accHRFalse
 	}
-	obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row})
+	if el.RowID != "" {
+		obj.provider.enqueue(accPending{verb: "select-table-row", key: el.Key, text: el.RowID})
+	} else {
+		obj.provider.enqueue(accPending{verb: "select", key: el.Key, row: el.Row})
+	}
 	return accHROk
 }
 
