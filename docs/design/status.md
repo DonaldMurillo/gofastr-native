@@ -956,12 +956,19 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
+AppKit advertises `files/v1` for bounded documents. Actions open a
+single-file Open or Save As panel on the initiating window or app sheet.
+File I/O runs off the UI thread, enforces the requested pick limit and
+the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
+the draft open. Streamed files and attachment previews are unavailable
+in AppKit. See [typed file services](../files-services.md).
+
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
 sheet. A search or filter change keeps the selected rows that are still
 listed (iOS clears the selection). An option list is not scrolled, so a
 presentation with many options grows tall, and a chosen radio button
-cannot be cleared. File, service and share results, and `protection`, are
+cannot be cleared. Service and share results, and `protection`, are
 not handled yet.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
@@ -1021,6 +1028,19 @@ was approved, while the next screen opens, is checkpointed into the
 draft before the form closes. Both races last as long as one in-process
 call, so they were not produced in the running app; the unsaved-changes
 prompt, Keep Editing and Discard were checked again after the change.
+
+File actions were checked on Apple silicon with macOS 27.2.1 and the
+macOS 27.2 SDK. The ad-hoc-signed Notes app opened the native panels
+through Import note and Export. Escape cancelled both panels. An
+oversized document reported failure and the next Open imported one
+UTF-8 note. Save As wrote the expected Markdown bytes from the unsaved
+editor. Keep Draft on quit restored that same buffer after relaunch.
+A separate app using the standard native build opened both panels as
+children of its app sheet and wrote the expected export bytes.
+The Swift SDK test covers transfer limits, provider error mapping,
+duplicate callbacks and settlement after a lost acknowledgement.
+File-action VoiceOver, full keyboard-only navigation, cloud-provider
+transfers and Intel runtime checks were NOT RUN.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
