@@ -29,7 +29,11 @@ public abstract class BackgroundJobs extends JobService {
     static final int JOB_ID = 0x67667266;
     private final Map<Integer, Run> active = new HashMap<>();
     private static final class Run { volatile boolean stopped; boolean done; }
-    private static JobScheduler scheduler(Context context) { return (JobScheduler)context.getSystemService(Context.JOB_SCHEDULER_SERVICE); }
+    static JobScheduler scheduler(Context context) { return (JobScheduler)context.getSystemService(Context.JOB_SCHEDULER_SERVICE); }
+    static boolean restricted(Context context) {
+        return Build.VERSION.SDK_INT >= 28
+                && ((ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE)).isBackgroundRestricted();
+    }
     private static ComponentName component(Context context) { return new ComponentName(context.getPackageName(), context.getPackageName()+".BackgroundService"); }
 
     static synchronized JSONObject perform(Context context, JSONObject request) {
@@ -43,7 +47,7 @@ public abstract class BackgroundJobs extends JobService {
             boolean scheduled = existing != null;
             if ("schedule".equals(op)) {
                 if (interval < MIN_MINUTES || interval > MAX_MINUTES) throw new IllegalArgumentException();
-                if (Build.VERSION.SDK_INT >= 28 && ((ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE)).isBackgroundRestricted())
+                if (restricted(context))
                     return JSON.object("status","denied","permission","restricted","message","Background activity is restricted for this app in battery settings.");
                 JobInfo job = new JobInfo.Builder(JOB_ID, component(context)).setPersisted(true).setPeriodic(interval*60_000L).build();
                 if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) throw new IllegalStateException();

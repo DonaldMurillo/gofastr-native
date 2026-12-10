@@ -8,6 +8,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/securestore"
@@ -30,17 +31,22 @@ func TestDeviceFeatureOutcomesSettleOnce(t *testing.T) {
 		{"apple", ServiceRequest{ID: "device", Authentication: &authentication.Request{Operation: authentication.Apple, Nonce: "nonce"}}, ServiceResult{Status: EffectCompleted, Authentication: &authentication.Result{AuthorizationCode: "code", IdentityToken: "identity-token", User: "subject"}}},
 		{"oauth", ServiceRequest{ID: "device", Authentication: &authentication.Request{Operation: authentication.OAuth, AuthorizationURL: "https://example.com/", RedirectURI: "dev.example.app:/oauth", State: "state"}}, ServiceResult{Status: EffectCompleted, Authentication: &authentication.Result{AuthorizationCode: "code", State: "state"}}},
 		{"refresh", ServiceRequest{ID: "device", Refresh: &refresh.Request{Operation: refresh.Schedule, IntervalMinutes: 60}}, ServiceResult{Status: EffectCompleted, Refresh: &refresh.State{Scheduled: true}}},
+		{"backgroundJob", ServiceRequest{ID: "device", BackgroundJob: &jobs.Request{Operation: jobs.Schedule, Name: "sync", Spec: &jobs.Spec{Kind: jobs.OneShot}}}, ServiceResult{Status: EffectCompleted, BackgroundJob: &jobs.State{Name: "sync", Scheduled: true}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
-			runtime, command := serviceFixture(t, &test.request, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+			renderer := "webview"
+			if test.request.BackgroundJob != nil {
+				renderer = "android"
+			}
+			runtime, command := serviceFixtureForRenderer(t, &test.request, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
 				calls.Add(1)
 				if err := test.request.accept(result); err != nil {
 					t.Error(err)
 				}
 				return Result{Announcement: "Observed"}, nil
-			}, nil)
+			}, nil, renderer)
 			shown := admitService(t, runtime, command)
 			command.Kind, command.RequestID, command.ServiceID, command.ServiceResult = "service-result", "observed", shown.ServiceID, &test.outcome
 			for i := 0; i < 2; i++ {
@@ -56,6 +62,57 @@ func TestDeviceFeatureOutcomesSettleOnce(t *testing.T) {
 				t.Fatal("changed replay accepted")
 			}
 		})
+	}
+}
+
+func TestBackgroundJobRequiresAndroid(t *testing.T) {
+	definition := &ServiceRequest{ID: "device", BackgroundJob: &jobs.Request{Operation: jobs.Status, Name: "sync"}}
+	for _, renderer := range []string{"uikit", "webview"} {
+		t.Run(renderer, func(t *testing.T) {
+			runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Error("unsupported renderer invoked the job continuation")
+				return Result{}, nil
+			}, nil, renderer)
+			command.Kind, command.RequestID, command.Action = "action", "start", "start"
+			if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			reply := serviceCommand(t, context.Background(), runtime, command)
+			if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+				t.Fatalf("named job service was admitted: %+v", reply)
+			}
+		})
+	}
+}
+
+func TestBackgroundJobOutcomeMatchesNamedRequest(t *testing.T) {
+	request := ServiceRequest{ID: "device", BackgroundJob: &jobs.Request{Operation: jobs.Cancel, Name: "sync"}}
+	if request.capability() != CapabilityBackgroundJobs || !knownCapability(CapabilityBackgroundJobs) || request.Validate() != nil {
+		t.Fatal("invalid named job capability or request")
+	}
+	for _, outcome := range []ServiceResult{
+		{Status: EffectCompleted},
+		{Status: EffectCompleted, BackgroundJob: &jobs.State{Name: "upload"}},
+		{Status: EffectCompleted, BackgroundJob: &jobs.State{Name: "sync", Scheduled: true}},
+		{Status: EffectCompleted, BackgroundJob: &jobs.State{Name: "sync"}, Refresh: &refresh.State{}},
+		{Status: EffectDenied, BackgroundJob: &jobs.State{Name: "sync"}},
+	} {
+		if request.accept(outcome) == nil {
+			t.Errorf("accepted invalid outcome %+v", outcome)
+		}
+	}
+	outcome := ServiceResult{Status: EffectCompleted, BackgroundJob: &jobs.State{Name: "sync"}}
+	if err := request.accept(outcome); err != nil {
+		t.Fatal(err)
+	}
+	refreshRequest := ServiceRequest{ID: "device", Refresh: &refresh.Request{Operation: refresh.Status}}
+	if refreshRequest.accept(outcome) == nil {
+		t.Fatal("refresh accepted named job state")
+	}
+	request.Refresh = refreshRequest.Refresh
+	if request.Validate() == nil {
+		t.Fatal("accepted a service with two operations")
 	}
 }
 

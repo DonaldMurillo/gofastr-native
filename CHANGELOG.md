@@ -32,6 +32,10 @@ This repository holds two Go modules, tagged separately:
   one-time products. Use `play-billing-libraries` to prepare the dependencies
   and pass `--play-billing-config` and `--play-billing-libraries` when building.
   See [in-app purchases](docs/iap.md).
+- Native Android apps can opt in to named one-shot and periodic jobs with
+  independent schedule status and cancellation. Jobs can require a network
+  connection, an unmetered connection, or charging. See
+  [named background jobs](docs/background-refresh.md#named-jobs-on-android).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
