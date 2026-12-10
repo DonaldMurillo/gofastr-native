@@ -31,6 +31,11 @@ renderer does not implement fake native reminders or recording results.
 Install either host before the first renderer hello; capability discovery is
 cached for that connection and does not probe permission grants dynamically.
 
+The generated [Android WebView host](../../../docs/webview-hosting.md#android-native-snapshots)
+uses a dedicated AndroidX listener for network, device, and battery snapshots.
+These capabilities report their supported operations individually in the
+renderer hello. Android checks Go's issued service ID before the native read.
+
 `foreground.js` owns the connection's single local foreground lease; services,
 presentations and files all acquire/release it. Opening one cannot replace
 another type's task. Service dialogs use semantic, labelled modal controls and
