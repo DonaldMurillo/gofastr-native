@@ -2294,6 +2294,15 @@ identifiers and its own Go API, passed forced runs on an Android 14 x86-64
 emulator, including one in a service-only process after `am kill` and schedule
 persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
+
+[Named background jobs](../background-refresh.md#named-jobs-on-android) use a
+separate native Android opt-in. Go contract tests and a controlled JVM scheduler
+fixture cover independent status, replacement, cancellation, constraints,
+stale delivery, restored scheduler records and legacy refresh compatibility.
+The named JobService compiles against the Android SDK and generated Go
+bindings. Android runtime, reboot, timing and accessibility acceptance are
+NOT RUN for named jobs.
+
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in the native
 iOS renderer. Android and WebView explicitly report the service as unsupported.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.

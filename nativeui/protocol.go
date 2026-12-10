@@ -49,7 +49,9 @@ const (
 	CapabilityCalendar        Capability = "calendar/v1"
 	// CapabilityBackgroundRefresh schedules periodic work while the app is closed.
 	CapabilityBackgroundRefresh Capability = "background-refresh/v1"
-	CapabilityPush              Capability = "push/v1"
+	// CapabilityBackgroundJobs schedules independently named work.
+	CapabilityBackgroundJobs Capability = "background-jobs/v1"
+	CapabilityPush           Capability = "push/v1"
 )
 
 const (
@@ -202,7 +204,7 @@ func BuiltinCapabilities() []Capability {
 }
 
 var builtinCapabilities = map[Capability]bool{
-	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true,
+	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
 	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
