@@ -161,6 +161,7 @@ draws its frames; the GPU renderer draws the same frames.
 | Leaving a dirty form | A task dialog with the form's Keep Draft, Discard and Keep Editing words |
 | List queries | A search box above the list, a Filter button whose menu holds the select and toggle filters, and a Load More button below the list |
 | Multiple selection | The list view without `LVS_SINGLESEL`, held to the selection's maximum; the detail pane shows the count |
+| List reordering | On an opted-in list, Open, Move up and Move down buttons below the list. Windows GPU supports the same controls. |
 | Sheets | An owned modal window over the disabled main window, with a bottom row of Back, the actions, the primary action (the default) and Cancel or Close; Escape cancels |
 | Presentations | A task dialog: the choices as buttons and a single choice as radio buttons; a destructive choice is never the default. A multiple choice is a small dialog of check boxes, since a task dialog has none |
 
@@ -209,6 +210,20 @@ The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
 the window thread, in the order they were made.
+
+### Reorder a list with the keyboard
+
+On a reorderable list, use the arrow keys to select a row and Tab to reach
+**Move up** or **Move down**. Enter or Space invokes the button and returns
+focus to the moved row. At a boundary or beside a disabled row, the
+corresponding move is disabled. Enter on a selected row or the **Open**
+button opens its detail. Selecting and moving rows keeps the open detail
+and its draft in place.
+
+Win32 uses standard buttons with accessible labels and the target row as
+their description. Windows GPU exposes the buttons with UI Automation's
+Invoke pattern and keeps the row's identity, selection and focus when its
+index changes. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 

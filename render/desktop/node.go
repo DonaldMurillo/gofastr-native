@@ -53,7 +53,11 @@ type Node struct {
 	card                  *mediaCard
 	dropFile              func(path string)
 	help                  string
+	returnFocus           string
 	listRow, listSelected bool
+	// Shared lists that reorder keep accessible row identities across moves.
+	rowID       func(index int) string
+	activateRow func(index int)
 }
 
 // HStack lays out children left to right, with a gap in logical pixels.

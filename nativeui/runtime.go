@@ -582,6 +582,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			return reply
 		}
 	}
+	if session.screen.isReorderAction(command.Action) &&
+		session.contract.Capabilities[CapabilityListReorder] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "List reordering is unavailable in this renderer.")
+		return reply
+	}
 	if session.active || len(session.actions) >= 64 {
 		reply.Error = commandFailure("pending", "An action is pending, or this screen must be reopened before another action.")
 		return reply

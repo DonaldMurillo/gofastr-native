@@ -91,12 +91,13 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
-		tabRoot("/lists", "lists", "Lists", "List contracts: search, filters, paging, row actions, selection, empty and live lists.", []nativeui.Row{
+		tabRoot("/lists", "lists", "Lists", "Search, filter, select, and reorder rows.", []nativeui.Row{
 			{ID: "browse", Title: "Search, filter and page", Subtitle: "60 generated rows", Destination: "/lists/browse"},
 			{ID: "actions", Title: "Row actions", Subtitle: "Leading and trailing swipe actions", Destination: "/lists/actions"},
 			{ID: "select", Title: "Selection", Subtitle: "Pick up to three rows", Destination: "/lists/select"},
 			{ID: "empty", Title: "Empty list", Destination: "/lists/empty"},
 			{ID: "live", Title: "Live list", Subtitle: "Refreshes when Go data changes", Destination: "/lists/live"},
+			{ID: "reorder", Title: "Reorder a list", Subtitle: "Move rows up or down with the keyboard", Destination: "/lists/reorder"},
 			{ID: "sections", Title: "Sectioned list", Subtitle: "Select tasks across sections", Destination: "/lists/sections"},
 		}, called),
 		browseRoute(called),
@@ -175,6 +176,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "More device features", Text: moreText}, nil
 		}},
 	}
+	routes = append(routes, reorderRoutes(called)...)
 	routes = append(routes, navigationRoutes(called)...)
 	return platformApp(routes)
 }
@@ -867,7 +869,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

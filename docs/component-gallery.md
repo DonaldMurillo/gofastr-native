@@ -75,6 +75,8 @@ The root has four tabs.
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (Win32 and Windows GPU) |
+| `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
 | `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (Win32 and Windows GPU) |
@@ -100,9 +102,9 @@ row's **Actions for Review budget** menu.
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
 `/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
-`/gallery/slider`, `/lists/sections` and `/gallery/progress` are refused for
-privacy, clipboard, sharing, number fields, sliders, sectioned lists and
-progress.
+`/gallery/slider`, `/lists/sections`, `/gallery/progress` and `/lists/reorder`
+are refused for privacy, clipboard, sharing, number fields, sliders, sectioned
+lists, progress and list reordering.
 `TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests
