@@ -1,11 +1,29 @@
 package desktop
 
-import "github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+import (
+	"image"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
 
 type mediaCard struct {
 	title, detail string
 	icon          Icon
-	image         *nativeframe.MediaImageView
+	image         mediaImage
+}
+
+// mediaImage is also the texture cache key. A new snapshot or PDF page gets
+// a new key, so replacing a preview releases its previous texture.
+type mediaImage struct {
+	photo *nativeframe.MediaImageView
+	page  *pdfPage
+}
+
+func (m mediaImage) decode() (image.Image, error) {
+	if m.page != nil {
+		return m.page.bitmap, nil
+	}
+	return m.photo.Picture.Decode()
 }
 
 func (c mediaCard) label() string {
@@ -40,12 +58,15 @@ func (w *screens) mediaNodes(p nativeframe.PaneView) []Node {
 		}
 		for i := range group.Images {
 			preview := &group.Images[i]
-			nodes = append(nodes, card(preview.Key, mediaCard{title: preview.Picture.Alt, image: preview}, preview.Linked, height))
+			nodes = append(nodes, card(preview.Key, mediaCard{title: preview.Picture.Alt, image: mediaImage{photo: preview}}, preview.Linked, height))
 		}
 		for _, attachment := range group.Files {
 			nodes = append(nodes, file(attachment))
 		}
 		if preview := group.Preview; preview != nil {
+			if preview.PDF != nil {
+				nodes = append(nodes, w.pdfNodes(p, preview)...)
+			}
 			if preview.Notice != "" {
 				nodes = append(nodes, Paragraph(preview.Notice).Height(44))
 			}
