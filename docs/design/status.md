@@ -2094,11 +2094,14 @@ Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
-closure with the save outcome unknown. WebView reports unsupported. Etar 1.0.57 on an Android API 34 emulator
-accepted an earlier epoch-millisecond revision of this request (expected title
-and next-hour slot, offline-calendar save with matching provider values,
-completed outcome); the current RFC 3339 wire has NOT RUN on an emulator.
-Google Calendar editor/save and accessibility acceptance are NOT RUN.
+closure with the save outcome unknown. Native Android builds with `--calendar`
+also offer permission status, bounded occurrence reads, writable calendar
+selection and provider inserts that return an event identifier. The generated
+host compiles against the SDK and Go bindings, and controlled provider tests
+exercise grants, reads, selection, insert results and failure paths. Current
+Android calendar runtime acceptance, physical device checks and accessibility
+are NOT RUN. WebView reports unsupported. See
+[calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
 contract (`State.Provider` is `fcm`) and add a private message inbox read with
