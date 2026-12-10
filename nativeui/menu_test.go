@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -25,12 +26,8 @@ func TestAppMenuDefinition(t *testing.T) {
 	}{
 		{"blank group", func(m []nativeui.MenuGroup) []nativeui.MenuGroup { m[0].Label = " "; return m }},
 		{"duplicate group", func(m []nativeui.MenuGroup) []nativeui.MenuGroup { m[1].Label = m[0].Label; return m }},
+		{"duplicate trimmed group", func(m []nativeui.MenuGroup) []nativeui.MenuGroup { m[0].Label = " View"; return m }},
 		{"empty group", func(m []nativeui.MenuGroup) []nativeui.MenuGroup { m[0].Entries = nil; return m }},
-		{"many groups", func(m []nativeui.MenuGroup) []nativeui.MenuGroup { return slices.Repeat(m, 9) }},
-		{"many entries", func(m []nativeui.MenuGroup) []nativeui.MenuGroup {
-			m[0].Entries = slices.Repeat(m[0].Entries, 33)
-			return m
-		}},
 		{"blank entry", func(m []nativeui.MenuGroup) []nativeui.MenuGroup { m[0].Entries[0].Label = ""; return m }},
 		{"tab in entry", func(m []nativeui.MenuGroup) []nativeui.MenuGroup {
 			m[0].Entries[0].Label = "Apply\tCtrl+A"
@@ -85,6 +82,52 @@ func TestAppMenuDefinition(t *testing.T) {
 				return a.Label == b.Label && slices.Equal(a.Entries, b.Entries)
 			}) {
 				t.Fatalf("menu did not round-trip: %s", raw)
+			}
+		})
+	}
+}
+
+func TestAppMenuSizeLimits(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		groups, entries int
+		allowed         bool
+	}{
+		{"maximum groups", 16, 1, true},
+		{"too many groups", 17, 1, false},
+		{"maximum entries", 1, 32, true},
+		{"too many entries", 1, 33, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var menu []nativeui.MenuGroup
+			var actions []nativeui.Action
+			handlers := make(map[string]nativeui.Handle)
+			for i := range test.groups {
+				group := nativeui.MenuGroup{Label: fmt.Sprintf("Group %d", i)}
+				for j := range test.entries {
+					id, label := fmt.Sprintf("action-%d-%d", i, j), fmt.Sprintf("Action %d", j)
+					group.Entries = append(group.Entries, nativeui.MenuEntry{ActionID: id, Label: label})
+					actions = append(actions, nativeui.Action{ID: id, Label: label})
+					handlers[id] = func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }
+				}
+				menu = append(menu, group)
+			}
+			app, err := nativeui.New("/", nativeui.Route{Path: "/", Actions: handlers, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Menus", Text: "Actions", Actions: actions, AppMenu: menu}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = app.Render(t.Context(), "/", nil)
+			if test.allowed {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var definition *nativeui.DefinitionError
+				if !errors.As(err, &definition) || definition.Part != "app-menu" {
+					t.Fatalf("oversized app menu: %v", err)
+				}
 			}
 		})
 	}
