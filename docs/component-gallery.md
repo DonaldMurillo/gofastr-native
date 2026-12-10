@@ -76,6 +76,7 @@ The root has four tabs.
 | `/lists/select` | Multi-select, at most 3 | none |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
+| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (Win32 and Windows GPU) |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
 | `/feedback/effects/{effect}` | haptic, announcement and share effects | haptics or share fallback; announcement |
 | `/feedback/navigation` | Push and pop | navigation |
@@ -90,11 +91,17 @@ The root has four tabs.
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
 
+In **Sectioned list**, pick a task and choose **Reverse sections** to see
+the selection follow it. On Win32, right-click **Review budget** or use
+Shift+F10 on the row to choose **Mark done**. On Windows GPU, use the
+row's **Actions for Review budget** menu.
+
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
 `/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
-`/gallery/slider` and `/gallery/progress` are refused for privacy, clipboard,
-sharing, number fields, sliders and progress.
+`/gallery/slider`, `/lists/sections` and `/gallery/progress` are refused for
+privacy, clipboard, sharing, number fields, sliders, sectioned lists and
+progress.
 `TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests

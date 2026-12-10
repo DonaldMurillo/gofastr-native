@@ -41,18 +41,19 @@ const (
 // when application state changes. Give interactive nodes distinct keys that
 // stay the same when a node moves within the window.
 type Node struct {
-	kind     nodeKind
-	key      string
-	width    int
-	height   int
-	padding  int
-	gap      int
-	ratio    int
-	children []Node
-	value    any
-	card     *mediaCard
-	dropFile func(path string)
-	help     string
+	kind                  nodeKind
+	key                   string
+	width                 int
+	height                int
+	padding               int
+	gap                   int
+	ratio                 int
+	children              []Node
+	value                 any
+	card                  *mediaCard
+	dropFile              func(path string)
+	help                  string
+	listRow, listSelected bool
 }
 
 // HStack lays out children left to right, with a gap in logical pixels.

@@ -95,6 +95,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			{ID: "select", Title: "Selection", Subtitle: "Pick up to three rows", Destination: "/lists/select"},
 			{ID: "empty", Title: "Empty list", Destination: "/lists/empty"},
 			{ID: "live", Title: "Live list", Subtitle: "Refreshes when Go data changes", Destination: "/lists/live"},
+			{ID: "sections", Title: "Sectioned list", Subtitle: "Select tasks across sections", Destination: "/lists/sections"},
 		}, called),
 		browseRoute(called),
 		{Path: "/lists/rows/{id}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
@@ -112,6 +113,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Empty list", List: &nativeui.List{Empty: "Nothing here yet.\nThis list is empty on purpose.", Rows: []nativeui.Row{}}}, nil
 		}},
 		liveRoute(demo, called),
+		sectionedRoute(called),
 		tabRoot("/feedback", "feedback", "Feedback", "Presentations, effects, text and images.", feedbackRows(), called),
 		presentRoute(called),
 		{Path: "/feedback/effects", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -843,7 +845,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySlider, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

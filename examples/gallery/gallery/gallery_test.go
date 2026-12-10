@@ -71,7 +71,7 @@ func reachable(t *testing.T, app *nativeui.App) []string {
 			next = append(next, tab.Route)
 		}
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			for _, row := range screen.List.OrderedRows() {
 				if row.Destination != "" && !row.Disabled {
 					next = append(next, row.Destination)
 				}
@@ -205,7 +205,7 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			attempts = append(attempts, attempt{id: action.ID, form: values})
 		}
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			for _, row := range screen.List.OrderedRows() {
 				for _, action := range append(append([]nativeui.RowAction(nil), row.LeadingActions...), row.TrailingActions...) {
 					if !dispatched[pattern+" "+action.ID] {
 						attempts = append(attempts, attempt{id: action.ID, row: row.ID})

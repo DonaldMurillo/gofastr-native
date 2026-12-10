@@ -12,6 +12,10 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Go-authored lists can group rows under ordered headers with stable
+  section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
+  row focus and selection when sections reorder. The Gallery's **Sectioned
+  list** shows how a row action can move a task between sections.
 - Native Android supports explicit plain-text clipboard reads up to 64 KiB
   from a focused screen. Gallery's **Device → Clipboard** demonstrates the
   typed result. See [Android clipboard access](docs/android.md#clipboard).

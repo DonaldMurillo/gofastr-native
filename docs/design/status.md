@@ -621,6 +621,30 @@ draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
 
+### Sectioned lists
+
+Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
+list-view groups. Windows GPU exposes read-only heading nodes and scrolls
+the keyed row controls with their headers. Both keep selection and focus on
+the same row when sections reorder. Win32 offers row actions in a context
+menu. Windows GPU offers them next to the row. See the
+[sectioned list contract](component-contracts.md#sectioned-lists) and the
+Gallery's **Sectioned list**.
+
+The hidden Win32 fixture read the native group names and tested keyboard
+navigation and row menus. Portable GPU tests check heading roles, row actions,
+keyboard boundaries, and selection and focus after a reorder. Windows GPU
+reports the selected row through UI Automation's ItemStatus property. A
+provider test checks that the status clears when the row is deselected.
+Controller tests cover pending opens, duplicate destinations, modal guards,
+and an unsaved detail that stays open when a row action moves its row.
+The all-profile inspection opened the Gallery demo under Win32 and Windows
+GPU and refused it under the other seven profiles. The WebView Gallery
+confirmed the refusal in both phone shapes.
+
+Interactive Gallery runs, end-to-end UI Automation, and screen readers are
+**NOT RUN** for sectioned lists.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the
