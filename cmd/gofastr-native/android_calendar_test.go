@@ -12,65 +12,51 @@ import (
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
-func TestAndroidCalendarEditorDestination(t *testing.T) {
-	data, err := renderandroid.Sources.ReadFile("Services.java")
+func TestAndroidCalendarProvider(t *testing.T) {
+	cal, err := renderandroid.Sources.ReadFile("CalendarEvents.java")
 	if err != nil {
 		t.Fatal(err)
 	}
-	calendar := androidJavaSection(t, string(data), "    private static boolean calendarText(", "    public void releaseCapture(")
-	runAndroidJavaFixture(t, "CalendarEditorDestination", `import java.util.*;
-class CalendarEditorDestination {
-    static final int CALENDAR = 1;
-    int activityCode;
-    final Host host = new Host();
-    final List<String> outcomes = new ArrayList<>();
+	svc, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("testdata/CalendarProviderFixture.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run the complete adapter with a controlled resolver, cursor, and permission
+	// controller. The SDK compilation test separately checks the real API types.
+	_, calImports, _ := strings.Cut(string(cal), "import java.")
+	imports, _, _ := strings.Cut(calImports, "/**")
+	_, classBody, _ := strings.Cut(string(cal), "final class CalendarEvents")
+	dispatch := androidJavaSection(t, string(svc), "    private void calendar(", "    public void releaseCapture(")
+	source := strings.Replace(string(fixture), "    // Production source", "    static final class CalendarEvents"+classBody+dispatch, 1)
+	runAndroidJavaFixture(t, "CalendarProviderFixture", "import java."+imports+source)
+}
 
-    static class JSONObject {
-        final Map<String, Object> fields;
-        JSONObject(Map<String, Object> fields) { this.fields = fields; }
-        String optString(String key) { return (String) fields.getOrDefault(key, ""); }
-        String getString(String key) { return (String) fields.get(key); }
-        boolean getBoolean(String key) { return (Boolean) fields.get(key); }
-        JSONObject getJSONObject(String key) { return (JSONObject) fields.get(key); }
-        boolean has(String key) { return fields.containsKey(key); }
-    }
-    static class Intent {
-        static final String ACTION_INSERT = "insert";
-        Intent(String action, String uri) {}
-        Intent putExtra(String key, Object value) { return this; }
-    }
-    static class CalendarContract {
-        static final String EXTRA_EVENT_BEGIN_TIME = "begin", EXTRA_EVENT_END_TIME = "end", EXTRA_EVENT_ALL_DAY = "allDay";
-        static class Events {
-            static final String CONTENT_URI = "events", TITLE = "title", EVENT_LOCATION = "location", DESCRIPTION = "notes";
-        }
-    }
-    static class ActivityNotFoundException extends RuntimeException {}
-    static class Host {
-        int launches;
-        void startActivityForResult(Intent intent, int code) {
-            if (code != CALENDAR) throw new AssertionError("unexpected activity code: " + code);
-            launches++;
-        }
-    }
-    static String outcome(String status, String message) { return status; }
-    void finish(String status) { outcomes.add(status); }
-`+calendar+`
-    public static void main(String[] args) throws Exception {
-        CalendarEditorDestination service = new CalendarEditorDestination();
-        JSONObject event = new JSONObject(Map.of(
-            "title", "Meeting", "start", "2026-01-01T12:00:00Z", "end", "2026-01-01T13:00:00Z", "allDay", false));
-        service.calendar(new JSONObject(Map.of("operation", "edit", "event", event, "calendarIdentifier", "work")));
-        if (service.host.launches != 0 || !service.outcomes.equals(List.of("unsupported"))) {
-            throw new AssertionError("named destination must settle as unsupported before launching the editor");
-        }
-        service.outcomes.clear();
-        service.calendar(new JSONObject(Map.of("operation", "edit", "event", event)));
-        if (service.host.launches != 1 || !service.outcomes.isEmpty()) {
-            throw new AssertionError("editor must launch when the destination is omitted");
-        }
-    }
-}`)
+func TestAndroidCalendarProviderBuildGating(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		a := nativeApp(t).forAndroid(34)
+		a.Calendar = enabled
+		manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wellFormed(t, "Android calendar manifest", manifest)
+		for _, value := range []string{"android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR", "com.android.calendar"} {
+			if strings.Contains(string(manifest), value) != enabled {
+				t.Errorf("calendar enabled = %t: wrong manifest declaration for %q", enabled, value)
+			}
+		}
+		host, err := render("templates/android/NativeActivity.java.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "boolean calendarProviderEnabled() { return " + strconv.FormatBool(enabled) + "; }"; !strings.Contains(string(host), want) {
+			t.Errorf("generated host is missing %q", want)
+		}
+	}
 }
 
 // TestAndroidCalendarTimeMatchesGo runs the renderer's RFC 3339 parser on
@@ -84,12 +70,12 @@ func TestAndroidCalendarTimeMatchesGo(t *testing.T) {
 	if err != nil {
 		t.Skip("Java runtime unavailable")
 	}
-	data, err := renderandroid.Sources.ReadFile("Services.java")
+	data, err := renderandroid.Sources.ReadFile("CalendarEvents.java")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, tail, ok := strings.Cut(string(data), "    private static final java.util.regex.Pattern CALENDAR_TIME")
-	body, _, found := strings.Cut(tail, "    private void calendar(JSONObject request)")
+	_, tail, ok := strings.Cut(string(data), "    private static final Pattern CALENDAR_TIME")
+	body, _, found := strings.Cut(tail, "\n}")
 	if !ok || !found {
 		t.Fatal("calendar time parser missing")
 	}
@@ -118,8 +104,11 @@ func TestAndroidCalendarTimeMatchesGo(t *testing.T) {
 		cases.WriteString(strconv.Quote(string(text)) + ",")
 		want.WriteString(strconv.FormatInt(value.UnixMilli(), 10) + " " + strconv.FormatInt(midnight, 10) + " " + strconv.Itoa(flag) + "\n")
 	}
-	source := `public class CalendarTime {
-    private static final java.util.regex.Pattern CALENDAR_TIME` + body + `
+	source := `import java.util.regex.*;
+public class CalendarTime {
+    private static final long DAY = 86400000L;
+    private static final long GO_ZERO = calendarDay(1, 1, 1) * DAY;
+    private static final Pattern CALENDAR_TIME` + body + `
     public static void main(String[] args) {
         for (String value : new String[]{` + cases.String() + `}) {
             long[] parsed = calendarTime(value);

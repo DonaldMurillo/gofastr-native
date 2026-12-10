@@ -68,10 +68,15 @@ func pump(t *testing.T, w *window) {
 
 func openFixtureWindow(t *testing.T) (*framefixture.Fixture, *window) {
 	t.Helper()
+	f := framefixture.New(t)
+	return f, openTestWindow(t, appOf(f))
+}
+
+func openTestWindow(t *testing.T, app App) *window {
+	t.Helper()
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
-	f := framefixture.New(t)
-	w, err := newWindow(appOf(f))
+	w, err := newWindow(app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +85,11 @@ func openFixtureWindow(t *testing.T) (*framefixture.Fixture, *window) {
 			w.destroy()
 		}
 	})
-	w.controller = nativeframe.NewController(renderer, appOf(f), w, w.runner)
+	w.controller = nativeframe.NewController(renderer, app, w, w.runner)
 	w.update()
 	w.controller.Start(t.TempDir())
 	pump(t, w)
-	return f, w
+	return w
 }
 
 func TestWindowDrawsAndNavigates(t *testing.T) {

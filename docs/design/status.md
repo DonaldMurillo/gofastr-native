@@ -632,6 +632,14 @@ Browser Back key and the mouse back button return. Every screen opens
 through the runtime's command protocol. `hello` names the renderer `win32`
 and offers navigation, editor, drafts, announcements, presentations and
 sheets. Actions follow push, sheet, pop, dismiss and the announcement.
+Win32 and Windows GPU screens support [action keyboard
+shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
+Windows tests dispatched shortcuts to the focused pane and an open sheet
+and checked that actions received the current form values. They also
+checked that a pending action blocked a second shortcut. Physical
+keyboard input, alternate layouts, a real IME and shortcut accessibility
+with UI Automation or a screen reader are NOT RUN.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -679,6 +687,15 @@ is stale, it asks `complete` once more and then reports that the result
 could not be confirmed, keeping the newer typing. Validation errors show
 under their fields. A saved new item stays open with its row selected. A
 row or tab chosen while a request runs opens after it.
+
+Screens with `AppMenu` show a native menu bar for the top screen. Its
+commands use the current form values, including unsaved text. A sheet, leave
+prompt, or pending command disables the bar. The Notes editor offers
+Save note and Export under File. Windows tests check command mapping,
+draft submission, modal ownership and menu cleanup. On a private Windows
+desktop, the built Notes app entered native menu mode through
+`SC_KEYMENU` and ran Save note with posted Down and Enter keys.
+Physical keyboard, UI Automation and screen-reader checks are NOT RUN.
 
 Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
 150% scaling, in dark app mode:
@@ -905,6 +922,30 @@ says "Live updates", or "Live updates stopped." with the reason after a
 failed watch; they start again when the list is next opened or read for a
 new query. The controller tests and the GPU window's tests cover this on
 the fixture's live list. NOT RUN in this window on Windows.
+
+### Attachment cards and previews
+
+Win32 draws `Screen.Attachments`, `Screen.Images`, `Screen.FilePreview`
+and the `gofastr.media/v1` component. Linked cards open registered preview
+screens in the window's owned sheet. The current editor and list stay open.
+A dirty editor checkpoints its draft before opening the sheet. Escape or
+Close returns focus to the card. The media section scrolls when it needs
+more room, and Tab brings each card into view.
+
+The sheet draws image previews and read-only text, including Markdown
+source. Files without a supported preview show the name, type, size and
+an unavailable message. A linked card exposes a named button with UI
+Automation Invoke. A passive image exposes its alternative text and the
+image role. The preview text exposes its name and read-only value.
+
+On Windows 10, `TestWindowAttachmentPreviews` drove an app fixture with
+preloaded attachments through real Win32 controls. It checked thumbnail
+and full preview pixels, a click at the edge of a thumbnail, Tab, Enter,
+Space, Escape, UI Automation and a held Enter after the sheet opened.
+Removing an attachment left the existing editor and its unsaved text in
+place. `TestWindowAttachmentReturnsToLiveList` checked that a live refresh
+after dismissal kept the query, scroll position, selection and card focus.
+File dialog use and screen-reader listening for this change are NOT RUN.
 
 ## macOS native renderer (AppKit)
 
@@ -1427,6 +1468,9 @@ search and presentations. It names itself `gpu` in the runtime's
 on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 [Linux GPU window](#linux-gpu-window)).
 
+- On Windows, `nativeui.Action.Shortcut` invokes screen actions from
+  the focused pane or active sheet. See the [contract and Windows test
+  coverage](#windows-native-renderer).
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -2099,11 +2143,14 @@ Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
-closure with the save outcome unknown. WebView reports unsupported. Etar 1.0.57 on an Android API 34 emulator
-accepted an earlier epoch-millisecond revision of this request (expected title
-and next-hour slot, offline-calendar save with matching provider values,
-completed outcome); the current RFC 3339 wire has NOT RUN on an emulator.
-Google Calendar editor/save and accessibility acceptance are NOT RUN.
+closure with the save outcome unknown. Native Android builds with `--calendar`
+also offer permission status, bounded occurrence reads, writable calendar
+selection and provider inserts that return an event identifier. The generated
+host compiles against the SDK and Go bindings, and controlled provider tests
+exercise grants, reads, selection, insert results and failure paths. Current
+Android calendar runtime acceptance, physical device checks and accessibility
+are NOT RUN. WebView reports unsupported. See
+[calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
 contract (`State.Provider` is `fcm`) and add a private message inbox read with

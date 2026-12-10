@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android apps built with `--calendar` can check calendar permission,
+  read events within a bounded date range, list writable calendars, and add
+  events directly. See [calendar events](docs/calendar-events.md).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
@@ -102,6 +105,8 @@ This repository holds two Go modules, tagged separately:
   `build --platform windows --renderer native` writes `<Exe>.exe` and
   `run` starts it. See
   [status](docs/design/status.md#windows-native-renderer).
+- Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
+  offers Save note and Export in the editor's File menu.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or
@@ -114,6 +119,10 @@ This repository holds two Go modules, tagged separately:
   documents up to 1 MiB. Export leaves the current draft open for editing.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
+- `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
+  a named action in the focused pane or sheet on Windows Win32 and GPU.
+  Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
+  actions](docs/design/desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
 - `render/linux` draws `nativeui` screens with GTK 4, reached through
   purego without cgo: a header bar with the title, Back, icon buttons and
   a More menu for actions, tabs in a stack sidebar, and lists in a
@@ -198,6 +207,10 @@ This repository holds two Go modules, tagged separately:
   previews from shared screens and `gofastr.media/v1`, which Notes uses.
   Cards open a preview sheet and return focus when it closes. Files without
   a supported preview still show their name, type and size.
+- The Win32 window draws attachment cards, image thumbnails and read-only
+  text previews from shared screens and `gofastr.media/v1`. Cards open an
+  owned sheet over the current screen and regain focus when it closes.
+  Unsupported files show their name, type, size and a preview notice.
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.

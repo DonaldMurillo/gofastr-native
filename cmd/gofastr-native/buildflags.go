@@ -42,7 +42,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		networkStatus:     fs.Bool("network-status", false, "enable Android network status queries"),
 		location:          fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
-		calendar:          fs.Bool("calendar", false, "enable iOS calendar events"),
+		calendar:          fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
 		calendarUsage:     fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
 		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
 		pkg:               fs.String("pkg", "", "bind package"),
