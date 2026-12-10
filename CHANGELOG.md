@@ -259,15 +259,20 @@ This repository holds two Go modules, tagged separately:
 - `build` and `run --platform macos|windows --renderer gpu` build a
   `nativeui` app for the GPU window from the same bind package as
   `--renderer native`: a signed `.app` on macOS, `<Exe>.exe` on Windows.
-- On Windows, GPU screens can opt into a single-file drop target for an existing
-  import action. Gallery's Files screen uses the same streamed import for a drop
-  and for the Open button.
+- Win32 and Windows GPU screens can opt into single-file drops for an existing
+  import action. Win32 accepts a file on the front pane or open sheet and offers
+  Cancel during the copy. Gallery's Files screen uses the same streamed import
+  for a drop and for the Open button.
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.
 - Win32 and Windows GPU screens can request clipboard text through
   `sharing.ClipboardRead`. The `inspect` command offers a `windows-gpu`
   profile for Windows GPU capabilities.
+- Win32 and Windows GPU screens can explicitly read and copy PNG clipboard
+  images up to 1 MiB and 2048 pixels per side. Apps can discover image
+  operations separately from text. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images).
 - Native Windows apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
   close through the app's existing draft and dialog checks.

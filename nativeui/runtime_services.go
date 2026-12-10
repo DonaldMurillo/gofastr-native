@@ -46,11 +46,19 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
-	if definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardRead &&
-		session.contract.OperationSupport(CapabilityClipboard, sharing.ClipboardRead) == SupportUnavailable {
-		// Older hosts treat every clipboard request as a write, including empty text.
-		reply.Error = commandFailure("unsupported", "This window cannot read the clipboard.")
-		return
+	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
+		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
+			// Older hosts treat every clipboard request as a text write.
+			message := "This window cannot read the clipboard."
+			switch clipboard.Operation {
+			case sharing.ClipboardReadImage:
+				message = "This window cannot read clipboard images."
+			case sharing.ClipboardWriteImage:
+				message = "This window cannot copy images to the clipboard."
+			}
+			reply.Error = commandFailure("unsupported", message)
+			return
+		}
 	}
 	if record.serviceID != "" {
 		if session.service != nil && session.service.id == record.serviceID && !session.service.resolved {
@@ -110,7 +118,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
 		return reply
 	}
-	// Validate clipboard text before encoding it for the result fingerprint.
+	// Validate clipboard content before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
 	if content := command.ServiceResult.Clipboard; content != nil {
 		if err := content.Validate(); err != nil {
