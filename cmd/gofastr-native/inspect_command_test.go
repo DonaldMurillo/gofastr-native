@@ -768,7 +768,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 		}
 	}
 	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
-		"/gallery/number": "number-field/v1", "/gallery/secure-text": "secure-text-field/v1"} {
+		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1"} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
 		}
