@@ -25,9 +25,14 @@ func (w *window) updateSheet(view *nativeframe.SheetView) {
 			enableWindow.Call(w.hwnd, 1)
 			s.closing = true
 			s.destroy()
-			if len(w.frame.Panes) > 0 {
+			if item := w.mediaItem(w.sheetFocus); item != nil && isVisible(item.hwnd) {
+				setFocus.Call(item.hwnd)
+			} else if len(w.frame.Panes) > 0 {
 				w.focusPane(w.panes[len(w.frame.Panes)-1])
 			}
+		}
+		if !w.frame.Busy {
+			w.sheetFocus = 0
 		}
 		return
 	}

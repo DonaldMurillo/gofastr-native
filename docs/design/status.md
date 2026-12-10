@@ -632,11 +632,20 @@ Browser Back key and the mouse back button return. Every screen opens
 through the runtime's command protocol. `hello` names the renderer `win32`
 and offers navigation, editor, drafts, announcements, presentations and
 sheets. Actions follow push, sheet, pop, dismiss and the announcement.
-Win32 advertises `files/v1` for documents up to 1 MiB. An app action opens
-the system Open or Save As dialog, owned by the active window or sheet.
-The host reads or writes the selected file off the window thread and reports
-success, cancellation or failure through the runtime. Paths stay in the
-host. Streamed file requests are reported as unavailable.
+Win32 and Windows GPU screens support [action keyboard
+shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
+Windows tests dispatched shortcuts to the focused pane and an open sheet
+and checked that actions received the current form values. They also
+checked that a pending action blocked a second shortcut. Physical
+keyboard input, alternate layouts, a real IME and shortcut accessibility
+with UI Automation or a screen reader are NOT RUN.
+
+Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
+operation for one file. The active window or sheet owns the system Open
+or Save As dialog and the stream's cancellable copy dialog. The host
+copies bytes on a worker and reports the result through the runtime.
+Paths stay in the host. Save As installs the completed export after the
+source and temporary file close.
 
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
@@ -644,7 +653,11 @@ with Escape. Save As wrote the current draft, and the editor still marked it
 unsaved. After Keep Draft and a relaunch, the list showed the original saved
 note and reopening it restored the edited body. The window regression also
 checks oversized imports, destination errors, and a lost import reply.
-Screen-reader acceptance and dialogs opened from a sheet were NOT RUN.
+The stream regression uses fixture paths and native windows. It imported
+and exported 1,375,015 bytes with matching SHA-256 hashes, kept the
+sheet's draft, and checked that cancellation and owner destruction
+discard partial files. Manual use of streamed Open and Save As, and
+screen-reader acceptance, were NOT RUN.
 
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
@@ -660,6 +673,22 @@ without its contents, and kept the editor and draft. Shared controller
 tests covered missing and empty text, access failures, oversized data
 and lost results. Live clipboard access, browser handoff, hardware
 acceptance and screen-reader checks for these actions: NOT RUN.
+
+Win32 apps can opt into a notification-area icon with `windows.App` or
+`--notification-area-icon`. The shell receives the app name for its tooltip
+and the window's icon. Open restores or activates the window or its active
+modal dialog. Close follows the main window's draft guard. An approved close
+stops the app and removes the icon.
+
+Windows tests checked the shell data layout and add failure. A live shell
+probe found the icon after registration and after a synthetic
+`TaskbarCreated` message. The shell reported no icon after deletion. A
+private Windows desktop test sent activation callbacks to restore a
+minimized window and exercised Close on a dirty sheet. Keep Editing
+preserved the sheet and its text. Discard closed the app and removed the
+icon. Native Notes built through the CLI with and without the icon.
+Interactive notification-area clicks and menus, Explorer restart,
+keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -677,6 +706,15 @@ is stale, it asks `complete` once more and then reports that the result
 could not be confirmed, keeping the newer typing. Validation errors show
 under their fields. A saved new item stays open with its row selected. A
 row or tab chosen while a request runs opens after it.
+
+Screens with `AppMenu` show a native menu bar for the top screen. Its
+commands use the current form values, including unsaved text. A sheet, leave
+prompt, or pending command disables the bar. The Notes editor offers
+Save note and Export under File. Windows tests check command mapping,
+draft submission, modal ownership and menu cleanup. On a private Windows
+desktop, the built Notes app entered native menu mode through
+`SC_KEYMENU` and ran Save note with posted Down and Enter keys.
+Physical keyboard, UI Automation and screen-reader checks are NOT RUN.
 
 Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
 150% scaling, in dark app mode:
@@ -903,6 +941,30 @@ says "Live updates", or "Live updates stopped." with the reason after a
 failed watch; they start again when the list is next opened or read for a
 new query. The controller tests and the GPU window's tests cover this on
 the fixture's live list. NOT RUN in this window on Windows.
+
+### Attachment cards and previews
+
+Win32 draws `Screen.Attachments`, `Screen.Images`, `Screen.FilePreview`
+and the `gofastr.media/v1` component. Linked cards open registered preview
+screens in the window's owned sheet. The current editor and list stay open.
+A dirty editor checkpoints its draft before opening the sheet. Escape or
+Close returns focus to the card. The media section scrolls when it needs
+more room, and Tab brings each card into view.
+
+The sheet draws image previews and read-only text, including Markdown
+source. Files without a supported preview show the name, type, size and
+an unavailable message. A linked card exposes a named button with UI
+Automation Invoke. A passive image exposes its alternative text and the
+image role. The preview text exposes its name and read-only value.
+
+On Windows 10, `TestWindowAttachmentPreviews` drove an app fixture with
+preloaded attachments through real Win32 controls. It checked thumbnail
+and full preview pixels, a click at the edge of a thumbnail, Tab, Enter,
+Space, Escape, UI Automation and a held Enter after the sheet opened.
+Removing an attachment left the existing editor and its unsaved text in
+place. `TestWindowAttachmentReturnsToLiveList` checked that a live refresh
+after dismissal kept the query, scroll position, selection and card focus.
+File dialog use and screen-reader listening for this change are NOT RUN.
 
 ## macOS native renderer (AppKit)
 
@@ -1425,6 +1487,9 @@ search and presentations. It names itself `gpu` in the runtime's
 on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 [Linux GPU window](#linux-gpu-window)).
 
+- On Windows, `nativeui.Action.Shortcut` invokes screen actions from
+  the focused pane or active sheet. See the [contract and Windows test
+  coverage](#windows-native-renderer).
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -2029,7 +2094,7 @@ ticks.
 
 ## External presentation prototype
 
-The iOS-only [maps component](../maps.md) adds retained MapKit maps, keyed pins,
+The [maps component](../maps.md) adds retained MapKit maps on iOS, keyed pins,
 route-only callout navigation and purpose-gated when-in-use location. Go validation,
 Foundation decoding and simulator compilation are automated; physical location,
 device permission UX and VoiceOver acceptance remain NOT RUN.
@@ -2037,6 +2102,15 @@ Simulator XCUITest acceptance passed on iPhone 17/iOS 27.0: three labelled pins,
 callout-to-detail navigation and a preauthorized simulated user-location annotation
 plus first-time when-in-use authorization across renderer suspension
 (four tests, zero failures). Physical-device gates remain.
+
+The same Go map screen builds for native Android with an explicit HTTPS XYZ
+raster tile provider. Without `--android-map-config`, the Android build omits the
+adapter and map screens require an unavailable capability. Maps-enabled and
+default Gallery APKs compiled with generated Go bindings on Windows using SDK 36.
+Controlled JVM tests cover pin selection and activation, region and keyed pin
+updates, location grant and denial, and cleanup. The Android 14 emulator exited
+before boot. Android emulator runtime acceptance, live tiles, physical-device
+location, TalkBack and hardware performance are NOT RUN.
 
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
@@ -2098,11 +2172,14 @@ Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
-closure with the save outcome unknown. WebView reports unsupported. Etar 1.0.57 on an Android API 34 emulator
-accepted an earlier epoch-millisecond revision of this request (expected title
-and next-hour slot, offline-calendar save with matching provider values,
-completed outcome); the current RFC 3339 wire has NOT RUN on an emulator.
-Google Calendar editor/save and accessibility acceptance are NOT RUN.
+closure with the save outcome unknown. Native Android builds with `--calendar`
+also offer permission status, bounded occurrence reads, writable calendar
+selection and provider inserts that return an event identifier. The generated
+host compiles against the SDK and Go bindings, and controlled provider tests
+exercise grants, reads, selection, insert results and failure paths. Current
+Android calendar runtime acceptance, physical device checks and accessibility
+are NOT RUN. WebView reports unsupported. See
+[calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
 contract (`State.Provider` is `fcm`) and add a private message inbox read with
