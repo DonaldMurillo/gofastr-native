@@ -2043,9 +2043,10 @@ pick from the window revokes an earlier unsettled one. Go tests on Windows
 They checked the order and bytes, draft and focus retention, dismissed Open,
 copy cancellation, cleanup after a later file failed, and revocation when the
 window was destroyed during Open, after the copy and before settlement.
-Portable tests check that only a window with both pickers advertises the
-operation. Manual multi-file Open, graphics hardware, and accessibility
-acceptance were NOT RUN.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:
