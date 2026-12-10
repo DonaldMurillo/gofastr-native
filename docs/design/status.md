@@ -2331,6 +2331,15 @@ ignores the optional line. Go tests cover bounds and negotiation. JVM tests
 cover updates, removal, and projection. The Android adapter compiled against
 SDK 36 with generated Go bindings. Overlay runtime and accessibility are NOT RUN.
 
+The WebView adapter uses the same Go map block and pin events. A configured
+HTTPS XYZ provider supplies tiles through the app origin. The default host
+omits the adapter and tile endpoint. WebView frames the region or pin extent
+and supports pin details, including when tile requests fail. WebView location,
+route overlays, geocoding, and offline tiles are unavailable.
+Headless Chromium passed Gallery tests for iOS and Android styles using a
+controlled provider. Real provider tiles, WKWebView, Android WebView, WebView2,
+and accessibility acceptance are NOT RUN.
+
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
 surfaces, and route-only object navigation. Go validation, Foundation decoding
