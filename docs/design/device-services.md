@@ -21,9 +21,11 @@ was added. Existing files/photos and legacy `share/v1` remain compatible.
   most 64 KiB, at most four documents, each at most 1 MiB, and **combined decoded
   bytes at most 1 MiB**. `sharing.Clipboard` describes an explicit clipboard
   operation. An omitted operation or `sharing.ClipboardWrite` writes text.
-  An empty write clears the clipboard. `sharing.ClipboardRead` reads text and
-  takes no input text. Clipboard input and output must be valid UTF-8 without
-  NUL bytes and at most 64 KiB. These values never accept arbitrary device paths.
+  An empty text write clears the clipboard. `sharing.ClipboardRead` reads text
+  and takes no input. Clipboard text must be valid UTF-8 without NUL bytes and
+  at most 64 KiB. `sharing.ClipboardReadImage` and
+  `sharing.ClipboardWriteImage` transfer bounded PNG images. Clipboard
+  requests carry bytes directly and have no file path field.
 - `device/audio.Request{Title string; MaxSeconds, MaxBytes int}` exposes
   `Validate() error` and `Accept(files.Document, durationMillis int) error`.
   Zero limits use `DefaultMaxSeconds` (60) / `DefaultMaxBytes` (1 MiB); positive
@@ -62,8 +64,10 @@ unsupported playback/recording must be disclosed, not transcoded silently.
 optional `File *files.Document`, and `DurationMillis int`. An identifier, when
 present, must match the admitted reminder. Non-audio and unsuccessful results
 must contain **neither file nor duration**. A completed clipboard read must
-include `Clipboard *sharing.ClipboardResult` with a `text` field. It can be an
-empty string. A write or unsuccessful read has no clipboard content.
+include `Clipboard *sharing.ClipboardResult` with the requested content.
+A text result has a `text` field that can be empty. An image result has an
+`image` field with `mediaType` and base64-encoded `data`. A write or
+unsuccessful read has no clipboard content.
 
 1. Explicit registered `action` returns `Result.Service`. The runtime validates
    and deep-copies the exact request. Do not execute its OS work yet.
@@ -129,6 +133,37 @@ saves. A lost acknowledgement can be checked with `complete` using the
 service-result request ID. The renderer reports when it cannot confirm the
 result and does not read the clipboard again during recovery. The ordinary
 editor Paste command still inserts text with the editor's existing behavior.
+
+### Reading and copying clipboard images
+
+Win32 and Windows GPU advertise `read-image` and `write-image` for
+`clipboard/v1` when they can register the Windows PNG format. Check each
+operation with `contract.OperationSupport` from
+`nativeui.RendererContract(ctx)`. The runtime refuses either image operation
+before admission if the renderer has not advertised it.
+
+Use `sharing.Clipboard{Operation: sharing.ClipboardReadImage}` in a service
+request returned from a user-chosen action. A successful read delivers
+`outcome.Clipboard.Image` to the registered Go continuation. To copy an image,
+use `sharing.ClipboardWriteImage` and pass a
+`sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: pngBytes}`
+in the request's `Image` field. The completed write returns a status and
+message. Writing an image replaces the clipboard contents.
+
+Both operations use the registered Windows format `PNG`, also used by
+[Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
+The encoded PNG can be at most 1 MiB, and each side can be at most 2048 pixels.
+The host decodes the PNG to verify its content before transfer. A read copies
+at most 1 MiB from native memory and excludes bytes after the PNG end so
+Windows allocation padding stays local. A clipboard with only bitmap, DIB,
+file or text formats returns `unsupported`.
+
+The action runs on the originating window's thread while its window or
+Win32 sheet is in the foreground. A background window returns `denied`, and
+a missing owner returns `unsupported`. Clipboard contention, unreadable
+memory and invalid or oversized PNGs return `failed`. Recovery uses the
+observed outcome and current draft without reopening the clipboard. Keep
+image bytes out of status messages, diagnostic logs and automatic saves.
 
 ### Foreground ownership and recovery
 
