@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" {
+			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/slider" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -102,6 +102,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("number field refuses", chromedp.Navigate(origin+"/gallery/number"), bodyHas("Screen unavailable"),
 		bodyHas("Open it in the Windows native or GPU renderer."))
 	run("progress refuses", chromedp.Navigate(origin+"/gallery/progress"), bodyHas("progress/v1"))
+	run("slider refuses", chromedp.Navigate(origin+"/gallery/slider"), bodyHas("Screen unavailable"), bodyHas("This screen needs a slider."))
 	run("capability matrix", screen("/device/capabilities"),
 		// The WebView paints pages on the server through App.Render, before any
 		// hello, so no negotiated contract exists there. The matrix must say so.

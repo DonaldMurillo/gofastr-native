@@ -46,6 +46,10 @@ On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
 Progress indicator**. Focus **Advance** and press it to step from zero to
 four files copied. The next press resets the bar. Focus stays on the button.
 
+Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
+to read the bundled image with the local Windows recognizer. The action appears
+when Windows has a recognizer for a profile language.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -62,6 +66,7 @@ The root has four tabs.
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
 | `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -78,15 +83,18 @@ The root has four tabs.
 | `/feedback/text`, `/feedback/images` | Plain text; two PNGs drawn by Go | none |
 | `/device/capabilities` | The negotiated contract as text | none |
 | `/device/files` | Small-file import and export, plus streams where advertised | files |
+| `/device/ocr` | Read a bundled sample image using the local Windows recognizer | `ocr/v1` with `recognize` for the action |
 | `/device/clipboard`, `/device/share-text` | Clipboard and system share through device services | clipboard, sharing |
+| `/device/brightness` | Set the activity window to 40% brightness and restore the previous value | window-brightness (native Android) |
 | `/device/protected` | A protected screen with a lock route | privacy |
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text` and
-`/gallery/progress` are refused for privacy, clipboard, sharing and progress.
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
+`/gallery/slider` and `/gallery/progress` are refused for privacy, clipboard,
+sharing, number fields, sliders and progress.
 `TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests

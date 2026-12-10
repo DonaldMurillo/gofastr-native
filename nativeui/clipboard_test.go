@@ -75,15 +75,21 @@ func TestClipboardImageResultType(t *testing.T) {
 func TestClipboardReadRequiresAdvertisedOperation(t *testing.T) {
 	read := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}}
 	for _, test := range []struct {
+		name       string
 		renderer   string
 		operations []string
 	}{
-		{renderer: "android"},
+		{name: "android-legacy", renderer: "android"},
+		{name: "android-write", renderer: "android", operations: []string{sharing.ClipboardWrite}},
 		{renderer: "uikit"},
 		{renderer: "webview", operations: []string{sharing.ClipboardWrite}},
 		{renderer: "win32", operations: []string{sharing.ClipboardWrite}},
 	} {
-		t.Run(test.renderer, func(t *testing.T) {
+		name := test.name
+		if name == "" {
+			name = test.renderer
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			runtime, command := serviceFixtureForRenderer(t, read, func(context.Context, Request, ServiceResult) (Result, error) {
 				t.Fatal("an unsupported read reached the service continuation")

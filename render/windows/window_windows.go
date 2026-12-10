@@ -113,7 +113,9 @@ type window struct {
 	// present, when set, answers presentations instead of a dialog.
 	present func(nativeframe.PresentView) (string, []string)
 	// chooseFile, when set, selects a path instead of opening the system dialog.
-	chooseFile                   func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFile  func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFiles func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+
 	dpi                          int
 	fonts                        fonts
 	colors                       palette
@@ -1165,6 +1167,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmCommand:
 		w.command(int(uint16(wparam)), uint16(wparam>>16), lparam)
 		return 0
+	case wmHScroll:
+		if lparam != 0 && w.sliderScroll(lparam) {
+			return 0
+		}
 	case winmenu.WMMenuCommand:
 		w.menuCommand(lparam, wparam)
 		return 0
