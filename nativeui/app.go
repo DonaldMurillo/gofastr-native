@@ -458,6 +458,9 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		screen.RichText = slices.Clone(screen.RichText)
 		screen.requireAvailable(CapabilityRichText)
 	}
+	if screen.List != nil && screen.List.Grid != nil {
+		screen.requireAvailable(CapabilityGrid)
+	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)
 	}

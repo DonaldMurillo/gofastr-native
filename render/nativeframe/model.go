@@ -165,6 +165,7 @@ type ListView struct {
 	Rows       []RowView
 	Sections   []SectionView
 	RowActions map[string][]nativeui.RowAction
+	Grid       *GridView
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
 	// Reorder enables single selection independent of the open detail.
@@ -204,7 +205,7 @@ type SearchView struct {
 
 // RowView is one list row: a title line and a secondary detail line.
 type RowView struct {
-	ID    string
+	ID    string // stable identity for a sectioned, reorderable or grid row
 	Title string
 	// Detail is Subtitle and Metadata on one line, for a renderer that
 	// shows a row as one line of columns.
@@ -286,6 +287,9 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 	}
 	if list := screen.List; list != nil {
 		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1, Reorder: r.reorders(list)}
+		if list.Grid != nil {
+			mapped.Grid = &GridView{Columns: list.Grid.Columns}
+		}
 		if mapped.Empty == "" {
 			mapped.Empty = "Nothing here yet."
 		}

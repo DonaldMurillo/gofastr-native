@@ -134,7 +134,7 @@ func (w *window) updateMedia(p *pane, old nativeframe.PaneView) bool {
 		return false
 	}
 	if p.media == nil {
-		hwnd := w.mediaChild(w.hwnd, wsExControlParent, "STATIC", wsVScroll|wsClipChildren|ssNoPrefix, "")
+		hwnd := w.childControl(w.hwnd, wsExControlParent, "STATIC", wsVScroll|wsClipChildren|ssNoPrefix, "")
 		if hwnd == 0 {
 			return false
 		}
@@ -184,7 +184,7 @@ func (w *window) updateMedia(p *pane, old nativeframe.PaneView) bool {
 	return true
 }
 
-func (w *window) mediaChild(parent, ex uintptr, class string, style uintptr, text string) uintptr {
+func (w *window) childControl(parent, ex uintptr, class string, style uintptr, text string) uintptr {
 	name, label := wide(class), wide(text)
 	hwnd, _, _ := createWindow.Call(ex, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(label)), wsChild|style,
 		0, 0, 0, 0, parent, 0, 0, 0)
@@ -206,19 +206,19 @@ func (w *window) newMediaItem(p *pane, spec mediaSpec) *mediaControl {
 		item.hwnd = item.button.hwnd
 		item.button.media = item
 	case spec.kind == mediaText:
-		item.hwnd = w.mediaChild(panel.hwnd, wsExClientEdge, "EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, "")
+		item.hwnd = w.childControl(panel.hwnd, wsExClientEdge, "EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, "")
 		if item.hwnd != 0 {
-			item.label = w.mediaChild(panel.hwnd, 0, "STATIC", ssNoPrefix|ssEndEllipsis, "")
+			item.label = w.childControl(panel.hwnd, 0, "STATIC", ssNoPrefix|ssEndEllipsis, "")
 			themeControl(item.hwnd, w.colors)
 			visible(item.label, true)
 		}
 	case spec.kind == mediaImage:
 		// SS_BITMAP gives the passive preview the standard graphic role.
-		item.hwnd = w.mediaChild(panel.hwnd, 0, "STATIC", ssBitmap, "")
+		item.hwnd = w.childControl(panel.hwnd, 0, "STATIC", ssBitmap, "")
 	case spec.kind == mediaFile:
-		item.hwnd = w.mediaChild(panel.hwnd, 0, "STATIC", ssNoPrefix|ssOwnerDraw, "")
+		item.hwnd = w.childControl(panel.hwnd, 0, "STATIC", ssNoPrefix|ssOwnerDraw, "")
 	default:
-		item.hwnd = w.mediaChild(panel.hwnd, 0, "STATIC", ssNoPrefix, "")
+		item.hwnd = w.childControl(panel.hwnd, 0, "STATIC", ssNoPrefix, "")
 	}
 	if item.hwnd == 0 {
 		return nil
