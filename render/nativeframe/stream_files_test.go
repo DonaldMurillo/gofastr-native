@@ -13,11 +13,10 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
-// streamApp is one screen whose "transfer" action asks for the streamed
-// file request it was built with. results are the statuses of the file
-// results the window sent.
-type streamApp struct {
+// fileTestApp displays a screen whose "transfer" action issues a file request.
+type fileTestApp struct {
 	App
+	actions int
 	results []nativeui.EffectStatus
 }
 
@@ -36,7 +35,7 @@ var streamRequests = []struct {
 	}},
 }
 
-func newStreamApp(t *testing.T, request func() nativeui.FileRequest) *streamApp {
+func newFileTestApp(t *testing.T, request func() nativeui.FileRequest) *fileTestApp {
 	t.Helper()
 	app, err := nativeui.New("/",
 		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -50,7 +49,7 @@ func newStreamApp(t *testing.T, request func() nativeui.FileRequest) *streamApp 
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &streamApp{}
+	a := &fileTestApp{}
 	var runtime *nativeui.Runtime
 	a.App = App{Name: "Files", ID: "dev.example.files",
 		Start: func(string) error {
@@ -64,6 +63,9 @@ func newStreamApp(t *testing.T, request func() nativeui.FileRequest) *streamApp 
 			if err := json.Unmarshal([]byte(payload), &command); err != nil {
 				t.Fatal(err)
 			}
+			if command.Kind == "action" {
+				a.actions++
+			}
 			if command.Kind == "file-result" && command.FileResult != nil {
 				a.results = append(a.results, command.FileResult.Status)
 			}
@@ -72,7 +74,7 @@ func newStreamApp(t *testing.T, request func() nativeui.FileRequest) *streamApp 
 	return a
 }
 
-func streamController(t *testing.T, app *streamApp, surface *streamRecorder) *Controller {
+func fileTestController(t *testing.T, app *fileTestApp, surface Surface) *Controller {
 	t.Helper()
 	renderer := testRenderer
 	renderer.Capabilities = maps.Clone(renderer.Capabilities)
@@ -88,9 +90,9 @@ func streamController(t *testing.T, app *streamApp, surface *streamRecorder) *Co
 func TestStreamResponseOpensStreamSurface(t *testing.T) {
 	for _, test := range streamRequests {
 		t.Run(test.name, func(t *testing.T) {
-			app := newStreamApp(t, test.request)
+			app := newFileTestApp(t, test.request)
 			surface := &streamRecorder{}
-			c := streamController(t, app, surface)
+			c := fileTestController(t, app, surface)
 			c.Action(0, "transfer")
 			if len(surface.streams) != 1 {
 				t.Fatalf("stream requests sent to the window: %d", len(surface.streams))
@@ -120,13 +122,13 @@ func TestStreamResponseOpensStreamSurface(t *testing.T) {
 func TestRejectedStreamCompletionSettlesAsFailed(t *testing.T) {
 	for _, test := range streamRequests {
 		t.Run(test.name, func(t *testing.T) {
-			app := newStreamApp(t, test.request)
+			app := newFileTestApp(t, test.request)
 			// The window reports success without moving any data, so the
 			// runtime rejects the completion for validation.
 			surface := &streamRecorder{outcome: func(string) nativeui.FileResult {
 				return nativeui.FileResult{Status: nativeui.EffectCompleted}
 			}}
-			c := streamController(t, app, surface)
+			c := fileTestController(t, app, surface)
 			c.Action(0, "transfer")
 			if len(surface.streams) != 1 {
 				t.Fatalf("stream requests sent to the window: %d", len(surface.streams))
