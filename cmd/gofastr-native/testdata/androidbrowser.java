@@ -100,7 +100,7 @@ class AndroidBrowserFixture {
 }
 
 class Activity extends Context {
-    boolean failStart, blockStart;
+    boolean failStart, blockStart, closed;
     int launches, code, finished;
     Intent intent;
     void startActivityForResult(Intent intent, int code) {
@@ -111,6 +111,9 @@ class Activity extends Context {
         launches++;
     }
     void finishActivity(int code) { finished = code; }
+    protected void onCreate(Bundle state) {}
+    Intent getIntent() { return intent; }
+    void finish() { closed = true; }
 }
 
 class Context {
@@ -123,6 +126,7 @@ class PackageManager {
     final List<ResolveInfo> activities = new ArrayList<>();
     final Set<String> services = new HashSet<>();
     ResolveInfo preferred;
+    boolean httpsAvailable = true;
 
     ResolveInfo add(String pkg, boolean tabs, int authorities, int launchMode) {
         ResolveInfo candidate = new ResolveInfo();
@@ -137,7 +141,7 @@ class PackageManager {
     List<ResolveInfo> queryIntentActivities(Intent view, int flags) {
         if (!view.action.equals(Intent.ACTION_VIEW) || !Intent.CATEGORY_BROWSABLE.equals(view.category)
                 || flags != (MATCH_DEFAULT_ONLY | GET_RESOLVED_FILTER)) throw new AssertionError("web provider query");
-        return activities;
+        return !httpsAvailable && "https".equals(view.getData().getScheme()) ? List.of() : activities;
     }
     ResolveInfo resolveService(Intent service, int flags) {
         if (!service.action.equals("android.support.customtabs.action.CustomTabsService") || service.pkg == null)
@@ -176,6 +180,7 @@ class Intent {
     Bundle extras;
     Intent(String action) { this(action, null); }
     Intent(String action, Uri uri) { this.action = action; this.uri = uri; }
+    String getAction() { return action; }
     Uri getData() { return uri; }
     Intent addCategory(String value) { category = value; return this; }
     Intent setPackage(String value) { pkg = value; return this; }
@@ -188,6 +193,7 @@ class Uri {
     static Uri parse(String value) { return new Uri(value); }
     Uri normalizeScheme() { return this; }
     String getScheme() { return URI.create(value).getScheme(); }
+    @Override public String toString() { return value; }
 }
 class Bundle {
     final Map<String, Object> values = new HashMap<>();
@@ -197,9 +203,18 @@ class Bundle {
 }
 class ActivityNotFoundException extends RuntimeException {}
 class JSONObject {
-    final Map<String, String> values;
-    JSONObject(Map<String, String> values) { this.values = values; }
-    String optString(String key) { return values.getOrDefault(key, ""); }
+    final Map<String, Object> values;
+    JSONObject(Map<String, Object> values) { this.values = values; }
+    String optString(String key) { return values.getOrDefault(key, "").toString(); }
+    boolean optBoolean(String key) { return Boolean.parseBoolean(optString(key)); }
+    JSONObject optJSONObject(String key) { return (JSONObject) values.get(key); }
+}
+class JSON {
+    static JSONObject object(Object... pairs) {
+        Map<String, Object> values = new HashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) values.put((String) pairs[i], pairs[i + 1]);
+        return new JSONObject(values);
+    }
 }
 class Services {
     static JSONObject outcome(String status, String message) {

@@ -211,8 +211,9 @@ $env:GOWORK = 'off'
 go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg ./examples/starter/starter --out dist/mobile/android-browser
 ```
 
-`open-url/v1` is the external handoff. Android OAuth sign-in is tracked
-in [issue #111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
+`open-url/v1` is the external handoff. Use the separate
+[OAuth service](authentication.md#android-oauth-setup) for authorization code
+flows with a registered callback.
 
 ## Opening web URLs and receiving Android App Links
 
