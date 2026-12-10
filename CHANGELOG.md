@@ -350,6 +350,11 @@ This repository holds two Go modules, tagged separately:
   [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.
+- Win32 screens advertise `print/v1` with the `pdf` operation when the
+  Windows print and PDF APIs are available. Notes offers **Print PDF** on
+  Win32 attachment sheets and in **More** on the attachment detail; the print
+  dialog belongs to the window or sheet that asked. See
+  [Print a PDF on Windows](docs/files-services.md#print-a-pdf-on-windows).
 - Win32 and Windows GPU screens draw read-only `nativeui.Screen.Progress`
   indicators through `progress/v1`. The Gallery includes a progress demo.
 - The Win32 window draws attachment cards, image thumbnails and read-only
