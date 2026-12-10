@@ -89,6 +89,7 @@ import java.util.*;
 
 class AppEventHelloChecks {
     static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }

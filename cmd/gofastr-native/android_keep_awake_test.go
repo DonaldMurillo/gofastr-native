@@ -29,14 +29,15 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 	}
 	for _, check := range []struct{ start, end, call string }{
 		{"protected void onResume()", "public void onConfigurationChanged", "keepAwake.resume()"},
-		{"protected void onResume()", "public void onConfigurationChanged", "apply(frame,response,reply,-1,null,null)"},
+		{"protected void onResume()", "public void onConfigurationChanged", "applyDeferred(frame)"},
+		{"private void applyDeferred(", "private void apply(Frame f,", "apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null)"},
 		{"protected void onPause()", "protected void onSaveInstanceState", "keepAwake.pause()"},
 		{"protected void onDestroy()", "JSONObject command", "keepAwake.dispose()"},
 		{"private void show(Frame frame)", "private void toolbar", "keepAwake.show(frame,getWindow())"},
 		{"private void show(Frame frame)", "private void toolbar", "keepAwake.show(frame,window)"},
 		{"void dispose() {", "private static class ComponentSlot", "keepAwake.release(this)"},
 		{"private void mutate(", "private void fenceNavigation", "KeepAwake.Scope scope=keepAwake.capture(f)"},
-		{"private void apply(", "private void ack", `services.run(service,admittedAction,f==current?f:null,scope,`},
+		{"private void apply(Frame f,", "private void ack", `services.run(service,admittedAction,f==current?f:null,scope,`},
 	} {
 		if !strings.Contains(androidJavaSection(t, activity, check.start, check.end), check.call) {
 			t.Errorf("%s is missing %s", check.start, check.call)

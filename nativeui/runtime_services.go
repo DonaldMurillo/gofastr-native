@@ -42,6 +42,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if brightness := definition.Brightness; brightness != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityWindowBrightness, string(brightness.Operation)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
+		return
+	}
 	if definition.Speech != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
 		return

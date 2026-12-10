@@ -85,6 +85,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
+- [App window brightness](#app-window-brightness) is a temporary override for
+  the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
   Go action. Sharing uses private, randomly named content URIs with temporary
   grants. Transfer storage is capped and old transfers expire after 24 hours.
@@ -177,6 +179,39 @@ no build flag or permission.
 
 In the Device features example, open **Device and battery** and choose
 **Keep screen awake** or **Allow screen sleep** from the action menu.
+
+## App window brightness
+
+Native Android advertises `nativeui.CapabilityWindowBrightness`
+(`window-brightness/v1`) with the `set` and `reset` operations. Use
+`Contract.OperationSupport` to check each operation. Discovery leaves the
+window untouched. Only a Go-admitted service can start an override.
+
+Return a `nativeui.ServiceRequest` from an explicit screen action and register
+its ID in the route's `Services` map. For example, using `device/brightness`:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "brightness",
+    Brightness: &brightness.Request{Operation: brightness.Set, Percent: new(40)},
+}}, nil
+```
+
+`Set` takes a whole percent from 0 to 100 inclusive. Use
+`&brightness.Request{Operation: brightness.Reset}` to restore the previous
+window value. `Reset` succeeds if the screen has no override. The service
+returns a status and a message. `completed` means Android accepted the window
+attribute, which can differ from the physical brightness of the panel.
+
+The focused foreground activity window owns the Android attribute. The screen
+that set it owns the override until reset, departure, loss of window focus,
+backgrounding, or activity destruction. Setting it again on that screen keeps
+the original value for reset. Returning to the screen requires a new action.
+The service leaves system brightness settings, the screen's controls, and its
+draft intact.
+
+In native Android Gallery, open **Device**, then **Window brightness**. Choose
+**Set to 40%**, then **Reset**, or switch tabs to release the override.
 
 ## Bluetooth LE discovery
 
