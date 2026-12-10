@@ -185,6 +185,10 @@ This repository holds two Go modules, tagged separately:
   documents up to 1 MiB. Export leaves the current draft open for editing.
 - Win32 and Windows GPU can send text through the Windows Share chooser.
   The result confirms handoff to the chooser and leaves the editor draft open.
+- Win32 and Windows GPU can share up to four documents through the Windows
+  Share chooser via `sharing.ShareFiles`, with a combined limit of 1 MiB. Staged
+  copies can stay in the user's temporary folder for up to 15 minutes after
+  handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
 - Forms can declare a `slider` field with a bounded, whole-number

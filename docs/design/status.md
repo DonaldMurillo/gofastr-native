@@ -727,14 +727,16 @@ acknowledgement was lost. Live clipboard and cross-application round trips,
 hardware acceptance, screen-reader checks and other-platform runtime
 acceptance for clipboard images: NOT RUN.
 
-On supported Windows systems, Win32 and GPU advertise `text` for
-`sharing/v1`. An explicit action hands bounded text and its optional title
-to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
-sheet is open. GPU sheets and panes use the GPU window's HWND. Requests
-with attachments receive an unsupported result.
+On supported Windows systems, Win32 and GPU advertise `text` and `files`
+for `sharing/v1`. An explicit action can hand off bounded text or up to
+four app-owned documents with at most 1 MiB of combined decoded bytes.
+The file operation also accepts text and a title. Win32 uses the sheet's
+HWND when a modal sheet is open. GPU sheets and panes use the GPU window's
+HWND. See [the Windows file sharing contract](device-services.md#sharing-files-on-windows).
 
 Windows can report cancellation through the share package. A completed
-result confirms that the chooser received the text. Delivery is unconfirmed.
+result confirms that Windows received the package for its chooser.
+Delivery is unconfirmed.
 If the chooser gave no ending event, the window settles the handoff when
 focus returns or after a wait of up to 30 seconds. The open editor keeps
 its draft through settlement.
@@ -753,6 +755,17 @@ cancellation and failure, owner loss, invalid input, repeated invocation
 and release of the WinRT delegate. Chooser dismissal, actual recipient
 delivery, modal sheet sharing and hardware and accessibility checks for
 sharing: NOT RUN.
+
+On Windows 10 22H2, a CLI-built file-sharing fixture opened Windows Share
+from both Win32 and GPU. Each chooser showed the first fixture filename,
+one additional item, and the expected total of 29 bytes. The first Win32
+attempt showed the system's "Try that again" message. A repeat opened the
+file summary and target list. The Windows package fixture read back the
+exact filenames and bytes, including case-equivalent names and an empty
+file. Controller and host fixtures covered draft preservation, cancellation
+cleanup, and owner destruction. Chooser Copy could not be activated through
+the test controls. Recipient, live cancellation, and modal sheet checks for
+file sharing: NOT RUN.
 
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
