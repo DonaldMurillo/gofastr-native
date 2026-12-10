@@ -143,6 +143,29 @@ screen's buffer and revision, checkpoints 250 ms after typing stops, and
 sends `leave` before a dirty form closes. Commands run one at a time off
 the window thread, in the order they were made.
 
+### Keyboard shortcuts for screen actions
+
+The Win32 and Windows GPU renderers run named screen actions from an
+optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
+
+```go
+nativeui.Action{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}
+```
+
+Use `Ctrl+S` or `Ctrl+Shift+S` with one uppercase ASCII letter in place
+of S. Either form reserves A, C, H, I, J, M, V, X, Y and Z for editing
+and control input. Screen validation rejects unsupported spelling and
+duplicate chords within one screen. Different screens can reuse a chord.
+Renderers without shortcut support ignore the field and still show the
+action.
+
+The foreground window handles a fresh key press for its one visible
+pane. In a split view, focus must be in the pane that owns the action.
+An open sheet owns the shortcuts until it closes. Composition, menus
+and popup controls take precedence. Invoking a shortcut uses the same
+action handler, form values and pending-action guards as the button.
+Bindings live inside the app window.
+
 ## Linux: GTK 4
 
 `render/linux` is written in Go over GTK 4, in the same process as the
