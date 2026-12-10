@@ -20,6 +20,10 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar = true
+	a.OAuthRedirect, err = parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme)
+	if err != nil {
+		t.Fatal(err)
+	}
 	directory, sources := androidHostSources(t, &a)
 	for _, kind := range []string{"file", "component", "service"} {
 		files, err := scaffoldFiles("example.android-"+kind+"/v1", kind, "adapter")
@@ -40,7 +44,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "CalendarEvents", "MotionSensors", "MotionEventRelay", "Contacts", "ThermalStatus", "ThermalStatus$Api29"} {
+	for _, class := range []string{"DeviceLocation", "CalendarEvents", "MotionSensors", "MotionEventRelay", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "OAuthLogin", "OAuthCallbackActivity"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
@@ -63,7 +67,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wellFormed(t, "native Android manifest", manifest)
-	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS"} {
+	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity"} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
 		}
