@@ -42,6 +42,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
+		return
+	}
 	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")

@@ -97,6 +97,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(orientationConstants, -1) {
 		orientationOperations = append(orientationOperations, match[1])
 	}
+	statusBar := read("render/android/StatusBar.java")
+	statusBarCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(statusBar)
+	if len(statusBarCapability) != 2 || !strings.Contains(androidHello, `caps.put(StatusBar.CAPABILITY, "available")`) {
+		t.Fatal("could not find the Android status-bar capability declaration")
+	}
+	android[statusBarCapability[1]] = "available"
+	var statusBarOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
+		statusBarOps = append(statusBarOps, match[1])
+	}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -140,8 +150,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
-			operations = windowsGPUOperations
 		} else if match[1] == "CapabilityOCR" {
+			// OCR is Windows GPU only; both Windows renderers print.
 			operations = windowsGPUOperations
 		}
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
@@ -197,6 +207,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[orientation[1]]; !slices.Equal(modes, orientationOperations) {
 					t.Errorf("orientation operations are %v in the profile and %v in the renderer", modes, orientationOperations)
+				}
+				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
+					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
 				}
 			}
 			if profile.Name == "uikit" {

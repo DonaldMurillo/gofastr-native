@@ -54,6 +54,7 @@ type Node struct {
 	card                  *mediaCard
 	table                 *screenTable
 	accessName            string
+	bold                  []textRun // bold byte ranges in a read-only text area
 	dropFile              func(path string)
 	help                  string
 	returnFocus           string

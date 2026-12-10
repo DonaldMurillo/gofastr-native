@@ -72,7 +72,9 @@ type session struct {
 	// changed marks edits the runtime has not acknowledged.
 	changed bool
 	serial  int
-	listKey int // survives a refresh of the same sectioned list
+	// paneSerial identifies the displayed pane across read-only refreshes.
+	paneSerial int
+	listKey    int // survives a refresh of the same sectioned list
 	// row is the parent list row that opened this screen, or -1.
 	row int
 	// destination is the route of that row. Rows can move when the list
@@ -127,7 +129,7 @@ type secureInput struct {
 
 func (s *session) isForm() bool { return s.screen.Form != nil }
 
-func (s *session) key() string { return fmt.Sprint(s.serial) }
+func (s *session) key() string { return fmt.Sprint(s.paneSerial) }
 
 // dirty reports unsaved edits, typed or restored from a draft.
 func (s *session) dirty() bool {
@@ -1519,8 +1521,9 @@ func (c *Controller) reload(then func()) {
 		c.open(old.screen.Route, values, func(fresh *session) {
 			if at := slices.Index(c.stack, old); at >= 0 {
 				c.adopt(old, fresh)
-				if old.screen.Progress != nil && fresh.screen.Progress != nil {
-					fresh.serial = old.serial
+				if old.screen.RichText != nil && fresh.screen.RichText != nil ||
+					old.screen.Progress != nil && fresh.screen.Progress != nil {
+					fresh.paneSerial = old.paneSerial
 				}
 				fresh.pending = old.pending
 				c.stack[at] = fresh
@@ -1725,7 +1728,7 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 		c.serial++
 		c.opened++
 		fresh := &session{instance: reply.Instance, screen: *reply.Screen, media: c.renderer.mapMedia(*reply.Screen), editor: reply.Editor,
-			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, listKey: c.serial, row: -1, opened: c.opened}
+			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, paneSerial: c.serial, listKey: c.serial, row: -1, opened: c.opened}
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
 		}

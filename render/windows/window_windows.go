@@ -1,6 +1,7 @@
 package windows
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,7 @@ type button struct {
 type pane struct {
 	index                                                            int
 	back, anchor, heading, prompt, header, list, empty, footer, text uintptr
+	richText                                                         uintptr
 	flatList, groupedList                                            uintptr
 	groupIDs                                                         map[string]int32
 	nextGroupID                                                      int32
@@ -121,6 +123,8 @@ type window struct {
 	hwnd           uintptr
 	controller     *nativeframe.Controller
 	services       nativeframe.DesktopServices
+	cancelPrint    context.CancelFunc
+	printWorkers   sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
@@ -344,6 +348,7 @@ func (w *window) createControls() error {
 	}
 	w.nav = keep(w.create("LISTBOX", wsTabStop|wsVScroll|lbsNotify|lbsOwnerDrawFixed|lbsHasStrings|lbsNoIntegralHeight, ""))
 	w.onBase[w.nav] = true
+	hasRichEdit := richEdit.Load() == nil
 	for i := range w.panes {
 		p := &pane{index: i, hotRow: -1}
 		if i == 0 {
@@ -359,6 +364,9 @@ func (w *window) createControls() error {
 		p.heading = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.text = keep(w.create("EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
 		send(p.text, 0x00d3, 0x3, 0) // EM_SETMARGINS: no left or right margin
+		if hasRichEdit {
+			p.richText = keep(w.create("RICHEDIT50W", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
+		}
 		p.progressLabel = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.progressBar = keep(w.create("msctls_progress32", 0, ""))
 		p.prompt = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
@@ -499,6 +507,12 @@ func (w *window) setFonts() {
 		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.table, p.text, p.empty} {
 			send(hwnd, wmSetFont, w.fonts.body, 1)
 		}
+		if p.richText != 0 {
+			send(p.richText, wmSetFont, w.fonts.body, 1)
+			if p.view.RichText != nil {
+				w.setRichText(p.richText, p.view.RichText, false, false)
+			}
+		}
 		send(p.progressLabel, wmSetFont, w.fonts.body, 1)
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.footer} {
 			send(hwnd, wmSetFont, w.fonts.caption, 1)
@@ -555,6 +569,10 @@ func (w *window) applyTheme() {
 		send(p.table, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
 		send(p.table, lvmSetTextColor, 0, uintptr(w.colors.text))
 		themeControl(p.text, w.colors)
+		if p.richText != 0 {
+			themeControl(p.richText, w.colors)
+			setRichColor(p.richText, w.colors)
+		}
 		if setWindowTheme.Find() == nil && p.search != 0 {
 			name := "Explorer"
 			if w.colors.dark {
@@ -677,7 +695,7 @@ func (w *window) update() {
 	w.invalidateNotificationMenu()
 	w.syncFileDrops()
 	w.syncAppMenu()
-	w.updateSheet(frame.Sheet)
+	w.updateSheet(frame.Sheet, frame.Status)
 }
 
 // show draws frame in this window.
@@ -805,7 +823,7 @@ func (w *window) focusPane(p *pane) {
 	if w.focusForm(p) {
 		return
 	}
-	for _, hwnd := range []uintptr{p.list, p.table, p.text} {
+	for _, hwnd := range []uintptr{p.list, p.table, p.text, p.richText} {
 		if isVisible(hwnd) {
 			setFocus.Call(hwnd)
 			return
@@ -928,6 +946,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	w.updateTable(p, old.Table, reset)
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
+	w.updateRichText(p, old)
 	w.updateForm(p, view.Form)
 	w.updateProgress(p, old.Progress, view.Progress)
 	return w.updateMedia(p, old) || view.Table != nil && old.Table != nil && len(old.Table.Rows) != len(view.Table.Rows)
@@ -981,7 +1000,7 @@ func (w *window) hidePane(p *pane) {
 	for _, header := range p.tableHeaders {
 		visible(header.hwnd, false)
 	}
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.table, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.table, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -1002,13 +1021,16 @@ func (w *window) layout() {
 	}
 	area := clientRect(w.hwnd)
 	statusHeight := w.px(statusEP)
+	buttonHeight := 0
 	if w.owner != nil {
-		// A sheet has its button row where the window has its status.
-		statusHeight = w.px(buttonEP) + 2*w.px(marginEP)
+		buttonHeight = w.px(buttonEP) + 2*w.px(marginEP)
+		if w.frame.Status == "" {
+			statusHeight = 0
+		}
 	}
-	contentBottom := int32(max(0, area.height()-statusHeight))
+	contentBottom := int32(max(0, area.height()-statusHeight-buttonHeight))
 	if w.owner != nil {
-		w.layoutSheetButtons(area, int(contentBottom))
+		w.layoutSheetButtons(area, int(contentBottom)+statusHeight)
 	}
 	w.navWidth = 0
 	if len(w.frame.Tabs) > 0 {
@@ -1126,6 +1148,8 @@ func (w *window) layoutPane(p *pane, b rect) {
 		w.layoutForm(p, left, y, width, bottom)
 	} else if view.Text != "" {
 		w.placeText(p, left, y, width, bottom-y)
+	} else if view.RichText != nil {
+		move(p.richText, left, y, width, bottom-y)
 	}
 }
 
@@ -1709,6 +1733,10 @@ func (w *window) close() {
 }
 
 func (w *window) destroy() {
+	if w.cancelPrint != nil {
+		w.cancelPrint()
+		w.printWorkers.Wait()
+	}
 	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {
@@ -1721,8 +1749,9 @@ func (w *window) destroy() {
 		w.access.clear(w.nav)
 	}
 	for _, p := range w.panes {
-		if p != nil && p.search != 0 {
+		if p != nil {
 			w.access.clear(p.search)
+			w.access.clear(p.richText)
 		}
 	}
 	if w.sheet != nil {

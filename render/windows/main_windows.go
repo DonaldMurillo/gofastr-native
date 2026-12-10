@@ -2,11 +2,13 @@ package windows
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -61,6 +63,10 @@ func (w *window) bindController(dir string) {
 		w.pdf.decode = winhost.DecodePDF
 	}
 	r := rendererWithPDF(w.pdf.decode)
+	if w.panes[0].richText == 0 {
+		r.Capabilities = maps.Clone(r.Capabilities)
+		delete(r.Capabilities, nativeui.CapabilityRichText)
+	}
 	r.FileDrop = winhost.ShellDropsAvailable()
 	w.controller = nativeframe.NewController(r, w.app, w.files, w.runner)
 }

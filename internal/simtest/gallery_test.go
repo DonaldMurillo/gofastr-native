@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/secure-text" || row.Destination == "/gallery/slider" || row.Destination == "/lists/sections" || row.Destination == "/lists/reorder" {
+			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/secure-text" || row.Destination == "/gallery/slider" || row.Destination == "/lists/sections" || row.Destination == "/lists/reorder" || row.Destination == "/gallery/rich-text" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -102,6 +102,8 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("number field refuses", chromedp.Navigate(origin+"/gallery/number"), bodyHas("Screen unavailable"),
 		bodyHas("Open it in the Windows native or GPU renderer."))
 	run("progress refuses", chromedp.Navigate(origin+"/gallery/progress"), bodyHas("progress/v1"))
+	run("rich text refuses", chromedp.Navigate(origin+"/gallery/rich-text"), bodyHas("Screen unavailable"),
+		bodyHas("This screen needs rich text."))
 	run("secure text field refuses", chromedp.Navigate(origin+"/gallery/secure-text"), bodyHas("Screen unavailable"),
 		bodyHas("This screen needs a secure text field."))
 	run("slider refuses", chromedp.Navigate(origin+"/gallery/slider"), bodyHas("Screen unavailable"), bodyHas("This screen needs a slider."))

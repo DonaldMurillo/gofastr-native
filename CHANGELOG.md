@@ -21,6 +21,9 @@ This repository holds two Go modules, tagged separately:
   typed result. See [Android clipboard access](docs/android.md#clipboard).
 - Native Android screens can request portrait, landscape, or restoration of the
   previous [app orientation preference](docs/android.md#app-orientation).
+- Native Android screens can set light or dark status-bar icons and restore
+  the app theme through `status-bar/v1`. The override ends when the screen or
+  Activity leaves the foreground. See [status-bar appearance](docs/android.md#status-bar-appearance).
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
@@ -108,6 +111,9 @@ This repository holds two Go modules, tagged separately:
 - WebView screens can scan barcodes in a selected JPEG or PNG through
   `scanner/v1` when the browser provides barcode detection. See
   [selected-image scanning](docs/scanner.md#webview-selected-images).
+- WebView screens can request `scanner/v1` live camera scanning when the
+  document supports video capture and the browser provides barcode detection.
+  See [live camera scanning](docs/scanner.md#webview-live-camera).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
@@ -231,6 +237,8 @@ This repository holds two Go modules, tagged separately:
   handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support read-only `Screen.RichText` with literal text
+  and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Win32 and Windows GPU support [shared sortable tables](docs/design/component-contracts.md#sortable-tables)
   with text and integer columns. Selection follows the row ID when the table
   is sorted or refreshed, and an open detail keeps its draft.
@@ -353,6 +361,11 @@ This repository holds two Go modules, tagged separately:
   [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.
+- Win32 screens advertise `print/v1` with the `pdf` operation when the
+  Windows print and PDF APIs are available. Notes offers **Print PDF** on
+  Win32 attachment sheets and in **More** on the attachment detail; the print
+  dialog belongs to the window or sheet that asked. See
+  [Print a PDF on Windows](docs/files-services.md#print-a-pdf-on-windows).
 - Win32 and Windows GPU screens draw read-only `nativeui.Screen.Progress`
   indicators through `progress/v1`. The Gallery includes a progress demo.
 - The Win32 window draws attachment cards, image thumbnails and read-only
