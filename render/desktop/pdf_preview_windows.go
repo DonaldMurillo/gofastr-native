@@ -32,48 +32,70 @@ var (
 
 func platformPDFDecoder() pdfDecoder { return decodeWindowsPDF }
 
-func decodeWindowsPDF(ctx context.Context, file *files.Document, index uint32) (image.Image, uint32, error) {
+func decodeWindowsPDF(ctx context.Context, file *files.Document, index uint32) (bitmap image.Image, total uint32, err error) {
+	err = withWindowsPDF(ctx, file, func(document *pdfCOM, count uint32) error {
+		if index >= count {
+			return errors.New("PDF page does not exist")
+		}
+		page, err := windowsPDFPage(document, index)
+		if err != nil {
+			return err
+		}
+		defer page.release()
+		total = count
+		bitmap, err = renderPDFPage(ctx, page)
+		return err
+	})
+	return bitmap, total, err
+}
+
+func withWindowsPDF(ctx context.Context, file *files.Document, use func(*pdfCOM, uint32) error) error {
 	if err := validatePDFDocument(file); err != nil {
-		return nil, 0, err
+		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return err
 	}
+	return withWindowsPDFThread(func() error {
+		document, err := loadPDF(ctx, file.Data)
+		if err != nil {
+			return err
+		}
+		defer document.release()
+		var count uint32
+		if err := document.call(7, uintptr(unsafe.Pointer(&count))); err != nil { // IPdfDocument.PageCount
+			return err
+		}
+		return use(document, count)
+	})
+}
+
+func withWindowsPDFThread(use func() error) error {
 	for _, proc := range []*windows.LazyProc{pdfRoInitialize, pdfRoUninitialize, pdfCreateString, pdfDeleteString, pdfGetActivationFactory, pdfActivateInstance, pdfCreateStream, pdfWrapStream} {
 		if err := proc.Find(); err != nil {
-			return nil, 0, fmt.Errorf("%w: %v", errPDFUnavailable, err)
+			return fmt.Errorf("%w: %v", errPDFUnavailable, err)
 		}
 	}
 	// WinRT initialization and all interface calls stay on the worker's MTA thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if hr, _, _ := pdfRoInitialize.Call(1); int32(hr) < 0 { // RO_INIT_MULTITHREADED
-		return nil, 0, fmt.Errorf("%w: RoInitialize HRESULT %#08x", errPDFUnavailable, uint32(hr))
+		return fmt.Errorf("%w: RoInitialize HRESULT %#08x", errPDFUnavailable, uint32(hr))
 	}
 	defer pdfRoUninitialize.Call()
 
-	document, err := loadPDF(ctx, file.Data)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer document.release()
-	var count uint32
-	if err := document.call(7, uintptr(unsafe.Pointer(&count))); err != nil { // IPdfDocument.PageCount
-		return nil, 0, err
-	}
-	if index >= count {
-		return nil, 0, errors.New("PDF page does not exist")
-	}
-	var page *pdfCOM
-	if err := document.call(6, uintptr(index), uintptr(unsafe.Pointer(&page))); err != nil { // IPdfDocument.GetPage
-		return nil, 0, err
-	}
-	defer page.release()
-	bitmap, err := renderPDFPage(ctx, page)
-	return bitmap, count, err
+	return use()
 }
 
-func loadPDF(ctx context.Context, data []byte) (*pdfCOM, error) {
+func windowsPDFPage(document *pdfCOM, index uint32) (*pdfCOM, error) {
+	var page *pdfCOM
+	if err := document.call(6, uintptr(index), uintptr(unsafe.Pointer(&page))); err != nil { // IPdfDocument.GetPage
+		return nil, err
+	}
+	return page, nil
+}
+
+func windowsPDFFactory() (*pdfCOM, error) {
 	name, err := pdfClass("Windows.Data.Pdf.PdfDocument")
 	if err != nil {
 		return nil, err
@@ -83,6 +105,14 @@ func loadPDF(ctx context.Context, data []byte) (*pdfCOM, error) {
 	hr, _, _ := pdfGetActivationFactory.Call(name, uintptr(unsafe.Pointer(&iidPDFDocumentStatics)), uintptr(unsafe.Pointer(&factory)))
 	if int32(hr) < 0 {
 		return nil, fmt.Errorf("%w: PdfDocument activation HRESULT %#08x", errPDFUnavailable, uint32(hr))
+	}
+	return factory, nil
+}
+
+func loadPDF(ctx context.Context, data []byte) (*pdfCOM, error) {
+	factory, err := windowsPDFFactory()
+	if err != nil {
+		return nil, err
 	}
 	defer factory.release()
 	stream, input, err := pdfMemoryStream(data)
@@ -103,15 +133,15 @@ func loadPDF(ctx context.Context, data []byte) (*pdfCOM, error) {
 	return document, nil
 }
 
-func renderPDFPage(ctx context.Context, page *pdfCOM) (image.Image, error) {
+func windowsPDFPageDimensions(page *pdfCOM) (uint32, uint32, error) {
 	var size struct{ width, height float32 }
 	if err := page.call(10, uintptr(unsafe.Pointer(&size))); err != nil { // IPdfPage.Size
-		return nil, err
+		return 0, 0, err
 	}
-	width, height, err := pdfRasterDimensions(float64(size.width), float64(size.height))
-	if err != nil {
-		return nil, err
-	}
+	return pdfRasterDimensions(float64(size.width), float64(size.height))
+}
+
+func windowsPDFRenderOptions() (*pdfCOM, error) {
 	name, err := pdfClass("Windows.Data.Pdf.PdfPageRenderOptions")
 	if err != nil {
 		return nil, err
@@ -122,7 +152,15 @@ func renderPDFPage(ctx context.Context, page *pdfCOM) (image.Image, error) {
 		return nil, fmt.Errorf("%w: PdfPageRenderOptions activation HRESULT %#08x", errPDFUnavailable, uint32(hr))
 	}
 	defer instance.release()
-	options, err := instance.query(&iidPDFRenderOptions)
+	return instance.query(&iidPDFRenderOptions)
+}
+
+func renderPDFPage(ctx context.Context, page *pdfCOM) (image.Image, error) {
+	width, height, err := windowsPDFPageDimensions(page)
+	if err != nil {
+		return nil, err
+	}
+	options, err := windowsPDFRenderOptions()
 	if err != nil {
 		return nil, err
 	}

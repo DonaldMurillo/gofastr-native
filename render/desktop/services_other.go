@@ -2,6 +2,15 @@
 
 package desktop
 
-import "github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+import (
+	"context"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
 
 func platformServices(func(func())) nativeframe.DesktopServices { return nativeframe.DesktopServices{} }
+
+func (*screens) platformPDFPrinter(context.Context) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
+	return nil
+}

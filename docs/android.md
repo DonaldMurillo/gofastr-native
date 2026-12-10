@@ -26,6 +26,10 @@ Opt-in [background refresh](background-refresh.md) runs the bound package's
 an activity. Enable `--background-refresh` for the native renderer. No
 WorkManager, AndroidX, or Gradle dependency is added.
 
+Use [named background jobs](background-refresh.md#named-jobs-on-android) for
+independent one-shot or periodic Go handlers. Declare their names with
+`--android-background-jobs`.
+
 - Native lists, search, collapsed filters, refresh, accumulated paging,
   stable-ID selection, row action menus, and declared swipe actions.
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
@@ -71,6 +75,9 @@ WorkManager, AndroidX, or Gradle dependency is added.
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
   subscription.
+- [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
+  availability independently. A visible activity observes a sensor only while
+  Go has an active subscription for it. No build flag or permission is required.
 - Clipboard writes and rich sharing require an admitted Go action. Sharing uses
   private, randomly named content URIs with temporary grants. Transfer storage is
   capped and old transfers expire after 24 hours. Closing the share sheet does not
@@ -212,8 +219,9 @@ $env:GOWORK = 'off'
 go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg ./examples/starter/starter --out dist/mobile/android-browser
 ```
 
-`open-url/v1` is the external handoff. Android OAuth sign-in is tracked
-in [issue #111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
+`open-url/v1` is the external handoff. Use the separate
+[OAuth service](authentication.md#android-oauth-setup) for authorization code
+flows with a registered callback.
 
 ## Opening web URLs and receiving Android App Links
 

@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.hardware.Sensor;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -41,6 +42,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     protected abstract Backend createBackend();
     protected String urlScheme() { return ""; }
+    protected String oauthRedirectURI() { return ""; }
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
     protected boolean cameraEnabled() { return false; }
     protected boolean microphoneEnabled() { return false; }
@@ -53,6 +55,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean biometricsEnabled() { return false; }
     protected boolean widgetsEnabled() { return false; }
     protected boolean backgroundRefreshEnabled() { return false; }
+    protected Map<String, Integer> backgroundJobIDs() { return java.util.Collections.emptyMap(); }
     protected IAP createIAP(BooleanSupplier foreground) { return null; }
     private static final ExecutorService lifecycle = Executors.newSingleThreadExecutor();
     final ExecutorService workers = Executors.newFixedThreadPool(4);
@@ -60,6 +63,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
     // Network and battery each hold an independent long poll.
     private final ExecutorService eventWaits = Executors.newFixedThreadPool(2);
+    private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
     private boolean backendAcquired;
@@ -72,6 +76,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private FrameLayout viewport;
     private Frame current;
     private boolean destroyed, started, foreground, navigationPending;
+    private long foregroundGeneration;
     private int watchGeneration;
     private int privacyGeneration;
     private boolean privacyLockPending;
@@ -86,6 +91,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
         services = new Services(this, backend.streamFiles(), state);
+        if (services.isOAuthCallback(getIntent())) setIntent(new Intent(Intent.ACTION_MAIN));
         if (incomingSharesEnabled()) captureIncomingShare(getIntent(), state);
         shell = column(); shell.setBackgroundColor(background());
         shell.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -115,23 +121,31 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(networkStatusEnabled())caps.put("network/v1", "available");
                 caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("sign-in-with-apple/v1", "unavailable");
-                caps.put("oauth-web-login/v1", "unavailable");
+                boolean oauth = services.supportsOAuth();
+                caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
                 List<String> contactModes = Contacts.modes(this);
+                List<String> motionSensors = MotionSensors.available(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
+                caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
+                if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));
+                if (!motionSensors.isEmpty()) {
+                    caps.put(MotionSensors.CAPABILITY, "available");
+                    operations.put(MotionSensors.CAPABILITY, motionSensors);
+                }
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -143,12 +157,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONArray deviceInfo = acceptedOperations == null ? null : acceptedOperations.optJSONArray("deviceinfo/v1");
                 boolean canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
                 boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
+                JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
+                boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
+                boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
                 main.post(() -> {
                     if (destroyed) return;
                     if (eventSource) {
+                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope
+                                ? new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,
+                                        hasAccelerometer ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_ACCELEROMETER, sample) : null,
+                                        hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null)
+                                : null;
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
-                                canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null);
+                                canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null, motionEvents);
+                        events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
                     }
                     started = true;
@@ -176,6 +199,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onResume() {
         super.onResume();
         foreground=true;
+        if (events != null) events.motionVisibility(hasWindowFocus());
         services.resume();
         reopenLocked();
         if(current!=null){
@@ -184,7 +208,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(frame.deferredResponse!=null){
                 JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
                 frame.deferredResponse=null;frame.deferredReply=null;
-                apply(frame,response,reply);
+                apply(frame,response,reply,-1);
             }
             if(current!=null)current.resumeComponents();
             if(!frame.busy)watch(frame);
@@ -198,8 +222,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(android.os.Build.VERSION.SDK_INT >= 26 && !dark()) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (events != null) events.motionVisibility(foreground && focused);
+    }
+
     @Override protected void onPause() {
-        foreground=false; stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
+        foregroundGeneration++;
+        foreground=false;
+        if (events != null) events.motionVisibility(false);
+        stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
     }
@@ -231,6 +263,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(!found)return;
         privacyGeneration++;navigationPending=false;privacyLockPending=true;
         if(current!=null && current.retired) {
+            services.cancelOAuth();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -246,7 +279,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         else refresh(current);
     }
     @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent); setIntent(intent); String route=routeFrom(intent);
+        super.onNewIntent(intent);
+        if (services.isOAuthCallback(intent)) return;
+        setIntent(intent); String route=routeFrom(intent);
         if (incomingSharesEnabled()) captureIncomingShare(intent, null);
         if(!route.isEmpty()) { if(current!=null) navigate(route); else pendingRoute=route; }
     }
@@ -284,7 +319,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
-        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown();
+        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown(); motionWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
@@ -319,9 +354,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         try {
             JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
             JSONObject error = result.optJSONObject("error");
+            if (error != null && "nativeui: invalid capability \"motion/v1\"".equals(error.optString("message"))) {
+                omitMotion(hello);
+                result = command(JSON.object("kind", "hello", "hello", hello));
+                error = result.optJSONObject("error");
+            }
             if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
             // A binding built against an older Go runtime can still render.
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            omitMotion(hello);
             if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
             hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
             return command(JSON.object("kind", "hello", "hello", hello));
@@ -329,9 +370,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            omitMotion(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
+    }
+    private static void omitMotion(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
+        hello.getJSONObject("operations").remove(MotionSensors.CAPABILITY);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));
@@ -564,6 +610,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         if(f.busy || f.retired || destroyed)return;
+        // A pause ends the foreground action's authority to open a sign-in tab.
+        long actionGeneration = foreground && "action".equals(kind) ? foregroundGeneration : -1;
         f.busy=true; stopWatch(); toolbar(); main.removeCallbacks(f.checkpointTask);
         String id=UUID.randomUUID().toString(); JSONObject req=request(f,kind); put(req,"requestId",id);
         if(extra!=null) { JSONObject values=req.optJSONObject("values"); for(Map.Entry<String,String> e:extra.entrySet())put(values,e.getKey(),e.getValue()); }
@@ -583,7 +631,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled,actionGeneration);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -599,7 +647,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision);
-                    if(response!=null) apply(f,response,settled);
+                    if(response!=null) apply(f,response,settled,actionGeneration);
                     if(f.checkpointDeferred) { f.checkpointDeferred=false; checkpoint(f,null); }
                     if(f==current && !f.busy && presentation==null && !services.busy())watch(f);
                 });
@@ -612,7 +660,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(response!=null && response.has("navigation")){response.remove("navigation");Map<String,String> ids=JSON.values(reply.optJSONObject("effectIds"));ack(f,ids.get("navigation"),"navigation/v1","cancelled");f.status("Your latest changes are still a draft.");}
         f.checkpointDeferred=true;
     }
-    private void apply(Frame f,JSONObject response,JSONObject reply) {
+    private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration) {
         if(f.retired)return;
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
@@ -637,7 +685,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String id=reply.optString("fileId");
             services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
-        if(response.has("service")) services.run(response.optJSONObject("service"),result -> mutate(f,"service-result",JSON.object("serviceId",reply.optString("serviceId"),"serviceResult",result),null,null,null));
+        if(response.has("service")) {
+            boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
+            services.run(response.optJSONObject("service"),admittedAction,result -> mutate(f,"service-result",JSON.object("serviceId",reply.optString("serviceId"),"serviceResult",result),null,null,null));
+        }
         if(nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void ack(Frame f,String id,String capability,String status) {

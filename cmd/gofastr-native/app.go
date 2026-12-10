@@ -104,6 +104,7 @@ type app struct {
 	PlayBilling        playBillingConfig
 	ARCoreAAR          string
 	AndroidMapConfig   string
+	OAuthRedirect      androidOAuthRedirect
 	androidMapConfig   string
 	ARCoreComponents   string
 	AppGroup           string
@@ -111,8 +112,9 @@ type app struct {
 	// service on Android, that calls the bound package's
 	// BackgroundRefresh(timeoutMillis int64) error, cancelled by
 	// CancelBackgroundRefresh().
-	BackgroundRefresh bool
-	Extensions        []compiledExtension
+	BackgroundRefresh     bool
+	AndroidBackgroundJobs []androidJobDeclaration
+	Extensions            []compiledExtension
 	// NotificationAreaIcon enables the Win32 native host's shell icon.
 	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")

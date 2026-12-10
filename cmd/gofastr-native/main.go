@@ -78,6 +78,7 @@ Flags (build, run):
   --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
+  --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
   --secure-storage  enable Keychain/Keystore storage and authentication
@@ -91,6 +92,8 @@ Flags (build, run):
                 (iOS BGTaskScheduler, Android JobScheduler);
                 the --pkg package must export BackgroundRefresh(int64) error
                 and CancelBackgroundRefresh()
+  --android-background-jobs  comma-separated job names for native Android
+                the --pkg package must export PrepareBackgroundJob(string, int64) (*jobs.Run, error)
   --push        enable APNs registration (iOS native only)
   --app-group   iOS app-group identifier for share and widget extensions
   --push-config  Firebase google-services.json; enables Android FCM push
