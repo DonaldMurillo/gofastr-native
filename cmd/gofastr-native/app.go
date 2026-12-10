@@ -103,6 +103,8 @@ type app struct {
 	PlayBillingLibs    string
 	PlayBilling        playBillingConfig
 	ARCoreAAR          string
+	AndroidMapConfig   string
+	androidMapConfig   string
 	ARCoreComponents   string
 	AppGroup           string
 	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
@@ -111,6 +113,8 @@ type app struct {
 	// CancelBackgroundRefresh().
 	BackgroundRefresh bool
 	Extensions        []compiledExtension
+	// NotificationAreaIcon enables the Win32 native host's shell icon.
+	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")
 	// that WebView adapters in the app declare. Android WebView builds only.
 	WebViewFeatures []string

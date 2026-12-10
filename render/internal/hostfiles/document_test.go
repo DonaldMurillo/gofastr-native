@@ -124,7 +124,7 @@ func TestWriteFileKeepsExistingDestinationOnFailure(t *testing.T) {
 			if err := os.WriteFile(destination, []byte("existing"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err := WriteFile(destination, func(file *os.File) error {
+			err := writeFile(destination, func(file *os.File) error {
 				if filepath.Dir(file.Name()) != dir || file.Name() == destination {
 					t.Errorf("save must write to a sibling temporary file, got %s", file.Name())
 				}

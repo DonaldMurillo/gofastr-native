@@ -3,13 +3,83 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/device/iap"
 )
+
+func TestReadPlayBillingConfig(t *testing.T) {
+	encodeKey := func(key any) string {
+		t.Helper()
+		der, err := x509.MarshalPKIXPublicKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(der)
+	}
+	rsaKey := func(bits uint) *rsa.PublicKey {
+		// Parsing needs only a synthetic modulus of the required size.
+		modulus := new(big.Int).Lsh(big.NewInt(1), bits-1)
+		modulus.SetBit(modulus, 0, 1)
+		return &rsa.PublicKey{N: modulus, E: 65537}
+	}
+	key := encodeKey(rsaKey(2048))
+	products := []string{"demo.unlock", "demo.extra_1"}
+	excess := make([]string, iap.MaxProductIDs+1)
+	for i := range excess {
+		excess[i] = fmt.Sprintf("demo.item_%d", i)
+	}
+	for _, test := range []struct {
+		name, key string
+		products  []string
+		padding   string
+		wantError string
+	}{
+		{name: "valid", key: key, products: products},
+		{name: "quote", key: key, products: []string{`demo."unlock`}, wantError: "invalid or duplicate"},
+		{name: "backslash", key: key, products: []string{`demo.\unlock`}, wantError: "invalid or duplicate"},
+		{name: "uppercase", key: key, products: []string{"demo.Unlock"}, wantError: "invalid or duplicate"},
+		{name: "duplicate", key: key, products: []string{"demo.unlock", "demo.unlock"}, wantError: "invalid or duplicate"},
+		{name: "empty catalog", key: key, wantError: "must contain"},
+		{name: "too many products", key: key, products: excess, wantError: "must contain"},
+		{name: "non RSA key", key: encodeKey(make(ed25519.PublicKey, ed25519.PublicKeySize)), products: products, wantError: "2048-bit RSA"},
+		{name: "short RSA key", key: encodeKey(rsaKey(1024)), products: products, wantError: "2048-bit RSA"},
+		{name: "invalid Base64", key: "invalid base64", products: products, wantError: "Base64"},
+		{name: "oversized file", key: key, products: products, padding: strings.Repeat(" ", 16<<10), wantError: "at most 16 KiB"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "catalog.json")
+			data, err := json.Marshal(playBillingConfig{LicenseKey: test.key, Products: test.products})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, append(data, test.padding...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config, err := readPlayBillingConfig(file)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("readPlayBillingConfig error = %v, want %s", err, test.wantError)
+				}
+			} else if err != nil || config.LicenseKey != key || !slices.Equal(config.Products, products) {
+				t.Fatalf("valid configuration rejected or changed: %v", err)
+			}
+		})
+	}
+}
 
 func TestAndroidPlayBillingFakeClient(t *testing.T) {
 	javac, java := jdkTool("javac"), jdkTool("java")
@@ -27,6 +97,32 @@ func TestAndroidPlayBillingFakeClient(t *testing.T) {
 	run(javac, "--release", "11", "-encoding", "UTF-8", "-d", build, filepath.Join(src, "PlayPurchaseFlow.java"),
 		filepath.Join(src, "PlayPurchaseVerifier.java"), filepath.Join("testdata", "PlayPurchaseFlowTest.java"))
 	run(java, "-classpath", build, "dev.gofastr.nativeui.PlayPurchaseFlowTest")
+}
+
+func TestAndroidPlayBillingPurchaseGuards(t *testing.T) {
+	dir := filepath.Join("..", "..", "render", "android", "billing")
+	adapter := readBillingTestFile(t, filepath.Join(dir, "PlayBilling.java"))
+	extract := func(source, start, end string) string {
+		t.Helper()
+		_, body, found := strings.Cut(source, start)
+		if !found {
+			t.Fatalf("missing Play Billing fixture source %q", start)
+		}
+		if end != "" {
+			var ended bool
+			body, _, ended = strings.Cut(body, end)
+			if !ended {
+				t.Fatalf("missing Play Billing fixture boundary %q", end)
+			}
+		}
+		return start + body
+	}
+	fixture := readBillingTestFile(t, filepath.Join("testdata", "PlayBillingGuards.java"))
+	guards := extract(adapter, "public void perform(", "@Override public void close()") +
+		extract(adapter, "private List<Owned> purchases(", "private static Code response(")
+	fixture = strings.Replace(fixture, "// Adapter guards", guards, 1)
+	verifier := readBillingTestFile(t, filepath.Join(dir, "PlayPurchaseVerifier.java"))
+	runAndroidJavaFixture(t, "PlayBillingGuards", fixture+"\n"+extract(verifier, "final class PlayPurchaseVerifier", ""))
 }
 
 func TestAndroidPlayBillingOptIn(t *testing.T) {

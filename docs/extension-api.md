@@ -136,7 +136,7 @@ public final class AcmeStepsV1Service implements Extensions.ServiceFactory {
 |---|---|---|
 | every factory | `Map<String,String> capabilities(ExtensionHost)` | each declared capability as `available`, `fallback` or `unavailable`; never prompts |
 | `FileFactory` | `acquire(host, JSONObject request, Consumer<JSONObject> result)` | once, on main: `{"status":"completed","file":host.document(...)}` or another status |
-| `ComponentFactory` | `Component mount(host, JSONObject payload, Consumer<String> emit)` | a `Component` with `view()`, `update(payload, emit)`, `suspend()` and `dispose()` |
+| `ComponentFactory` | `Component mount(host, JSONObject payload, Consumer<String> emit)` | a `Component` with `view()`, `update(payload, emit)`, `resume()`, `suspend()` and `dispose()`. The default `resume()` does nothing. |
 | `ServiceFactory` | `perform(host, JSONObject request, Consumer<JSONObject> result)` | once: `{"status":"completed","result":{...}}` (a JSON object) or another status with an optional one-line `message` of at most 512 bytes. A result from another thread is moved to main; a late or second one is ignored. |
 
 An Android `ServiceFactory` can also implement `supportedOperations(host)`
@@ -155,7 +155,7 @@ details.
 | `post`, `postDelayed`, `removeCallbacks` | Main-thread work. |
 | `choose(Intent, Consumer<Uri>)` | Start an activity for a result inside the current file or service task. Cancellation and failure settle the task for you. |
 | `capturePhoto(Consumer<Uri>)`, `releaseCapture()` | The system camera into a private file; needs `--camera-usage`. |
-| `canUseCamera()`, `canUseMicrophone()` | Whether the app was built with that access. |
+| `canUseCamera()`, `canUseMicrophone()`, `canUseLocation()` | Whether the app was built with that access. |
 | `requestExtensionPermissions(String[], Consumer<Map<String,Boolean>>)` | Runtime permissions after a user action; survives activity recreation. |
 | `readBounded(InputStream, int)` | Read at most N bytes or fail. |
 | `document(name, mediaType, bytes)` | The `file` object of a completed file result. |
