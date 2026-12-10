@@ -71,6 +71,9 @@ independent one-shot or periodic Go handlers. Declare their names with
   mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery
   changes while the activity is visible and Go has a subscriber. Reads and
   subscriptions need no permission or build flag.
+- [Thermal status](deviceinfo.md#thermal-status-on-android) adds a `deviceinfo/v1`
+  snapshot and foreground subscriptions on API 29 and later. Apps discover
+  the two operations separately. No permission or build flag is required.
 - [Network status](network-status.md) offers snapshots and advertises
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
@@ -80,10 +83,10 @@ independent one-shot or periodic Go handlers. Declare their names with
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
-- Clipboard writes and rich sharing require an admitted Go action. Sharing uses
-  private, randomly named content URIs with temporary grants. Transfer storage is
-  capped and old transfers expire after 24 hours. Closing the share sheet does not
-  prove recipient delivery.
+- [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
+  Go action. Sharing uses private, randomly named content URIs with temporary
+  grants. Transfer storage is capped and old transfers expire after 24 hours.
+  Closing the share sheet does not prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar
   permission and report closure with the save outcome unknown. Build with
   `--calendar` for authorization status, bounded event reads, writable calendar
@@ -96,12 +99,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 - [Speech services](#speech) speak text and transcribe one utterance using
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
-- Reminders use app-scoped notification channels and inexact alarms. Scheduling
-  validates future local time and requests notification permission when needed.
-  Status/cancel do not request permission. Stored alarms are restored after a
-  device restart or app update; notification taps open a Go route through the
-  navigation guard. Android can delay inexact alarms. Force-stop prevents OS
-  delivery until the app runs again. No exact-alarm permission is requested.
+- [Local reminders](#local-reminders) use the app's notification channel and
+  inexact alarms. Android supports one-shot and opt-in repeating schedules.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
   the native Android renderer; `--location-usage` is optional and unused on
@@ -187,6 +186,74 @@ accessory discovery. Android can filter some beacons under this permission.
 backgrounding and loss of the owning screen release an active scan. A
 `cancelled` outcome carries no observations.
 [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+
+## Clipboard
+
+Native Android advertises `read` and `write` under `clipboard/v1` when the
+system clipboard service is available. Discovery checks only for that service.
+Use the [typed clipboard request](design/device-services.md#reading-clipboard-text)
+from a user action on the resumed, focused screen. There is no build flag or
+runtime permission prompt. Android 10 and later restrict clipboard reads to
+the app with input focus or the default keyboard. The renderer requires
+screen and window ownership on every supported Android version. Android may
+show its system clipboard access notice.
+[Android copy and paste documentation](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+
+The result contains one directly supplied plain-text value of up to 64 KiB
+of UTF-8. The renderer drops formatting from the text and rejects URI and
+intent items. It leaves editor text, selection and focus in place.
+Write with empty text to clear the clipboard on API 28 and later. API 24–27
+replace the current contents with an empty plain-text item.
+
+## Local reminders
+
+Native Android advertises `repeating-notifications/v1` alongside
+`notifications/v1`. Check `nativeui.CapabilityRepeatingNotifications` in the
+negotiated contract before offering a repeating reminder. The runtime rejects a
+repeat request if the renderer did not advertise support. A Go action can return
+the following request after registering its service ID and destination route.
+Use a future date and time on the device.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "reminder-schedule",
+    Notification: &notifications.Request{
+        Operation:  notifications.Schedule,
+        Identifier: "notes:42",
+        Title:      "Review your note",
+        Route:      "/notes/42",
+        Date:       date,
+        Time:       clock,
+        Repeat:     notifications.RepeatEvery7Days,
+    },
+}}, nil
+```
+
+`RepeatEvery24Hours` and `RepeatEvery7Days` are fixed intervals. Omit
+`Repeat` for a one-shot reminder. Android interprets the first
+`YYYY-MM-DD` date and `HH:MM` time in the device's current time zone and
+rejects past or nonexistent times. After scheduling, the repeat stays anchored
+to that first instant. Changing time zone or crossing daylight saving time can
+shift the displayed local time of later occurrences.
+
+Android uses [inexact alarms](https://developer.android.com/develop/background-work/services/alarms#set-an-inexact-alarm)
+and can delay delivery. A late alarm can post once, then the provider arms the
+first future occurrence in the original series. It skips any other missed
+occurrences. After Android sends the boot or app-update broadcast, the provider
+re-arms future reminders, skips past one-shot reminders, and advances overdue
+repeats to their next future occurrence without posting a catch-up notification.
+Force-stop can interrupt delivery. If Android removes the alarms, schedule the
+reminder again using the same identifier.
+
+Only a schedule can prompt for the existing notification permission. Disabling
+notifications suppresses display while already-scheduled repeats keep their
+cadence. The provider uses the existing boot permission and requires no
+exact-alarm access. Scheduling again with the same app-owned identifier
+replaces the series, including when switching between one-shot and repeating.
+Cancel removes the pending schedule and its displayed notification. Status
+reads stored schedule state and app notification access without requesting
+permission. It cannot confirm delivery. A notification tap still opens the
+registered Go route through the navigation guard.
 
 ## Speech
 

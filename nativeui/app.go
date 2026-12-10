@@ -14,6 +14,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 var (
@@ -199,7 +200,11 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: printing requires a non-committing action")
 		}
 	}
-	return app.result(ctx, route, result, true)
+	form := screen.Form
+	if previous != nil {
+		form = previous.Form
+	}
+	return app.result(ctx, route, result, form, true)
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen) (Screen, Request, error) {
@@ -239,7 +244,7 @@ func unavailableAction(action string) *ActionError {
 	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
 }
 
-func (app *App) result(ctx context.Context, route Route, result Result, explicitAction bool) (Response, error) {
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
 	response := Response{Version: 1, Result: result}
 	if result.Service != nil {
 		if err := result.Service.Validate(); err != nil {
@@ -299,6 +304,15 @@ func (app *App) result(ctx context.Context, route Route, result Result, explicit
 		}
 	}
 	if result.Saved != nil {
+		if form != nil {
+			for _, field := range form.Fields {
+				value, present := result.Saved.Values[field.Key]
+				if present && field.Kind == "slider" &&
+					(fieldValueError(field, value, false) != "" || field.Disabled && value != field.Value) {
+					return Response{}, fmt.Errorf("nativeui: invalid saved slider value for %q", field.Key)
+				}
+			}
+		}
 		if _, err := app.Resolve(result.Saved.Route); err != nil {
 			return Response{}, err
 		}
@@ -364,6 +378,13 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
 	}
+	if screen.Progress != nil {
+		progress := *screen.Progress
+		screen.Progress = &progress
+		screen.Requires = append(slices.DeleteFunc(slices.Clone(screen.Requires), func(requirement Requirement) bool {
+			return requirement.Capability == CapabilityProgress
+		}), Requirement{Capability: CapabilityProgress})
+	}
 	if screen.List != nil {
 		for _, row := range screen.List.Rows {
 			if row.Destination == "" && (row.Disabled || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
@@ -377,8 +398,15 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
 	}
-	if screen.Form != nil && slices.ContainsFunc(screen.Form.Fields, func(field Field) bool { return field.Kind == "number" }) {
-		screen.requireAvailable(CapabilityNumberField)
+	if screen.Form != nil {
+		for _, field := range screen.Form.Fields {
+			switch field.Kind {
+			case "number":
+				screen.requireAvailable(CapabilityNumberField)
+			case "slider":
+				screen.requireAvailable(CapabilitySlider)
+			}
+		}
 	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)
@@ -531,7 +559,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 			return definitionPart("file-preview", err)
 		}
 	}
-	if content == 0 && len(screen.Components) != 0 {
+	if progress := screen.Progress; progress != nil {
+		if strings.TrimSpace(progress.Label) == "" || !uitext.Plain(progress.Label, 256) || progress.Max <= 0 || progress.Value < 0 || progress.Value > progress.Max {
+			return definitionPart("progress", errors.New("nativeui: progress needs a plain label and a value between zero and a positive maximum"))
+		}
+	}
+	if content == 0 && (len(screen.Components) != 0 || screen.Progress != nil) {
 		content++
 	}
 	if content != 1 || screen.Title == "" {

@@ -48,10 +48,7 @@ func (w *gpuWindow) slideTo(item placedNode, x int) {
 
 func (w *gpuWindow) sliderKeys(item placedNode, ev keyEvents) {
 	r := item.node.value.(Range)
-	step := r.Step
-	if !(step > 0) || math.IsInf(step, 1) {
-		step = (r.Max - r.Min) / 20
-	}
+	step := sliderKeyStep(r.Min, r.Max, r.Step)
 	switch {
 	case ev.left || ev.down:
 		w.setSlider(item, r.Value-step)
@@ -62,6 +59,13 @@ func (w *gpuWindow) sliderKeys(item placedNode, ev keyEvents) {
 	case ev.end:
 		w.setSlider(item, r.Max)
 	}
+}
+
+func sliderKeyStep(minimum, maximum, step float64) float64 {
+	if step > 0 && !math.IsInf(step, 1) {
+		return step
+	}
+	return (maximum - minimum) / 20
 }
 
 func (w *gpuWindow) drawSlider(p gpuPainter, item placedNode, focused bool) {
