@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.hardware.Sensor;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -61,6 +62,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
     // Network, battery and thermal status each hold an independent long poll.
     private final ExecutorService eventWaits = Executors.newFixedThreadPool(3);
+    private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
     private boolean backendAcquired;
@@ -120,6 +122,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
                 List<String> contactModes = Contacts.modes(this);
+                List<String> motionSensors = MotionSensors.available(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
@@ -136,6 +139,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 operations.put("deviceinfo/v1", ThermalStatus.available(this)
                         ? Arrays.asList("info", "battery", "observe-battery", "thermal", "observe-thermal")
                         : Arrays.asList("info", "battery", "observe-battery"));
+                if (!motionSensors.isEmpty()) {
+                    caps.put(MotionSensors.CAPABILITY, "available");
+                    operations.put(MotionSensors.CAPABILITY, motionSensors);
+                }
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -148,13 +155,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
                 boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
                 boolean canObserveThermal = eventSource && reply.optBoolean("thermalEvents") && hasOperation(deviceInfo, "observe-thermal");
+                JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
+                boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
+                boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
                 main.post(() -> {
                     if (destroyed) return;
                     if (eventSource) {
+                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope
+                                ? new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,
+                                        hasAccelerometer ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_ACCELEROMETER, sample) : null,
+                                        hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null)
+                                : null;
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
                                 canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null,
-                                canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null);
+                                canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null, motionEvents);
+                        events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
                     }
                     started = true;
@@ -182,6 +198,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onResume() {
         super.onResume();
         foreground=true;
+        if (events != null) events.motionVisibility(hasWindowFocus());
         services.resume();
         reopenLocked();
         if(current!=null){
@@ -204,8 +221,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(android.os.Build.VERSION.SDK_INT >= 26 && !dark()) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (events != null) events.motionVisibility(foreground && focused);
+    }
+
     @Override protected void onPause() {
-        foreground=false; stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
+        foreground=false;
+        if (events != null) events.motionVisibility(false);
+        stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
     }
@@ -290,7 +314,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
-        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown();
+        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown(); motionWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
@@ -330,9 +354,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (error == null) return result;
                 String message = error.optString("message");
                 // Older Go runtimes reject unknown capabilities before opening a connection.
+                if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
+                    omitMotion(hello);
+                    continue;
+                }
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
+                    omitMotion(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -343,9 +372,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             advertised.remove("lifecycle/v1");
             advertised.remove("background-jobs/v1");
+            omitMotion(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
+    }
+    private static void omitMotion(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
+        hello.getJSONObject("operations").remove(MotionSensors.CAPABILITY);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));

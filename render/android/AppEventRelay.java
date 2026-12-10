@@ -14,13 +14,14 @@ final class AppEventRelay {
     private final Call call;
     private final Executor main, control, waits;
     private final Observation network, battery, thermal;
-    private boolean closed, visible, ready;
+    private final MotionEventRelay motion;
+    private boolean closed, visible, ready, motionVisible;
     private volatile long epoch;
 
     AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
                   Function<Consumer<JSONObject>, Runnable> observeNetwork,
                   Function<Consumer<JSONObject>, Runnable> observeBattery,
-                  Function<Consumer<JSONObject>, Runnable> observeThermal) {
+                  Function<Consumer<JSONObject>, Runnable> observeThermal, MotionEventRelay motion) {
         this.connection = connection;
         this.call = call;
         this.main = main;
@@ -29,6 +30,15 @@ final class AppEventRelay {
         network = new Observation("network", observeNetwork);
         battery = new Observation("battery", observeBattery);
         thermal = new Observation("thermal", observeThermal);
+        this.motion = motion;
+    }
+
+    void motionVisibility(boolean visible) {
+        if (closed || motionVisible == visible) return;
+        motionVisible = visible;
+        if (motion == null) return;
+        if (visible && ready) motion.foreground();
+        else motion.stop();
     }
 
     void visibility(boolean visible) {
@@ -39,6 +49,7 @@ final class AppEventRelay {
         network.reset();
         battery.reset();
         thermal.reset();
+        if (motion != null) motion.stop();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
                     "lifecycle", visible ? "foreground" : "background"));
@@ -49,6 +60,7 @@ final class AppEventRelay {
                     network.poll();
                     battery.poll();
                     thermal.poll();
+                    if (motion != null && motionVisible) motion.foreground();
                 });
             }
         });
@@ -146,5 +158,6 @@ final class AppEventRelay {
         network.reset();
         battery.reset();
         thermal.reset();
+        if (motion != null) motion.stop();
     }
 }
