@@ -468,7 +468,6 @@ test('Android snapshots negotiate each operation and settle the admitted read on
     return { response: {} };
   }, { setup({ window }) {
     window.top = window;
-    window.__gofastrAndroidSnapshotDocument = 'committed-document';
     window.__gofastrAndroidSnapshots = { postMessage(wire) {
       const message = JSON.parse(wire);
       calls.push(message);
@@ -478,6 +477,11 @@ test('Android snapshots negotiate each operation and settle the admitted read on
       queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id: message[1], result }) }));
     } };
   } });
+  assert.deepEqual(fixture.commands, [], 'Go hello must wait for the native document challenge');
+  assert.equal(fixture.tick(2000), false, 'no host response deadline before commit');
+  fixture.window.__gofastrAndroidSnapshotDocument = 'committed-document';
+  fixture.window.dispatchEvent({ type: 'gofastr-android-snapshot-ready' });
+  await flush();
   const { hello } = fixture.commands[0];
   assert.deepEqual(hello.operations, { 'network/v1': ['status'], 'deviceinfo/v1': ['battery'] });
   assert.equal(hello.capabilities['network/v1'], 'available');
@@ -507,8 +511,11 @@ test('Android discovery waits for document commit and each denied, absent or can
   const reply = (id, result) => channel.onmessage({ data: JSON.stringify({ id, result }) });
   const discovery = fixture.adapter.capabilities();
   assert.equal(messages.length, 0);
+  assert.equal(fixture.tick(2000), false, 'a response cannot time out before a document commits');
   fixture.window.__gofastrAndroidSnapshotDocument = 'committed-document';
   fixture.window.dispatchEvent({ type: 'gofastr-android-snapshot-ready' });
+  assert.deepEqual(messages, [['committed-document', 1, 'capabilities']]);
+  assert.deepEqual([...fixture.timers.values()].map(timer => timer.delay), [2000]);
   reply(messages[0][1], { 'deviceinfo/v1': ['battery'] });
   assert.equal((await discovery)['deviceinfo/v1'], 'available');
   const outcomes = [];
@@ -538,10 +545,33 @@ test('Android snapshots have no subframe or uncommitted-document fallback', asyn
       window.__gofastrAndroidSnapshots = { postMessage() { assert.fail('A document without admission cannot send'); } };
     } });
     const capabilities = fixture.adapter.capabilities();
-    if (main) assert.equal(fixture.tick(2000), true);
+    if (main) assert.equal(fixture.tick(10000), true);
     assert.equal((await capabilities)['deviceinfo/v1'], undefined);
     assert.deepEqual(plain(await fixture.adapter.operations()), {});
   }
+});
+
+test('Android discovery retries when a document commits after the startup wait', async () => {
+  const messages = [];
+  const fixture = harness({ setup({ window }) {
+    window.top = window;
+    window.__gofastrAndroidSnapshots = { postMessage(message) { messages.push(JSON.parse(message)); } };
+  } });
+  const discovery = fixture.adapter.operations();
+  assert.equal(fixture.tick(10000), true);
+  assert.deepEqual(plain(await discovery), {});
+  assert.deepEqual(messages, []);
+
+  fixture.window.__gofastrAndroidSnapshotDocument = 'committed-document';
+  fixture.window.dispatchEvent({ type: 'gofastr-android-snapshot-ready' });
+  const retry = fixture.adapter.operations();
+  assert.deepEqual(messages, [['committed-document', 2, 'capabilities']]);
+  fixture.window.__gofastrAndroidSnapshots.onmessage({ data: JSON.stringify({
+    id: messages[0][1], result: { 'network/v1': ['status'] }
+  }) });
+  assert.deepEqual(plain(await retry), { 'network/v1': ['status'] });
+  assert.deepEqual(plain(await fixture.adapter.operations()), { 'network/v1': ['status'] });
+  assert.equal(messages.length, 1);
 });
 
 test('Android Go transport includes the committed document proof only on protocol POSTs', async () => {
