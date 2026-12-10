@@ -49,4 +49,9 @@ public final class MainActivity extends GofastrActivity {
     @Override protected boolean backgroundRefreshEnabled() { return {{.BackgroundRefresh}}; }
 {{if .AndroidBackgroundJobs}}    @Override protected java.util.Map<String, Integer> backgroundJobIDs() { return NamedBackgroundService.JOB_IDS; }
 {{end}}
+{{if .PlayBillingConfig}}    @Override protected dev.gofastr.nativeui.IAP createIAP(java.util.function.BooleanSupplier foreground) {
+        return dev.gofastr.nativeui.PlayBilling.create(this, foreground, "{{.PlayBilling.LicenseKey}}",
+                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Products}}{{if $i}}, {{end}}"{{$id}}"{{end}}));
+    }
+{{end}}
 }

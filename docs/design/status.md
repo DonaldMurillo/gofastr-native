@@ -2355,9 +2355,17 @@ The named JobService compiles against the Android SDK and generated Go
 bindings. Android runtime, reboot, timing and accessibility acceptance are
 NOT RUN for named jobs.
 
-[In-app purchases and subscriptions](../iap.md) use StoreKit 2 in the native
-iOS renderer. Android and WebView explicitly report the service as unsupported.
+[In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
+Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
+products. It supports catalog lookup, checkout, owned-purchase queries and
+explicit acknowledgement after durable delivery. The fake billing client and
+Go contract tests pass. Windows builds against Android SDK 36 and generated Go
+bindings pass with and without the opt-in. Default Android and WebView report
+the service as unavailable. Configured Play storefront, emulator,
+physical-device and accessibility acceptance are **NOT RUN**. Android
+subscriptions and consumable purchases remain open in
+[#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
 are available in UIKit and native Android. UIKit reports unknown internet

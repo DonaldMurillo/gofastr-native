@@ -25,6 +25,7 @@ type buildFlags struct {
 	speechUsage                                                     *string
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
+	playBillingConfig, playBillingLibs                              *string
 	arcoreAAR                                                       *string
 	androidMapConfig                                                *string
 	androidJobNames                                                 *string
@@ -71,6 +72,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		appGroup:          fs.String("app-group", "", "iOS app-group identifier"),
 		pushConfig:        fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
 		pushLibraries:     fs.String("push-libraries", "", "directory filled by gofastr-native push-libraries"),
+		playBillingConfig: fs.String("play-billing-config", "", "Play Billing public key and non-consumable catalog JSON"),
+		playBillingLibs:   fs.String("play-billing-libraries", "", "directory filled by gofastr-native play-billing-libraries"),
 		arcoreAAR:         fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
 		androidMapConfig:  fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
 		dry:               fs.Bool("dry-run", false, "print the steps only"),
@@ -119,6 +122,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("arcore-aar") {
 			fmt.Fprintln(stderr, "--arcore-aar applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("play-billing-config") || f.given("play-billing-libraries") {
+			fmt.Fprintln(stderr, "Play Billing flags apply only to build, run, and dev")
 			return 2
 		}
 		if f.given("app-link-hosts") {
@@ -293,7 +300,11 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Push = *f.push
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup
-	for _, value := range []struct{ flag, dst *string }{{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR}, {f.androidMapConfig, &a.AndroidMapConfig}} {
+	for _, value := range []struct{ flag, dst *string }{
+		{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR},
+		{f.androidMapConfig, &a.AndroidMapConfig},
+		{f.playBillingConfig, &a.PlayBillingConfig}, {f.playBillingLibs, &a.PlayBillingLibs},
+	} {
 		if *value.flag != "" {
 			absolute, err := filepath.Abs(*value.flag)
 			if err != nil {
