@@ -639,9 +639,9 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	return reply
 }
 
-// Send a print document only when complete admits it to an available provider.
+// Hold print and orientation requests until complete admits the native task.
 func actionService(request *ServiceRequest) *ServiceRequest {
-	if request != nil && request.Print != nil {
+	if request != nil && (request.Print != nil || request.Orientation != nil) {
 		return nil
 	}
 	return cloneService(request)

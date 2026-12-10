@@ -21,6 +21,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -48,6 +49,7 @@ type ServiceRequest struct {
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
+	Orientation    *orientation.Request    `json:"orientation,omitempty"`
 	IncomingShare  *sharein.Request        `json:"incomingShare,omitempty"`
 	Calendar       *calendar.Request       `json:"calendar,omitempty"`
 	SecureStorage  *securestore.Request    `json:"secureStorage,omitempty"`
@@ -106,7 +108,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -162,6 +164,11 @@ func (request ServiceRequest) Validate() error {
 		return request.IAP.Validate()
 	case request.Speech != nil:
 		return request.Speech.Validate()
+	case request.Orientation != nil:
+		if request.Commit {
+			return errors.New("nativeui: orientation cannot commit editor state")
+		}
+		return request.Orientation.Validate()
 	case request.Extension != nil:
 		if len(request.Extension.Payload) == 0 || len(request.Extension.Payload) > extension.MaxPayload || !json.Valid([]byte(request.Extension.Payload)) || !strings.HasPrefix(strings.TrimSpace(request.Extension.Payload), "{") {
 			return errors.New("nativeui: a service extension payload must be a JSON object of at most 8 KiB")
@@ -194,6 +201,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilitySharing
 	case request.Print != nil:
 		return CapabilityPrint
+	case request.Orientation != nil:
+		return CapabilityScreenOrientation
 	case request.Clipboard != nil:
 		return CapabilityClipboard
 	case request.OpenURL != nil:
@@ -232,6 +241,9 @@ func (request ServiceRequest) capability() Capability {
 }
 
 func (request ServiceRequest) accept(outcome ServiceResult) error {
+	if request.Orientation != nil && outcome.Permission != "" {
+		return errors.New("nativeui: orientation outcomes cannot report permission")
+	}
 	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected background job content")
 	}

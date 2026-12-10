@@ -67,7 +67,7 @@
             android:launchMode="singleTop"
             android:enableOnBackInvokedCallback="{{if eq .Renderer "native"}}true{{else}}false{{end}}"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode{{if eq .Renderer "native"}}|smallestScreenSize{{end}}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

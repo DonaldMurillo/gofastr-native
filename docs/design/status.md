@@ -2556,6 +2556,13 @@ loss and late callbacks. The renderer compiles against the Android SDK and gener
 bindings. The Android 14 emulator exited before boot. Emulator services smoke,
 physical-device sensor and accessibility checks are **NOT RUN**.
 
+[App orientation](../android.md#app-orientation) is available through a
+foreground screen action on native Android. Go and JVM tests cover discovery,
+admission, restoring the previous preference, and rejecting stale replies.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator rotation, editor focus
+and services smoke, physical-device and accessibility checks are **NOT RUN**.
+
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
 purpose strings for dictation and waits for authorization after an explicit
