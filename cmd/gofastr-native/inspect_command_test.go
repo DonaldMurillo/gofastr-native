@@ -843,15 +843,19 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"
+		windowsDesktop := profile.Name == "win32" || profile.Name == "windows-gpu"
 		for capability, available := range map[string]bool{
 			"deviceinfo/v1":         uikit || profile.Name == "android",
-			"network/v1":            uikit,
+			"network/v1":            uikit || windowsDesktop,
 			"text-to-speech/v1":     uikit,
 			"speech-recognition/v1": false,
 		} {
 			if got := profile.Caps[capability]; (got == "available") != available {
 				t.Errorf("%s %s support = %q", profile.Name, capability, got)
 			}
+		}
+		if windowsDesktop && !slices.Equal(profile.Operations["network/v1"], []string{"status"}) {
+			t.Errorf("%s network/v1 operations = %v, want [status]", profile.Name, profile.Operations["network/v1"])
 		}
 	}
 	for _, capability := range []string{"deviceinfo/v1", "network/v1", "text-to-speech/v1", "speech-recognition/v1"} {
