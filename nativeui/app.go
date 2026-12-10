@@ -14,6 +14,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 var (
@@ -369,6 +370,13 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
 	}
+	if screen.Progress != nil {
+		progress := *screen.Progress
+		screen.Progress = &progress
+		screen.Requires = append(slices.DeleteFunc(slices.Clone(screen.Requires), func(requirement Requirement) bool {
+			return requirement.Capability == CapabilityProgress
+		}), Requirement{Capability: CapabilityProgress})
+	}
 	if screen.List != nil {
 		for _, row := range screen.List.Rows {
 			if row.Destination == "" && (row.Disabled || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
@@ -536,7 +544,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 			return definitionPart("file-preview", err)
 		}
 	}
-	if content == 0 && len(screen.Components) != 0 {
+	if progress := screen.Progress; progress != nil {
+		if strings.TrimSpace(progress.Label) == "" || !uitext.Plain(progress.Label, 256) || progress.Max <= 0 || progress.Value < 0 || progress.Value > progress.Max {
+			return definitionPart("progress", errors.New("nativeui: progress needs a plain label and a value between zero and a positive maximum"))
+		}
+	}
+	if content == 0 && (len(screen.Components) != 0 || screen.Progress != nil) {
 		content++
 	}
 	if content != 1 || screen.Title == "" {
