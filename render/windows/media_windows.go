@@ -307,7 +307,7 @@ func (w *window) layoutMedia(p *pane, left, top, width, bottom int) int {
 		return top
 	}
 	limit := max(0, bottom-top)
-	if p.form != nil || p.view.List != nil || p.view.Text != "" {
+	if p.form != nil || p.view.List != nil || p.view.Text != "" || len(p.view.RichText) != 0 {
 		limit = min(w.px(200), limit*2/5)
 	}
 	if width <= w.px(4) || limit == 0 {

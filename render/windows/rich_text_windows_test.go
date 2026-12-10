@@ -11,6 +11,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 func TestWindowRichTextFormatsWrapsAndUpdates(t *testing.T) {
@@ -83,7 +84,17 @@ func TestWindowRichTextFormatsWrapsAndUpdates(t *testing.T) {
 	if narrow := send(hwnd, getLineCount, 0, 0); narrow <= wide || wide < 2 {
 		t.Fatalf("visual lines at narrow and wide widths: %d and %d", narrow, wide)
 	}
+	attachments := nativeframe.MediaView{Key: "files"}
+	for i := range 16 {
+		name := fmt.Sprintf("Attachment %d", i+1)
+		attachments.Files = append(attachments.Files, nativeframe.MediaFileView{Key: name, Name: name})
+	}
+	frame.Panes[0].Media = []nativeframe.MediaView{attachments}
+	w.show(frame)
 	w.layout()
+	if p.media == nil || p.media.height >= p.media.total || clientRect(hwnd).height() < w.px(32) {
+		t.Fatal("tall attachments must leave room for the rich-text control")
+	}
 	checkMediaUIA(t, w, hwnd, func(element *uiaObject) error {
 		const (
 			textPattern   = 10014 // UIA_TextPatternId
