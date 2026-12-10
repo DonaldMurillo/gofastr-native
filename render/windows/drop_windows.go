@@ -46,15 +46,12 @@ func (w *window) receiveFileDrop(drop winhost.ShellDrop) {
 	if p == nil || drop == 0 {
 		return
 	}
-	bounds := p.bounds
+	var bounds image.Rectangle
 	if w.owner != nil {
-		bounds = clientRect(w.hwnd)
+		bounds = dropBounds(clientRect(w.hwnd))
 	}
-	area := image.Rectangle{
-		Min: image.Pt(int(bounds.Left), int(bounds.Top)),
-		Max: image.Pt(int(bounds.Right), int(bounds.Bottom)),
-	}
-	if at, client := drop.ClientPoint(); !client || !at.In(area) {
+	at, client := drop.ClientPoint()
+	if !dropPointInPane(at, client, w.owner != nil, dropBounds(p.bounds), bounds) {
 		return
 	}
 	path := drop.SinglePath()
@@ -65,9 +62,13 @@ func (w *window) receiveFileDrop(drop winhost.ShellDrop) {
 	w.files.post(func() { w.importDroppedFile(target, path) })
 }
 
+func dropBounds(bounds rect) image.Rectangle {
+	return image.Rectangle{Min: image.Pt(int(bounds.Left), int(bounds.Top)), Max: image.Pt(int(bounds.Right), int(bounds.Bottom))}
+}
+
 func (w *window) importDroppedFile(target nativeframe.FileDropTarget, path string) {
 	p := w.dropPane()
-	if p == nil || *p.view.FileDrop != target {
+	if p == nil || !matchesDropTarget(p.view, target) {
 		return
 	}
 	// Read controls that can change without sending an edit notification.
