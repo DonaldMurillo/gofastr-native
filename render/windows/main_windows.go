@@ -39,7 +39,7 @@ func Run(app App) error {
 	if err != nil {
 		return err
 	}
-	w.controller = nativeframe.NewController(renderer, app, w, w.runner)
+	w.controller = nativeframe.NewController(renderer, app, &fileWindow{window: w, dataDir: dir}, w.runner)
 	w.update()
 	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
 	w.controller.Start(dir)
