@@ -60,6 +60,9 @@ This repository holds two Go modules, tagged separately:
 - The UIKit barcode scanner can scan an image selected from Photos without
   camera or photo-library permission. Go apps can discover and request an
   explicit scan mode. See [barcode scanner](docs/scanner.md).
+- WebView screens can scan barcodes in a selected JPEG or PNG through
+  `scanner/v1` when the browser provides barcode detection. See
+  [selected-image scanning](docs/scanner.md#webview-selected-images).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
@@ -258,6 +261,8 @@ This repository holds two Go modules, tagged separately:
 - Windows GPU screens can preview pages of bounded PDF attachments.
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
+- Windows GPU screens can open the system print dialog for a PDF through
+  `print/v1`. Notes offers Print PDF on eligible attachments.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.
