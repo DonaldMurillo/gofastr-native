@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
@@ -24,6 +25,7 @@ type AppEvents struct {
 	sources   map[string]*appEventSource
 	lifecycle latestEvent[LifecycleState]
 	network   latestEvent[network.Result]
+	battery   latestEvent[deviceinfo.Battery]
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -49,12 +51,30 @@ func (events *AppEvents) SubscribeNetwork() (<-chan network.Result, func()) {
 	events.mu.Lock()
 	defer events.mu.Unlock()
 	ch := events.network.subscribe(events.closed)
-	events.updateNetworkDemand()
+	events.updateDemand(nil)
 	return ch, func() {
 		events.mu.Lock()
 		defer events.mu.Unlock()
 		events.network.cancel(ch)
-		events.updateNetworkDemand()
+		events.updateDemand(nil)
+	}
+}
+
+// SubscribeBattery receives the initial battery snapshot and distinct changes
+// while a supporting native Android renderer is in the foreground. A slow
+// reader receives the newest pending snapshot. Observation restarts with a
+// fresh snapshot after backgrounding. Cancel discards pending snapshots and
+// closes the channel. Cancel is safe to call twice.
+func (events *AppEvents) SubscribeBattery() (<-chan deviceinfo.Battery, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.battery.subscribe(events.closed)
+	events.updateDemand(nil)
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.battery.cancel(ch)
+		events.updateDemand(nil)
 	}
 }
 
@@ -70,8 +90,11 @@ func (events *AppEvents) Close() {
 	for ch := range events.network.subscribers {
 		events.network.cancel(ch)
 	}
+	for ch := range events.battery.subscribers {
+		events.battery.cancel(ch)
+	}
 	for _, source := range events.sources {
-		close(source.changed)
+		source.close()
 	}
 	clear(events.sources)
 }
@@ -126,10 +149,27 @@ func (event *latestEvent[T]) cancel(ch chan T) {
 
 type appEventSource struct {
 	phase   LifecycleState
-	network bool
+	network *appEventWatch
+	battery *appEventWatch
+}
+
+type appEventWatch struct {
 	watch   NetworkWatch
 	changed chan struct{}
 	waiting bool
+}
+
+func newAppEventWatch() *appEventWatch {
+	return &appEventWatch{watch: NetworkWatch{Generation: 1}, changed: make(chan struct{})}
+}
+
+func (source *appEventSource) close() {
+	if source.network != nil {
+		close(source.network.changed)
+	}
+	if source.battery != nil {
+		close(source.battery.changed)
+	}
 }
 
 func (events *AppEvents) attach(id string, contract Contract) bool {
@@ -145,11 +185,16 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 	if events.sources == nil {
 		events.sources = make(map[string]*appEventSource)
 	}
-	events.sources[id] = &appEventSource{
-		network: contract.Renderer == "android" && contract.OperationSupport(CapabilityNetwork, network.Observe) == SupportAvailable,
-		watch:   NetworkWatch{Generation: 1},
-		changed: make(chan struct{}),
+	source := &appEventSource{}
+	if contract.Renderer == "android" {
+		if contract.OperationSupport(CapabilityNetwork, network.Observe) == SupportAvailable {
+			source.network = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveBattery) == SupportAvailable {
+			source.battery = newAppEventWatch()
+		}
 	}
+	events.sources[id] = source
 	return true
 }
 
@@ -164,9 +209,9 @@ func (events *AppEvents) detach(id string) {
 func (events *AppEvents) removeSource(id string) {
 	if source := events.sources[id]; source != nil {
 		delete(events.sources, id)
-		close(source.changed)
+		source.close()
 		events.updateLifecycle()
-		events.updateNetworkDemand()
+		events.updateDemand(nil)
 	}
 }
 
@@ -184,28 +229,37 @@ func (events *AppEvents) updateLifecycle() {
 	}
 }
 
-func (events *AppEvents) updateNetworkDemand() {
-	observing := false
+func (events *AppEvents) updateDemand(transition *appEventSource) {
+	var observingNetwork, observingBattery bool
 	for _, source := range events.sources {
-		active := events.wantsNetwork(source)
-		if active != source.watch.Active {
-			source.advance(active)
-		}
-		observing = observing || active
+		visible := source.phase == Foreground
+		observingNetwork = source.network.update(visible && len(events.network.subscribers) > 0, source == transition) || observingNetwork
+		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
 	}
-	if !observing {
+	if !observingNetwork {
 		events.network.known = false
 	}
+	if !observingBattery && events.battery.known {
+		events.battery.known = false
+		for ch := range events.battery.subscribers {
+			select {
+			case <-ch:
+			default:
+			}
+		}
+	}
 }
 
-func (events *AppEvents) wantsNetwork(source *appEventSource) bool {
-	return source.network && source.phase == Foreground && len(events.network.subscribers) > 0
-}
-
-func (source *appEventSource) advance(active bool) {
-	source.watch = NetworkWatch{Generation: source.watch.Generation + 1, Active: active}
-	close(source.changed)
-	source.changed = make(chan struct{})
+func (observation *appEventWatch) update(active, transition bool) bool {
+	if observation == nil {
+		return false
+	}
+	if transition || active != observation.watch.Active {
+		observation.watch = NetworkWatch{Generation: observation.watch.Generation + 1, Active: active}
+		close(observation.changed)
+		observation.changed = make(chan struct{})
+	}
+	return active
 }
 
 func (events *AppEvents) handle(ctx context.Context, command Command, reply Reply) Reply {
@@ -213,8 +267,8 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 		reply.Error = commandFailure("unsupported", "App events are unavailable.")
 		return reply
 	}
-	if command.Kind == "network-interest" {
-		return events.networkInterest(ctx, command, reply)
+	if command.Kind == "network-interest" || command.Kind == "battery-interest" {
+		return events.interest(ctx, command, reply)
 	}
 	events.mu.Lock()
 	defer events.mu.Unlock()
@@ -233,13 +287,10 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		source.phase = command.Lifecycle
-		if source.network {
-			source.advance(events.wantsNetwork(source))
-		}
 		events.updateLifecycle()
-		events.updateNetworkDemand()
+		events.updateDemand(source)
 	case "network-change":
-		if !source.watch.Active || command.EventGeneration != source.watch.Generation {
+		if !source.network.accepts(command.EventGeneration) {
 			reply.Error = commandFailure("stale", "This network observation has ended.")
 			return reply
 		}
@@ -249,28 +300,51 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		events.network.publish(*command.NetworkChange)
+	case "battery-change":
+		if !source.battery.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This battery observation has ended.")
+			return reply
+		}
+		request := deviceinfo.Request{Operation: deviceinfo.ReadBattery}
+		if request.Accept(deviceinfo.Result{Battery: command.BatteryChange}) != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid battery snapshot.")
+			return reply
+		}
+		events.battery.publish(*command.BatteryChange)
 	case "events-close":
 		events.removeSource(command.Connection)
 	}
 	return reply
 }
 
-func (events *AppEvents) networkInterest(ctx context.Context, command Command, reply Reply) Reply {
+func (observation *appEventWatch) accepts(generation uint64) bool {
+	return observation != nil && observation.watch.Active && generation == observation.watch.Generation
+}
+
+func (events *AppEvents) interest(ctx context.Context, command Command, reply Reply) Reply {
 	events.mu.Lock()
+	defer events.mu.Unlock()
 	source := events.sources[command.Connection]
-	switch {
-	case source == nil:
+	if source == nil {
 		reply.Error = commandFailure("expired", "This app event source is closed.")
-	case !source.network:
-		reply.Error = commandFailure("unsupported", "Network changes are unavailable.")
-	case command.EventGeneration != source.watch.Generation:
-		watch := source.watch
-		reply.NetworkWatch = &watch
-	case source.waiting:
-		reply.Error = commandFailure("pending", "A network interest request is already waiting.")
-	default:
-		source.waiting = true
-		changed := source.changed
+		return reply
+	}
+	battery := command.Kind == "battery-interest"
+	observation, name, unsupported := source.network, "network", "Network changes are unavailable."
+	if battery {
+		observation, name, unsupported = source.battery, "battery", "Battery changes are unavailable."
+	}
+	if observation == nil {
+		reply.Error = commandFailure("unsupported", unsupported)
+		return reply
+	}
+	if command.EventGeneration == observation.watch.Generation {
+		if observation.waiting {
+			reply.Error = commandFailure("pending", "A "+name+" interest request is already waiting.")
+			return reply
+		}
+		observation.waiting = true
+		changed := observation.changed
 		events.mu.Unlock()
 		wait, cancel := context.WithTimeout(ctx, WatchTimeout)
 		select {
@@ -279,14 +353,18 @@ func (events *AppEvents) networkInterest(ctx context.Context, command Command, r
 		}
 		cancel()
 		events.mu.Lock()
-		source.waiting = false
+		observation.waiting = false
 		if events.sources[command.Connection] != source {
 			reply.Error = commandFailure("expired", "This app event source is closed.")
-		} else {
-			watch := source.watch
-			reply.NetworkWatch = &watch
+			return reply
 		}
 	}
-	events.mu.Unlock()
+	if battery {
+		watch := BatteryWatch(observation.watch)
+		reply.BatteryWatch = &watch
+	} else {
+		watch := observation.watch
+		reply.NetworkWatch = &watch
+	}
 	return reply
 }

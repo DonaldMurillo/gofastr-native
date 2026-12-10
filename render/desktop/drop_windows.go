@@ -1,26 +1,20 @@
 package desktop
 
 import (
-	"image"
-	"path/filepath"
 	"sync"
-	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/hajimehoshi/ebiten/v2"
 	"golang.org/x/sys/windows"
 )
 
 const (
-	wmDropFiles  = 0x0233
+	wmDropFiles  = winhost.DropFilesMessage
 	wmNCDestroy  = 0x0082
 	dropSubclass = 1
 )
 
 var (
-	dropShell          = windows.NewLazySystemDLL("shell32.dll")
-	dragQueryPoint     = dropShell.NewProc("DragQueryPoint")
-	dragQueryFile      = dropShell.NewProc("DragQueryFileW")
-	dragFinish         = dropShell.NewProc("DragFinish")
 	dropControls       = windows.NewLazySystemDLL("comctl32.dll")
 	setDropSubclass    = dropControls.NewProc("SetWindowSubclass")
 	removeDropSubclass = dropControls.NewProc("RemoveWindowSubclass")
@@ -30,13 +24,13 @@ var (
 
 var platformFileDropsAvailable = sync.OnceValue(func() bool {
 	for _, proc := range []*windows.LazyProc{
-		setDropSubclass, removeDropSubclass, defDropSubclass, dragQueryFile, dragQueryPoint, dragFinish,
+		setDropSubclass, removeDropSubclass, defDropSubclass,
 	} {
 		if proc.Find() != nil {
 			return false
 		}
 	}
-	return true
+	return winhost.ShellDropsAvailable()
 })
 
 type droppedFile struct {
@@ -102,43 +96,23 @@ func fileDropWndProc(hwnd, message, wparam, lparam, _, _ uintptr) uintptr {
 func (h *fileDropHost) receive(handle uintptr) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	defer dragFinish.Call(handle)
+	drop := winhost.ShellDrop(handle)
+	defer drop.Close()
 	if h.pending.drop != nil || len(h.areas) == 0 {
 		return false
 	}
-	var pt point
-	if client, _, _ := dragQueryPoint.Call(handle, uintptr(unsafe.Pointer(&pt))); client == 0 {
+	at, client := drop.ClientPoint()
+	if !client {
 		return false
 	}
-	at := image.Pt(int(pt.X), int(pt.Y))
 	for _, area := range h.areas {
 		if at.In(area.box) {
-			h.pending = droppedFile{drop: area.drop, path: singleDropPath(handle)}
+			// An empty path settles an admitted GPU import as failed.
+			h.pending = droppedFile{drop: area.drop, path: drop.SinglePath()}
 			return true
 		}
 	}
 	return false
-}
-
-// singleDropPath queries exactly one path. An empty string settles the
-// admitted import as failed for invalid shell input.
-func singleDropPath(handle uintptr) string {
-	if count, _, _ := dragQueryFile.Call(handle, 0xffffffff, 0, 0); count != 1 {
-		return ""
-	}
-	length, _, _ := dragQueryFile.Call(handle, 0, 0, 0)
-	if length == 0 || length >= 32767 {
-		return ""
-	}
-	buf := make([]uint16, length+1)
-	if n, _, _ := dragQueryFile.Call(handle, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); n != length {
-		return ""
-	}
-	path := windows.UTF16ToString(buf)
-	if !filepath.IsAbs(path) {
-		return ""
-	}
-	return path
 }
 
 func (h *fileDropHost) publish(areas []fileDropArea, scale dpiScale) {

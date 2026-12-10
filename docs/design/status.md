@@ -647,6 +647,17 @@ copies bytes on a worker and reports the result through the runtime.
 Paths stay in the host. Save As installs the completed export after the
 source and temporary file close.
 
+Win32 also advertises the `drop` operation. `Screen.FileDropAction` opts
+the front pane or open modal sheet into a client-area drop of one file. The
+declared import action receives the current draft values. The window or
+sheet owns the same cancellable copy dialog used by Open. Gallery's Files
+pane uses its existing streamed import and accepts files up to 64 MiB.
+Win32 message fixtures checked drop registration, handle release, split
+pane and sheet ownership, stale revisions, size limits, cancellation,
+scratch cleanup, and draft and focus preservation. Manual Explorer drag
+and drop, real keyboard input, and assistive technology acceptance for
+file drops were NOT RUN.
+
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
 with Escape. Save As wrote the current draft, and the editor still marked it
@@ -1583,6 +1594,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - On Windows, `nativeui.Action.Shortcut` invokes screen actions from
   the focused pane or active sheet. See the [contract and Windows test
   coverage](#windows-native-renderer).
+- On Windows, `nativeui.Screen.AppMenu` shows the top screen's native menu
+  bar, including when the top screen is beside its list. A sheet, prompt
+  or pending command disables the bar. Selecting an item uses the screen's
+  current editor values. Notes offers Save note and Export in its File menu.
+  A Windows fixture selected menu items through the system menu loop on a
+  private desktop. It checked draft submission, modal ownership and release
+  of replaced menu handles. An opt-in DirectX fixture at 150% display
+  scaling kept the client and framebuffer sizes and editor focus through
+  menu attachment, selection and removal. Interactive GPU menu use, GPU
+  hardware and assistive technology acceptance: NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -2370,9 +2391,9 @@ Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
-requests on native Android without permissions or opt-in flags. The devicefeatures
-demo displays both snapshots. iOS and WebView return unsupported and do not
-advertise support. Android 14 emulator acceptance compared model/API with system
+requests on native Android and UIKit without permissions or opt-in flags. The
+devicefeatures demo displays both snapshots. WebView reports unsupported.
+Android 14 emulator acceptance compared model/API with system
 properties and displayed an injected 42% AC-charging battery snapshot.
 Physical-device acceptance is NOT RUN.
 
@@ -2437,6 +2458,13 @@ device-features demo reads the latest event alongside its existing snapshot
 action. Go and mocked Android provider tests cover delivery and cancellation.
 Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
 accessibility acceptance for these subscriptions are **NOT RUN**.
+
+Native Android also advertises `deviceinfo.ObserveBattery` when the Go runtime
+owns app events. `AppEvents.SubscribeBattery` reports typed snapshots and
+distinct changes in the foreground. Its receiver is released on last unsubscribe,
+backgrounding, activity destruction or host loss. Go and JVM tests cover
+discovery, ordering and teardown. Emulator, physical battery and accessibility
+acceptance for battery observation are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
