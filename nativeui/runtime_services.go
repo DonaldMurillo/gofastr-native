@@ -21,11 +21,21 @@ type runtimeService struct {
 
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
 	definition := record.response.Service
-	if definition == nil {
+	if definition == nil && record.serviceID == "" {
 		return
 	}
 	reply.Response.Service = nil
 	if reply.Error != nil {
+		return
+	}
+	if record.serviceID != "" {
+		if session.service != nil && session.service.id == record.serviceID && !session.service.resolved {
+			reply.ServiceID, reply.Response.Service = record.serviceID, cloneService(&session.service.definition)
+		}
+		return
+	}
+	if definition.Print != nil && session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
 	if brightness := definition.Brightness; brightness != nil && (session.contract.Renderer != "android" ||
@@ -58,12 +68,6 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", message)
 			return
 		}
-	}
-	if record.serviceID != "" {
-		if session.service != nil && session.service.id == record.serviceID && !session.service.resolved {
-			reply.ServiceID, reply.Response.Service = record.serviceID, cloneService(&session.service.definition)
-		}
-		return
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
@@ -102,6 +106,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
+	if definition.Print != nil {
+		// The active task owns the PDF until it settles.
+		record.response.Service = nil
+	}
 }
 
 func (runtime *Runtime) releaseService(session *runtimeSession) {
@@ -193,6 +201,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			var result Result
 			request.Service, request.ServiceValues = cloneService(&definition), maps.Clone(pending.values)
 			result, err = continuation(ctx, request, outcome)
+			if err == nil && definition.Print != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
+				err = errors.New("nativeui: print results cannot change the draft or open another task")
+			}
 			if err == nil && outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft) {
 				err = errors.New("nativeui: an unsuccessful service cannot commit editor state")
 			}
@@ -200,7 +211,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result)
+				response, err = runtime.app.result(ctx, route, result, false)
 			}
 		}
 	}

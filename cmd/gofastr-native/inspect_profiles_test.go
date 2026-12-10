@@ -64,6 +64,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`caps\.put\("([a-z-]+/v1)",\s*(?:"(available|fallback|unavailable)")?`).FindAllStringSubmatch(androidHello, -1) {
 		android[match[1]] = match[2]
 	}
+	brightness := read("render/android/WindowBrightness.java")
+	brightnessCapability := regexp.MustCompile(`\bCAPABILITY\s*=\s*"([a-z-]+/v1)"`).FindStringSubmatch(brightness)
+	brightnessSupport := regexp.MustCompile(`caps\.put\(WindowBrightness\.CAPABILITY,\s*"(available|fallback|unavailable)"\)`).FindStringSubmatch(activity)
+	brightnessOps := regexp.MustCompile(`\bSET\s*=\s*"([a-z-]+)",\s*RESET\s*=\s*"([a-z-]+)"`).FindStringSubmatch(brightness)
+	if len(brightnessCapability) != 2 || len(brightnessSupport) != 2 || len(brightnessOps) != 3 {
+		t.Fatal("could not find the Android window brightness declaration")
+	}
+	android[brightnessCapability[1]] = brightnessSupport[1]
 	delete(android, "network/v1") // Only declared with the network status opt-in.
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
@@ -94,14 +102,21 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		constants[match[1]] = match[2]
 	}
 	windowsOperations := make(map[string][]string)
+	windowsGPUOperations := make(map[string][]string)
 	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
 	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
-		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read("device/" + match[2] + "/" + match[2] + ".go"))
-		if len(operation) != 2 || constants[match[1]] == "" {
+		sourcePath := "device/" + match[2] + "/" + match[2] + ".go"
+		operations := windowsOperations
+		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
+			sourcePath = "nativeui/print.go"
+			operations = windowsGPUOperations
+		}
+		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
+		capability := constants[match[1]]
+		if len(operation) != 2 || capability == "" {
 			t.Fatalf("could not resolve %s", match[0])
 		}
-		capability := constants[match[1]]
-		windowsOperations[capability] = append(windowsOperations[capability], operation[1])
+		operations[capability] = append(operations[capability], operation[1])
 	}
 	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
 		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
@@ -116,9 +131,12 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
-	for capability := range windowsOperations {
-		declarations["win32"][capability] = "available"
-		declarations["windows-gpu"][capability] = "available"
+	maps.Copy(windowsGPUOperations, windowsOperations)
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations}
+	for renderer, operations := range desktopOperations {
+		for capability := range operations {
+			declarations[renderer][capability] = "available"
+		}
 	}
 
 	for _, profile := range inspectProfiles() {
@@ -138,6 +156,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				return
 			}
 			if profile.Name == "android" {
+				if modes := profile.Operations[brightnessCapability[1]]; !slices.Equal(modes, brightnessOps[1:]) {
+					t.Errorf("brightness operations are %v in the profile and %v in the renderer", modes, brightnessOps[1:])
+				}
 				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
 					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
 				}
@@ -158,8 +179,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 					}
 				}
 			}
-			if (profile.Name == "win32" || profile.Name == "windows-gpu") && !maps.EqualFunc(profile.Operations, windowsOperations, slices.Equal[[]string]) {
-				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, windowsOperations)
+			if declared, ok := desktopOperations[profile.Name]; ok && !maps.EqualFunc(profile.Operations, declared, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, declared)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {
