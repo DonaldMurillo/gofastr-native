@@ -38,6 +38,7 @@ func (w *window) menuState() menuState {
 	return menuState{
 		owned: w.owner != nil, hasController: w.controller != nil, closing: w.closing,
 		prompt: w.menuPrompt, sheet: w.frame.Sheet != nil, busy: w.controller != nil && w.controller.Busy(),
+		reconciling: w.reconciling, windowEnabled: isWindowEnabled(w.hwnd),
 	}
 }
 
@@ -108,7 +109,11 @@ func (m *appMenu) addGroup(group nativeui.MenuGroup) bool {
 }
 
 func appendMenuLabel(menu, flags, item uintptr, label string) bool {
-	text := wide(strings.ReplaceAll(label, "&", "&&"))
+	return appendMenuText(menu, flags, item, strings.ReplaceAll(label, "&", "&&"))
+}
+
+func appendMenuText(menu, flags, item uintptr, label string) bool {
+	text := wide(label)
 	ok, _, _ := appendMenu.Call(menu, flags, item, uintptr(unsafe.Pointer(text)))
 	runtime.KeepAlive(text)
 	return ok != 0
@@ -132,10 +137,7 @@ func (m *appMenu) setEnabled(enabled bool) {
 
 func (w *window) menuCommand(popup, position uintptr) {
 	p := w.menuPane()
-	state := w.menuState()
-	state.reconciling = w.reconciling
-	state.windowEnabled = isWindowEnabled(w.hwnd)
-	if id := w.menu.action(p, popup, position, state); id != "" {
+	if id := w.menu.action(p, popup, position, w.menuState()); id != "" {
 		w.acting().Action(p.Level, id)
 	}
 }

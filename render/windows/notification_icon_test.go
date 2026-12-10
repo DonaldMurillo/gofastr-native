@@ -1,9 +1,13 @@
 package windows
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 func TestNotificationIconCallbackSelection(t *testing.T) {
@@ -41,10 +45,10 @@ func TestNotificationMenuChoiceRequiresCurrentIcon(t *testing.T) {
 		{"dismiss", 0, true, true, 1, focusNotificationIcon},
 		{"open", notificationOpen, true, true, 1, openNotificationWindow},
 		{"close", notificationClose, true, true, 1, closeNotificationWindow},
-		{"unknown choice", 9, true, true, 1, ignoreNotification},
-		{"replaced icon", notificationClose, false, true, 1, ignoreNotification},
-		{"removed icon", notificationClose, true, false, 1, ignoreNotification},
-		{"re-registered icon", notificationClose, true, true, 2, ignoreNotification},
+		{"screen action", notificationFirstAction, true, true, 1, selectNotificationScreenAction},
+		{"replaced icon", notificationFirstAction, false, true, 1, ignoreNotification},
+		{"removed icon", notificationFirstAction, true, false, 1, ignoreNotification},
+		{"re-registered icon", notificationFirstAction, true, true, 2, ignoreNotification},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if action := notificationMenuAction(test.choice, test.same, test.added, test.generation, 1); action != test.want {
@@ -54,6 +58,66 @@ func TestNotificationMenuChoiceRequiresCurrentIcon(t *testing.T) {
 	}
 	if notificationCloseAllowed(notificationClose, false) || notificationCloseAllowed(notificationOpen, true) || !notificationCloseAllowed(notificationClose, true) {
 		t.Fatal("only Close with an enabled window may request a close")
+	}
+}
+
+func TestNotificationScreenActionRequiresCurrentMenu(t *testing.T) {
+	for _, name := range []string{"current", "second entry", "unknown choice", "built-in choice", "different screen", "different level",
+		"different owner", "changed label", "changed action", "reordered entries", "removed entry", "stale", "owned window",
+		"no controller", "closing", "leave prompt", "sheet", "busy", "reconciling", "disabled window"} {
+		t.Run(name, func(t *testing.T) {
+			entries := []nativeui.MenuEntry{{ActionID: "save", Label: "Save"}, {ActionID: "copy", Label: "Copy"}}
+			p := nativeframe.PaneView{Key: "editor", Level: 1, NotificationAreaMenu: slices.Clone(entries)}
+			m := notificationMenu{owner: 1, key: p.Key, level: p.Level, entries: entries}
+			state := menuState{hasController: true, windowEnabled: true}
+			choice, owner := uintptr(notificationFirstAction), m.owner
+			want := ""
+			switch name {
+			case "current":
+				want = "save"
+			case "second entry":
+				choice, want = notificationFirstAction+1, "copy"
+			case "unknown choice":
+				choice = ^uintptr(0)
+			case "built-in choice":
+				choice = notificationClose
+			case "different screen":
+				p.Key = "other"
+			case "different level":
+				p.Level = 0
+			case "different owner":
+				owner = 2
+			case "changed label":
+				p.NotificationAreaMenu[0].Label = "Save note"
+			case "changed action":
+				p.NotificationAreaMenu[0].ActionID = "other"
+			case "reordered entries":
+				slices.Reverse(p.NotificationAreaMenu)
+			case "removed entry":
+				p.NotificationAreaMenu = nil
+			case "stale":
+				m.stale = true
+			case "owned window":
+				state.owned = true
+			case "no controller":
+				state.hasController = false
+			case "closing":
+				state.closing = true
+			case "leave prompt":
+				state.prompt = true
+			case "sheet":
+				state.sheet = true
+			case "busy":
+				state.busy = true
+			case "reconciling":
+				state.reconciling = true
+			case "disabled window":
+				state.windowEnabled = false
+			}
+			if id := m.action(choice, p, owner, state); id != want {
+				t.Fatalf("action = %q, want %q", id, want)
+			}
+		})
 	}
 }
 

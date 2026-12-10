@@ -700,13 +700,23 @@ and the window's icon. Open restores or activates the window or its active
 modal dialog. Close follows the main window's draft guard. An approved close
 stops the app and removes the icon.
 
+The active main-window screen can add declared actions through
+`NotificationAreaMenu`. Win32 restores the window before dispatch and uses
+the screen's current editor values. Modal ownership and pending commands
+block screen actions. Changed screens, changed menus, and re-registered
+icons invalidate older selections. Native Notes exposes **Save note** from
+its editor.
+
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
 `TaskbarCreated` message. The shell reported no icon after deletion. A
 private Windows desktop test sent activation callbacks to restore a
 minimized window and exercised Close on a dirty sheet. Keep Editing
 preserved the sheet and its text. Discard closed the app and removed the
-icon. Native Notes built through the CLI with and without the icon.
+icon. Native Notes built through the CLI with and without the icon. A
+private desktop fixture checked the popup's labels, active detail screen,
+submission of live editor text, and rejection after screen, owner, command,
+or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 

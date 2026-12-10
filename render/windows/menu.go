@@ -24,6 +24,10 @@ func (state menuState) allowed() bool {
 	return !state.owned && state.hasController && !state.closing && !state.prompt && !state.sheet && !state.busy
 }
 
+func (state menuState) canDispatch() bool {
+	return state.allowed() && !state.reconciling && state.windowEnabled
+}
+
 func (m appMenu) matches(p nativeframe.PaneView) bool {
 	return m.key == p.Key && slices.EqualFunc(m.groups, p.AppMenu, func(a, b nativeui.MenuGroup) bool {
 		return a.Label == b.Label && slices.Equal(a.Entries, b.Entries)
@@ -32,8 +36,7 @@ func (m appMenu) matches(p nativeframe.PaneView) bool {
 
 func (m appMenu) action(p nativeframe.PaneView, popup, position uintptr, state menuState) string {
 	entries := m.popups[popup]
-	if position >= uintptr(len(entries)) || !m.enabled || !state.allowed() ||
-		state.reconciling || !state.windowEnabled || !m.matches(p) {
+	if position >= uintptr(len(entries)) || !m.enabled || !state.canDispatch() || !m.matches(p) {
 		return ""
 	}
 	return entries[position].ActionID
