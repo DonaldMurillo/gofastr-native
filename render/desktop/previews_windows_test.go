@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"image"
 	"image/color"
 	"math"
@@ -19,7 +20,7 @@ func testDirectXPreviews() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	app, err := previewFixture(true, pdfFixture(500, 250))
+	app, err := previewFixture(true, fixtures.TwoPagePDF(500, 250))
 	if err != nil {
 		return err
 	}
