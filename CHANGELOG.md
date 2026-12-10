@@ -245,6 +245,10 @@ This repository holds two Go modules, tagged separately:
 - Win32 and Windows GPU screens can request clipboard text through
   `sharing.ClipboardRead`. The `inspect` command offers a `windows-gpu`
   profile for Windows GPU capabilities.
+- Win32 and Windows GPU screens can explicitly read and copy PNG clipboard
+  images up to 1 MiB and 2048 pixels per side. Apps can discover image
+  operations separately from text. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images).
 - Native Windows apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
   close through the app's existing draft and dialog checks.
