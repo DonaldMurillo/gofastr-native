@@ -160,6 +160,10 @@ type ListView struct {
 	Rows   []RowView
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
+	// Reorder enables single selection independent of the open detail.
+	// MoveUp and MoveDown are available moves for the selected row.
+	Reorder          bool
+	MoveUp, MoveDown *RowMoveTarget
 	// Search is the search box above the list, or nil.
 	Search *SearchView
 	// Filters are the list's select and toggle filters, in the Filter menu.
@@ -187,6 +191,7 @@ type SearchView struct {
 
 // RowView is one list row: a title line and a secondary detail line.
 type RowView struct {
+	ID    string
 	Title string
 	// Detail is Subtitle and Metadata on one line, for a renderer that
 	// shows a row as one line of columns.
@@ -265,12 +270,12 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		}
 	}
 	if list := screen.List; list != nil {
-		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1}
+		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1, Reorder: r.reorders(list)}
 		if mapped.Empty == "" {
 			mapped.Empty = "Nothing here yet."
 		}
 		for _, row := range list.Rows {
-			mapped.Rows = append(mapped.Rows, RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
+			mapped.Rows = append(mapped.Rows, RowView{ID: row.ID, Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
 				Subtitle: row.Subtitle, Metadata: row.Metadata,
 				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled})
 		}

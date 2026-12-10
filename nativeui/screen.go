@@ -104,7 +104,12 @@ type List struct {
 	Filters           []Field    `json:"filters,omitempty"`
 	Selection         *Selection `json:"selection,omitempty"`
 	Paging            *Paging    `json:"paging,omitempty"`
-	Rows              []Row      `json:"rows"`
+	// ReorderAction opts an ordinary list into Move up and Move down on
+	// supported renderers. Name a registered action used only for moves.
+	// The handler receives "row" and either "moveBefore" or "moveAfter",
+	// all stable row IDs. It commits the order and may return an Announcement.
+	ReorderAction string `json:"reorderAction,omitempty"`
+	Rows          []Row  `json:"rows"`
 }
 
 type Paging struct {

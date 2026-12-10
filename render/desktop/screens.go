@@ -195,6 +195,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -697,16 +698,49 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 			Trailing: field(func(r nativeframe.RowView) string { return r.Metadata }),
 			Select:   func(row int) { w.controller.OpenRow(level, row) },
 		})
+		if list.Reorder {
+			pick := table.value.(Table)
+			pick.Select = func(row int) { w.controller.PickReorderRow(level, p.Key, rows[row].ID) }
+			table.value = pick
+			table.rowID = func(row int) string { return p.Route + "/" + rows[row].ID }
+			table.activateRow = func(row int) { w.controller.OpenReorderRow(level, p.Key, rows[row].ID) }
+		}
 		if sheet {
 			table = table.Height(240)
 		}
 		nodes = append(nodes, table)
+		if list.Reorder {
+			nodes = append(nodes, w.reorderButtons(p))
+		}
 	}
 	nodes = append(nodes, textLines(list.Footer)...)
 	if list.More != "" {
 		nodes = append(nodes, PushButton(key+"-load-more", Button{Label: list.More, Disabled: list.Loading, Press: func() { w.controller.LoadMore(level) }}).Width(buttonWidth(list.More)))
 	}
 	return nodes
+}
+
+func (w *screens) reorderButtons(p nativeframe.PaneView) Node {
+	key, list := paneKey(p), p.List
+	var row nativeframe.RowView
+	if list.Selected >= 0 {
+		row = list.Rows[list.Selected]
+	}
+	open := PushButton(key+"-row-open:"+p.Key+":"+row.ID, Button{Label: "Open", Disabled: !row.Enabled,
+		Press: func() { w.controller.OpenReorderRow(p.Level, p.Key, row.ID) }}).Width(buttonWidth("Open"))
+	open.help = row.Title
+	move := func(id, label string, target *nativeframe.RowMoveTarget) Node {
+		button := Button{Label: label, Disabled: target == nil}
+		if target != nil {
+			id += ":" + p.Key + ":" + target.Key()
+			button.Press = func() { w.controller.MoveRow(*target) }
+		}
+		node := PushButton(key+id, button).Width(buttonWidth(label))
+		node.help = row.Title
+		node.returnFocus = key + "-rows"
+		return node
+	}
+	return HStack(8, open, move("-move-up", "Move up", list.MoveUp), move("-move-down", "Move down", list.MoveDown), Node{}).Height(34)
 }
 
 // filterNodes are a list's filters: a select box for a choice, a check
