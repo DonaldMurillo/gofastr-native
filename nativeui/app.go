@@ -193,11 +193,17 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 		}
 		result.Saved = &saved
 	}
+	if result.Service != nil && result.Service.Print != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: printing requires a non-committing action")
+		}
+	}
 	form := screen.Form
 	if previous != nil {
 		form = previous.Form
 	}
-	return app.result(ctx, route, result, form)
+	return app.result(ctx, route, result, form, true)
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen) (Screen, Request, error) {
@@ -237,7 +243,7 @@ func unavailableAction(action string) *ActionError {
 	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
 }
 
-func (app *App) result(ctx context.Context, route Route, result Result, form *Form) (Response, error) {
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
 	response := Response{Version: 1, Result: result}
 	if result.Service != nil {
 		if err := result.Service.Validate(); err != nil {
@@ -253,6 +259,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 		if result.Files != nil || result.Presentation != nil || result.Navigation != nil || result.Share != "" {
 			return Response{}, errors.New("nativeui: a service cannot compete with another foreground effect")
+		}
+		if result.Service.Print != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: printing requires an explicit action that preserves the screen and editor")
 		}
 		if result.Service.Notification != nil && result.Service.Notification.Route != "" {
 			if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
@@ -579,6 +588,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	}
 	if err := validateAppMenu(screen.AppMenu, seen); err != nil {
 		return definitionPart("app-menu", err)
+	}
+	if err := validateNotificationAreaMenu(screen.NotificationAreaMenu, seen); err != nil {
+		return definitionPart("notification-area-menu", err)
 	}
 	return nil
 }

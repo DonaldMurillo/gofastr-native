@@ -35,3 +35,18 @@ time. Drafts are stored on normal window close or when you
 open another note. A new-note draft reopens at startup. To resume a draft for an
 existing note, select that note in the list. The body uses explicit newlines
 and scrolls long lines horizontally.
+
+## Windows notification-area menu
+
+Run the native Notes screens with the notification-area icon enabled.
+
+```powershell
+$env:GOWORK = 'off'
+$env:CGO_ENABLED = '0'
+go run ./cmd/gofastr-native run --platform windows --renderer native --notification-area-icon --pkg ./examples/notes/notesnative
+```
+
+Open or create a note and edit its title or body. Open the icon's context
+menu and choose **Save note** to save the current text through the editor's
+Done action. **Save note** appears while the editor is the active screen and
+ready for an action.
