@@ -278,7 +278,7 @@ func TestWindowAttachmentPreviews(t *testing.T) {
 	if focused() != agenda.hwnd {
 		t.Fatal("Tab did not reach the next card")
 	}
-	checkMediaUIA(t, w, agenda.hwnd, func(el *uiaObject) error {
+	checkControlUIA(t, w, agenda.hwnd, func(el *uiaObject) error {
 		return el.check("Work & home.md, "+nativeui.FileDescription("text/markdown", len(mediaTextFixture)), uiaButton, 1)
 	})
 	mediaKeyDown(t, w, agenda.hwnd, 0x09, 0)

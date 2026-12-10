@@ -750,7 +750,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the gallery")
 	}
-	code, stdout, stderr := runInspect(t, "--pkg", "github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative", "--profile", "webview", "--json")
+	code, stdout, stderr := runInspect(t, "--pkg", "github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative", "--profile", "all", "--json")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, stderr)
 	}
@@ -760,14 +760,29 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 	refused := map[string]string{}
 	opened := 0
-	for _, screen := range report.Results[0].Screens {
-		if screen.Status == "refused" {
-			refused[screen.Pattern] = screen.Capability
-		} else {
-			opened++
+	for _, result := range report.Results {
+		var slider inspectScreen
+		for _, screen := range result.Screens {
+			if result.Profile == "webview" {
+				if screen.Status == "refused" {
+					refused[screen.Pattern] = screen.Capability
+				} else {
+					opened++
+				}
+			}
+			if screen.Pattern == "/gallery/slider" {
+				slider = screen
+			}
+		}
+		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
+				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
+			}
+		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
+			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
 	}
-	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1"} {
+	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/lists/sections": "sectioned-list/v1"} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
 		}
@@ -780,15 +795,30 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectNumberFieldProfiles(t *testing.T) {
-	if !slices.Contains(inspectFieldKinds, "number") {
-		t.Fatal("numeric fields are missing from inspect output")
-	}
-	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["number-field/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
-			t.Errorf("%s: unexpected numeric field support", profile.Name)
+func TestInspectWindowsFormFieldProfiles(t *testing.T) {
+	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1"} {
+		if !slices.Contains(inspectFieldKinds, kind) {
+			t.Errorf("%s fields are missing from inspect output", kind)
+		}
+		for _, profile := range inspectProfiles() {
+			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+				t.Errorf("%s: unexpected %s support", profile.Name, capability)
+			}
 		}
 	}
+}
+
+func TestInspectAppKitSharingProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "appkit" {
+			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text"}) ||
+				profile.Caps["share/v1"] == "available" {
+				t.Fatalf("AppKit should advertise only the typed text share: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AppKit profile")
 }
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
