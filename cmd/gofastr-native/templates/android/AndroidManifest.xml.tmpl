@@ -27,7 +27,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />{{end}}
 {{if and .SecureStorage .BiometricUsage}}    <uses-permission android:name="android.permission.USE_BIOMETRIC" />{{end}}
 {{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
-{{end}}{{if .PushConfig}}{{.PushPermissions}}{{end}}{{end}}
+{{end}}{{.LibraryPermissions}}{{end}}
 
 {{if eq .Renderer "native"}}    <queries>
 {{if .Calendar}}        <provider android:authorities="com.android.calendar" />
@@ -36,6 +36,7 @@
         <package android:name="com.android.vending" />
         <intent><action android:name="com.google.android.play.core.install.BIND_INSTALL_SERVICE" /></intent>
 {{end}}
+{{.LibraryQueries}}
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
 {{if .CameraUsage}}        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
@@ -123,7 +124,7 @@
 {{if .PushConfig}}        <service android:name="dev.gofastr.nativeui.fcm.GofastrMessagingService" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
-{{.PushComponents}}{{end}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
+{{end}}{{.LibraryComponents}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
 {{end}}{{if .ARCoreAAR}}        <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity android:name="dev.gofastr.nativeui.arcore.ARSessionActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
 {{.ARCoreComponents}}{{end}}{{end}}
