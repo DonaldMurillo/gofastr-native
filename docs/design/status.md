@@ -2778,8 +2778,13 @@ accessibility acceptance are **NOT RUN**.
 [Status-bar appearance](../android.md#status-bar-appearance) lets a native
 Android screen set light or dark icons from an explicit action, or reset them
 to the current app theme. The override ends on screen departure, backgrounding
-or Activity teardown. Go and JVM checks cover service admission, draft
-preservation, stale action rejection and masked icon updates. The renderer
+or Activity teardown. Go and JVM checks cover service admission, the
+explicit non-committing action rule, draft preservation, stale action
+rejection and masked icon updates. A JVM fixture runs the activity's
+admission and lifecycle code: actions count only from the current screen of
+a foreground activity that is top-resumed on API 29 and later, and pause,
+screen change, loss of top-resumed state and destroy restore the app theme
+and reject earlier actions. The renderer
 compiles against the Android SDK and generated Go bindings. Android emulator
 acceptance and the services smoke test are **NOT RUN**. The local emulator
 exited before boot because it did not support the launcher's `-no-metrics`

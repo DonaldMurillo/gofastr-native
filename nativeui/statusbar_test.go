@@ -113,3 +113,48 @@ func TestStatusBarServiceAdmissionAndDraft(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusBarRequiresAnExplicitNonCommittingAction(t *testing.T) {
+	request := &ServiceRequest{ID: "appearance", StatusBar: &statusbar.Request{Operation: statusbar.DarkIcons}}
+	for _, test := range []struct {
+		name          string
+		commit, clear bool
+		want          string
+	}{
+		{name: "non-committing action"},
+		{name: "commit", commit: true, want: "nativeui: status-bar appearance requires a non-committing action"},
+		{name: "clear draft", clear: true, want: "nativeui: status-bar appearance requires an explicit action that preserves the editor"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			route := Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Status bar", Text: "Choose the icon color.",
+						Actions: []Action{{ID: "icons", Label: "Use dark icons", Commit: test.commit}}}, nil
+				},
+				Actions: map[string]Handle{"icons": func(context.Context, Request) (Result, error) {
+					return Result{Service: request, ClearDraft: test.clear}, nil
+				}},
+				Services: map[string]ServiceRespond{"appearance": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{}, nil
+				}},
+			}
+			app, err := New("/", route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := app.Dispatch(t.Context(), "/", "icons", nil)
+			if test.want == "" {
+				if err != nil || response.Service == nil || response.Service.StatusBar == nil {
+					t.Fatalf("refused a non-committing status-bar action: %+v, %v", response, err)
+				}
+			} else if err == nil || err.Error() != test.want {
+				t.Fatalf("Dispatch error = %v, want %q", err, test.want)
+			}
+			if _, err := app.result(t.Context(), route, Result{Service: request}, nil, false); err == nil ||
+				err.Error() != "nativeui: status-bar appearance requires an explicit action that preserves the editor" {
+				t.Fatalf("a continuation's status-bar request was not refused: %v", err)
+			}
+		})
+	}
+}
