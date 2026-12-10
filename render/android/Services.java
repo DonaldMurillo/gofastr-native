@@ -199,6 +199,7 @@ public final class Services {
                 ClipboardManager clipboard=(ClipboardManager)host.getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("",request.getJSONObject("clipboard").optString("text")));finish(outcome("completed","Copied to clipboard."));
             }else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("handoff")) finish(SystemHandoff.open(host, request.optJSONObject("handoff"), foreground && !disposed));
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));

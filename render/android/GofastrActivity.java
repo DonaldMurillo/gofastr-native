@@ -71,6 +71,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private FrameLayout viewport;
     private Frame current;
     private boolean destroyed, started, foreground, navigationPending;
+    private int foregroundGeneration;
     private int watchGeneration;
     private int privacyGeneration;
     private boolean privacyLockPending;
@@ -119,12 +120,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
                 List<String> contactModes = Contacts.modes(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
+                List<String> handoffs = SystemHandoff.operations(this);
+                caps.put(SystemHandoff.CAPABILITY, handoffs.isEmpty() ? "unavailable" : "available");
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
+                if (!handoffs.isEmpty()) operations.put(SystemHandoff.CAPABILITY, handoffs);
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
@@ -194,6 +198,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
     @Override protected void onPause() {
+        foregroundGeneration++;
         foreground=false; stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
@@ -309,20 +314,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return false;
     }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
-        JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
-        hello.put("operations", new JSONObject(operations));
+        JSONObject advertised = new JSONObject(capabilities);
+        JSONObject modes = new JSONObject(operations);
+        JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised, "operations", modes);
         try {
-            JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
-            JSONObject error = result.optJSONObject("error");
-            if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
-            // A binding built against an older Go runtime can still render.
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
-            return command(JSON.object("kind", "hello", "hello", hello));
+            while (true) {
+                JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
+                JSONObject error = result.optJSONObject("error");
+                if (error == null) return result;
+                String message = error.optString("message");
+                // Older Go bindings can reject new capability names.
+                if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.remove("lifecycle/v1") != null) {
+                    if (operations.containsKey("network/v1")) modes.put("network/v1", new JSONArray(Collections.singletonList("status")));
+                } else if (("nativeui: invalid capability \"" + SystemHandoff.CAPABILITY + "\"").equals(message) &&
+                        advertised.remove(SystemHandoff.CAPABILITY) != null) {
+                    modes.remove(SystemHandoff.CAPABILITY);
+                } else return result;
+            }
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            advertised.remove("lifecycle/v1");
+            advertised.remove(SystemHandoff.CAPABILITY);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -559,6 +572,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         if(f.busy || f.retired || destroyed)return;
         f.busy=true; stopWatch(); toolbar(); main.removeCallbacks(f.checkpointTask);
+        int generation=foregroundGeneration;
         String id=UUID.randomUUID().toString(); JSONObject req=request(f,kind); put(req,"requestId",id);
         if(extra!=null) { JSONObject values=req.optJSONObject("values"); for(Map.Entry<String,String> e:extra.entrySet())put(values,e.getKey(),e.getValue()); }
         Iterator<String> keys=extras.keys(); while(keys.hasNext()) {String key=keys.next(); put(req,key,extras.opt(key));}
@@ -577,7 +591,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,generation);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -593,7 +607,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision);
-                    if(response!=null) apply(f,response,settled);
+                    if(response!=null) applyMutation(f,response,settled,req,generation);
                     if(f.checkpointDeferred) { f.checkpointDeferred=false; checkpoint(f,null); }
                     if(f==current && !f.busy && presentation==null && !services.busy())watch(f);
                 });
@@ -606,6 +620,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(response!=null && response.has("navigation")){response.remove("navigation");Map<String,String> ids=JSON.values(reply.optJSONObject("effectIds"));ack(f,ids.get("navigation"),"navigation/v1","cancelled");f.status("Your latest changes are still a draft.");}
         f.checkpointDeferred=true;
     }
+    private void applyMutation(Frame frame, JSONObject response, JSONObject reply, JSONObject sent, int generation) {
+        JSONObject service = response.optJSONObject("service");
+        if (service != null && service.has("handoff")) {
+            String id = reply.optString("serviceId");
+            if (frame.retired || !frame.instance.equals(sent.optString("instance")) ||
+                    id.isEmpty() || id.equals(frame.lastHandoff)) return;
+            frame.lastHandoff = id;
+            // Leaving the foreground invalidates the initiating action even if the activity has resumed.
+            if (!"action".equals(sent.optString("kind")) || frame != current || navigationPending ||
+                    frame.revision != sent.optLong("revision") || generation != foregroundGeneration ||
+                    !foreground || !hasWindowFocus() || isFinishing()) {
+                settleService(frame, id, SystemHandoff.inactive());
+                return;
+            }
+        }
+        apply(frame, response, reply);
+    }
+
+    private void settleService(Frame frame, String id, JSONObject outcome) {
+        mutate(frame, "service-result", JSON.object("serviceId", id, "serviceResult", outcome), null, null, null);
+    }
+
     private void apply(Frame f,JSONObject response,JSONObject reply) {
         if(f.retired)return;
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
@@ -631,7 +667,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String id=reply.optString("fileId");
             services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
-        if(response.has("service")) services.run(response.optJSONObject("service"),result -> mutate(f,"service-result",JSON.object("serviceId",reply.optString("serviceId"),"serviceResult",result),null,null,null));
+        if(response.has("service")) services.run(response.optJSONObject("service"),result -> settleService(f,reply.optString("serviceId"),result));
         if(nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void ack(Frame f,String id,String capability,String status) {
@@ -709,6 +745,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final class Frame {
         String instance="",dataVersion=""; JSONObject screen,editor,lastError,deferredResponse,deferredReply;
         Map<String,String> values=new LinkedHashMap<>(); long revision; int scrollY;
+        String lastHandoff = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBar;
         ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status;Button detailsToggle;

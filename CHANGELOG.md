@@ -12,6 +12,10 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android screens can prefill the system email composer, SMS composer,
+  or dialer. Go apps can discover each
+  operation through `system-handoff/v1`. See
+  [composers and dialer](docs/android.md#composers-and-dialer).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
