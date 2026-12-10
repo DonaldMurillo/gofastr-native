@@ -40,6 +40,7 @@ const (
 	CapabilityAudio           Capability = "audio/v1"
 	CapabilityLive            Capability = "live/v1"
 	CapabilityMotion          Capability = "motion/v1"
+	CapabilityProgress        Capability = "progress/v1"
 	CapabilityIncomingShares  Capability = "incoming-shares/v1"
 	CapabilitySecureStorage   Capability = "secure-storage/v1"
 	CapabilityLocation        Capability = "location/v1"
@@ -58,6 +59,9 @@ const (
 	CapabilityBackgroundJobs Capability = "background-jobs/v1"
 	CapabilityPush           Capability = "push/v1"
 )
+
+// CapabilityRepeatingNotifications supports opt-in schedules with a fixed repeat interval.
+const CapabilityRepeatingNotifications Capability = "repeating-notifications/v1"
 
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
@@ -219,7 +223,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
-	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
+	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
