@@ -10,6 +10,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
@@ -37,6 +38,7 @@ import (
 type ServiceRequest struct {
 	Network        *network.Request        `json:"network,omitempty"`
 	DeviceInfo     *deviceinfo.Request     `json:"deviceInfo,omitempty"`
+	Brightness     *brightness.Request     `json:"brightness,omitempty"`
 	Push           *push.Request           `json:"push,omitempty"`
 	Browser        *browser.Request        `json:"browser,omitempty"`
 	Contacts       *contacts.Request       `json:"contacts,omitempty"`
@@ -105,7 +107,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -118,6 +120,11 @@ func (request ServiceRequest) Validate() error {
 		return request.Network.Validate()
 	case request.DeviceInfo != nil:
 		return request.DeviceInfo.Validate()
+	case request.Brightness != nil:
+		if request.Commit {
+			return errors.New("nativeui: window brightness cannot commit editor state")
+		}
+		return request.Brightness.Validate()
 	case request.Browser != nil:
 		return request.Browser.Validate()
 	case request.Contacts != nil:
@@ -172,6 +179,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityNetwork
 	case request.DeviceInfo != nil:
 		return CapabilityDeviceInfo
+	case request.Brightness != nil:
+		return CapabilityWindowBrightness
 	case request.Browser != nil:
 		return CapabilityBrowser
 	case request.Contacts != nil:
@@ -224,6 +233,9 @@ func (request ServiceRequest) capability() Capability {
 }
 
 func (request ServiceRequest) accept(outcome ServiceResult) error {
+	if request.Brightness != nil && outcome.Permission != "" {
+		return errors.New("nativeui: window brightness has no permission result")
+	}
 	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected background job content")
 	}
