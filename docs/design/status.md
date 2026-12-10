@@ -2828,10 +2828,10 @@ and complete device/accessibility acceptance remain roadmap work.
 
 ## Contact picker
 
-The [contact picker](../contacts-services.md) works through `contacts/v1` on iOS and the
-native Android renderer. iOS supports explicit single or multiple selection
-with requested fields only; its native and WebView hosts reuse the service
-runner. No Contacts authorization or `NSContactsUsageDescription` is needed
+The [contact picker](../contacts-services.md) works through `contacts/v1` on
+iOS, native Android, and Android WebView. iOS supports explicit single or
+multiple selection with requested fields only. Its native and WebView hosts
+reuse the service runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
 The native Android renderer supports names-only, single, and multiple picks
@@ -2840,7 +2840,16 @@ combination of phone, email, postal and organization data. The older row
 picker can return a single phone number, email address or postal address when
 the matching picker resolves. Neither picker requires `READ_CONTACTS`.
 Discovery reports the modes available on the device. Gallery's Device tab has
-a **Choose contact** demo. Android WebView does not advertise `contacts/v1`.
+a **Choose contact** demo.
+
+Android WebView advertises only `single-phone` when the AndroidX listener and
+a matching picker are available. Go must admit the action before the user can
+open the system picker. The host sends the selected contact only to the
+initiating main document and drops callbacks after that document changes.
+Controlled Go, Java, and WebView tests cover discovery, one-shot settlement,
+denial, cancellation, and stale callbacks. Manifest tests check picker
+visibility without broad contact permissions. Android WebView emulator,
+provider, physical device, and accessibility acceptance are **NOT RUN**.
 
 Synthetic picker and provider tests passed, along with SDK 36 compilation and
 packaging against generated Go bindings. An earlier Android 15 arm64 run
