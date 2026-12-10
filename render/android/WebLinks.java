@@ -8,7 +8,11 @@ final class WebLinks {
     private WebLinks() {}
 
     static URI parse(String value) {
-        if (value.length() > 4096) return null;
+        return parse(value, 4096);
+    }
+
+    static URI parse(String value, int maximum) {
+        if (value.length() > maximum) return null;
         try {
             URI uri = new URI(value);
             if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) return null;
