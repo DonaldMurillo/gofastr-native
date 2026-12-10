@@ -58,8 +58,11 @@ final class MapViewport {
     }
 
     static int fit(Region region, int width, int height, int margin, int tilePixels, int maxZoom) {
-        double across = Math.max(1, width - 2 * margin) / Math.max(1.0, region.spanX * tilePixels);
-        double down = Math.max(1, height - 2 * margin) / Math.max(1.0, region.spanY * tilePixels);
+        // A collapsed axis does not constrain the fit.
+        double across = region.spanX == 0 ? Double.POSITIVE_INFINITY
+                : Math.max(1, width - 2 * margin) / (region.spanX * tilePixels);
+        double down = region.spanY == 0 ? Double.POSITIVE_INFINITY
+                : Math.max(1, height - 2 * margin) / (region.spanY * tilePixels);
         return Math.max(0, Math.min(maxZoom, (int)Math.floor(Math.log(Math.min(across, down)) / Math.log(2))));
     }
 
