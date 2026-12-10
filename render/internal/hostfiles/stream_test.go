@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -138,5 +139,48 @@ func TestStreamImportRejectsGrowthBeforeWritingTheChunk(t *testing.T) {
 	defer filebridge.Release(id)
 	if err := importStream(id, path, dir, 3, os.Open); err == nil || err.Error() != "input file changed size" {
 		t.Fatalf("unexpected result for a file that grew during import: %v", err)
+	}
+}
+
+func TestMultiFileImportRejectsEntireSelection(t *testing.T) {
+	input := t.TempDir()
+	for name, body := range map[string]string{"first.txt": "1234", "second.txt": "123", "large.txt": "12345", "other.bin": "12"} {
+		if err := os.WriteFile(filepath.Join(input, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick := files.MultiPick{Title: "Open files", Extensions: []string{".txt"}, MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
+	for name, names := range map[string][]string{
+		"empty selection": nil,
+		"too many files":  {"first.txt", "second.txt", "large.txt"},
+		"aggregate limit": {"first.txt", "second.txt"},
+		"per-file limit":  {"first.txt", "large.txt"},
+		"extension":       {"first.txt", "other.bin"},
+		"missing input":   {"first.txt", "missing.txt"},
+		"directory":       {"first.txt", "."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			id := t.Name()
+			transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+			defer filebridge.Release(id)
+			paths := make([]string, 0, len(names))
+			for _, name := range names {
+				paths = append(paths, filepath.Join(input, name))
+			}
+			if status := TransferMultiImport(id, paths, dir, pick); status != nativeui.EffectFailed {
+				t.Fatalf("invalid selection reported %s", status)
+			}
+			if handles := transfer.BorrowMultiImport(); handles != nil {
+				for _, handle := range handles {
+					handle.Close()
+				}
+				t.Fatal("a partial selection was made available")
+			}
+			filebridge.Release(id)
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("private snapshots survived rejection: %v, %v", entries, err)
+			}
+		})
 	}
 }

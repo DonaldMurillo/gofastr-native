@@ -108,7 +108,9 @@ type window struct {
 	// present, when set, answers presentations instead of a dialog.
 	present func(nativeframe.PresentView) (string, []string)
 	// chooseFile, when set, selects a path instead of opening the system dialog.
-	chooseFile                   func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFile  func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFiles func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+
 	dpi                          int
 	fonts                        fonts
 	colors                       palette

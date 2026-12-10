@@ -41,6 +41,32 @@ func (pick StreamPick) Accept(name, mediaType string) error {
 	return acceptExtension(pick.Extensions, name)
 }
 
+// MaxPickedFiles is the largest selection supported by MultiPick.
+const MaxPickedFiles = 32
+
+// MultiPick imports one or more files as a set of private snapshots.
+// MaxBytes caps each snapshot and MaxTotalBytes caps their combined size.
+// Extensions include their leading dot.
+type MultiPick struct {
+	Title         string   `json:"title"`
+	Extensions    []string `json:"extensions,omitempty"`
+	MaxFiles      int      `json:"maxFiles"`
+	MaxBytes      int64    `json:"maxBytes"`
+	MaxTotalBytes int64    `json:"maxTotalBytes"`
+}
+
+func (pick MultiPick) Validate() error {
+	if pick.MaxFiles < 1 || pick.MaxFiles > MaxPickedFiles || pick.MaxBytes < 1 || pick.MaxTotalBytes < 1 {
+		return errors.New("files: invalid multi-file picker limits")
+	}
+	return validatePicker(pick.Title, pick.Extensions)
+}
+
+// Accept checks each selected file's metadata against the request.
+func (pick MultiPick) Accept(name, mediaType string) error {
+	return (StreamPick{Extensions: pick.Extensions}).Accept(name, mediaType)
+}
+
 // StreamExport asks the renderer to save one file. Open runs on a worker
 // after the user chooses a destination. It must observe context cancellation.
 // The returned reader's Close must be safe to call during Read and unblock
