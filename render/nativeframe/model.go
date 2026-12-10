@@ -26,7 +26,8 @@ type App struct {
 	// on Windows.
 	ID string
 	// NotificationAreaIcon shows a Windows notification-area icon named by
-	// Name. It opens the current window and offers its normal guarded close.
+	// Name. Its menu offers Open, Close, and any NotificationAreaMenu entries
+	// from the active screen.
 	NotificationAreaIcon bool
 
 	Start   func(dataDir string) error
@@ -117,10 +118,12 @@ type PaneView struct {
 	// More holds the actions without an icon, shown in the More menu.
 	More    []ActionView
 	AppMenu []nativeui.MenuGroup
-	List    *ListView
-	Form    *FormView
-	Text    string
-	Media   []MediaView
+	// NotificationAreaMenu holds the screen's optional notification-area actions.
+	NotificationAreaMenu []nativeui.MenuEntry
+	List                 *ListView
+	Form                 *FormView
+	Text                 string
+	Media                []MediaView
 	// FileDrop identifies the screen and editor revision displayed in this pane.
 	FileDrop *FileDropTarget
 	// Notice says what part of the screen this window does not draw yet.
@@ -247,6 +250,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		return pane
 	}
 	pane.AppMenu = screen.AppMenu
+	pane.NotificationAreaMenu = screen.NotificationAreaMenu
 	for _, action := range screen.Actions {
 		view := ActionView{ID: action.ID, Label: action.Label, Icon: action.Icon, Primary: action.Primary}
 		switch {

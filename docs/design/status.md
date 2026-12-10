@@ -722,13 +722,23 @@ and the window's icon. Open restores or activates the window or its active
 modal dialog. Close follows the main window's draft guard. An approved close
 stops the app and removes the icon.
 
+The active main-window screen can add declared actions through
+`NotificationAreaMenu`. Win32 restores the window before dispatch and uses
+the screen's current editor values. Modal ownership and pending commands
+block screen actions. Changed screens, changed menus, and re-registered
+icons invalidate older selections. Native Notes exposes **Save note** from
+its editor.
+
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
 `TaskbarCreated` message. The shell reported no icon after deletion. A
 private Windows desktop test sent activation callbacks to restore a
 minimized window and exercised Close on a dirty sheet. Keep Editing
 preserved the sheet and its text. Discard closed the app and removed the
-icon. Native Notes built through the CLI with and without the icon.
+icon. Native Notes built through the CLI with and without the icon. A
+private desktop fixture checked the popup's labels, active detail screen,
+submission of live editor text, and rejection after screen, owner, command,
+or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
@@ -2292,7 +2302,17 @@ Native Android serves the same `scanner/v1` request through the opt-in
 `extension/barcode` adapter. It decodes live camera frames, a still photo or a
 selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
-hardware runs are **NOT RUN**. WebView has no scanner adapter.
+hardware runs are **NOT RUN**.
+
+WebView advertises `scanner/v1` with the `image` operation when the browser
+reports compatible formats and the document has the picker and bitmap APIs.
+The image stays on the device. The Go continuation receives the code and
+format, cancellation, or an explicit failure for a code-free image. The
+Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
+and a controlled barcode detector. Both browsers reported native detection
+unavailable and returned `unsupported`. Native barcode decoding, WebView2,
+WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
+are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2482,6 +2502,14 @@ flag. Releasing the request, replacing the screen, pausing, or destroying the
 activity clears the renderer's flag. Go admission tests, JVM window flag
 checks, and SDK compilation cover the operation. Emulator, physical-device,
 and accessibility acceptance are **NOT RUN**.
+
+[Foreground motion sensors](../motion.md) provide typed accelerometer and
+gyroscope samples on native Android. Hardware discovery is independent for
+each sensor. Go and executable JVM checks with a fake sensor provider cover
+independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
+loss and late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. The Android 14 emulator exited before boot. Emulator services smoke,
+physical-device sensor and accessibility checks are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
