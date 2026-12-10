@@ -50,6 +50,7 @@ type Node struct {
 	children []Node
 	value    any
 	card     *mediaCard
+	bold     []textRun // bold byte ranges in a read-only text area
 	dropFile func(path string)
 }
 

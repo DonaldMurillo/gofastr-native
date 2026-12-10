@@ -75,6 +75,7 @@ type button struct {
 type pane struct {
 	index                                                            int
 	back, anchor, heading, prompt, header, list, empty, footer, text uintptr
+	richText                                                         uintptr
 	primary, more                                                    *button
 	commands                                                         []*button
 	images                                                           uintptr
@@ -314,6 +315,7 @@ func (w *window) createControls() error {
 	}
 	w.nav = keep(w.create("LISTBOX", wsTabStop|wsVScroll|lbsNotify|lbsOwnerDrawFixed|lbsHasStrings|lbsNoIntegralHeight, ""))
 	w.onBase[w.nav] = true
+	hasRichEdit := richEdit.Load() == nil
 	for i := range w.panes {
 		p := &pane{index: i, hotRow: -1}
 		if i == 0 {
@@ -329,6 +331,9 @@ func (w *window) createControls() error {
 		p.heading = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.text = keep(w.create("EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
 		send(p.text, 0x00d3, 0x3, 0) // EM_SETMARGINS: no left or right margin
+		if hasRichEdit {
+			p.richText = keep(w.create("RICHEDIT50W", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
+		}
 		p.prompt = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.header = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		keep(w.createListControls(p))
@@ -461,6 +466,12 @@ func (w *window) setFonts() {
 		for _, hwnd := range []uintptr{p.list, p.text, p.empty} {
 			send(hwnd, wmSetFont, w.fonts.body, 1)
 		}
+		if p.richText != 0 {
+			send(p.richText, wmSetFont, w.fonts.body, 1)
+			if p.view.RichText != nil {
+				w.setRichText(p.richText, p.view.RichText, false, false)
+			}
+		}
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.footer} {
 			send(hwnd, wmSetFont, w.fonts.caption, 1)
 		}
@@ -508,6 +519,10 @@ func (w *window) applyTheme() {
 	for _, p := range w.panes {
 		themeControl(p.list, w.colors)
 		themeControl(p.text, w.colors)
+		if p.richText != 0 {
+			themeControl(p.richText, w.colors)
+			setRichColor(p.richText, w.colors)
+		}
 		if setWindowTheme.Find() == nil && p.search != 0 {
 			name := "Explorer"
 			if w.colors.dark {
@@ -745,7 +760,7 @@ func (w *window) focusPane(p *pane) {
 	if w.focusForm(p) {
 		return
 	}
-	for _, hwnd := range []uintptr{p.list, p.text} {
+	for _, hwnd := range []uintptr{p.list, p.text, p.richText} {
 		if isVisible(hwnd) {
 			setFocus.Call(hwnd)
 			return
@@ -851,6 +866,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	}
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
+	w.updateRichText(p, old)
 	w.updateForm(p, view.Form)
 	return w.updateMedia(p, old)
 }
@@ -900,7 +916,7 @@ func (w *window) updateCommands(p *pane, view nativeframe.PaneView) {
 
 func (w *window) hidePane(p *pane) {
 	p.shown = false
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd} {
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -1030,6 +1046,8 @@ func (w *window) layoutPane(p *pane, b rect) {
 		w.layoutForm(p, left, y, width, bottom)
 	} else if view.Text != "" {
 		w.placeText(p, left, y, width, bottom-y)
+	} else if view.RichText != nil {
+		move(p.richText, left, y, width, bottom-y)
 	}
 }
 
@@ -1573,8 +1591,9 @@ func (w *window) destroy() {
 		w.access.clear(w.nav)
 	}
 	for _, p := range w.panes {
-		if p != nil && p.search != 0 {
+		if p != nil {
 			w.access.clear(p.search)
+			w.access.clear(p.richText)
 		}
 	}
 	if w.sheet != nil {
