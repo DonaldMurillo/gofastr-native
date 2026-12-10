@@ -709,7 +709,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
                             "sharing/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text"]]
-        if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
         command(["kind": "hello", "hello": hello]) { result in
@@ -1588,15 +1588,24 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func showFile(_ files: MacFiles, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
         let stream = files.isStream ? backend.fileStreams.map { MacFileStream($0, id: id, directory: dataDirectory) } : nil
+        let owner = column == .sheet ? sheetWindow : window
+        let focus = owner.map { MacPaneFocus(window: $0) }
+        let restoreFocus = { [weak owner] in
+            guard let owner, !self.windowClosed, self.session(column) === session,
+                  owner.attachedSheet == nil,
+                  column != .sheet || owner.sheetParent?.attachedSheet === owner,
+                  owner.firstResponder == nil || owner.firstResponder === owner else { return }
+            focus?.restore(in: owner)
+        }
         let settle = { (outcome: MacFileOutcome) in
             session.checkpoint?.cancel()
             session.checkpoint = nil
+            restoreFocus()
             let submitted = session.isForm ? values.merging(session.values) { $1 } : values
             self.fileResult(outcome, id: id, session: session, column: column, values: submitted, stream: stream)
         }
         guard !windowClosed, self.session(column) === session else { return settle(.cancelled) }
-        let owner = column == .sheet ? sheetWindow : window
-        filePanel.show(files, on: owner, stream: stream, done: settle)
+        filePanel.show(files, on: owner, stream: stream, onEndSheet: restoreFocus, done: settle)
     }
 
     private func fileResult(_ outcome: MacFileOutcome, id: String, session: MacSession, column: MacColumn,
@@ -1604,7 +1613,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let request = UUID().uuidString
         send(session, "file-result", extra: ["requestId": request, "fileId": id,
                                              "fileResult": outcome.wire, "values": values]) { result in
-            defer { stream?.discard() }
+            defer {
+                if let stream {
+                    stream.discard()
+                    self.filePanel.endSettlement(for: stream)
+                }
+            }
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
                 if outcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the

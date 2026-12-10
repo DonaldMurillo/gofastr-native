@@ -118,11 +118,12 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-## Import multiple files on Win32
+## Import multiple files
 
-Check the renderer contract for `FileMultiImportOperation` (`multi-import`)
-under `files/v1` before offering the action. Return a `MultiPick` and register
-its ID in `Route.Files`.
+AppKit and Win32 advertise the `multi-import` operation alongside `stream`
+under `files/v1`. Check the renderer contract for `FileMultiImportOperation`
+(`multi-import`) under `files/v1` before offering the action. Return a
+`MultiPick` and register its ID in `Route.Files`.
 
 ```go
 return nativeui.Result{Files: &nativeui.FileRequest{
@@ -141,10 +142,10 @@ cannot be copied or the selection exceeds a limit. Cancel in either dialog
 discards all snapshots and keeps the editor's draft and focus.
 
 The continuation receives `FileResult.Handles` in the order returned by
-Windows. Each handle is a private snapshot for the current process. The
-application owns every handle after successful settlement and must close
-each one. The runtime revokes the whole set if the continuation or its
-result fails, or if the owner disappears before settlement.
+the platform picker. Each handle is a private snapshot for the current
+process. The application owns every handle after successful settlement and
+must close each one. The runtime revokes the whole set if the continuation
+or its result fails, or if the owner disappears before settlement.
 
 Folder selection, multi-file selection on other renderers, restart-persistent
 grants and their expiration or revocation, outgoing shares, byte progress

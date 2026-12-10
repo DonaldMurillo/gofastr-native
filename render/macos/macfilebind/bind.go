@@ -11,6 +11,7 @@ func BeginImport(id, directory, name, mediaType string) error {
 
 func WriteImport(id string, data []byte) error { return filebridge.WriteImport(id, data) }
 func FinishImport(id string) error             { return filebridge.FinishImport(id) }
+func FinishMultiImport(id string) error        { return filebridge.FinishMultiImport(id) }
 
 // ReadExport returns at most one chunk. Empty data marks a clean EOF.
 func ReadExport(id string) ([]byte, error) {
