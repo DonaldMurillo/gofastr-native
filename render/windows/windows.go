@@ -36,6 +36,7 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", MultiF
 	nativeui.CapabilitySectionedList:    nativeui.SupportAvailable,
 	nativeui.CapabilityListReorder:      nativeui.SupportAvailable,
 	nativeui.CapabilityGrid:             nativeui.SupportAvailable,
+	nativeui.CapabilityTable:            nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:           nativeui.SupportAvailable,
 	nativeui.CapabilityAnnouncement:     nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation:     nativeui.SupportAvailable,
