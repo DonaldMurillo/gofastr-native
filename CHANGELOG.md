@@ -148,6 +148,9 @@ This repository holds two Go modules, tagged separately:
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit screens can read, write, and clear clipboard text and hand off
+  HTTP(S) links through explicit actions. See
+  [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,

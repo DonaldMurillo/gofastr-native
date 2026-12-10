@@ -105,6 +105,15 @@ A streamed pick yields an owned Go handle, and Save As reports its
 outcome. Export leaves the editor and draft open. See
 [typed file services](../files-services.md#stream-a-file).
 
+Use `nativeui.ServiceRequest.Clipboard` and `.OpenURL` from a registered
+AppKit action. The renderer advertises `clipboard/v1` with `read` and `write`,
+and `open-url/v1` with `open`. An empty clipboard write clears the system
+pasteboard. The adapter starts the OS operation after Go admits it for the
+current window or app sheet. It submits the result with the live editor
+buffer and retains the editor and its selection for an outcome-only
+continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
+first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
+
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
 card activates its registered event. Opening a card checkpoints a dirty
