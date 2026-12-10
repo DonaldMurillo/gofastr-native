@@ -12,6 +12,8 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android screens can request portrait, landscape, or restoration of the
+  previous [app orientation preference](docs/android.md#app-orientation).
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven

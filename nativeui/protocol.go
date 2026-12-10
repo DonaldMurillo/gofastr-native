@@ -59,6 +59,9 @@ const (
 	CapabilityPush           Capability = "push/v1"
 )
 
+// CapabilityScreenOrientation allows the foreground screen to request an app orientation.
+const CapabilityScreenOrientation Capability = "screen-orientation/v1"
+
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
 	CapabilitySpeechRecognition Capability = "speech-recognition/v1"
@@ -220,7 +223,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityScanner: true,
-	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
+	CapabilityScreenOrientation: true, CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
 

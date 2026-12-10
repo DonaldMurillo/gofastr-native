@@ -15,6 +15,8 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+
+	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
@@ -86,11 +88,15 @@ func Start(dataDir string) error {
 		return err
 	}
 	events := new(nativeui.AppEvents)
-	r, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Events: events})
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	drafts, err := behavior.NewFileDraftStore(filepath.Join(dataDir, "drafts"))
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	r, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Events: events, Drafts: drafts})
+	if err != nil {
 		return err
 	}
 	observations.lifecycle, _ = events.SubscribeLifecycle()
@@ -324,6 +330,9 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		}
 		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
 		if contract, ok := nativeui.RendererContract(ctx); ok {
+			if len(orientationActions(contract)) > 0 {
+				rows = append(rows, nativeui.Row{ID: "orientation", Title: "App orientation", Destination: "/features/orientation"})
+			}
 			actions = nil
 			for _, action := range []struct{ mode, id, label string }{
 				{scanner.ModeLive, "scan-live", "Scan code"},
@@ -454,6 +463,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			}},
 		},
 	}
+	routes = append(routes, newOrientationRoute())
 	return nativeui.NewWithExtensions(Root(), []extension.Definition{barcodeext.Definition()}, append(routes, newLocationRoutes()...)...)
 }
 

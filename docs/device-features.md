@@ -19,6 +19,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Secrets and authentication | `ServiceRequest.SecureStorage` | Keystore AES-GCM and BiometricPrompt | Keychain and LocalAuthentication |
 | Home-screen summary | `ServiceRequest.Widget` | AppWidgetProvider and RemoteViews | WidgetKit extension and App Group snapshot |
 | Foreground location | `ServiceRequest.Location` | LocationManager, coarse/fine runtime permission, bounded updates | CoreLocation, when-in-use authorization, bounded updates |
+| App orientation | `ServiceRequest.Orientation` | [Foreground activity preference](android.md#app-orientation) | Unavailable |
 | Barcode scanner | `ServiceRequest.Scan` | Live, still camera or selected image via opt-in `extension/barcode` | Live AVFoundation or Photos picker with Vision, see [scanner](scanner.md) |
 | Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | System editor with an unknown save outcome | EventKitUI editor and EventKit store operations (`--calendar`), see [calendar events](calendar-events.md) |

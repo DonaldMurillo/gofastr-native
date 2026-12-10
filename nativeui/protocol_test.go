@@ -102,6 +102,7 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilityPush,
 		CapabilityScanner,
 		CapabilityAR,
+		CapabilityScreenOrientation,
 		CapabilitySecureStorage,
 		CapabilityShare,
 		CapabilitySharing,

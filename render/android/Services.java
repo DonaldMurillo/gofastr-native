@@ -195,8 +195,8 @@ public final class Services {
     }
     public void releaseCapture(){if(cameraFile!=null){host.revokeUriPermission(TransferProvider.uri(host,cameraFile),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);TransferProvider.remove(cameraFile);cameraFile=null;}}
     public void shareText(String text,Consumer<JSONObject> callback){run(JSON.object("share",JSON.object("text",text)),callback);}
-    public void run(JSONObject request,Consumer<JSONObject> callback) { run(request, false, callback); }
-    void run(JSONObject request,boolean admittedAction,Consumer<JSONObject> callback) {
+    public void run(JSONObject request,Consumer<JSONObject> callback) { run(request, false, ScreenOrientation.INELIGIBLE, callback); }
+    void run(JSONObject request,boolean admittedAction,long orientationLease,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
@@ -214,6 +214,10 @@ public final class Services {
                 else oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));
             }
             else if(request.has("deviceInfo")) finish(DeviceInfo.snapshot(host,request.getJSONObject("deviceInfo")));
+            else if(request.has("orientation")) {
+                String status = host.requestOrientation(request.getJSONObject("orientation").optString("operation"), orientationLease);
+                finish(outcome(status, "completed".equals(status) ? "App orientation request accepted." : ""));
+            }
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));
