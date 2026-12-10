@@ -65,7 +65,7 @@ func (s *scene) set(root Node) error {
 			scrolled = true
 		}
 		switch node.kind {
-		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode, mediaNode:
+		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode, mediaNode, progressNode:
 			if node.key == "" {
 				return fmt.Errorf("desktop: interactive nodes require a key")
 			}
@@ -491,6 +491,8 @@ func (n Node) request(horizontal bool) int {
 		return 58
 	case checkboxNode, switchNode, sliderNode:
 		return 30
+	case progressNode:
+		return 38
 	}
 	return 0
 }

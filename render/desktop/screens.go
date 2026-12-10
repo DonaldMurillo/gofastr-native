@@ -195,6 +195,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityGrid] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -597,6 +598,9 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	var nodes []Node
 	nodes = append(nodes, textLines(p.Prompt)...)
 	nodes = append(nodes, textLines(p.Notice)...)
+	if progress := p.Progress; progress != nil {
+		nodes = append(nodes, Node{kind: progressNode, key: paneKey(p) + "-progress:" + p.Key, value: *progress})
+	}
 	if p.Text != "" {
 		text := Paragraph(p.Text)
 		switch {

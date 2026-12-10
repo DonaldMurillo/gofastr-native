@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
+	"github.com/DonaldMurillo/gofastr-native/device/authentication"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
@@ -153,6 +154,9 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 		"clipboard": {ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}},
 		"read":      {ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
 		"open-url":  {ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}},
+		"oauth": {ID: "device", Authentication: &authentication.Request{
+			Operation: authentication.OAuth, AuthorizationURL: "https://example.org/authorize", RedirectURI: "dev.example.login://signin/return", State: "fixture-state",
+		}},
 		"audio":     {ID: "device", Audio: &audio.Request{Title: "Record"}, Commit: true},
 		"speak":     {ID: "device", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello", Language: "en-US"}},
 		"recognize": {ID: "device", Speech: &speech.Request{Operation: speech.Recognize}},
@@ -160,7 +164,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 	for name, definition := range definitions {
 		renderer := "webview"
 		var clipboardOperations []string
-		if definition.Speech != nil {
+		if definition.Speech != nil || definition.Authentication != nil {
 			renderer = "android"
 		}
 		if name == "read" {
@@ -179,6 +183,10 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					}
 					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != "Clipboard sample") {
 						t.Error("continuation lost the clipboard text")
+					}
+					if name == "oauth" && status == EffectCompleted && (outcome.Authentication == nil ||
+						outcome.Authentication.AuthorizationCode != "fixture-code" || outcome.Authentication.State != "fixture-state") {
+						t.Error("continuation lost the validated OAuth code or state")
 					}
 					return Result{Announcement: string(outcome.Status)}, nil
 				}, nil, renderer, clipboardOperations...)
@@ -202,6 +210,13 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 				}
 				if name == "read" && status == EffectCompleted {
 					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: "Clipboard sample"}
+				}
+				if name == "oauth" && status == EffectCompleted {
+					command.ServiceResult.Authentication = &authentication.Result{AuthorizationCode: "fixture-code", State: "late-state"}
+					if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error == nil || reply.Error.Code != "validation" || calls.Load() != 0 {
+						t.Fatal("wrong OAuth state reached the continuation")
+					}
+					command.ServiceResult.Authentication.State = "fixture-state"
 				}
 				for attempt := 0; attempt < 2; attempt++ {
 					if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil || reply.Response.Announcement != string(status) {
