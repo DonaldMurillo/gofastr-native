@@ -134,9 +134,24 @@ func fileRoutes(service *notes.Service, store *files.Store) []nativeui.Route {
 		if err != nil {
 			return nativeui.Screen{}, err
 		}
-		return nativeui.Screen{Title: "Attachment", Components: components, Actions: []nativeui.Action{{ID: "share", Label: "Share file"}, {ID: "export", Label: "Export file", Primary: true}, {ID: "remove", Label: "Remove"}}}, nil
+		actions := []nativeui.Action{{ID: "share", Label: "Share file"}, {ID: "export", Label: "Export file", Primary: true}}
+		if contract.OperationSupport(nativeui.CapabilityPrint, nativeui.PrintPDFOperation) == nativeui.SupportAvailable && document.ValidatePDF() == nil {
+			actions = append(actions, nativeui.Action{ID: "print", Label: "Print PDF"})
+		}
+		actions = append(actions, nativeui.Action{ID: "remove", Label: "Remove"})
+		return nativeui.Screen{Title: "Attachment", Components: components, Actions: actions}, nil
 	}, Actions: map[string]nativeui.Handle{
 		"share": requestAttachmentShare(load),
+		"print": func(ctx context.Context, request nativeui.Request) (nativeui.Result, error) {
+			document, err := loadStored(ctx, request)
+			if err != nil {
+				return nativeui.Result{}, err
+			}
+			if document.ValidatePDF() != nil {
+				return nativeui.Result{}, fileError("Choose a valid PDF attachment to print.")
+			}
+			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "print", Print: &nativeui.PrintRequest{PDF: document}}}, nil
+		},
 		"export": func(ctx context.Context, request nativeui.Request) (nativeui.Result, error) {
 			document, err := load(ctx, request)
 			if err != nil {
@@ -155,6 +170,8 @@ func fileRoutes(service *notes.Service, store *files.Store) []nativeui.Route {
 			return nativeui.Result{}, err
 		}
 		return serviceOutcome("share", outcome), nil
+	}, "print": func(_ context.Context, _ nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
+		return nativeui.Result{Announcement: outcome.Message}, nil
 	}}, Presentations: map[string]nativeui.Respond{"remove": func(ctx context.Context, request nativeui.Request, result nativeui.PresentationResult) (nativeui.Result, error) {
 		if result.Cancelled || result.Choice != "remove" {
 			return nativeui.Result{}, nil
