@@ -13,6 +13,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/maps"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 	renderarcore "github.com/DonaldMurillo/gofastr-native/render/android/arcore"
+	renderbilling "github.com/DonaldMurillo/gofastr-native/render/android/billing"
 	renderfcm "github.com/DonaldMurillo/gofastr-native/render/android/fcm"
 )
 
@@ -54,6 +55,25 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		sources = append(sources, dst)
 	}
 	var factories []string
+	if a.PlayBillingConfig != "" {
+		entries, err := renderbilling.Sources.ReadDir(".")
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			dst := filepath.Join(dir, "renderer", "billing", entry.Name())
+			if err := r.do("copy Android Play Billing provider "+entry.Name(), func() error {
+				content, err := renderbilling.Sources.ReadFile(entry.Name())
+				if err != nil {
+					return err
+				}
+				return writeSource(dst, content)
+			}); err != nil {
+				return nil, err
+			}
+			sources = append(sources, dst)
+		}
+	}
 	if a.ARCoreAAR != "" {
 		entries, err := renderarcore.Sources.ReadDir(".")
 		if err != nil {

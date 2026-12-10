@@ -9,7 +9,7 @@ import (
 
 // WebKit 1.7.0 supports the CLI's compile SDK floor (33) and has the
 // origin-scoped message listener. These are its Apache-2.0 runtime dependencies.
-var webViewLibraries = []mavenArtifact{
+var webViewLibraries = []pushLibrary{
 	{"androidx.webkit", "webkit", "1.7.0", "aar", googleMaven, "e72e4a3886a701a07b066acb269dcc0a1a9a143610731f7b1255b2938d969f37"},
 	{"androidx.annotation", "annotation", "1.2.0", "jar", googleMaven, "9029262bddce116e6d02be499e4afdba21f24c239087b76b3b57d7e98b490a36"},
 	{"androidx.core", "core", "1.1.0", "aar", googleMaven, "76c7cfbe596fe3c09a6983bf1c89e889299c08ac9a3b52ce5182a088d056647e"},
@@ -45,7 +45,7 @@ func prepareAndroidWebViewSources(r *runner, dir string) ([]string, error) {
 func prepareAndroidWebViewLibraries(r *runner, dir string) ([]string, error) {
 	root := filepath.Join(dir, "webview-libraries")
 	if err := r.do("download and verify the pinned AndroidX WebView libraries", func() error {
-		return fetchAndroidLibraries(r.ctx, root, r.out, webViewLibraries)
+		return fetchAndroidLibraries(r.ctx, root, webViewLibraries, r.out)
 	}); err != nil {
 		return nil, err
 	}

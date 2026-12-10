@@ -8,6 +8,12 @@ import (
 )
 
 func validateDeviceFeatures(a app, platform string) error {
+	if (a.PlayBillingConfig == "") != (a.PlayBillingLibs == "") {
+		return errors.New("--play-billing-config and --play-billing-libraries are used together")
+	}
+	if a.PlayBillingConfig != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("Play Billing requires Android and --renderer native")
+	}
 	if a.AndroidMapConfig != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--android-map-config requires Android and --renderer native")
 	}

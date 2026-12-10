@@ -146,6 +146,9 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, platform)
 	}
 	a = a.forAndroid(sdk.api)
+	if a.PlayBillingConfig != "" && !r.dryRun && sdk.api < playBillingCompileSDK {
+		return "", fmt.Errorf("Play Billing dependencies require an Android SDK platform API %d or newer", playBillingCompileSDK)
+	}
 	if len(a.ABIs) == 0 {
 		a.ABIs = o.abis
 	}
@@ -182,6 +185,12 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	work := filepath.Join(out, "work")
 	androidWork := filepath.Join(work, "android")
+	var libraries androidLibraryBuild
+	if a.PushConfig != "" || a.PlayBillingConfig != "" {
+		if libraries, err = prepareAndroidLibraries(r, &a, androidWork); err != nil {
+			return "", err
+		}
+	}
 	bin := filepath.Join(work, "bin")
 	if err := bootstrapGomobile(r, bin); err != nil {
 		return "", err
@@ -264,12 +273,6 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 			return "", err
 		}
 	}
-	var push pushBuild
-	if a.PushConfig != "" {
-		if push, err = preparePushLibraries(r, &a, androidWork); err != nil {
-			return "", err
-		}
-	}
 	manifest := filepath.Join(androidWork, "AndroidManifest.xml")
 	if err := r.do("generate AndroidManifest.xml", func() error {
 		return writeRendered("templates/android/AndroidManifest.xml.tmpl", manifest, a)
@@ -280,9 +283,14 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", err
 	}
-	if a.ARCoreAAR != "" || a.PushConfig != "" || len(webViewJars) != 0 {
+	if a.ARCoreAAR != "" || a.PushConfig != "" || a.PlayBillingConfig != "" || len(webViewJars) != 0 {
 		resourceArgs = append(resourceArgs, "--auto-add-overlay")
-		packages := push.packages
+		libraryResources, err := libraries.resourceArgs(r, sdk)
+		if err != nil {
+			return "", err
+		}
+		resourceArgs = append(resourceArgs, libraryResources...)
+		packages := libraries.packages
 		if a.ARCoreAAR != "" {
 			arResources, err := compileARCoreResources(r, sdk, androidWork)
 			if err != nil {
@@ -313,7 +321,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		resourceArgs = append(resourceArgs, "--stable-ids", stableIDs)
 		sources = append(sources, rSources...)
 	}
-	libraryJars := append(append(push.jars, arcoreJars...), webViewJars...)
+	libraryJars := append(append(libraries.jars, arcoreJars...), webViewJars...)
 	classpath := append([]string{sdk.androidJar, classesJar}, libraryJars...)
 	classes := filepath.Join(work, "android", "classes")
 	if err := r.do("clear old classes", func() error { return os.RemoveAll(classes) }); err != nil {
@@ -348,7 +356,16 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		return "", err
 	}
 	d8Args := append([]string{"--release", "--min-api", strconv.Itoa(a.MinSDK), "--lib", sdk.androidJar, "--output", dex}, classFiles...)
-	if err := r.run("convert the Java classes to dex", sdk.tool("d8"), append(append(d8Args, classesJar), libraryJars...)...); err != nil {
+	d8Args = append(append(d8Args, classesJar), libraryJars...)
+	if runtime.GOOS == "windows" && !r.dryRun {
+		// D8 accepts one argument per line, including paths with spaces.
+		argsFile := filepath.Join(androidWork, "d8.args")
+		if err := writeOwnerOnly(argsFile, []byte(strings.Join(d8Args, "\n")+"\n")); err != nil {
+			return "", err
+		}
+		d8Args = []string{"@" + argsFile}
+	}
+	if err := r.run("convert the Java classes to dex", sdk.tool("d8"), d8Args...); err != nil {
 		return "", err
 	}
 	base := filepath.Join(work, "android", "base.apk")

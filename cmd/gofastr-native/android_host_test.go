@@ -45,7 +45,10 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
 	}
-	t.Log("SDK javac compiled DeviceLocation.java and CalendarEvents.java against generated Go bindings")
+	if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", "Contacts.class")); err != nil {
+		t.Fatalf("Contacts.java was not compiled: %v", err)
+	}
+	t.Log("SDK javac compiled DeviceLocation.java, CalendarEvents.java and Contacts.java against generated Go bindings")
 	entries, _ := renderandroid.Sources.ReadDir(".")
 	for _, entry := range entries {
 		want, _ := renderandroid.Sources.ReadFile(entry.Name())
@@ -70,9 +73,8 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 }
 
-// TestNativeAndroidContactsPickerManifest checks that contacts/v1 relies on
-// the system row picker: the picker intents are visible and broad address-book
-// access is never requested.
+// TestNativeAndroidContactsPickerManifest checks package visibility for the
+// row and session pickers without granting broad address-book access.
 func TestNativeAndroidContactsPickerManifest(t *testing.T) {
 	a := nativeApp(t).forAndroid(34)
 	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
@@ -83,7 +85,12 @@ func TestNativeAndroidContactsPickerManifest(t *testing.T) {
 	if bytes.Contains(manifest, []byte("READ_CONTACTS")) {
 		t.Fatal("picker must not request broad contacts access")
 	}
-	for _, kind := range []string{"vnd.android.cursor.dir/phone_v2", "vnd.android.cursor.dir/email_v2"} {
+	for _, kind := range []string{
+		"vnd.android.cursor.dir/phone_v2",
+		"vnd.android.cursor.dir/email_v2",
+		"vnd.android.cursor.dir/postal-address_v2",
+		"android.provider.action.PICK_CONTACTS",
+	} {
 		if !bytes.Contains(manifest, []byte(kind)) {
 			t.Errorf("missing picker visibility query: %s", kind)
 		}

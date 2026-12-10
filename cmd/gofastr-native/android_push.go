@@ -21,15 +21,15 @@ import (
 	"time"
 )
 
-func (l mavenArtifact) file() string { return l.group + "_" + l.name + "-" + l.version + "." + l.ext }
+func (l pushLibrary) file() string { return l.group + "_" + l.name + "-" + l.version + "." + l.ext }
 
-func (l mavenArtifact) url() string {
+func (l pushLibrary) url() string {
 	return string(l.repo) + strings.ReplaceAll(l.group, ".", "/") + "/" + l.name + "/" + l.version + "/" + l.name + "-" + l.version + "." + l.ext
 }
 
 // proprietary reports whether the artifact is under the Android Software
 // Development Kit License rather than an open-source license.
-func (l mavenArtifact) proprietary() bool {
+func (l pushLibrary) proprietary() bool {
 	return strings.HasPrefix(l.group, "com.google.firebase") || strings.HasPrefix(l.group, "com.google.android.gms") || strings.HasPrefix(l.group, "com.google.android.datatransport")
 }
 
@@ -68,17 +68,17 @@ func pushLibrariesCommand(ctx context.Context, args []string, stdout, stderr io.
 }
 
 func fetchPushLibraries(ctx context.Context, dir string, stdout io.Writer) error {
-	return fetchAndroidLibraries(ctx, dir, stdout, pushLibraries)
+	return fetchAndroidLibraries(ctx, dir, pushLibraries, stdout)
 }
 
-func fetchAndroidLibraries(ctx context.Context, dir string, stdout io.Writer, libraries []mavenArtifact) error {
+func fetchAndroidLibraries(ctx context.Context, dir string, libraries []pushLibrary, stdout io.Writer) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
 	for _, library := range libraries {
 		dst := filepath.Join(dir, library.file())
-		if verifyAndroidLibrary(dst, library) == nil {
+		if verifyPushLibrary(dst, library) == nil {
 			continue
 		}
 		fmt.Fprintln(stdout, "download", library.url())
@@ -108,7 +108,7 @@ func fetchAndroidLibraries(ctx context.Context, dir string, stdout io.Writer, li
 	return nil
 }
 
-func verifyAndroidLibrary(file string, library mavenArtifact) error {
+func verifyPushLibrary(file string, library pushLibrary) error {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return err
@@ -182,57 +182,6 @@ func (v firebaseValues) resource() []byte {
 	return b.Bytes()
 }
 
-// pushBuild is what a push-enabled build adds to the Java, dex and
-// resource steps.
-type pushBuild struct {
-	jars             []string
-	libraryManifests [][]byte
-	packages         []string
-}
-
-// preparePushLibraries verifies and unpacks the pinned libraries and merges
-// their manifests into a.PushPermissions and a.PushComponents.
-func preparePushLibraries(r *runner, a *app, dir string) (pushBuild, error) {
-	var build pushBuild
-	err := r.do("verify and unpack the Firebase Messaging libraries", func() error {
-		if _, err := readGoogleServices(a.PushConfig, a.ID); err != nil {
-			return err
-		}
-		root := filepath.Join(dir, "push")
-		if err := os.RemoveAll(root); err != nil {
-			return err
-		}
-		for _, library := range pushLibraries {
-			file := filepath.Join(a.PushLibraries, library.file())
-			if err := verifyAndroidLibrary(file, library); err != nil {
-				return fmt.Errorf("%w; run gofastr-native push-libraries again", err)
-			}
-			if library.ext == "jar" {
-				build.jars = append(build.jars, file)
-				continue
-			}
-			dst := filepath.Join(root, library.group+"_"+library.name)
-			manifest, jars, err := unpackLibraryAAR(file, dst)
-			if err != nil {
-				return fmt.Errorf("%s: %w", file, err)
-			}
-			build.jars = append(build.jars, jars...)
-			build.libraryManifests = append(build.libraryManifests, manifest)
-			if isDir(filepath.Join(dst, "res")) {
-				pkg, err := manifestPackage(manifest)
-				if err != nil {
-					return fmt.Errorf("%s: %w", file, err)
-				}
-				build.packages = append(build.packages, pkg)
-			}
-		}
-		permissions, components, err := mergeLibraryManifests(build.libraryManifests, a.ID, androidHostPermissions(*a))
-		a.PushPermissions, a.PushComponents = permissions, components
-		return err
-	})
-	return build, err
-}
-
 // unpackLibraryAAR extracts classes.jar, libs/*.jar, res/ and the manifest.
 func unpackLibraryAAR(aar, dst string) ([]byte, []string, error) {
 	zr, err := zip.OpenReader(aar)
@@ -293,6 +242,9 @@ func manifestPackage(manifest []byte) (string, error) {
 // declares, so merged library permissions do not repeat them.
 func androidHostPermissions(a app) map[string]bool {
 	seen := map[string]bool{"android.permission.INTERNET": true, "android.permission.POST_NOTIFICATIONS": true, "android.permission.RECEIVE_BOOT_COMPLETED": true}
+	if a.NetworkStatus {
+		seen["android.permission.ACCESS_NETWORK_STATE"] = true
+	}
 	for _, permission := range a.AndroidExtensionPermissions() {
 		seen[permission] = true
 	}
@@ -454,17 +406,5 @@ func compilePushResources(r *runner, sdk androidSDK, a app, dir string) ([]strin
 	if err := r.run("compile Firebase configuration resources", sdk.tool("aapt2"), "compile", "-o", compiled, values); err != nil {
 		return nil, err
 	}
-	var args []string
-	for _, library := range pushLibraries {
-		res := filepath.Join(root, library.group+"_"+library.name, "res")
-		if library.ext != "aar" || (!r.dryRun && !isDir(res)) {
-			continue
-		}
-		zip := filepath.Join(root, library.group+"_"+library.name+".zip")
-		if err := r.run("compile "+library.name+" resources", sdk.tool("aapt2"), "compile", "--dir", res, "-o", zip); err != nil {
-			return nil, err
-		}
-		args = append(args, "-R", zip)
-	}
-	return append(args, "-R", compiled), nil
+	return []string{"-R", compiled}, nil
 }

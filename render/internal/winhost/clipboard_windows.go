@@ -1,25 +1,36 @@
 package winhost
 
 import (
+	"errors"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32           = windows.NewLazySystemDLL("user32.dll")
-	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
-	openClipboard    = user32.NewProc("OpenClipboard")
-	closeClipboard   = user32.NewProc("CloseClipboard")
-	emptyClipboard   = user32.NewProc("EmptyClipboard")
-	getClipboardData = user32.NewProc("GetClipboardData")
-	setClipboardData = user32.NewProc("SetClipboardData")
-	globalAlloc      = kernel32.NewProc("GlobalAlloc")
-	globalLock       = kernel32.NewProc("GlobalLock")
-	globalUnlock     = kernel32.NewProc("GlobalUnlock")
-	globalFree       = kernel32.NewProc("GlobalFree")
-	globalSize       = kernel32.NewProc("GlobalSize")
+	user32                   = windows.NewLazySystemDLL("user32.dll")
+	kernel32                 = windows.NewLazySystemDLL("kernel32.dll")
+	windowThread             = user32.NewProc("GetWindowThreadProcessId")
+	openClipboard            = user32.NewProc("OpenClipboard")
+	closeClipboard           = user32.NewProc("CloseClipboard")
+	emptyClipboard           = user32.NewProc("EmptyClipboard")
+	getClipboardData         = user32.NewProc("GetClipboardData")
+	setClipboardData         = user32.NewProc("SetClipboardData")
+	clipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	globalAlloc              = kernel32.NewProc("GlobalAlloc")
+	globalLock               = kernel32.NewProc("GlobalLock")
+	globalUnlock             = kernel32.NewProc("GlobalUnlock")
+	globalFree               = kernel32.NewProc("GlobalFree")
+	globalSize               = kernel32.NewProc("GlobalSize")
+
+	errClipboardOwner  = errors.New("The app window is unavailable for clipboard access.")
+	errClipboardOpen   = errors.New("The clipboard is busy or unavailable.")
+	errClipboardNoText = errors.New("The clipboard contains no text.")
+	errClipboardRead   = errors.New("Could not read text from the clipboard.")
 )
+
+const cfUnicodeText = 13
 
 // ReadClipboard reads Unicode text for the desktop editor's Paste command.
 func ReadClipboard() (string, bool) {
@@ -27,7 +38,7 @@ func ReadClipboard() (string, bool) {
 		return "", false
 	}
 	defer closeClipboard.Call()
-	block, _, _ := getClipboardData.Call(13) // CF_UNICODETEXT
+	block, _, _ := getClipboardData.Call(cfUnicodeText)
 	if block == 0 {
 		return "", false
 	}
@@ -35,17 +46,56 @@ func ReadClipboard() (string, bool) {
 	if size < 2 || size > 4<<20 {
 		return "", false
 	}
-	address, _, _ := globalLock.Call(block)
-	if address == 0 {
-		return "", false
-	}
-	defer globalUnlock.Call(block)
-	data := make([]uint16, size/2)
-	var read uintptr
-	if err := windows.ReadProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&data[0])), uintptr(len(data))*2, &read); err != nil {
+	data := copyClipboardBlock(block, size/2)
+	if data == nil {
 		return "", false
 	}
 	return windows.UTF16ToString(data), true
+}
+
+// readClipboardText opens the clipboard for an explicit service action with
+// the originating window or sheet on its own thread.
+func readClipboardText(hwnd uintptr) (string, error) {
+	thread, _, _ := windowThread.Call(hwnd, 0)
+	if thread != uintptr(windows.GetCurrentThreadId()) {
+		return "", errClipboardOwner
+	}
+	if ok, _, _ := openClipboard.Call(hwnd); ok == 0 {
+		return "", errClipboardOpen
+	}
+	defer closeClipboard.Call()
+	if available, _, _ := clipboardFormatAvailable.Call(cfUnicodeText); available == 0 {
+		return "", errClipboardNoText
+	}
+	block, _, _ := getClipboardData.Call(cfUnicodeText)
+	if block == 0 {
+		return "", errClipboardRead
+	}
+	size, _, _ := globalSize.Call(block)
+	if size < 2 {
+		return "", errClipboardRead
+	}
+	// A UTF-16 code unit requires at least one UTF-8 byte. Copy at most
+	// the limit plus the terminator, regardless of allocation padding.
+	data := copyClipboardBlock(block, min(size/2, sharing.MaxTextBytes+1))
+	if data == nil {
+		return "", errClipboardRead
+	}
+	return decodeClipboardText(data)
+}
+
+func copyClipboardBlock(block, units uintptr) []uint16 {
+	address, _, _ := globalLock.Call(block)
+	if address == 0 {
+		return nil
+	}
+	defer globalUnlock.Call(block)
+	data := make([]uint16, units)
+	var read uintptr
+	if err := windows.ReadProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&data[0])), uintptr(len(data))*2, &read); err != nil {
+		return nil
+	}
+	return data
 }
 
 // WriteClipboard writes Unicode text on the caller's window thread. Empty
@@ -82,7 +132,7 @@ func WriteClipboard(hwnd uintptr, text string) bool {
 	if ok, _, _ := emptyClipboard.Call(); ok == 0 {
 		return false
 	}
-	result, _, _ := setClipboardData.Call(13, block) // CF_UNICODETEXT
+	result, _, _ := setClipboardData.Call(cfUnicodeText, block)
 	owned = result == 0
 	return !owned
 }

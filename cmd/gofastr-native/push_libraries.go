@@ -16,7 +16,7 @@ const (
 	mavenCentral mavenRepo = "https://maven-central.storage-download.googleapis.com/maven2/"
 )
 
-type mavenArtifact struct {
+type pushLibrary struct {
 	group, name, version, ext string
 	repo                      mavenRepo
 	sha256                    string
@@ -25,7 +25,7 @@ type mavenArtifact struct {
 // pushLibraries is com.google.firebase:firebase-messaging:26.0.2 with its
 // runtime dependencies, highest requested version of each. Kotlin
 // Multiplatform libraries keep only their Android variant.
-var pushLibraries = []mavenArtifact{
+var pushLibraries = []pushLibrary{
 	{"androidx.activity", "activity", "1.0.0", "aar", googleMaven, "d1bc9842455c2e534415d88c44df4d52413b478db9093a1ba36324f705f44c3d"},
 	{"androidx.annotation", "annotation", "1.8.1", "jar", googleMaven, "fa5e67ffcc52a0413f4b39c2737b43c1ba6c6975b4bd4a4ea8627549e766285b"},
 	{"androidx.annotation", "annotation-experimental", "1.3.0", "aar", googleMaven, "abfd29c8556e5bd0325a9f769ab9e9d154ff4a5515c476cdd5a2a8285b1b19dc"},
