@@ -2,6 +2,7 @@ package nativeui_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -53,8 +54,8 @@ func TestTableRejectsInvalidDefinitions(t *testing.T) {
 		edit func(*nativeui.Table)
 	}{
 		{"missing columns", func(table *nativeui.Table) { table.Columns = nil }},
-		{"too many columns", func(table *nativeui.Table) { table.Columns = make([]nativeui.TableColumn, 9) }},
-		{"too many rows", func(table *nativeui.Table) { table.Rows = make([]nativeui.TableRow, 513) }},
+		{"too many columns", func(table *nativeui.Table) { sizeTable(table, 9, 1) }},
+		{"too many rows", func(table *nativeui.Table) { sizeTable(table, 1, 513) }},
 		{"duplicate columns", func(table *nativeui.Table) { table.Columns[1].ID = "name" }},
 		{"duplicate rows", func(table *nativeui.Table) { table.Rows[1].ID = "first" }},
 		{"missing row ID", func(table *nativeui.Table) { table.Rows[1].ID = "" }},
@@ -67,6 +68,7 @@ func TestTableRejectsInvalidDefinitions(t *testing.T) {
 		{"invalid destination", func(table *nativeui.Table) { table.Rows[0].Destination = "/missing" }},
 		{"disabled selection", func(table *nativeui.Table) { table.Selection.Selected = []string{"fourth"} }},
 		{"multiple selection", func(table *nativeui.Table) { table.Selection.Maximum = 2 }},
+		{"two initial rows", func(table *nativeui.Table) { table.Selection.Selected = []string{"first", "second"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -78,6 +80,35 @@ func TestTableRejectsInvalidDefinitions(t *testing.T) {
 				t.Fatal("invalid table definition accepted")
 			}
 		})
+	}
+}
+
+// sizeTable replaces the table with valid columns and rows, so only the
+// size bounds can reject it.
+func sizeTable(table *nativeui.Table, columns, rows int) {
+	table.Columns = make([]nativeui.TableColumn, columns)
+	for i := range table.Columns {
+		table.Columns[i] = nativeui.TableColumn{ID: fmt.Sprintf("c%d", i), Label: fmt.Sprintf("Column %d", i)}
+	}
+	table.Rows = make([]nativeui.TableRow, rows)
+	for i := range table.Rows {
+		table.Rows[i] = nativeui.TableRow{ID: fmt.Sprintf("r%d", i), Cells: make([]string, columns)}
+	}
+	table.Order, table.Selection = nativeui.TableOrder{}, &nativeui.Selection{Key: "stock"}
+}
+
+func TestTableAcceptsLargestDefinition(t *testing.T) {
+	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		screen := tableScreen()
+		sizeTable(screen.Table, 8, 512)
+		return screen, nil
+	}, func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }, nil)
+	screen, err := app.Render(t.Context(), "/items", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(screen.Table.Columns) != 8 || len(screen.Table.Rows) != 512 {
+		t.Fatalf("table size changed: %d columns, %d rows", len(screen.Table.Columns), len(screen.Table.Rows))
 	}
 }
 
