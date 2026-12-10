@@ -45,6 +45,7 @@ type state struct {
 	mu       sync.Mutex
 	saved    map[string]string
 	offset   string
+	gain     int
 	version  int
 	progress int32
 	changed  chan struct{}
@@ -67,6 +68,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	controls := append([]nativeui.Row{
 		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
 		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
+		{ID: "slider", Title: "Slider", Subtitle: "Adjust gain in 3 dB steps", Destination: "/gallery/slider"},
 	}, platformControlRows()...)
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
@@ -78,6 +80,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		fieldsRoute(demo, called),
 		numberRoute(demo, called),
 		progressRoute(demo, called),
+		sliderRoute(demo, called),
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
@@ -275,6 +278,34 @@ func numberRoute(demo *state, called func(string)) nativeui.Route {
 		demo.offset = request.Values["offset"]
 		demo.mu.Unlock()
 		return nativeui.Result{Saved: &nativeui.SavedState{Route: route}, Announcement: "Offset saved in memory."}, nil
+	}}}
+}
+
+func sliderRoute(demo *state, called func(string)) nativeui.Route {
+	const route = "/gallery/slider"
+	gainRange := nativeui.SliderRange{NumberRange: nativeui.NumberRange{Min: -12, Max: 12}, Step: 3}
+	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		demo.mu.Lock()
+		gain := demo.gain
+		demo.mu.Unlock()
+		return nativeui.Screen{Title: "Slider", Prompt: "Adjust gain from -12 to 12 dB in 3 dB steps.", Requires: editor(),
+			Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
+			Form: &nativeui.Form{Fields: []nativeui.Field{
+				{Key: "gain", Label: "Gain (dB)", Kind: "slider", Value: strconv.Itoa(gain), Slider: &gainRange},
+				{Key: "reference", Label: "Reference gain (dB)", Kind: "slider", Value: "0", Disabled: true, Slider: &gainRange},
+			}, Draft: &nativeui.Draft{Key: "gallery-slider", Changed: "Draft saved on this device.", Restored: "Restored your gain draft.",
+				Title: "Keep this draft?", Message: "Your gain has unsaved changes.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"}}}, nil
+	}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		called(route + " save")
+		gain, err := gainRange.Parse(request.Values["gain"])
+		if err != nil {
+			return nativeui.Result{}, err
+		}
+		demo.mu.Lock()
+		demo.gain = gain
+		demo.mu.Unlock()
+		return nativeui.Result{Saved: &nativeui.SavedState{Route: route}, Announcement: "Gain saved in memory."}, nil
 	}}}
 }
 
@@ -747,7 +778,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySlider, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

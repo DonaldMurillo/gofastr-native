@@ -165,6 +165,9 @@ type Field struct {
 	// Number is required for a field of kind "number". It defines the
 	// inclusive bounds and parses values from the form's string map.
 	Number *NumberRange `json:"number,omitempty"`
+	// Slider is required for a field of kind "slider". Value is a selectable
+	// integer in decimal notation, including when the field is disabled.
+	Slider *SliderRange `json:"slider,omitempty"`
 }
 
 type Option struct {

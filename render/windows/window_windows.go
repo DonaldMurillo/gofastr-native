@@ -1167,6 +1167,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmCommand:
 		w.command(int(uint16(wparam)), uint16(wparam>>16), lparam)
 		return 0
+	case wmHScroll:
+		if lparam != 0 && w.sliderScroll(lparam) {
+			return 0
+		}
 	case winmenu.WMMenuCommand:
 		w.menuCommand(lparam, wparam)
 		return 0
