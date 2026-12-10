@@ -93,6 +93,64 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+func TestRouteValidation(t *testing.T) {
+	for name, change := range map[string]func(*maps.Content){
+		"no region or pins": func(c *maps.Content) { c.Pins = nil },
+		"empty ID":          func(c *maps.Content) { c.Route.ID = "" },
+		"unsafe ID":         func(c *maps.Content) { c.Route.ID = "../bad" },
+		"long ID":           func(c *maps.Content) { c.Route.ID = strings.Repeat("r", 65) },
+		"no points":         func(c *maps.Content) { c.Route.Points = nil },
+		"one point":         func(c *maps.Content) { c.Route.Points = c.Route.Points[:1] },
+		"too many points":   func(c *maps.Content) { c.Route.Points = make([]maps.Coordinate, maps.MaxRoutePoints+1) },
+		"latitude":          func(c *maps.Content) { c.Route.Points[0].Latitude = -90.1 },
+		"longitude":         func(c *maps.Content) { c.Route.Points[1].Longitude = 180.1 },
+		"nan":               func(c *maps.Content) { c.Route.Points[0].Latitude = math.NaN() },
+		"infinity":          func(c *maps.Content) { c.Route.Points[1].Longitude = math.Inf(1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := valid()
+			c.Route = &maps.Route{ID: "route", Points: []maps.Coordinate{{}, {}}}
+			change(&c)
+			if _, err := maps.Block("places", c); err == nil {
+				t.Fatal("invalid route accepted")
+			}
+		})
+	}
+
+	registry, err := extension.New(maps.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := valid()
+	c.Route = &maps.Route{ID: strings.Repeat("r", 64), Points: make([]maps.Coordinate, maps.MaxRoutePoints)}
+	c.Route.Points[0] = maps.Coordinate{Latitude: -90, Longitude: -180}
+	c.Route.Points[1] = maps.Coordinate{Latitude: 90, Longitude: 180}
+	block, err := maps.Block("places", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Route.Points[1].Latitude = 100
+	if err := registry.ValidateComponent(block); err != nil {
+		t.Fatalf("maximum-size route was rejected or mutated: %v", err)
+	}
+	if len(block.Destinations) != 1 || block.Destinations["pin.one"] != "/detail" {
+		t.Fatalf("route affected pin events: %v", block.Destinations)
+	}
+
+	for _, point := range []string{
+		`null`, `{}`, `{"latitude":0}`, `{"longitude":0}`,
+		`{"latitude":null,"longitude":0}`, `{"latitude":"0","longitude":0}`,
+		`{"latitude":0,"longitude":0,"altitude":4}`, `{"latitude":91,"longitude":0}`,
+	} {
+		raw := block
+		raw.Payload = `{"region":{"latitudeDelta":1,"longitudeDelta":1},"route":{"id":"route","points":[{"latitude":0,"longitude":0},` + point + `]}}`
+		raw.Destinations = nil
+		if err := registry.ValidateComponent(raw); err == nil {
+			t.Errorf("accepted invalid wire point %s", point)
+		}
+	}
+}
+
 func TestMapNegotiation(t *testing.T) {
 	definition := maps.Definition()
 	if err := definition.Manifest.Validate(); err != nil {
@@ -101,7 +159,12 @@ func TestMapNegotiation(t *testing.T) {
 	if !definition.Manifest.HasIOS() || definition.Manifest.HasWebView() || definition.Manifest.Android == nil {
 		t.Fatal("unexpected adapter")
 	}
-	block, _ := maps.Block("map", valid())
+	content := valid()
+	content.Route = &maps.Route{ID: "one", Points: []maps.Coordinate{{Latitude: 89}, {Latitude: 90}}}
+	block, err := maps.Block("map", content)
+	if err != nil {
+		t.Fatal(err)
+	}
 	app, err := nativeui.NewWithExtensions("/", []extension.Definition{definition}, nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		return nativeui.Screen{Title: "Map", Components: []extension.Component{block}}, nil
 	}}, nativeui.Route{Path: "/detail", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -117,11 +180,13 @@ func TestMapNegotiation(t *testing.T) {
 	for _, test := range []struct {
 		name, renderer string
 		available      bool
+		routeOverlay   bool
 	}{
-		{"android with provider", "android", true},
-		{"android without provider", "android", false},
-		{"ios", "uikit", true},
-		{"webview", "webview", false},
+		{"android with route overlay", "android", true, true},
+		{"android with map only", "android", true, false},
+		{"android without provider", "android", false, false},
+		{"ios with map only", "uikit", true, false},
+		{"webview", "webview", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			capabilities := map[nativeui.Capability]nativeui.Support{
@@ -131,9 +196,18 @@ func TestMapNegotiation(t *testing.T) {
 			if test.available {
 				capabilities[maps.Name] = nativeui.SupportAvailable
 			}
-			hello := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: capabilities}})
+			var operations map[nativeui.Capability][]string
+			if test.routeOverlay {
+				operations = map[nativeui.Capability][]string{maps.Name: {maps.RouteOverlayOperation}}
+			}
+			hello := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "hello", Hello: &nativeui.Hello{
+				Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: capabilities, Operations: operations,
+			}})
 			if hello.Error != nil {
 				t.Fatal(hello.Error)
+			}
+			if got := hello.Contract.OperationSupport(maps.Name, maps.RouteOverlayOperation); (got == nativeui.SupportAvailable) != test.routeOverlay {
+				t.Fatalf("route overlay support = %q", got)
 			}
 			opened := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
 			if !test.available {

@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.util.LruCache;
@@ -73,6 +74,7 @@ final class RasterMap extends FrameLayout {
     private double centerX = .5, centerY = .5;
     private double locationX = Double.NaN, locationY;
     private MapViewport.Region pendingRegion;
+    private MapViewport.Polyline route;
 
     RasterMap(ExtensionHost host, String template, int maxZoom) {
         super(host.activity());
@@ -151,6 +153,11 @@ final class RasterMap extends FrameLayout {
         }
     }
 
+    void route(MapViewport.Polyline line) {
+        route = line;
+        canvas.invalidate();
+    }
+
     void select(MapPresentation.Pin pin) {
         for (Map.Entry<String, Marker> entry : markers.entrySet()) {
             boolean selected = pin != null && pin.id.equals(entry.getKey());
@@ -180,6 +187,7 @@ final class RasterMap extends FrameLayout {
         pending.clear();
         for (Marker marker : markers.values()) marker.button.setOnClickListener(null);
         markers.clear();
+        route = null;
         removeAllViews();
     }
 
@@ -255,10 +263,16 @@ final class RasterMap extends FrameLayout {
 
     private final class TileCanvas extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint routePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path routePath = new Path();
         private final Rect frame = new Rect();
         private float touchX, touchY;
 
-        TileCanvas() { super(host.activity()); }
+        TileCanvas() {
+            super(host.activity());
+            routePaint.setStyle(Paint.Style.STROKE);
+            routePaint.setStrokeCap(Paint.Cap.ROUND);
+        }
 
         @Override protected void onDraw(Canvas out) {
             out.drawColor(host.dark() ? 0xff252b33 : 0xffe6e9ec);
@@ -288,6 +302,7 @@ final class RasterMap extends FrameLayout {
                     }
                 }
             }
+            drawRoute(out, left, top, world);
             if (!visibleTile && hasError) {
                 paint.setColor(host.ink());
                 paint.setTextSize(host.dp(14));
@@ -301,6 +316,21 @@ final class RasterMap extends FrameLayout {
                 paint.setColor(0xff1769d1);
                 out.drawCircle(x, y, host.dp(6), paint);
             }
+        }
+
+        private void drawRoute(Canvas out, double left, double top, double world) {
+            if (route == null) return;
+            routePath.rewind();
+            route.drawSegments(left, top, world, getWidth(), getHeight(), host.dp(4), (x0, y0, x1, y1) -> {
+                routePath.moveTo(x0, y0);
+                routePath.lineTo(x1, y1);
+            });
+            routePaint.setColor(0xffffffff);
+            routePaint.setStrokeWidth(host.dp(7));
+            out.drawPath(routePath, routePaint);
+            routePaint.setColor(host.accent());
+            routePaint.setStrokeWidth(host.dp(4));
+            out.drawPath(routePath, routePaint);
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
