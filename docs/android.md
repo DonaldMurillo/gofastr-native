@@ -26,6 +26,10 @@ Opt-in [background refresh](background-refresh.md) runs the bound package's
 an activity. Enable `--background-refresh` for the native renderer. No
 WorkManager, AndroidX, or Gradle dependency is added.
 
+Use [named background jobs](background-refresh.md#named-jobs-on-android) for
+independent one-shot or periodic Go handlers. Declare their names with
+`--android-background-jobs`.
+
 - Native lists, search, collapsed filters, refresh, accumulated paging,
   stable-ID selection, row action menus, and declared swipe actions.
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
