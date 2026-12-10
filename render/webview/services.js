@@ -28,6 +28,7 @@
   let snapshotSequence = 0;
   let snapshotPending;
   let snapshotDiscovery;
+  let snapshotCommitMissing = false;
   const snapshotRequest = (operation, serviceId) => {
     if (typeof snapshotChannel?.postMessage !== 'function' || document.hidden || snapshotPending) return Promise.resolve();
     return new Promise(resolve => {
@@ -44,12 +45,16 @@
         const token = window.__gofastrAndroidSnapshotDocument;
         if (typeof token !== 'string') return;
         window.removeEventListener(readyEvent, send);
+        clearTimeout(timer);
         if (document.hidden) { pending.finish({ status: 'cancelled' }); return; }
+        timer = setTimeout(() => pending.finish(), 2000);
         const message = serviceId ? [token, id, operation, serviceId] : [token, id, operation];
         try { snapshotChannel.postMessage(JSON.stringify(message)); }
         catch (_) { pending.finish(); }
       };
-      const timer = setTimeout(() => pending.finish(), 2000);
+      // A loaded native channel can precede the committed document. Use the
+      // host transport's startup budget before timing the actual request.
+      let timer = setTimeout(() => pending.finish(), 10000);
       snapshotPending = pending;
       window.addEventListener(readyEvent, send);
       send();
@@ -61,15 +66,22 @@
       if (snapshotPending?.id === reply.id) snapshotPending.finish(reply.result);
     } catch (_) {}
   };
-  const operations = () => snapshotDiscovery ||= snapshotRequest('capabilities').then(facts => {
-    const result = {};
-    for (const { capability, operations } of Object.values(snapshotKinds)) {
-      if (!Array.isArray(facts?.[capability])) continue;
-      const supported = Object.keys(operations).filter(operation => facts[capability].includes(operation));
-      if (supported.length) result[capability] = supported;
+  const operations = () => {
+    if (snapshotCommitMissing && typeof window.__gofastrAndroidSnapshotDocument === 'string') {
+      snapshotDiscovery = undefined;
+      snapshotCommitMissing = false;
     }
-    return result;
-  });
+    return snapshotDiscovery ||= snapshotRequest('capabilities').then(facts => {
+      snapshotCommitMissing = !!snapshotChannel && !facts && typeof window.__gofastrAndroidSnapshotDocument !== 'string';
+      const result = {};
+      for (const { capability, operations } of Object.values(snapshotKinds)) {
+        if (!Array.isArray(facts?.[capability])) continue;
+        const supported = Object.keys(operations).filter(operation => facts[capability].includes(operation));
+        if (supported.length) result[capability] = supported;
+      }
+      return result;
+    });
+  };
   const audioType = () => {
     if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== 'function' ||
         typeof window.MediaRecorder !== 'function' || typeof Blob !== 'function' ||
@@ -102,13 +114,14 @@
     }
     return facts;
   };
-  const capabilities = async () => {
+  const negotiate = async () => {
     const [core, snapshots] = await Promise.all([coreCapabilities(), operations()]);
     const result = { ...extensionCapabilities(), ...core };
     for (const { capability } of Object.values(snapshotKinds)) delete result[capability];
     for (const capability of Object.keys(snapshots)) result[capability] = 'available';
-    return result;
+    return { capabilities: result, operations: snapshots };
   };
+  const capabilities = async () => (await negotiate()).capabilities;
   const coreCapabilities = () => discovered ||= (async () => {
     const host = bridge();
     if (!host) return fallbackCapabilities();
@@ -593,6 +606,6 @@
   window.navigation?.addEventListener('navigate', event => {
     if (current && event.cancelable && !current.downloadURLs.has(event.destination?.url)) event.preventDefault();
   });
-  window.__gofastr_services = { open, close, capabilities, operations, attachPlayback, releasePlayback, has: root => !!current && (!root || current.root === root) };
+  window.__gofastr_services = { open, close, capabilities, operations, negotiate, attachPlayback, releasePlayback, has: root => !!current && (!root || current.root === root) };
   if (window.__gofastr) (window.__gofastr.loadedModules ||= {})['gfm-webview-services'] = true;
 })();
