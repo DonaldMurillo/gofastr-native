@@ -1,13 +1,15 @@
-package desktop
+package winhost
 
 import (
 	"context"
 	"errors"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 const (
@@ -71,15 +73,14 @@ func printSelection(hr uintptr, dialog printDialog, pages printPageRange, count 
 	return windowsPrintJob{}, nativeui.EffectFailed
 }
 
-// The selected printer owns its device context until the submission worker
-// runs. The chooser is called on the controller thread, after PDF validation.
-type submitPDF func(context.Context, *files.Document) error
+// SubmitPDF submits to the selected printer and releases its device context.
+type SubmitPDF func(context.Context, *files.Document) error
 
-func (w *screens) pdfPrinter(ctx context.Context, inspect func(context.Context, *files.Document) (uint32, error), choose func(uint32) (submitPDF, nativeui.EffectStatus)) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
+func pdfPrinter(ctx context.Context, run nativeframe.Runner, workers *sync.WaitGroup, inspect func(context.Context, *files.Document) (uint32, error), choose func(uint32) (SubmitPDF, nativeui.EffectStatus)) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
 	return func(request nativeui.PrintRequest, answer func(nativeui.EffectStatus)) {
-		w.printWorkers.Add(1)
-		w.run(func() func() {
-			defer w.printWorkers.Done()
+		workers.Add(1)
+		run(func() func() {
+			defer workers.Done()
 			prep, cancel := context.WithTimeout(ctx, printPDFTimeout)
 			defer cancel()
 			count, err := inspect(prep, &request.PDF)
@@ -96,9 +97,9 @@ func (w *screens) pdfPrinter(ctx context.Context, inspect func(context.Context, 
 					answer(status)
 					return
 				}
-				w.printWorkers.Add(1)
-				w.run(func() func() {
-					defer w.printWorkers.Done()
+				workers.Add(1)
+				run(func() func() {
+					defer workers.Done()
 					status := windowsPrintStatus(submit(ctx, &request.PDF))
 					return func() { answer(status) }
 				})
@@ -121,7 +122,7 @@ func windowsPrintStatus(err error) nativeui.EffectStatus {
 	switch {
 	case err == nil:
 		return nativeui.EffectCompleted
-	case errors.Is(err, errPDFUnavailable):
+	case errors.Is(err, ErrPDFUnavailable):
 		return nativeui.EffectUnsupported
 	case errors.Is(err, context.Canceled), errors.Is(err, errPrintCancelled):
 		return nativeui.EffectCancelled
