@@ -61,6 +61,7 @@ const (
 	kindOpenRow
 	kindMoveUp
 	kindMoveDown
+	kindPDFPage // a PDF preview or page button
 )
 
 // button is one owner-drawn push button.
@@ -116,6 +117,7 @@ type window struct {
 	hwnd           uintptr
 	controller     *nativeframe.Controller
 	services       nativeframe.DesktopServices
+	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
 	// ask, when set, answers leave prompts instead of a task dialog.
@@ -660,6 +662,7 @@ func (w *window) update() {
 	if w.wideNow {
 		frame = w.controller.Frame(true)
 	}
+	w.pdf.reconcile(frame)
 	w.show(frame)
 	w.invalidateNotificationMenu()
 	w.syncFileDrops()
@@ -709,6 +712,9 @@ func (w *window) show(frame nativeframe.Frame) {
 	last := frame.Panes[len(frame.Panes)-1]
 	changed := len(oldLast) == 0 || oldLast[len(oldLast)-1].Key != last.Key
 	lost := previousFocus == 0 || !hasVisibleStyle(previousFocus)
+	if b := w.byHandle[previousFocus]; b != nil && b.kind == kindPDFPage {
+		lost = lost || !isWindowEnabled(previousFocus)
+	}
 	inMaster := len(frame.Panes) == 2 && previousFocus == w.panes[0].list
 	// A search's results replace the list's screen; typing goes on.
 	inSearch := false
@@ -1165,6 +1171,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		w.requestClose()
 		return 0
 	case wmDestroy:
+		w.pdf.clear()
 		w.removeNotificationIcon()
 		if w.owner == nil {
 			postQuitMessage.Call(0)
@@ -1357,6 +1364,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 				w.sheetFocus = 0
 			}
 		}
+	case kindPDFPage:
+		if b.hwnd == control && !w.reconciling && isWindowEnabled(control) {
+			w.openPDF(p, b.media)
+		}
 	default:
 		w.acting().Action(p.view.Level, b.action)
 	}
@@ -1515,7 +1526,7 @@ func (w *window) translate(msg *message) bool {
 			if repeat && w.owner != nil {
 				return true // Held Enter may arrive after focus moves into a sheet.
 			}
-			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown) {
+			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage) {
 				if !repeat {
 					send(b.hwnd, bmClick, 0, 0)
 				}
@@ -1648,6 +1659,7 @@ func (w *window) close() {
 		return
 	}
 	w.closing = true
+	w.pdf.clear()
 	w.removeNotificationIcon()
 	showWindow.Call(w.hwnd, 0)
 	if w.controller != nil {
@@ -1657,6 +1669,7 @@ func (w *window) close() {
 }
 
 func (w *window) destroy() {
+	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {
 			w.removeForm(p)

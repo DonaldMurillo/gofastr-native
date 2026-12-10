@@ -109,7 +109,7 @@ func (w *window) drawButton(item *drawItem) {
 		label := area
 		label.Left = glyph.Right
 		w.text(dc, b.label, label, w.fonts.body, w.colors.text, dtVCenter|dtSingleLine)
-	case kindPlain, kindLoad, kindDismiss, kindBack, kindOpenRow, kindMoveUp, kindMoveDown:
+	case kindPlain, kindLoad, kindDismiss, kindBack, kindOpenRow, kindMoveUp, kindMoveDown, kindPDFPage:
 		if b.kind == kindBack && b.glyph != 0 {
 			w.drawIconButton(dc, area, b, item, pressed, radius)
 			break

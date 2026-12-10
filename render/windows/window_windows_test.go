@@ -24,9 +24,6 @@ import (
 var (
 	getWindowLong   = user32.NewProc("GetWindowLongPtrW")
 	printWindow     = user32.NewProc("PrintWindow")
-	createMemoryDC  = gdi32.NewProc("CreateCompatibleDC")
-	createDIB       = gdi32.NewProc("CreateDIBSection")
-	deleteDC        = gdi32.NewProc("DeleteDC")
 	lbGetCountProc  = uint32(0x018b) // LB_GETCOUNT
 	lvmGetItemCount = uint32(lvmFirst + 4)
 )

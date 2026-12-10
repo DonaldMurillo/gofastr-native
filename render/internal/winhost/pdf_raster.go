@@ -1,4 +1,4 @@
-package desktop
+package winhost
 
 import (
 	"bytes"
@@ -12,6 +12,9 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 )
+
+// ErrPDFUnavailable means that the Windows PDF runtime could not be loaded.
+var ErrPDFUnavailable = errors.New("Windows PDF support is unavailable")
 
 const (
 	pdfTargetEdge = 768      // DIPs requested from WinRT before display scaling
