@@ -26,6 +26,7 @@ type buildFlags struct {
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	arcoreAAR                                                       *string
+	androidMapConfig                                                *string
 	appLinkHosts                                                    *string
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
@@ -69,6 +70,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		pushConfig:        fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
 		pushLibraries:     fs.String("push-libraries", "", "directory filled by gofastr-native push-libraries"),
 		arcoreAAR:         fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
+		androidMapConfig:  fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
 		dry:               fs.Bool("dry-run", false, "print the steps only"),
 		debugTrace:        fs.Bool("debug-trace", false, "enable redacted tracing in instrumented debug native apps"),
 		device:            fs.String("device", "", "simulator / device / AVD"),
@@ -280,7 +282,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.BackgroundRefresh = *f.backgroundRefresh
 	a.Push = *f.push
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup
-	for _, value := range []struct{ flag, dst *string }{{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR}} {
+	for _, value := range []struct{ flag, dst *string }{{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR}, {f.androidMapConfig, &a.AndroidMapConfig}} {
 		if *value.flag != "" {
 			absolute, err := filepath.Abs(*value.flag)
 			if err != nil {

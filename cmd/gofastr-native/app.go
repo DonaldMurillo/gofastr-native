@@ -99,6 +99,8 @@ type app struct {
 	PushPermissions  string // merged library manifest entries, generated XML
 	PushComponents   string
 	ARCoreAAR        string
+	AndroidMapConfig string
+	androidMapConfig string
 	ARCoreComponents string
 	AppGroup         string
 	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
