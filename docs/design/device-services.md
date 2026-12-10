@@ -96,9 +96,13 @@ when support is unavailable: the adapter returns `unsupported` through the
 typed result so Go can render status. `Screen.Requires` still enforces hard
 capability requirements before a screen opens.
 
+Repeating reminders require `repeating-notifications/v1`. The runtime checks
+for available support before admitting a repeat so older hosts cannot silently
+schedule a one-shot reminder. See [Android local reminders](../android.md#local-reminders).
+
 ### Reading clipboard text
 
-Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
+AppKit, Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -160,6 +164,30 @@ a missing owner returns `unsupported`. Clipboard contention, unreadable
 memory and invalid or oversized PNGs return `failed`. Recovery uses the
 observed outcome and current draft without reopening the clipboard. Keep
 image bytes out of status messages, diagnostic logs and automatic saves.
+
+### AppKit clipboard and external links
+
+Register a `Route.Services` continuation and return a `ServiceRequest` from
+the corresponding action. For `Clipboard`, use `sharing.ClipboardRead` to
+get text in `ServiceResult.Clipboard`, or `sharing.ClipboardWrite` with
+the text to copy. Empty write text clears the pasteboard under the same `write`
+operation. A plain-text entry containing an empty string is a valid read.
+Missing, unreadable, invalid UTF-8, NUL-containing or oversized text yields
+`EffectFailed` without clipboard content.
+
+For an external URL, return `OpenURL: &links.Open{URL: "https://example.org/help"}`.
+Check `contract.OperationSupport(nativeui.CapabilityOpenURL, links.OpenOperation)`
+when offering the action. The `device/links` contract validates absolute
+HTTP(S) targets without credentials. AppKit uses `NSWorkspace.open` and
+reports `EffectCompleted` when macOS accepts the handoff or `EffectFailed`
+when it rejects it. Acceptance confirms the handoff only.
+
+AppKit resolves the opaque service admission on the originating window or
+app sheet. If it loses that owner before the OS call, it sends `EffectCancelled`.
+The continuation receives the original action target and the latest editor
+values. Keep clipboard text in the typed result and use a plain announcement
+for status. An outcome-only continuation keeps the mounted controls and their
+selection. The standard Edit menu continues to use AppKit's responder chain.
 
 ### Foreground ownership and recovery
 
