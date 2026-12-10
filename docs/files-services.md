@@ -195,6 +195,28 @@ existing fallback. If a page fails to render, the detail view shows a
 message and retains the file actions.
 The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfdocument.loadfromstreamasync).
 
+### PDF previews on macOS
+
+AppKit advertises `pdf-preview/v1` and consumes the same `FilePreview.PDF`
+snapshot (`application/pdf`, 1 MiB or less, matching `FilePreview.File`
+filename, MIME type, and byte length, with a `%PDF-` signature). No device
+path or remote URL is opened.
+
+Inside the owned preview sheet (or detail pane), AppKit parses the in-memory
+document with `PDFKit` and rasterizes one page at a time off the main thread
+into a static `NSImage` bitmap so untrusted PDFs never run JavaScript or
+expose interactive annotations or external links. Limits match the shared
+bounds: up to 1,000 pages, source page boxes up to 16,384 points per edge,
+logical display target up to 768 points per edge, rendered bitmaps capped at
+2,048 pixels per edge, and a 10-second per-page timeout. **Previous page**
+and **Next page** controls (disabled at page boundaries), a `Page N of M`
+label, and Left/Right Arrow or Page Up/Page Down keys navigate pages.
+Encrypted, password-locked, empty, zero-page, corrupt, or out-of-bounds PDFs
+show a clear unavailable message while retaining file metadata and actions.
+Closing the preview sheet or owning window cancels in-flight rendering,
+releases retained bytes and bitmaps, and restores the source screen's draft,
+selection, and focus.
+
 ### Print a PDF on Windows
 
 Win32 and Windows GPU advertise `print/v1` with the `pdf` operation when the
@@ -314,7 +336,8 @@ add remote executable presentation or upload attachments to a server.
   type, and size below the note body. **More → Attachments** opens the full list.
   Opening a card shows its detail screen, export, and removal confirmation.
 - Text attachments show literal UTF-8 up to 16 KiB at a valid character boundary.
-  Windows GPU opens PDFs through **Preview PDF**. Export uses the original
+  AppKit renders bounded PDFs in owned preview sheets with `PDFKit`; Win32 and
+  Windows GPU open PDFs through **Preview PDF**. Export uses the original
   stored bytes for every file type.
 - Opening Attachments or a file card preserves unsaved note text. Forward
   navigation requires a durably stored draft and no pending/unknown save;

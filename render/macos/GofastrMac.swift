@@ -563,6 +563,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let filePanel: MacFilePanel
     private let services: MacDesktopServices
     private let share: MacShare
+    private let pdfWorker: MacPDFWorker
     private let isForeground: (NSWindow) -> Bool
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
@@ -608,11 +609,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
-         share: MacShare = MacShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
+         share: MacShare = MacShare(), pdfWorker: MacPDFWorker = MacPDFWorker(),
+         isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
         self.backend = backend
         self.filePanel = filePanel
         self.services = services
         self.share = share
+        self.pdfWorker = pdfWorker
         self.isForeground = isForeground
         super.init()
     }
@@ -688,7 +691,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
-        if Thread.isMainThread { cancelWindowShare() }
+        if Thread.isMainThread {
+            cancelWindowShare()
+            clearMedia()
+        }
         queue.sync { try? backend.stop() }
     }
 
@@ -707,8 +713,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
-                            "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
-                            "sharing/v1": "available"]
+                            "files/v1": "available", "pdf-preview/v1": "available", "clipboard/v1": "available",
+                            "open-url/v1": "available", "sharing/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
@@ -1088,6 +1094,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Takes the top sheet down without remounting the pane beneath it.
     private func endSheet() {
         guard let layer = sheets.popLast() else { return }
+        layer.controller.pane.media.clear()
         for session in layer.stack { close(session) }
         layer.window.sheetParent?.endSheet(layer.window)
         if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
@@ -1101,7 +1108,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         // A platform dismissal can take the owner away during a file copy
         // or share. Settle the task before closing its instance in Go.
         retiredSheets += removed.flatMap(\.stack)
-        for layer in removed { share.ownerLost(layer.window) }
+        for layer in removed {
+            layer.controller.pane.media.clear()
+            share.ownerLost(layer.window)
+        }
         for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
         if let pending = serviceRetry, retiredSheets.contains(where: { $0 === pending.session }) {
             serviceRetry = nil
@@ -1120,6 +1130,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func connectMedia(_ pane: MacPaneController) {
         let column = pane.column
+        pane.media.pdfWorker = pdfWorker
         pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
         pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
     }
@@ -2086,6 +2097,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         waiting = nil
         filePanel.ownerLost(window)
         cancelWindowShare()
+        clearMedia()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
@@ -2100,5 +2112,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func cancelWindowShare() {
         if let window { share.ownerLost(window) }
         for layer in sheets { share.ownerLost(layer.window) }
+    }
+
+    private func clearMedia() {
+        content.media.clear()
+        detail.media.clear()
+        for layer in sheets { layer.controller.pane.media.clear() }
     }
 }

@@ -1391,7 +1391,10 @@ Closing the preview preserves the source editor, its text selection,
 and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
-of selectable plain text, or file metadata with an unavailable message.
+of selectable plain text, bounded in-memory PDF pages (`pdf-preview/v1` via
+`PDFKit` off the main thread into static bitmaps with **Previous page** /
+**Next page** controls, `Page N of M`, keyboard navigation, and cancellation
+on dismissal), or file metadata with an unavailable message.
 Quick Look and playback remain unavailable. Image clipboard,
 drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
@@ -1466,6 +1469,19 @@ directory. The Markdown preview exposed literal, read-only source, a photo
 opened as an image, and a PDF showed its metadata and unavailable message.
 Closing the previews kept the selected note, unsaved body and editor focus.
 Physical keyboard and VoiceOver acceptance are NOT RUN.
+
+The AppKit PDF preview Swift fixture (`render/macos/pdf_test.go`) compiles
+against the macOS SDK and exercises real `PDFKit` rasterization for minimal
+single-page, multi-page, and rotated PDFs, **Previous page** / **Next page**
+controls, boundary disabling, focus handoff, keyboard navigation, and `Page N
+of M` labels inside owned preview sheets. It verifies clean unavailable
+notices for corrupt, non-PDF, empty, zero-page, encrypted/password-locked,
+oversized-byte, and oversized-page inputs, and confirms in-flight render
+cancellation, timeout handling, zero retained preview state after dismissal
+of the preview sheet or owning window, and preservation of source editor
+drafts, selections, and focus. Go tests also check `pdf-preview/v1` alignment
+with the `appkit` inspect profile. Live interactive PDF sheet viewing,
+VoiceOver, and Intel Mac checks are NOT RUN.
 
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave
