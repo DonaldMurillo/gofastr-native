@@ -8,16 +8,16 @@ import (
 )
 
 // SubscribeAccelerometer receives acceleration samples while a supporting
-// native Android activity is visible. A slow reader receives the newest
-// pending sample. Cancel discards pending samples and closes the channel.
+// native Android activity is resumed and focused. A slow reader receives
+// the newest pending sample. Cancel discards pending samples and closes the channel.
 // Cancel is safe to call twice.
 func (events *AppEvents) SubscribeAccelerometer() (<-chan motion.Acceleration, func()) {
 	return subscribeMotion(events, &events.motion.acceleration)
 }
 
 // SubscribeGyroscope receives angular velocity samples while a supporting
-// native Android activity is visible. A slow reader receives the newest
-// pending sample. Cancel discards pending samples and closes the channel.
+// native Android activity is resumed and focused. A slow reader receives
+// the newest pending sample. Cancel discards pending samples and closes the channel.
 // Cancel is safe to call twice.
 func (events *AppEvents) SubscribeGyroscope() (<-chan motion.AngularVelocity, func()) {
 	return subscribeMotion(events, &events.motion.angularVelocity)

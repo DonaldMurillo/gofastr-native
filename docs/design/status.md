@@ -1061,11 +1061,15 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-AppKit advertises `files/v1` for bounded documents. Actions open a
-single-file Open or Save As panel on the initiating window or app sheet.
-File I/O runs off the UI thread, enforces the requested pick limit and
-the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
-the draft open. See [typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents and single-file
+streams under `files/v1`. Actions open an Open or Save As panel on the
+initiating window or app sheet. File I/O runs off the UI thread and paths
+stay inside the host. Small documents retain the 1 MiB ceiling, while
+streams use bounded chunks and enforce the application's import limit.
+An import yields a process-owned Go handle. Save As keeps the draft open
+and replaces the destination after the streamed copy closes successfully.
+The owning window or app sheet holds the cancellable copy sheet. See
+[typed file services](../files-services.md).
 
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
@@ -1076,8 +1080,10 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look, streamed transfers, playback, and share and clipboard
-services remain unavailable in AppKit.
+Quick Look and playback remain unavailable. Clipboard, URL and sharing
+actions, drag and drop, application-defined menus and key equivalents,
+multiple windows, and a menu-bar item remain under
+[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1169,6 +1175,20 @@ The Swift SDK test covers transfer limits, provider error mapping,
 duplicate callbacks and settlement after a lost acknowledgement.
 File-action VoiceOver, full keyboard-only navigation, cloud-provider
 transfers and Intel runtime checks were NOT RUN.
+
+For streams, the AppKit executable fixture on macOS 27.2.1 with the
+macOS 27.2 SDK exported and re-imported 2,097,169 matching bytes through
+controlled chooser callbacks. It exercised copy-sheet ownership, chooser
+and copy cancellation, loss of the initiating app sheet, one result per
+operation, and removal of staging files. Cancellation and an export
+source error both preserved the prior destination bytes. The normal
+native CLI built and signed Gallery. A fixture linked to that Go framework
+exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
+Go import continuation.
+
+NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+cloud and sandboxed file providers, and macOS 14 or Intel runtime
+acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -1553,6 +1573,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - On Windows, `nativeui.Action.Shortcut` invokes screen actions from
   the focused pane or active sheet. See the [contract and Windows test
   coverage](#windows-native-renderer).
+- On Windows, `nativeui.Screen.AppMenu` shows the top screen's native menu
+  bar, including when the top screen is beside its list. A sheet, prompt
+  or pending command disables the bar. Selecting an item uses the screen's
+  current editor values. Notes offers Save note and Export in its File menu.
+  A Windows fixture selected menu items through the system menu loop on a
+  private desktop. It checked draft submission, modal ownership and release
+  of replaced menu handles. An opt-in DirectX fixture at 150% display
+  scaling kept the client and framebuffer sizes and editor focus through
+  menu attachment, selection and removal. Interactive GPU menu use, GPU
+  hardware and assistive technology acceptance: NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -2340,9 +2370,9 @@ Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
-requests on native Android without permissions or opt-in flags. The devicefeatures
-demo displays both snapshots. iOS and WebView return unsupported and do not
-advertise support. Android 14 emulator acceptance compared model/API with system
+requests on native Android and UIKit without permissions or opt-in flags. The
+devicefeatures demo displays both snapshots. WebView reports unsupported.
+Android 14 emulator acceptance compared model/API with system
 properties and displayed an injected 42% AC-charging battery snapshot.
 Physical-device acceptance is NOT RUN.
 
@@ -2408,11 +2438,18 @@ action. Go and mocked Android provider tests cover delivery and cancellation.
 Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
 accessibility acceptance for these subscriptions are **NOT RUN**.
 
+Native Android also advertises `deviceinfo.ObserveBattery` when the Go runtime
+owns app events. `AppEvents.SubscribeBattery` reports typed snapshots and
+distinct changes in the foreground. Its receiver is released on last unsubscribe,
+backgrounding, activity destruction or host loss. Go and JVM tests cover
+discovery, ordering and teardown. Emulator, physical battery and accessibility
+acceptance for battery observation are **NOT RUN**.
+
 [Foreground motion sensors](../motion.md) provide typed accelerometer and
 gyroscope samples on native Android. Hardware discovery is independent for
 each sensor. Go and executable JVM checks with a fake sensor provider cover
-bounded delivery, last unsubscribe, backgrounding, owner loss and late
-callbacks. The renderer compiles against the Android SDK and generated Go
+independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
+loss and late callbacks. The renderer compiles against the Android SDK and generated Go
 bindings. The Android 14 emulator exited before boot. Emulator services smoke,
 physical-device sensor and accessibility checks are **NOT RUN**.
 

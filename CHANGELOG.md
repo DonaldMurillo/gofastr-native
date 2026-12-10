@@ -67,6 +67,10 @@ This repository holds two Go modules, tagged separately:
   `--network-status` and advertise `network.Observe`. The Android observer runs
   while the renderer is visible and Go has a subscriber. See
   [app lifecycle](docs/mobile-lifecycle.md) and [network status](docs/network-status.md).
+- `nativeui.AppEvents.SubscribeBattery` reports battery level, charge state,
+  power source and battery saver changes on foregrounded native Android apps.
+  Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
+  [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for
@@ -123,6 +127,9 @@ This repository holds two Go modules, tagged separately:
   A panel belongs to the initiating window or sheet. Save As exports the
   submitted bytes and keeps the editor draft open. See
   [typed file services](docs/files-services.md).
+- AppKit also supports single-file Open and Save As streams. The owning
+  window or sheet shows a cancellable copy. Imports return a private Go
+  handle, and Save As replaces the destination after the full copy succeeds.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
@@ -135,6 +142,9 @@ This repository holds two Go modules, tagged separately:
   [status](docs/design/status.md#windows-native-renderer).
 - Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
   offers Save note and Export in the editor's File menu.
+- The Windows GPU renderer also shows `Screen.AppMenu` for the top screen.
+  Notes uses the same File menu. Its commands use the current editor values
+  and are disabled while a sheet, prompt or pending command owns the window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or

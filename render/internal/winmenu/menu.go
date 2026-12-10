@@ -1,4 +1,4 @@
-package windows
+package winmenu
 
 import (
 	"slices"
@@ -7,7 +7,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-type appMenu struct {
+type Menu struct {
 	bar     uintptr
 	key     string
 	groups  []nativeui.MenuGroup
@@ -15,25 +15,35 @@ type appMenu struct {
 	enabled bool
 }
 
-type menuState struct {
-	owned, hasController, closing, prompt, sheet, busy bool
-	reconciling, windowEnabled                         bool
+type State struct {
+	Owned, HasController, Closing, Prompt, Sheet, Busy bool
+	Reconciling, WindowEnabled                         bool
 }
 
-func (state menuState) allowed() bool {
-	return !state.owned && state.hasController && !state.closing && !state.prompt && !state.sheet && !state.busy
+// Pane returns the top screen in the main window, under any sheet.
+func Pane(frame nativeframe.Frame) nativeframe.PaneView {
+	if len(frame.Panes) == 0 {
+		return nativeframe.PaneView{}
+	}
+	return frame.Panes[len(frame.Panes)-1]
 }
 
-func (m appMenu) matches(p nativeframe.PaneView) bool {
+func (m Menu) Handle() uintptr { return m.bar }
+
+func (state State) Allowed() bool {
+	return !state.Owned && state.HasController && !state.Closing && !state.Prompt && !state.Sheet && !state.Busy
+}
+
+func (m Menu) Matches(p nativeframe.PaneView) bool {
 	return m.key == p.Key && slices.EqualFunc(m.groups, p.AppMenu, func(a, b nativeui.MenuGroup) bool {
 		return a.Label == b.Label && slices.Equal(a.Entries, b.Entries)
 	})
 }
 
-func (m appMenu) action(p nativeframe.PaneView, popup, position uintptr, state menuState) string {
+func (m Menu) Action(p nativeframe.PaneView, popup, position uintptr, state State) string {
 	entries := m.popups[popup]
-	if position >= uintptr(len(entries)) || !m.enabled || !state.allowed() ||
-		state.reconciling || !state.windowEnabled || !m.matches(p) {
+	if position >= uintptr(len(entries)) || !m.enabled || !state.Allowed() ||
+		state.Reconciling || !state.WindowEnabled || !m.Matches(p) {
 		return ""
 	}
 	return entries[position].ActionID
@@ -41,18 +51,18 @@ func (m appMenu) action(p nativeframe.PaneView, popup, position uintptr, state m
 
 type menuDriver struct {
 	endTracking func()
-	create      func(*appMenu) bool
+	create      func(*Menu) bool
 	attach      func(uintptr) bool
 	destroy     func(uintptr)
-	enable      func(*appMenu, bool)
+	enable      func(*Menu, bool)
 	redraw      func()
 }
 
-func (m *appMenu) sync(p nativeframe.PaneView, enabled, tracking bool, driver menuDriver) {
+func (m *Menu) sync(p nativeframe.PaneView, enabled, tracking bool, driver menuDriver) {
 	if m.bar == 0 && len(p.AppMenu) == 0 {
 		return
 	}
-	same := m.matches(p)
+	same := m.Matches(p)
 	if same && m.enabled == enabled {
 		return
 	}
@@ -63,7 +73,7 @@ func (m *appMenu) sync(p nativeframe.PaneView, enabled, tracking bool, driver me
 		return
 	}
 	if !same {
-		next := appMenu{key: p.Key, groups: p.AppMenu}
+		next := Menu{key: p.Key, groups: p.AppMenu}
 		if len(p.AppMenu) != 0 && !driver.create(&next) {
 			return
 		}
