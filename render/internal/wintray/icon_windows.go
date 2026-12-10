@@ -78,9 +78,7 @@ type Icon struct {
 	callback       uint32
 	taskbarCreated uint32
 	Notify         func(uint32, *NotifyIconData) bool
-	added          bool
-	menu           *notificationMenu
-	generation     uint64
+	registration
 }
 
 func NewIcon(hwnd uintptr, callback uint32, name string) *Icon {
@@ -165,38 +163,6 @@ func (icon *Icon) Message(msg uint32, lparam uintptr) (Command, bool) {
 	return notificationEvent(lparam, icon.added, icon.menu != nil), true
 }
 
-// Selection retains the menu and shell registration that supplied the choice.
-// A host may resolve it after the window procedure returns.
-type Selection struct {
-	icon       *Icon
-	menu       *notificationMenu
-	item       uintptr
-	generation uint64
-}
-
-func (s Selection) Command() Command {
-	if s.icon == nil || !s.icon.added || s.icon.generation != s.generation {
-		return None
-	}
-	switch s.item {
-	case 0:
-		return focusIcon
-	case OpenItem:
-		return Open
-	case CloseItem:
-		return Close
-	default:
-		return ScreenAction
-	}
-}
-
-func (s Selection) Action(p nativeframe.PaneView, owner uintptr, state winmenu.State) string {
-	if s.Command() != ScreenAction {
-		return ""
-	}
-	return s.menu.action(s.item, p, owner, state)
-}
-
 // Invalidate remembers a pane or ownership change even if the previous
 // state returns before the native popup closes.
 func (icon *Icon) Invalidate(p nativeframe.PaneView, owner uintptr, state winmenu.State) {
@@ -219,7 +185,7 @@ func (icon *Icon) Popup(owner uintptr, p nativeframe.PaneView, state winmenu.Sta
 	if menu == 0 {
 		return
 	}
-	selection := Selection{icon: icon, menu: popup, generation: icon.generation}
+	selection := Selection{icon: &icon.registration, menu: popup, generation: icon.generation}
 	icon.menu = popup
 	defer func() { icon.menu = nil }()
 	if track == nil {

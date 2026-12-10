@@ -99,7 +99,7 @@ func testGPUNotificationAreaLifecycle(t *testing.T, hwnd uintptr) {
 		t.Fatal("Open did not show the hidden window")
 	}
 	w.tray.popup(func(_, _, _ uintptr) uintptr { return wintray.FirstActionItem })
-	if w.tray.pending.Command() != wintray.ScreenAction {
+	if w.tray.pendingCommand() != wintray.ScreenAction {
 		t.Fatal("the popup did not queue New note")
 	}
 	taskbar := wide("TaskbarCreated")
