@@ -44,6 +44,8 @@ type View struct {
 	fileDrops bool
 	// appMenu is the top screen's Windows menu bar.
 	appMenu screenAppMenu
+	// notificationArea describes the opt-in Windows notification-area menu.
+	notificationArea screenNotificationArea
 }
 
 // Button is a push button. With an Icon the GPU window knows, it shows

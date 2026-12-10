@@ -27,6 +27,7 @@ const (
 	wmLButtonDblClk    = 0x0203
 	wmRButtonDown      = 0x0204
 	wmRButtonUp        = 0x0205
+	wmContextMenu      = 0x007b
 )
 
 // listGroup is the original LVGROUP prefix, enough for a named group.

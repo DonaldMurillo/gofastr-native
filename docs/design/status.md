@@ -1086,6 +1086,28 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Secure text fields
+
+Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
+and block copy, cut and reveal. The field starts empty on each open, and a
+successful action clears the submitted value. Drafts recover ordinary
+fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
+and the Gallery's **Secure text field**.
+
+Both regular Windows Gallery builds passed. The private-desktop Win32 test
+checked the password style and native UI Automation value protection. Only
+that Windows-only test covers the read-only style and the message filter
+that blocks copy, cut, the context menu and reveal. The portable GPU tests
+cover masking, copy and cut protection, the accessibility snapshot and
+refusal to start a composition session. They also run the keyboard loop
+with a stand-in keyboard and input method: typed characters and editing keys
+reach a focused secure field without a composer update, both on a fresh
+window and after an ordinary field left its composer behind. A Windows-only
+provider test checks UI Automation password properties. Portable controller and runtime tests cover action admission,
+clearing, draft recovery, checkpoints, file drops, and file and service
+continuations. Manual clipboard, keyboard, input-method and screen-reader
+checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
+
 ### Sliders
 
 Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
@@ -1758,6 +1780,19 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   scaling kept the client and framebuffer sizes and editor focus through
   menu attachment, selection and removal. Interactive GPU menu use, GPU
   hardware and assistive technology acceptance: NOT RUN.
+- Windows GPU apps can use `nativeframe.App.NotificationAreaIcon` or
+  `--notification-area-icon` to show the same [notification-area menu as
+  Win32](#windows-native-renderer). Open restores the window or focuses its
+  native dialog. Close uses the GPU window's draft guard.
+  `Screen.NotificationAreaMenu` uses the active main-window pane and its live
+  field values. A modal sheet, prompt or pending command blocks authored
+  actions. The renderer drops stale choices if the pane, menu, owner or icon
+  registration changes before dispatch. Private Windows desktop tests checked
+  restore, live draft submission, guarded close, stale selections, and icon
+  cleanup after a synthetic `TaskbarCreated` message and window destruction.
+  Notes built through the normal GPU CLI with the flag enabled. Interactive
+  tray clicks and keyboard use, an actual Explorer restart, GPU hardware,
+  UI Automation, screen readers and other platform runs were NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and

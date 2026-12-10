@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -148,7 +149,7 @@ type window struct {
 	divider                      int
 	navWidth                     int
 	closing                      bool
-	notificationIcon             *notificationIcon
+	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
 	// the window a sheet belongs to. sheetButtons are a sheet's bottom
