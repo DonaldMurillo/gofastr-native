@@ -29,6 +29,7 @@ public final class Services {
     private final CalendarEvents calendar;
     private final Speech speech;
     private final Browser browser;
+    private final OAuthLogin oauth;
     private final IAP iap;
     private final Contacts contacts;
     private final StreamFiles.Bridge fileBridge;
@@ -51,8 +52,11 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
+    boolean supportsOAuth() { return oauth.available(host); }
+    boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
+    void cancelOAuth() { oauth.cancel(); }
     List<String> iapOperations() { return iap == null ? Collections.emptyList() : iap.operations(); }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
@@ -191,7 +195,8 @@ public final class Services {
     }
     public void releaseCapture(){if(cameraFile!=null){host.revokeUriPermission(TransferProvider.uri(host,cameraFile),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);TransferProvider.remove(cameraFile);cameraFile=null;}}
     public void shareText(String text,Consumer<JSONObject> callback){run(JSON.object("share",JSON.object("text",text)),callback);}
-    public void run(JSONObject request,Consumer<JSONObject> callback) {
+    public void run(JSONObject request,Consumer<JSONObject> callback) { run(request, false, callback); }
+    void run(JSONObject request,boolean admittedAction,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
@@ -202,6 +207,11 @@ public final class Services {
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));
+            }
+            else if(request.has("authentication")) {
+                JSONObject authentication=request.optJSONObject("authentication");
+                if(authentication==null) finish(outcome("failed", "The sign-in request is invalid."));
+                else oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));
             }
             else if(request.has("deviceInfo")) {
                 JSONObject device = request.getJSONObject("deviceInfo");
@@ -392,7 +402,7 @@ public final class Services {
     void pause(){foreground=false;if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){browser.stopped();}
     void save(Bundle state){browser.save(state);}
-    void dispose(){disposed=true;calendar.dispose();contacts.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
