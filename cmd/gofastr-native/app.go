@@ -84,6 +84,7 @@ type app struct {
 	ReceiveShares   bool
 	SecureStorage   bool
 	NetworkStatus   bool
+	BluetoothLE     bool
 	Calendar        bool
 	CalendarUsage   string
 	BiometricUsage  string

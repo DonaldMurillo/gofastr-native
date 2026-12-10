@@ -492,6 +492,7 @@
     }
   };
 
+  let componentDocumentEpoch = 0;
   const showComponents = (root, state, snapshots) => {
     state.config.components = snapshots;
     root.dataset.gfwConfig = JSON.stringify(state.config);
@@ -501,15 +502,18 @@
       return;
     }
     state.rendering ||= rendering.create(root);
-    state.rendering.reconcile(snapshots, { names: state.config.componentExtensions || [], open: async (snapshot, key) => {
+    const open = async (snapshot, key, currentComponent) => {
       if (!current(state)) return;
+      const documentEpoch = componentDocumentEpoch;
       const epoch = state.navigationEpoch = (state.navigationEpoch || 0) + 1;
-      if (!(await leave(root, state)) || !current(state) || !root.isConnected || epoch !== state.navigationEpoch) return;
+      if (!(await leave(root, state)) || !current(state) || !currentComponent() ||
+          epoch !== state.navigationEpoch || documentEpoch !== componentDocumentEpoch) return;
       const latest = state.config.components.find(item => item.id === snapshot.id && item.name === snapshot.name);
       const destination = latest && Object.hasOwn(latest.destinations || {}, key) && local(state.config, latest.destinations[key]);
       if (!destination) { status(root, 'This component destination is not an app screen.', true); return; }
       navigate(root, state, destination);
-    } });
+    };
+    state.rendering.reconcile(snapshots, { names: state.config.componentExtensions || [], config: state.config.componentOptions, open });
   };
 
   const showAttachments = (root, state, attachments) => {
@@ -802,7 +806,7 @@
       });
     }
   };
-  window.addEventListener('pagehide', background);
+  window.addEventListener('pagehide', () => { componentDocumentEpoch++; background(); });
   window.addEventListener('pageshow', () => { for (const state of activeScreens) state.live?.resume(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) background();

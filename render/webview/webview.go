@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,6 +86,7 @@ type Renderer struct {
 	runtime             *nativeui.Runtime
 	extensions          []string
 	componentExtensions []string
+	mapTiles            *mapTileSource
 }
 
 // New creates an SSR host without mounting routes or invoking screen handlers.
@@ -94,6 +94,10 @@ type Renderer struct {
 // Navigation sheets use ordinary pages for compatibility; shared presentations
 // use modal overlays. Navigation dismiss/pop use GoFastr's existing history.
 func New(screens *nativeui.App, platform mobileui.Platform, options ...nativeui.RuntimeOptions) (*Renderer, error) {
+	return newRenderer(screens, platform, nil, options...)
+}
+
+func newRenderer(screens *nativeui.App, platform mobileui.Platform, mapTiles *mapTileSource, options ...nativeui.RuntimeOptions) (*Renderer, error) {
 	if screens == nil {
 		return nil, errors.New("webview: screens are required")
 	}
@@ -111,10 +115,13 @@ func New(screens *nativeui.App, platform mobileui.Platform, options ...nativeui.
 	if err != nil {
 		return nil, err
 	}
-	renderer := &Renderer{screens: screens, platform: platform, runtime: runtime}
+	renderer := &Renderer{screens: screens, platform: platform, runtime: runtime, mapTiles: mapTiles}
 	for _, definition := range screens.Extensions() {
 		if !definition.Manifest.HasWebView() {
 			// Native-only library: its capabilities stay unadvertised here.
+			continue
+		}
+		if definition.Manifest.Name == mapsComponent && mapTiles == nil {
 			continue
 		}
 		name, err := webassets.Module(definition)
@@ -129,7 +136,8 @@ func New(screens *nativeui.App, platform mobileui.Platform, options ...nativeui.
 	site := appui.NewApp("Mobile")
 	site.WithTheme(mobileui.Theme(platform))
 	for _, route := range screens.Routes() {
-		if route.Path == ActionPath || strings.HasPrefix(route.Path, "/__gofastr/") {
+		if route.Path == ActionPath || strings.HasPrefix(route.Path, "/__gofastr/") ||
+			(mapTiles != nil && strings.HasPrefix(route.Path, mapTilePrefix)) {
 			return nil, errors.New("webview: screen conflicts with a library endpoint")
 		}
 		if route.Path != "/" {
@@ -195,25 +203,36 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
 			mobileui.Empty("Could not open this screen", failure.Message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
-	if needsNumberField(*screen.definition) {
+	if reason := unavailableField(*screen.definition); reason != "" {
 		appui.SetStatus(ctx, http.StatusNotImplemented)
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
-			mobileui.Empty("Could not open this screen", numberFieldUnavailable, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
+			mobileui.Empty("Could not open this screen", reason, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
 }
 
 const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
+const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
 
-func needsNumberField(screen nativeui.Screen) bool {
-	return slices.ContainsFunc(screen.Requires, func(requirement nativeui.Requirement) bool {
-		return requirement.Capability == nativeui.CapabilityNumberField
-	})
+func unavailableField(screen nativeui.Screen) string {
+	for _, requirement := range screen.Requires {
+		switch requirement.Capability {
+		case nativeui.CapabilityNumberField:
+			return numberFieldUnavailable
+		case nativeui.CapabilitySlider:
+			return sliderUnavailable
+		case nativeui.CapabilitySectionedList:
+			return sectionedListUnavailable
+		}
+	}
+	return ""
 }
 
 type clientConfig struct {
 	Extensions          []string              `json:"extensions,omitempty"`
 	ComponentExtensions []string              `json:"componentExtensions,omitempty"`
+	ComponentOptions    map[string]any        `json:"componentOptions,omitempty"`
 	Components          []extension.Component `json:"components,omitempty"`
 	DefaultAction       string                `json:"defaultAction,omitempty"`
 	Committed           bool                  `json:"committed,omitempty"`
@@ -283,6 +302,9 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
 		List: screen.List, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
 		ComponentExtensions: renderer.componentExtensions, Components: screen.Components}
+	if renderer.mapTiles != nil {
+		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
+	}
 	if primary >= 0 {
 		config.DefaultAction = screen.Actions[primary].ID
 	}
