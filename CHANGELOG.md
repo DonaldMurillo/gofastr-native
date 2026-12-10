@@ -262,6 +262,8 @@ This repository holds two Go modules, tagged separately:
 - Windows GPU screens can preview pages of bounded PDF attachments.
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
+- Windows GPU screens can open the system print dialog for a PDF through
+  `print/v1`. Notes offers Print PDF on eligible attachments.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.
