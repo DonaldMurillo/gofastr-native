@@ -146,6 +146,7 @@ class JSONObject {
     Object opt(String key) { return fields.get(key); }
     String optString(String key) { return (String)fields.getOrDefault(key, ""); }
     JSONObject optJSONObject(String key) { return (JSONObject)fields.get(key); }
+    JSONObject getJSONObject(String key) { return optJSONObject(key); }
     long optLong(String key) { return ((Number)fields.get(key)).longValue(); }
     Iterator<String> keys() { return fields.keySet().iterator(); }
 }
@@ -162,6 +163,8 @@ class JSON {
         return object;
     }
 }
+
+final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
 
 class HandoffHostFixture {
     static class Frame {
