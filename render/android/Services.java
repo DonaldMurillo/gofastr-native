@@ -204,9 +204,9 @@ public final class Services {
         finish(brightness.perform(request, host.getWindow(), generation));
     }
     public void run(JSONObject request,Consumer<JSONObject> callback) {
-        run(request, false, null, null, null, callback);
+        run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, callback);
     }
-    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,Consumer<JSONObject> callback) {
+    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
@@ -228,6 +228,10 @@ public final class Services {
                 finish("thermal".equals(operation) ? ThermalStatus.snapshot(host, snapshot)
                         : "locale".equals(operation) ? DeviceLocale.read(host, snapshot)
                         : DeviceInfo.snapshot(host, snapshot));
+            }
+            else if(request.has("orientation")) {
+                String status = host.requestOrientation(request.getJSONObject("orientation").optString("operation"), orientationLease);
+                finish(outcome(status, "completed".equals(status) ? "App orientation request accepted." : ""));
             }
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
