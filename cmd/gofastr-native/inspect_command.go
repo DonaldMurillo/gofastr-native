@@ -151,7 +151,7 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
@@ -184,7 +184,7 @@ var (
 	}()
 	inspectCodes = []string{"protocol", "busy", "expired", "unsupported", "pending", "superseded", "stale", "invalid_request", "internal", "unknown",
 		"conflict", "validation", "not_found", "forbidden", "draft", "cancelled", "unsaved_changes", "save_pending", "save_unknown", "stale_completion", "invalid_outcome"}
-	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number", "slider"}
+	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number", "slider", nativeui.FieldSecureText}
 	inspectPhases     = []string{"start", "inspect-app", "root", "hello", "open", "close", "stop", "harness", "result"}
 )
 

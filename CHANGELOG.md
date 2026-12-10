@@ -232,6 +232,10 @@ This repository holds two Go modules, tagged separately:
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
+- Win32 and Windows GPU support `nativeui.FieldSecureText` through
+  `secure-text-field/v1`. Other renderers refuse these forms. Secure values
+  stay out of drafts and checkpoints, and a successful action clears the input.
+  Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - Win32 supports `files/v1` multi-file import with the `multi-import` operation.

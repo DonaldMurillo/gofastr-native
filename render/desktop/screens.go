@@ -194,6 +194,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
@@ -434,7 +435,7 @@ func (w *screens) focusRequest(frame nativeframe.Frame) string {
 	}
 	for _, field := range p.Form.Fields {
 		if field.Title && field.Value == "" && !field.Disabled && field.Kind != "multiline" {
-			return paneKey(p) + "-field-" + field.Key
+			return formFieldKey(p, field)
 		}
 	}
 	return ""
@@ -772,7 +773,7 @@ func (w *screens) choiceNode(key string, field nativeframe.FieldView, change fun
 }
 
 func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
-	key, level, form := paneKey(p), p.Level, p.Form
+	level, form := p.Level, p.Form
 	submit := func() {
 		if id := p.Default(); id != "" {
 			w.controller.Action(level, id)
@@ -786,7 +787,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			details = true
 			nodes = append(nodes, Heading(form.DetailsTitle).Height(32))
 		}
-		fieldKey := key + "-field-" + field.Key
+		fieldKey := formFieldKey(p, field)
 		edit := func(value string) { w.controller.Edit(level, field.Key, value) }
 		label := field.Label
 		if field.Required {
@@ -820,7 +821,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))
 			}
-		default: // text, date, time and number
+		default: // text, secure text, date, time and number
 			placeholder := field.Placeholder
 			if placeholder == "" && field.Kind == "date" {
 				placeholder = "YYYY-MM-DD"
@@ -828,7 +829,8 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if placeholder == "" && field.Kind == "time" {
 				placeholder = "HH:MM"
 			}
-			nodes = append(nodes, TextInput(fieldKey, Field{Label: label, Value: field.Value, Placeholder: placeholder, Error: field.Error, Disabled: field.Disabled, Change: edit, Submit: submit}))
+			nodes = append(nodes, TextInput(fieldKey, Field{Label: label, Value: field.Value, Placeholder: placeholder,
+				Error: field.Error, Disabled: field.Disabled, ReadOnly: field.ReadOnly, secure: field.Kind == nativeui.FieldSecureText, Change: edit, Submit: submit}))
 		}
 	}
 	nodes = append(nodes, textLines(form.Status)...)
@@ -968,6 +970,15 @@ func textLines(text string) []Node {
 }
 
 func paneKey(p nativeframe.PaneView) string { return "pane" + strconv.Itoa(p.Level) }
+
+func formFieldKey(p nativeframe.PaneView, field nativeframe.FieldView) string {
+	if field.Kind == nativeui.FieldSecureText {
+		// Input method commits and accessibility actions can arrive late.
+		// A new form at the same level must get a different target.
+		return paneKey(p) + "-secure-field-" + p.Key + ":" + field.Key
+	}
+	return paneKey(p) + "-field-" + field.Key
+}
 
 // buttonWidth fits a button to its label: about 8 logical pixels a
 // character at the body size, with room for the padding.
