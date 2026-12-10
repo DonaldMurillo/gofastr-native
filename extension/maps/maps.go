@@ -1,4 +1,4 @@
-// Package maps provides a compiled iOS MapKit rendering component.
+// Package maps provides a compiled native map component.
 package maps
 
 import (
@@ -42,10 +42,10 @@ type Content struct {
 	ShowsUserLocation bool    `json:"showsUserLocation"`
 }
 
-//go:embed gofastr-native.extension.json GofastrMaps.swift
+//go:embed gofastr-native.extension.json GofastrMaps.swift *.java
 var assets embed.FS
 
-// Definition returns the compiled iOS adapter and authoritative Go validation.
+// Definition returns the native adapters and authoritative Go validation.
 func Definition() extension.Definition {
 	data, _ := assets.ReadFile(extension.ManifestName)
 	manifest, _ := extension.ParseManifest(data)
