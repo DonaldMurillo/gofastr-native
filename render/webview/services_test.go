@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
+	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -110,6 +111,96 @@ func TestDeviceServiceResultThroughWebViewHTTPBoundary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLiveScannerThroughWebViewHTTPBoundary(t *testing.T) {
+	const resultID = "scanned"
+	var calls int
+	var queried bool
+	var received nativeui.ServiceResult
+	app, err := nativeui.New("/", nativeui.Route{Path: "/",
+		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			if contract, ok := nativeui.RendererContract(ctx); ok {
+				queried = true
+				for _, mode := range []string{scanner.ModeLive, scanner.ModeImage, scanner.ModePhoto} {
+					want := nativeui.SupportAvailable
+					if mode == scanner.ModePhoto {
+						want = nativeui.SupportUnavailable
+					}
+					if got := contract.OperationSupport(nativeui.CapabilityScanner, mode); got != want {
+						t.Fatalf("%s scanner support = %s, want %s", mode, got, want)
+					}
+				}
+			}
+			return nativeui.Screen{Title: "Scanner", Text: "Scan a barcode.", Actions: []nativeui.Action{{ID: "scan", Label: "Scan live"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{"scan": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: resultID, Scan: &scanner.Request{
+				Title: "Scan live", Mode: scanner.ModeLive, Symbologies: []scanner.Symbology{scanner.QR},
+			}}}, nil
+		}},
+		Services: map[string]nativeui.ServiceRespond{resultID: func(_ context.Context, request nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+			calls++
+			received = result
+			if request.Service == nil || request.Service.Scan == nil || request.Service.Scan.Mode != scanner.ModeLive {
+				t.Fatalf("continuation lost the admitted scanner request: %+v", request.Service)
+			}
+			return nativeui.Result{Announcement: "Scanned"}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(command nativeui.Command) nativeui.Reply {
+		return rendererCommand(t, renderer, context.Background(), command)
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "webview",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+			nativeui.CapabilityScanner: nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{nativeui.CapabilityScanner: {scanner.ModeImage, scanner.ModeLive}},
+	}})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+	if opened.Error != nil || !queried {
+		t.Fatalf("screen did not receive the negotiated scanner modes: %+v", opened)
+	}
+	command := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "start-scan", Action: "scan", Revision: 1}
+	if reply := send(command); reply.Error != nil || reply.ServiceID != "" {
+		t.Fatalf("scanner issued before action completion: %+v", reply)
+	}
+	command.Kind = "complete"
+	issued := send(command)
+	if issued.Error != nil || issued.ServiceID == "" || issued.ServiceID == resultID || issued.Response == nil ||
+		issued.Response.Service == nil || issued.Response.Service.Scan == nil || issued.Response.Service.Scan.Mode != scanner.ModeLive {
+		t.Fatalf("live scanner was not admitted: %+v", issued)
+	}
+	command.Kind, command.RequestID, command.ServiceID = "service-result", "scan-result", issued.ServiceID
+	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Scan: &scanner.Result{Value: "bad", Symbology: scanner.EAN13}}
+	if reply := send(command); reply.Error == nil || reply.Error.Code != "validation" || calls != 0 {
+		t.Fatalf("unrequested format reached the scanner continuation: %+v, calls %d", reply, calls)
+	}
+	command.ServiceResult.Scan = &scanner.Result{Value: "scan value", Symbology: scanner.QR}
+	if reply := send(command); reply.Error != nil || calls != 1 || received.Status != nativeui.EffectCompleted ||
+		received.Scan == nil || *received.Scan != *command.ServiceResult.Scan || received.File != nil {
+		t.Fatalf("live scan result was not accepted: %+v, calls %d, result %+v", reply, calls, received)
+	}
+	command.RequestID = "second-scan-result"
+	if reply := send(command); reply.Error == nil || calls != 1 {
+		t.Fatalf("a second result reached the scanner continuation: %+v, calls %d", reply, calls)
+	}
+	command.Kind, command.RequestID = "complete", "scan-result"
+	if reply := send(command); reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "Scanned" || calls != 1 {
+		t.Fatalf("completion lost or replayed the scanner result: %+v, calls %d", reply, calls)
 	}
 }
 

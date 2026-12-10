@@ -706,6 +706,28 @@ CLI builds passed.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
 queries against a running GPU window and screen reader checks are NOT RUN.
 
+Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
+Windows fixtures checked tile activation and kept focus and selection on the
+same tile through data reorder and layout changes. The Win32 fixture queried
+the system UI Automation provider for names, enabled and checked state, Toggle
+and Invoke. The GPU fixture exercised the renderer's UI Automation provider
+callbacks. Portable controller tests cover arrow, Home and End movement over
+row and column edges and disabled tiles, column counts in narrow panes, the
+grid guards under a sheet or on a blocked screen, and finding the open tile
+by ID after a reorder, including an open deferred while busy. Portable GPU
+tests grant the capability on a cloned renderer and cover the keyboard,
+reflow and reveal, scroll height and the open tile's help text. The Windows
+fixtures run only on Windows, and CI has no Windows job. Interactive
+keyboard and pointer checks, live GPU UI Automation client checks, and
+screen reader acceptance are NOT RUN.
+
+Screen readers do not hear grid positions. On both renderers each tile is a
+separate button, or a check box when the list has a selection. Neither
+renderer gives the container a Grid pattern or a tile a GridItem row and
+column, so a screen reader cannot announce a tile's position, the grid's
+size or which way an arrow key moved.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -2595,15 +2617,18 @@ selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
 hardware runs are **NOT RUN**.
 
-WebView advertises `scanner/v1` with the `image` operation when the browser
-reports compatible formats and the document has the picker and bitmap APIs.
-The image stays on the device. The Go continuation receives the code and
-format, cancellation, or an explicit failure for a code-free image. The
-Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
-and a controlled barcode detector. Both browsers reported native detection
-unavailable and returned `unsupported`. Native barcode decoding, WebView2,
-WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
-are **NOT RUN**.
+WebView advertises `scanner/v1` with the operations its secure document and
+browser detector support. `image` uses the local picker and bitmap APIs. `live`
+requires camera APIs and opens the camera only after **Start camera** in the
+Go-admitted dialog. The renderer stops the video tracks on settlement or loss
+of foreground ownership. Images and frames stay on the device. A completed Go
+continuation receives the value and symbology.
+
+Headless Chromium checks on Windows used a controlled detector with real PNG
+decoding and a synthetic camera stream. They covered negotiation, explicit
+start, cancellation, camera denial, track cleanup and typed Go results. Native
+barcode decoding, WebView2, WKWebView, WebKitGTK, Android WebView, physical
+cameras and accessibility are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter

@@ -33,6 +33,7 @@ type placedNode struct {
 	// scroll area.
 	scroll string
 	clip   image.Rectangle
+	grid   *placedGridTile
 }
 
 type scene struct {
@@ -129,6 +130,7 @@ func (s *scene) request(key string) bool {
 	}
 	s.focus = key
 	s.reveal(key)
+	item.rememberGridFocus()
 	return true
 }
 
@@ -194,8 +196,8 @@ func (s *scene) layout(size image.Point) {
 	if s.size == size && !s.dirty {
 		return
 	}
-	oldFocus, _ := s.find(s.focus)
-	wasRowVisible := oldFocus.node.listRow && oldFocus.box.Overlaps(oldFocus.clip)
+	previous, _ := s.find(s.focus)
+	wasRowVisible := previous.node.listRow && previous.box.Overlaps(previous.clip)
 	s.size, s.dirty = size, false
 	clear(s.items)
 	s.items = s.items[:0]
@@ -229,6 +231,12 @@ func (s *scene) layout(size image.Point) {
 	focused, visible := s.find(s.focus)
 	if visible && (focused.dialog != layer || focused.node.listRow && !focused.focusable()) {
 		visible = false
+	}
+	if visible && focused.grid != nil {
+		visible = focused.focusable()
+		if visible && previous.grid != nil && (focused.grid.index != previous.grid.index || focused.grid.columns != previous.grid.columns || focused.clip != previous.clip) {
+			s.reveal(s.focus)
+		}
 	}
 	if visible && wasRowVisible && focused.node.listRow && !focused.box.Overlaps(focused.clip) {
 		s.reveal(s.focus)
@@ -294,6 +302,8 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		s.placeStack(node, box)
 	case scrollNode:
 		s.placeScroll(item)
+	case gridNode:
+		s.placeGrid(node, box)
 	case splitNode:
 		gap := min(dividerWidth, box.Dx())
 		x := box.Min.X + (box.Dx()-gap)*item.state.split/100
@@ -351,13 +361,14 @@ const scrollFlexMin = 120
 func (s *scene) placeScroll(item placedNode) {
 	box, state := item.box, item.state
 	state.page = box.Dy()
-	state.extent = max(state.page, scrollHeight(item.node.children[0]))
-	state.offset = max(0, min(state.offset, state.extent-state.page))
+	state.extent = max(state.page, scrollHeightAt(item.node.children[0], box.Dx()))
 	view := box
 	if state.extent > state.page {
 		view.Max.X = max(view.Min.X, view.Max.X-scrollBarWidth)
 		item.split = image.Rect(view.Max.X, box.Min.Y, box.Max.X, box.Max.Y)
+		state.extent = max(state.page, scrollHeightAt(item.node.children[0], view.Dx()))
 	}
+	state.offset = max(0, min(state.offset, state.extent-state.page))
 	s.items = append(s.items, item)
 	content := image.Rect(view.Min.X, view.Min.Y-state.offset, view.Max.X, view.Min.Y-state.offset+state.extent)
 	s.inScroll, s.scrollClip = item.node.key, view
@@ -371,6 +382,10 @@ func (s *scene) placeScroll(item placedNode) {
 // strip's header and page. A flexible node counts as scrollFlexMin and an
 // empty node as zero.
 func scrollHeight(node Node) int {
+	return scrollHeightAt(node, 0)
+}
+
+func scrollHeightAt(node Node, width int) int {
 	if node.kind == emptyNode {
 		return 0
 	}
@@ -379,21 +394,23 @@ func scrollHeight(node Node) int {
 	}
 	total := 0
 	switch node.kind {
+	case gridNode:
+		total = gridExtent(node, width)
 	case verticalNode:
 		for _, child := range node.children {
-			total += scrollHeight(child)
+			total += scrollHeightAt(child, width)
 		}
 		total += node.gap * max(0, len(node.children)-1)
 	case horizontalNode, splitNode:
 		// Side by side: the taller side.
 		for _, child := range node.children {
-			total = max(total, scrollHeight(child))
+			total = max(total, scrollHeightAt(child, width))
 		}
 	case panelNode, dialogNode:
 		// A dialog's base is what lies in the area; its panel is a layer.
-		total = scrollHeight(node.children[0])
+		total = scrollHeightAt(node.children[0], width)
 	case tabsNode:
-		total = tabsHeaderHeight + scrollHeight(node.children[0])
+		total = tabsHeaderHeight + scrollHeightAt(node.children[0], width)
 	default:
 		total = scrollFlexMin
 	}
@@ -414,7 +431,7 @@ func (s *scene) placeStack(node Node, box image.Rectangle) {
 		if horizontal || s.inScroll == "" {
 			return 0
 		}
-		return scrollHeight(child)
+		return scrollHeightAt(child, box.Dx())
 	}
 	fixed, flexible := 0, 0
 	for _, child := range node.children {
@@ -501,6 +518,9 @@ func (p placedNode) tableBounds() (rows, scroll image.Rectangle) {
 }
 
 func (p placedNode) controlBox() image.Rectangle {
+	if p.grid != nil {
+		return p.box
+	}
 	r := p.box
 	if p.node.card != nil {
 		return r
@@ -576,6 +596,9 @@ func (s *scene) find(key string) (placedNode, bool) {
 func (s *scene) tab(reverse bool) {
 	s.moveFocus(reverse)
 	s.reveal(s.focus)
+	if item, found := s.find(s.focus); found {
+		item.rememberGridFocus()
+	}
 }
 
 func (s *scene) moveFocus(reverse bool) {
