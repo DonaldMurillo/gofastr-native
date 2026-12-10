@@ -48,6 +48,11 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 			return nativeui.Screen{Title: "Numbers", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
 				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "offset", Label: "Offset", Kind: "number", Number: &nativeui.NumberRange{Min: -1, Max: 1}}}}}, nil
 		}, Actions: fixture.actions()},
+		nativeui.Route{Path: "/grid", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Grid", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
+				List: &nativeui.List{Grid: &nativeui.GridLayout{Columns: 2},
+					Rows: []nativeui.Row{{ID: "first", Title: "First tile", Destination: "/items/42"}}}}, nil
+		}, Actions: fixture.actions()},
 		nativeui.Route{Path: "/rich-text", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Notice", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
 				RichText: nativeui.RichText{{Text: "Hours changed", Bold: true}}}, nil
@@ -142,6 +147,19 @@ func TestWebViewRefusesNumberFieldsBeforeMountOrLegacySubmit(t *testing.T) {
 		`{"route":"/numbers","action":"save","values":{"offset":"0"}}`)
 	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
 		t.Fatalf("numeric field POST: %d %s, handler called %d times", status, body, fixture.calls)
+	}
+}
+
+func TestWebViewRefusesGridBeforeMountOrLegacySubmit(t *testing.T) {
+	fixture := newFixture(t, mobileui.IOS)
+	status, _, body := fixture.request(t, "GET", "/grid", "", "text/html", "")
+	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs a grid.") || strings.Contains(body, "First tile") {
+		t.Fatalf("grid GET: %d %s", status, body)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/grid","action":"save","values":{"title":"Item"}}`)
+	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+		t.Fatalf("grid POST: %d %s, handler called %d times", status, body, fixture.calls)
 	}
 }
 
