@@ -39,7 +39,8 @@ func TestNegotiateOperationDetails(t *testing.T) {
 	hello := Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[Capability]Support{
 		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 		CapabilityScanner: SupportFallback, CapabilityCalendar: SupportUnavailable,
-	}, Operations: map[Capability][]string{CapabilityScanner: {"image"}}}
+		CapabilityOAuthWebLogin: SupportAvailable, CapabilitySignInWithApple: SupportUnavailable,
+	}, Operations: map[Capability][]string{CapabilityScanner: {"image"}, CapabilityOAuthWebLogin: {"oauth"}}}
 	contract, err := Negotiate(hello)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,10 @@ func TestNegotiateOperationDetails(t *testing.T) {
 	hello.Operations[CapabilityScanner][0] = "live"
 	if contract.OperationSupport(CapabilityScanner, "image") != SupportFallback || contract.OperationSupport(CapabilityScanner, "live") != SupportUnavailable {
 		t.Fatalf("operation support = %+v", contract)
+	}
+	if contract.OperationSupport(CapabilityOAuthWebLogin, "oauth") != SupportAvailable ||
+		contract.OperationSupport(CapabilitySignInWithApple, "apple") != SupportUnavailable {
+		t.Fatal("Android OAuth operation must be discoverable independently of Apple sign-in")
 	}
 	for _, operations := range []map[Capability][]string{
 		{CapabilityLocation: {"status"}},

@@ -29,14 +29,14 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 	}
 	for _, check := range []struct{ start, end, call string }{
 		{"protected void onResume()", "public void onConfigurationChanged", "keepAwake.resume()"},
-		{"protected void onResume()", "public void onConfigurationChanged", "apply(frame,response,reply,null)"},
+		{"protected void onResume()", "public void onConfigurationChanged", "apply(frame,response,reply,-1,null)"},
 		{"protected void onPause()", "protected void onSaveInstanceState", "keepAwake.pause()"},
 		{"protected void onDestroy()", "JSONObject command", "keepAwake.dispose()"},
 		{"private void show(Frame frame)", "private void toolbar", "keepAwake.show(frame,getWindow())"},
 		{"private void show(Frame frame)", "private void toolbar", "keepAwake.show(frame,window)"},
 		{"void dispose() {", "private static class ComponentSlot", "keepAwake.release(this)"},
 		{"private void mutate(", "private void fenceNavigation", "KeepAwake.Scope scope=keepAwake.capture(f)"},
-		{"private void apply(", "private void ack", `services.run(response.optJSONObject("service"),scope,`},
+		{"private void apply(", "private void ack", `services.run(response.optJSONObject("service"),admittedAction,scope,`},
 	} {
 		if !strings.Contains(androidJavaSection(t, activity, check.start, check.end), check.call) {
 			t.Errorf("%s is missing %s", check.start, check.call)
