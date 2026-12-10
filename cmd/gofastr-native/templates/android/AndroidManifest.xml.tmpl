@@ -11,12 +11,12 @@
          WebView loads have been reported to fail without it even when
          every request is intercepted; VERIFY ON DEVICE whether it can go. -->
     <uses-permission android:name="android.permission.INTERNET" />
-{{if ne .Renderer "native"}}{{range .AndroidWebViewPermissions}}    <uses-permission android:name="{{xml .}}" />
+{{if .NetworkStatus}}    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+{{end}}{{if ne .Renderer "native"}}{{range .AndroidWebViewPermissions}}    <uses-permission android:name="{{xml .}}" />
 {{end}}{{end}}{{if eq .Renderer "native"}}
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 {{if .Calendar}}    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />{{end}}
-{{if .NetworkStatus}}    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />{{end}}
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 {{if .MicrophoneUsage}}    <uses-permission android:name="android.permission.RECORD_AUDIO" />{{end}}
 {{if .ARCoreAAR}}    <uses-permission android:name="android.permission.CAMERA" />
