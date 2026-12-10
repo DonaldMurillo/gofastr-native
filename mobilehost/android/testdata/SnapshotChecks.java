@@ -432,6 +432,35 @@ public final class SnapshotChecks {
                 "activity teardown releases the pending permission callback");
     }
 
+    private void reminderPermissionReturn() {
+        JSONObject request = schedule("note", "2050-11-05");
+        send(1, "capabilities", null);
+        runReminder(2, request);
+        result(2, "started=true");
+        require(permission(context.permissionCode, true), "grant queues confirmation");
+        // The page is replaced while the prompt is open, but no navigation
+        // callback has cleared the request: only the document check sees it.
+        int replies = reply.replies.size();
+        context.notificationPermission = true;
+        require(view.checks.size() == 1, "grant checks the document again");
+        view.confirm("false");
+        require(reply.replies.size() == replies && context.alarmManager.writes == 0 && Handler.tasks.isEmpty(),
+                "a changed document cannot schedule after the permission prompt");
+        runReminder(3, JSON.object("operation", "status", "identifier", "note"));
+        result(3, "message=No reminder is scheduled.");
+
+        context.notificationPermission = false;
+        runReminder(4, request);
+        result(4, "started=true");
+        // Android reports an interrupted request with empty arrays.
+        require(bridge.permissionResult(context.permissionCode, new String[0], new int[0]), "interrupted prompt routed");
+        context.notificationPermission = true;
+        view.confirm("true");
+        result(4, "status=cancelled");
+        require(context.alarmManager.writes == 0 && Handler.tasks.isEmpty(), "an interrupted prompt schedules nothing");
+        bridge.close();
+    }
+
     private void reminderStore() throws Exception {
         context.notificationPermission = true;
         JSONObject repeating = schedule("repeat", "2050-11-05");
@@ -479,6 +508,7 @@ public final class SnapshotChecks {
         new SnapshotChecks(true).contactPicker();
         new SnapshotChecks(true).reminders();
         new SnapshotChecks(true).reminderOwnership();
+        new SnapshotChecks(true).reminderPermissionReturn();
         new SnapshotChecks(true).reminderStore();
     }
 }
