@@ -698,6 +698,16 @@ sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
 
+Win32 advertises the `multi-import` operation under `files/v1`. A
+`FileRequest.MultiPick` sets selection, per-file and combined byte limits.
+The host copies the selection into private snapshots and gives the Go
+continuation ordered handles after every copy succeeds. The importing
+window or sheet owns both dialogs. The Windows tests used controlled
+picker results on a private desktop. They checked the import order and
+bytes, copy cancellation, owner destruction, cleanup after a later file
+failed, and retention of the sheet draft and focus. Manual multi-file
+Open, hardware and accessibility checks were NOT RUN.
+
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
 clipboard text, clear the clipboard with empty text, or hand a validated

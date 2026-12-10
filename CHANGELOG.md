@@ -182,6 +182,10 @@ This repository holds two Go modules, tagged separately:
   Optional blanks stay distinct from zero, and drafts keep partial input.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
+- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+  Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
+  The continuation receives ordered opaque snapshots in `FileResult.Handles`
+  after every selected file copies successfully.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
   a named action in the focused pane or sheet on Windows Win32 and GPU.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
