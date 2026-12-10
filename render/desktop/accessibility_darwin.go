@@ -200,6 +200,8 @@ func axRole(r accRole) string {
 		return "AXMenuItem"
 	case accSliderRole:
 		return "AXSlider"
+	case accImageRole:
+		return "AXImage"
 	}
 	return "AXStaticText" // text and status
 }
