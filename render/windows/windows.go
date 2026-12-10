@@ -24,15 +24,16 @@ const RendererName = "win32"
 // renderer lists the capabilities this renderer provides. The runtime
 // refuses to open a screen that requires anything else.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "Windows", Capabilities: map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
-	nativeui.CapabilityNumberField:  nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
-	nativeui.CapabilityFiles:        nativeui.SupportAvailable,
-	nativeui.CapabilityLive:         nativeui.SupportAvailable,
+	nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+	nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
+	nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation:    nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:          nativeui.SupportAvailable,
+	nativeui.CapabilityFiles:           nativeui.SupportAvailable,
+	nativeui.CapabilityLive:            nativeui.SupportAvailable,
 }}
 
 // Glyphs map nativeui icons to code points shared by Segoe Fluent Icons

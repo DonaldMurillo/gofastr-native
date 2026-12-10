@@ -62,6 +62,7 @@ type accElement struct {
 	Help      string // field error text, exposed as UIA HelpText
 	Enabled   bool
 	ReadOnly  bool // a field that takes the focus but refuses edits
+	Password  bool
 	Checked   bool
 	Selected  bool
 	Expanded  bool
@@ -250,13 +251,16 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				role = accAreaRole
 			}
 			caret, anchor := -1, -1
-			if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
+			value := f.Value
+			if f.secure {
+				value = ""
+			} else if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
 				b := item.state.edit
 				caret = utf8.RuneCountInString(f.Value[:b.cursor])
 				anchor = utf8.RuneCountInString(f.Value[:b.anchor])
 			}
 			add(accElement{
-				Key: item.node.key, Role: role, Name: name, Value: f.Value,
+				Key: item.node.key, Role: role, Name: name, Value: value, Password: f.secure,
 				Help: f.Error, Enabled: (f.Change != nil || f.ReadOnly) && !f.Disabled,
 				ReadOnly: f.ReadOnly, Caret: caret, Anchor: anchor,
 				Focusable: item.focusable(), Box: item.box, Parent: -1,

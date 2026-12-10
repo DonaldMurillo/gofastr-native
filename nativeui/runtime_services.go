@@ -72,7 +72,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	screen := runtime.actionScreen(session)
 	session.active = true
 	session.mu.Unlock()
-	_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen)
+	_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen, false)
 	session.mu.Lock()
 	session.active = false
 	if err != nil {
@@ -173,7 +173,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	route, _, err := runtime.app.resolve(screen.Route, values)
 	var request Request
 	if err == nil {
-		_, request, err = runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen)
+		_, request, err = runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen, false)
 	}
 	response := Response{Version: 1}
 	if err == nil {

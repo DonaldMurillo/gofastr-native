@@ -139,6 +139,7 @@ type Field struct {
 	// Enter. Change is not called. A read-only TextArea is how a long
 	// passage, such as a log, scrolls without a Scroll container.
 	ReadOnly bool
+	secure   bool
 	Change   func(string)
 	Submit   func()
 }

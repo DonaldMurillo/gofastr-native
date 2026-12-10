@@ -987,6 +987,23 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Secure text fields
+
+Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
+and block copy, cut and reveal. The field starts empty on each open, and a
+successful action clears the submitted value. Drafts recover ordinary
+fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
+and the Gallery's **Secure text field**.
+
+Both regular Windows Gallery builds passed. The private-desktop Win32 test
+checked the password style and native UI Automation value protection. The
+Windows GPU test checked the mask, input method context, copy and cut path,
+and UI Automation provider directly. Both fixtures checked required input,
+submission, clearing and draft recovery across close and reopen. A portable
+runtime test inspected the on-disk draft before and during submission.
+Manual clipboard, keyboard and screen-reader checks and an end-to-end GPU
+UI Automation client check are **NOT RUN**.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the
