@@ -45,6 +45,7 @@ type gpuWindow struct {
 	text       gpuTextInput
 	previews   previewTextures
 	appMenu    gpuAppMenu
+	drops      fileDropHost
 }
 
 func run(ctx context.Context, view func() View, updates <-chan struct{}) error {
@@ -305,6 +306,7 @@ func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
 			w.appMenuClose()
+			w.closeFileDrops()
 			w.accessibilityClose()
 		}
 	}()
@@ -331,6 +333,7 @@ func (w *gpuWindow) Update() (err error) {
 	if w.err == nil && ebiten.IsWindowVisible() {
 		w.accessibilityUpdate()
 		w.appMenuUpdate()
+		w.updateFileDrops()
 	}
 	return w.err
 }

@@ -29,7 +29,6 @@ func init() { gpuMenuSubclass = windows.NewCallback(gpuMenuProc) }
 const (
 	menuSysCommand = 0x0112 // WM_SYSCOMMAND
 	menuSysKey     = 0xf100 // SC_KEYMENU
-	menuNCDestroy  = 0x0082 // WM_NCDESTROY
 )
 
 // GPU actions run in Update. The native window procedure records the
@@ -174,7 +173,7 @@ func gpuMenuProc(hwnd, msg, wparam, lparam, _, _ uintptr) uintptr {
 	if v, ok := gpuMenusByHandle.Load(hwnd); ok {
 		m := v.(*gpuAppMenu)
 		switch msg {
-		case menuNCDestroy:
+		case wmNCDestroy:
 			m.detach()
 		case wmSize:
 			if m.sizing {

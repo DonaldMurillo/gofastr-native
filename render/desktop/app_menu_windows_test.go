@@ -25,7 +25,7 @@ func testDirectXAppMenu() error {
 	const draft = "latest draft"
 	typed, saved := "", ""
 	window, err := newGPUWindow(ctx, func() View {
-		v := View{Title: "DirectX app menu fixture", Content: TextInput("editor", Field{
+		v := View{Title: "DirectX app menu fixture", fileDrops: true, Content: TextInput("editor", Field{
 			Value: typed, Change: func(s string) { typed = s },
 		}).Height(50)}
 		if shown {

@@ -108,3 +108,35 @@ func TestStreamCompletionStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamImportRejectsDirectoryAndOversizeBeforeOpening(t *testing.T) {
+	dir := t.TempDir()
+	large := filepath.Join(dir, "large.txt")
+	if err := os.WriteFile(large, []byte("oversized"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, large} {
+		if err := importStream(t.Name(), path, dir, 4, func(string) (*os.File, error) {
+			t.Fatal("an unsuitable input was opened")
+			return nil, nil
+		}); err == nil {
+			t.Fatal("accepted an unsuitable input")
+		}
+	}
+}
+
+func TestStreamImportRejectsGrowthBeforeWritingTheChunk(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "growing.txt")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := t.Name()
+	filebridge.ClaimImport(id, 3, func(string, string) error {
+		return os.Truncate(path, 4)
+	})
+	defer filebridge.Release(id)
+	if err := importStream(id, path, dir, 3, os.Open); err == nil || err.Error() != "input file changed size" {
+		t.Fatalf("unexpected result for a file that grew during import: %v", err)
+	}
+}
