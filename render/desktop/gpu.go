@@ -244,6 +244,11 @@ func (w *gpuWindow) refresh() {
 		w.drag = ""
 	}
 	w.scene.layout(w.scene.size)
+	if w.text.key != "" {
+		if _, ok := w.scene.find(w.text.key); !ok {
+			w.confirmInput()
+		}
+	}
 	if asked {
 		w.scene.request(next.Focus)
 	}
@@ -701,6 +706,10 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	}
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok {
+		return
+	}
+	if item.node.listRow && (ev.up || ev.down || ev.home || ev.end) {
+		w.scene.moveListRow(item, ev)
 		return
 	}
 	// Page Up and Page Down scroll the area holding the focus, unless the

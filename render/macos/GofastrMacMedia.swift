@@ -285,12 +285,12 @@ final class MacMediaView: NSScrollView {
 
 /// NSTextField uses the window's shared field editor. Restore its owning
 /// control and selection instead of making the detached field editor active.
-final class MacPreviewFocus {
+final class MacPaneFocus {
     private weak var responder: NSView?
     private weak var card: NSButton?
     private let selection: NSRange?
 
-    init(window: NSWindow, card: NSButton) {
+    init(window: NSWindow, card: NSButton? = nil) {
         self.card = card
         if let text = window.firstResponder as? NSTextView {
             responder = text.isFieldEditor ? text.delegate as? NSView : text

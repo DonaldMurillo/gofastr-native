@@ -170,6 +170,9 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			if f, ok := item.node.value.(Field); ok && f.editable() {
 				w.confirmInput()
 				w.scene.focus = key
+				if f.secure {
+					value = cleanInput(value, false)
+				}
 				f.Change(value)
 				w.refresh()
 			}
@@ -179,7 +182,7 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			if !ok {
 				return
 			}
-			if f, ok := item.node.value.(Field); ok && f.editable() {
+			if f, ok := item.node.value.(Field); ok && f.editable() && !f.secure {
 				w.confirmInput()
 				w.scene.focus = key
 				f.Change(accSplice(f.Value, start, end, insert))

@@ -9,6 +9,13 @@ save outcome unknown. See [calendar events](../../docs/calendar-events.md).
 The main screen shows the available [scanner modes](../../docs/scanner.md).
 On iOS, **Scan selected image** works with camera access disabled.
 
+## Language and time zone on Android
+
+Open **Language and time zone** to see the last event from `SubscribeLocale`.
+Change the language or time zone in Android settings, return to the app, and
+reopen the screen to see the new event. **Read current settings** reads one
+snapshot through `deviceinfo.ReadLocale`.
+
 ## Calendar simulator build
 
 ```sh

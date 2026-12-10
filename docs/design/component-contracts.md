@@ -19,6 +19,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   `slider/v1` requirement.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
+- `nativeui.List.Sections []ListSection` groups rows in slice order. Each
+  section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.Selection` already served presentations. Its existing
   `Options`/`Selected`/`Multiple`/`Min`/`Max` API remains intact. Additive
   collection-only fields are `Key string` and `Maximum int`. Use only
@@ -85,6 +87,24 @@ also wrap `ErrInvalidValues`. Runtime exposes safe message and field data.
 Application errors preserve their existing wrapping chain through Dispatch.
 Only declared actions can run, even if the route registers other actions.
 
+### Sectioned lists
+
+Set `List.Sections` and leave `List.Rows` empty. Give each section a stable
+token ID and a nonblank, single-line header. Give each row a stable token
+ID that is unique across the whole list, including when it moves to another
+section. The header of an empty section is omitted. The usual list empty
+message appears when there are no rows in any section.
+
+Selection, destinations, row actions, search, filters, and paging keep
+their existing contracts. Selection IDs and the `row` action value always
+identify rows. Win32 and Windows GPU display headers in reading order and
+skip them when moving through rows with the keyboard.
+
+Go adds a strict `sectioned-list/v1` requirement when the list declares
+sections. Win32 and Windows GPU advertise it. Other negotiated renderers
+refuse the screen. An application that can offer a flat view can return an
+ordinary list for those renderers.
+
 ### Numeric form fields
 
 Set both inclusive `float64` bounds in `NumberRange{Min: -10.5, Max: 10.5}`.
@@ -108,6 +128,31 @@ Number fields are available in forms. Collection filters use the existing
 field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
 consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
+
+### Secure text fields
+
+Use `Field{Key: "sample", Label: "Sample text", Kind: FieldSecureText}`
+in a form. A secure text field starts empty and takes one line of UTF-8
+text. `Required` rejects empty or whitespace-only input. Submission preserves
+the exact text, including leading and trailing spaces. A disabled field is
+unavailable, and a read-only field can take focus. Both refuse edits.
+
+Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
+mask committed text, allow keyboard paste and block copy, cut and reveal.
+Windows GPU takes direct keyboard characters without opening an input-method
+composition session. Other renderers refuse the form. The accessibility
+element identifies the input as a password field and omits its value.
+
+Enter the value again when reopening the form. An explicit action receives
+the value in `Request.Values`. The renderer clears the input when Go accepts
+the action. If settlement later reports an unknown outcome, the input stays
+empty. The value stays out of checkpoints, saved baselines, drafts,
+inspection, traces, file-drop actions, and file, service or presentation
+continuations. A draft still recovers the
+other fields. Keep submitted values out of application logs, returned
+messages and any application storage that should exclude them. Masking
+changes the display. The live control and submitted request hold plaintext
+in process memory.
 
 ### Sliders
 

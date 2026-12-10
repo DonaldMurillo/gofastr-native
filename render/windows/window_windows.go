@@ -78,6 +78,10 @@ type button struct {
 type pane struct {
 	index                                                            int
 	back, anchor, heading, prompt, header, list, empty, footer, text uintptr
+	flatList, groupedList                                            uintptr
+	groupIDs                                                         map[string]int32
+	nextGroupID                                                      int32
+	headerPress                                                      bool
 	primary, more                                                    *button
 	commands                                                         []*button
 	images                                                           uintptr
@@ -117,6 +121,8 @@ type window struct {
 	ask func(nativeframe.LeavePrompt) string
 	// present, when set, answers presentations instead of a dialog.
 	present func(nativeframe.PresentView) (string, []string)
+	// rowMenu, when set, answers the list context menu without showing it.
+	rowMenu func([]nativeui.RowAction) int
 	// chooseFile, when set, selects a path instead of opening the system dialog.
 	chooseFile  func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
 	chooseFiles func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
@@ -210,7 +216,16 @@ var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 })
 
 var subclassProc = windows.NewCallback(func(hwnd, msg, wparam, lparam, id, data uintptr) uintptr {
-	if w := windowOf(hwnd); w != nil {
+	w := windowOf(hwnd)
+	if w != nil {
+		if w.sectionListMessage(hwnd, msg, lparam) {
+			return 0
+		}
+		if msg == wmKeyDown {
+			if result, handled := w.sectionListKey(hwnd, wparam, lparam); handled {
+				return result
+			}
+		}
 		w.subclassed(hwnd, uint32(msg), lparam)
 	}
 	result, _, _ := defSubclassProc.Call(hwnd, msg, wparam, lparam)
@@ -342,7 +357,9 @@ func (w *window) createControls() error {
 		p.prompt = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.header = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		keep(w.createListControls(p))
-		p.list = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsOwnerData|lvsNoColumnHeader, ""))
+		p.flatList = keep(w.newList(lvsOwnerData))
+		p.groupedList = keep(w.newList(0))
+		p.list = p.flatList
 		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")
 		p.moveUp = w.newButton(kindMoveUp, 0, "Move up", i, "")
 		p.moveDown = w.newButton(kindMoveDown, 0, "Move down", i, "")
@@ -355,14 +372,7 @@ func (w *window) createControls() error {
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.empty, p.footer} {
 			w.secondary[hwnd] = true
 		}
-		if p.list != 0 {
-			send(p.list, 0x2005, 1, 0) // CCM_SETUNICODEFORMAT
-			send(p.list, lvmSetExtendedStyle, lvsExFullRowSelect|lvsExDoubleBuffer, lvsExFullRowSelect|lvsExDoubleBuffer)
-			column := listColumn{Mask: 0x2, Width: int32(w.px(300))} // LVCF_WIDTH
-			sendPtr(p.list, lvmInsertColumn, 0, unsafe.Pointer(&column))
-			setWindowSubclass.Call(p.list, subclassProc, 1, 0)
-			w.rowImages(p)
-		}
+		w.rowImages(p)
 		w.panes[i] = p
 	}
 	w.placeholder = keep(w.create("STATIC", ssNoPrefix|ssCenter, ""))
@@ -461,11 +471,14 @@ func (w *window) relabel(b *button, label string) {
 // rowImages sets the list's row height through a blank image list, which
 // a list view honors without owner-draw measuring.
 func (w *window) rowImages(p *pane) {
-	if p.images != 0 {
-		imageListDestroy.Call(p.images)
-	}
+	old := p.images
 	p.images, _, _ = imageListCreate.Call(1, uintptr(w.rowHeight()), 0x20, 1, 0) // ILC_COLOR32
-	send(p.list, lvmSetImageList, 1, p.images)                                   // LVSIL_SMALL
+	for _, list := range []uintptr{p.flatList, p.groupedList} {
+		send(list, lvmSetImageList, 1, p.images) // LVSIL_SMALL
+	}
+	if old != 0 {
+		imageListDestroy.Call(old)
+	}
 }
 
 func (w *window) rowHeight() int {
@@ -474,7 +487,7 @@ func (w *window) rowHeight() int {
 
 func (w *window) setFonts() {
 	for _, p := range w.panes {
-		for _, hwnd := range []uintptr{p.list, p.text, p.empty} {
+		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.text, p.empty} {
 			send(hwnd, wmSetFont, w.fonts.body, 1)
 		}
 		send(p.progressLabel, wmSetFont, w.fonts.body, 1)
@@ -523,7 +536,11 @@ func (w *window) applyTheme() {
 	applyFrame(w.hwnd, w.colors)
 	themeControl(w.nav, w.colors)
 	for _, p := range w.panes {
-		themeControl(p.list, w.colors)
+		for _, list := range []uintptr{p.flatList, p.groupedList} {
+			themeControl(list, w.colors)
+			send(list, lvmSetBkColor, 0, uintptr(w.colors.layer))
+			send(list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
+		}
 		themeControl(p.text, w.colors)
 		if setWindowTheme.Find() == nil && p.search != 0 {
 			name := "Explorer"
@@ -532,8 +549,6 @@ func (w *window) applyTheme() {
 			}
 			setWindowTheme.Call(p.search, uintptr(unsafe.Pointer(wide(name))), 0)
 		}
-		send(p.list, lvmSetBkColor, 0, uintptr(w.colors.layer))
-		send(p.list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
 		if p.form != nil {
 			for _, c := range p.form.fields {
 				w.themeField(c)
@@ -840,6 +855,15 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	list := view.List
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
+	activeList := p.flatList
+	if list != nil && list.Key != "" {
+		activeList = p.groupedList
+	}
+	if p.list != activeList {
+		visible(p.list, false)
+		p.list = activeList
+		reset = true
+	}
 	w.updateListControls(p, list)
 	if list == nil {
 		visible(p.list, false)
@@ -853,19 +877,23 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 		setIfChanged(p.empty, list.Empty)
 		visible(p.list, len(list.Rows) > 0)
 		visible(p.empty, len(list.Rows) == 0)
-		flags := uintptr(0)
-		if !reset {
-			flags = 0x2 // LVSICF_NOSCROLL
-		}
-		send(p.list, lvmSetItemCount, uintptr(len(list.Rows)), flags)
-		if reset {
-			p.hotRow = -1
-			send(p.list, lvmEnsureVisible, 0, 0)
-		}
-		if list.Multiple {
-			w.chooseRows(p, list.Chosen)
+		if p.list == p.groupedList {
+			w.updateGroupedList(p, old.List, list)
 		} else {
-			w.selectRow(p, list.Selected, reset)
+			flags := uintptr(0)
+			if !reset {
+				flags = 0x2 // LVSICF_NOSCROLL
+			}
+			send(p.list, lvmSetItemCount, uintptr(len(list.Rows)), flags)
+			if reset {
+				p.hotRow = -1
+				send(p.list, lvmEnsureVisible, 0, 0)
+			}
+			if list.Multiple {
+				w.chooseRows(p, list.Chosen)
+			} else {
+				w.selectRow(p, list.Selected, reset)
+			}
 		}
 		invalidateRect.Call(p.list, 0, 1)
 	}
@@ -1379,12 +1407,9 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		// The rows are drawn by hand; this text is what screen readers and
 		// type-to-find read.
 		item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
-		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil && int(item.Index) < len(rows) {
+		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil && item.Index >= 0 && int(item.Index) < len(rows) {
 			row := rows[item.Index]
-			text := row.Title
-			if row.Detail != "" {
-				text += ", " + row.Detail
-			}
+			text := listRowText(row)
 			buffer := unsafe.Slice(item.Text, int(item.TextLimit))
 			end := copy(buffer[:len(buffer)-1], utf16.Encode([]rune(text)))
 			if end > 0 && buffer[end-1] >= 0xd800 && buffer[end-1] <= 0xdbff {
@@ -1398,6 +1423,9 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		case cddsPrePaint:
 			return cdrfNotifyItemDraw
 		case cddsItemPrePaint:
+			if p.list == p.groupedList && (*(**listCustomDraw)(unsafe.Pointer(&lparam))).ItemType != 0 {
+				return 0 // The common control draws native group headers.
+			}
 			w.drawRow(p, draw.DC, int(draw.ItemSpec))
 			return cdrfSkipDefault
 		}
@@ -1661,7 +1689,13 @@ func (w *window) destroy() {
 			deleteObject.Call(brush)
 		}
 	}
-	// Each list view destroys its own image list (no LVS_SHAREIMAGELISTS).
+	// The pane owns the image list shared by its two list controls.
+	for _, p := range w.panes {
+		if p != nil && p.images != 0 {
+			imageListDestroy.Call(p.images)
+			p.images = 0
+		}
+	}
 	if active == w {
 		active = nil
 	}

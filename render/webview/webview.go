@@ -86,6 +86,7 @@ type Renderer struct {
 	runtime             *nativeui.Runtime
 	extensions          []string
 	componentExtensions []string
+	mapTiles            *mapTileSource
 }
 
 // New creates an SSR host without mounting routes or invoking screen handlers.
@@ -93,6 +94,10 @@ type Renderer struct {
 // Navigation sheets use ordinary pages for compatibility; shared presentations
 // use modal overlays. Navigation dismiss/pop use GoFastr's existing history.
 func New(screens *nativeui.App, platform mobileui.Platform, options ...nativeui.RuntimeOptions) (*Renderer, error) {
+	return newRenderer(screens, platform, nil, options...)
+}
+
+func newRenderer(screens *nativeui.App, platform mobileui.Platform, mapTiles *mapTileSource, options ...nativeui.RuntimeOptions) (*Renderer, error) {
 	if screens == nil {
 		return nil, errors.New("webview: screens are required")
 	}
@@ -110,10 +115,13 @@ func New(screens *nativeui.App, platform mobileui.Platform, options ...nativeui.
 	if err != nil {
 		return nil, err
 	}
-	renderer := &Renderer{screens: screens, platform: platform, runtime: runtime}
+	renderer := &Renderer{screens: screens, platform: platform, runtime: runtime, mapTiles: mapTiles}
 	for _, definition := range screens.Extensions() {
 		if !definition.Manifest.HasWebView() {
 			// Native-only library: its capabilities stay unadvertised here.
+			continue
+		}
+		if definition.Manifest.Name == mapsComponent && mapTiles == nil {
 			continue
 		}
 		name, err := webassets.Module(definition)
@@ -128,7 +136,8 @@ func New(screens *nativeui.App, platform mobileui.Platform, options ...nativeui.
 	site := appui.NewApp("Mobile")
 	site.WithTheme(mobileui.Theme(platform))
 	for _, route := range screens.Routes() {
-		if route.Path == ActionPath || strings.HasPrefix(route.Path, "/__gofastr/") {
+		if route.Path == ActionPath || strings.HasPrefix(route.Path, "/__gofastr/") ||
+			(mapTiles != nil && strings.HasPrefix(route.Path, mapTilePrefix)) {
 			return nil, errors.New("webview: screen conflicts with a library endpoint")
 		}
 		if route.Path != "/" {
@@ -203,7 +212,9 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 }
 
 const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+const secureTextUnavailable = "This screen needs a secure text field. Open it in the Windows native or GPU renderer."
 const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
+const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
 
 const listReorderUnavailable = "List reordering is available in the Windows native and GPU renderers."
 
@@ -212,10 +223,14 @@ func unavailableLegacyScreen(screen nativeui.Screen) string {
 		switch requirement.Capability {
 		case nativeui.CapabilityNumberField:
 			return numberFieldUnavailable
+		case nativeui.CapabilitySecureTextField:
+			return secureTextUnavailable
 		case nativeui.CapabilitySlider:
 			return sliderUnavailable
 		case nativeui.CapabilityListReorder:
 			return listReorderUnavailable
+		case nativeui.CapabilitySectionedList:
+			return sectionedListUnavailable
 		}
 	}
 	return ""
@@ -224,6 +239,7 @@ func unavailableLegacyScreen(screen nativeui.Screen) string {
 type clientConfig struct {
 	Extensions          []string              `json:"extensions,omitempty"`
 	ComponentExtensions []string              `json:"componentExtensions,omitempty"`
+	ComponentOptions    map[string]any        `json:"componentOptions,omitempty"`
 	Components          []extension.Component `json:"components,omitempty"`
 	DefaultAction       string                `json:"defaultAction,omitempty"`
 	Committed           bool                  `json:"committed,omitempty"`
@@ -293,6 +309,9 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
 		List: screen.List, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
 		ComponentExtensions: renderer.componentExtensions, Components: screen.Components}
+	if renderer.mapTiles != nil {
+		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
+	}
 	if primary >= 0 {
 		config.DefaultAction = screen.Actions[primary].ID
 	}

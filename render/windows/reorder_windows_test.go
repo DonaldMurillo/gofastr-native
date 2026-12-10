@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 func TestWindowListReorderKeyboardKeepsFocusAndDraft(t *testing.T) {
@@ -14,7 +15,7 @@ func TestWindowListReorderKeyboardKeepsFocusAndDraft(t *testing.T) {
 	w.controller.OpenTab(1)
 	pump(t, w)
 	p := w.panes[0]
-	w.controller.OpenRow(p.view.Level, len(p.view.List.Rows)-1)
+	w.controller.OpenRow(p.view.Level, slices.IndexFunc(p.view.List.Rows, func(row nativeframe.RowView) bool { return row.ID == "reorder" }))
 	pump(t, w)
 	resizeEP(w, 1120, 740)
 	pump(t, w)

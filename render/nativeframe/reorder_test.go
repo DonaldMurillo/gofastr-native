@@ -2,6 +2,7 @@ package nativeframe
 
 import (
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
@@ -29,7 +30,7 @@ func TestControllerListReorderKeepsSelectionAndDraft(t *testing.T) {
 	t.Cleanup(func() { _ = c.Shutdown() })
 	c.OpenTab(1)
 	lists := c.Frame(true).Panes[0]
-	c.OpenRow(lists.Level, len(lists.List.Rows)-1)
+	c.OpenRow(lists.Level, slices.IndexFunc(lists.List.Rows, func(row RowView) bool { return row.ID == "reorder" }))
 
 	pane := c.Frame(true).Panes[0]
 	if !pane.List.Reorder || pane.List.MoveUp != nil || pane.List.MoveDown != nil {
