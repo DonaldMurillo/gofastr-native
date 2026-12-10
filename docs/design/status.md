@@ -720,7 +720,7 @@ icon. Native Notes built through the CLI with and without the icon.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
-Forms use native controls: an edit for `text`, a multiline edit for
+Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
 date and time pickers for `date` and `time` (with a check box when the
 value is optional). Labels sit in a column. A `document` form shows its
@@ -952,6 +952,25 @@ fail without the fix:
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
 
+### Numeric form fields
+
+Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
+edit and let Go validate on submit. The editor keeps the entered text as
+the person types, including partial decimals. Win32 associates the error
+with the edit's accessible description. Windows GPU exposes it through the
+edit's UI Automation HelpText. See the [numeric field contract](component-contracts.md#numeric-form-fields)
+and the Gallery's **Number field**.
+
+Both Windows CLI builds succeeded. The Win32 window test sent character
+messages without foreground input. The GPU test drove accessibility actions
+through the Gallery screen. Both tests refused a partial decimal, restored
+it from a draft, and saved a negative decimal, zero, and an empty value.
+On an isolated Windows desktop, a UI Automation client read the Win32
+labels, disabled zero, and validation description. It set values and
+invoked Save for the negative decimal, zero, and empty value.
+Windows GPU end-to-end UI Automation, screen-reader speech and interactive
+checks on other renderers are **NOT RUN**.
+
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
@@ -1052,11 +1071,15 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-AppKit advertises `files/v1` for bounded documents. Actions open a
-single-file Open or Save As panel on the initiating window or app sheet.
-File I/O runs off the UI thread, enforces the requested pick limit and
-the 1 MiB document ceiling, and keeps paths inside AppKit. Export keeps
-the draft open. See [typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents and single-file
+streams under `files/v1`. Actions open an Open or Save As panel on the
+initiating window or app sheet. File I/O runs off the UI thread and paths
+stay inside the host. Small documents retain the 1 MiB ceiling, while
+streams use bounded chunks and enforce the application's import limit.
+An import yields a process-owned Go handle. Save As keeps the draft open
+and replaces the destination after the streamed copy closes successfully.
+The owning window or app sheet holds the cancellable copy sheet. See
+[typed file services](../files-services.md).
 
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
@@ -1067,8 +1090,10 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look, streamed transfers, playback, and share and clipboard
-services remain unavailable in AppKit.
+Quick Look and playback remain unavailable. Clipboard, URL and sharing
+actions, drag and drop, application-defined menus and key equivalents,
+multiple windows, and a menu-bar item remain under
+[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1160,6 +1185,20 @@ The Swift SDK test covers transfer limits, provider error mapping,
 duplicate callbacks and settlement after a lost acknowledgement.
 File-action VoiceOver, full keyboard-only navigation, cloud-provider
 transfers and Intel runtime checks were NOT RUN.
+
+For streams, the AppKit executable fixture on macOS 27.2.1 with the
+macOS 27.2 SDK exported and re-imported 2,097,169 matching bytes through
+controlled chooser callbacks. It exercised copy-sheet ownership, chooser
+and copy cancellation, loss of the initiating app sheet, one result per
+operation, and removal of staging files. Cancellation and an export
+source error both preserved the prior destination bytes. The normal
+native CLI built and signed Gallery. A fixture linked to that Go framework
+exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
+Go import continuation.
+
+NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+cloud and sandboxed file providers, and macOS 14 or Intel runtime
+acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

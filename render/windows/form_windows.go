@@ -118,6 +118,9 @@ func (w *window) updateForm(p *pane, view *nativeframe.FormView) {
 	opened := false
 	for _, c := range f.fields {
 		next := fieldOf(view, c.field.Key)
+		if c.field.Kind == "number" && c.field.Error != next.Error {
+			w.access.setDescription(c.control, next.Error)
+		}
 		c.field.Error = next.Error
 		setIfChanged(c.problem, next.Error)
 		visible(c.problem, next.Error != "")
@@ -166,7 +169,11 @@ func (w *window) createForm(p *pane, view nativeframe.FormView) *formControls {
 		c.problem = add(w.create("STATIC", ssNoPrefix, ""))
 		w.danger[c.problem] = true
 		send(c.problem, wmSetFont, w.fonts.caption, 0)
-		w.access.setName(c.control, spec.Label)
+		name := spec.Label
+		if spec.Kind == "number" && spec.Required {
+			name += " (required)"
+		}
+		w.access.setName(c.control, name)
 		if spec.Disabled {
 			enableWindow.Call(c.control, 0)
 		}
@@ -280,7 +287,7 @@ func (w *window) themeField(c *fieldControl) {
 	}
 	name := "Explorer"
 	switch {
-	case w.colors.dark && (c.field.Kind == "select" || c.field.Kind == "text"):
+	case w.colors.dark && (c.field.Kind == "select" || c.field.Kind == "text" || c.field.Kind == "number"):
 		name = "DarkMode_CFD"
 	case w.colors.dark:
 		name = "DarkMode_Explorer"
@@ -496,7 +503,7 @@ func (w *window) formCommand(control uintptr, code uint16) bool {
 			switch {
 			case c.field.Kind == "toggle" && code == 0, // BN_CLICKED
 				c.field.Kind == "select" && code == cbnSelChange,
-				(c.field.Kind == "text" || c.field.Kind == "multiline") && code == enChange:
+				(c.field.Kind == "text" || c.field.Kind == "multiline" || c.field.Kind == "number") && code == enChange:
 				w.edited(p, c)
 				w.fitScroll(c)
 			}
@@ -569,7 +576,7 @@ func (w *window) readFields(pickers bool) {
 		}
 		for _, c := range p.form.fields {
 			switch c.field.Kind {
-			case "text", "multiline":
+			case "text", "multiline", "number":
 				w.edited(p, c)
 			case "date", "time":
 				if pickers && c.field.Required && !c.field.Disabled {

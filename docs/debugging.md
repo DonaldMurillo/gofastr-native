@@ -158,7 +158,7 @@ Each screen has its ID, the ID it was reached from, its depth and a status (`ok`
 
 - content kind: list, form, file-preview, text, components or none;
 - counts of rows, disabled rows, filters, navigation actions, tabs, components, images and attachments;
-- field counts by kind (text, multiline, toggle, date, time, select, or other) and the number of required fields;
+- field counts by kind (text, multiline, toggle, date, time, select, number, or other) and the number of required fields;
 - flags for protected, live, draft, search, selection, paging and refreshable;
 - required capabilities from the built-in set;
 - links: the opaque IDs of tabs and enabled rows, up to 64 per screen, with a count of the rest.
@@ -201,9 +201,9 @@ The profiles are assumptions taken from renderer source, not device measurements
 | `webview` | webview | Navigation, editor, drafts, announcement, presentation and live reads. Sheets, share and files as fallback. Assumes the bundled file adapter, with no services host or optional browser APIs. |
 | `minimal` | webview | navigation and editor only. |
 | `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and bounded files. |
-| `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, file dialogs, clipboard `read` and `write`, and external URL `open`. |
+| `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, number fields, file dialogs, clipboard `read` and `write`, external URL `open`, and text sharing. |
 | `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
-| `windows-gpu` | gpu | The common GPU capabilities plus clipboard `read` and `write` and external URL `open`. |
+| `windows-gpu` | gpu | The common GPU capabilities plus number fields, clipboard `read` and `write`, external URL `open`, and text sharing. |
 
 `--profile all`, the default, runs every profile.
 

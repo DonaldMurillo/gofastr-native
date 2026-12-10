@@ -52,7 +52,7 @@ Attachment storage is separate from the Notes repository.
 
 ## Stream a file
 
-Win32, Windows GPU and native Android advertise the `stream` operation under
+AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
 `files/v1`. Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
 for `nativeui.SupportAvailable` before offering a stream action.
@@ -99,10 +99,13 @@ the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
 
-Windows writes to a temporary file beside the destination and replaces it
-after a clean copy and close. On Win32, the active window or sheet owns both
-the chooser and the copy dialog. Use Cancel in the copy dialog to stop the
-transfer. Android reads from the selected Storage Access
+AppKit and Windows write to a temporary file beside the destination and
+replace it after a clean copy and close. In AppKit and Win32, the active
+window or sheet owns both the chooser and the copy dialog. Use Cancel in
+the copy dialog to stop the transfer. AppKit cancels if the owner closes or
+the owning sheet ends before the export starts its final rename. Open
+rechecks the selected file's extension and byte limit before streaming it.
+Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy
 is interrupted. A provider can refuse deletion or defer its own writes after
@@ -143,9 +146,9 @@ application owns every handle after successful settlement and must close
 each one. The runtime revokes the whole set if the continuation or its
 result fails, or if the owner disappears before settlement.
 
-Other renderers' multi-file pickers, folder selection, restart-persistent
-grants, outgoing shares, transfer progress reporting, and recovery of
-exports after process death remain in
+Folder selection, multi-file selection on other renderers, restart-persistent
+grants and their expiration or revocation, outgoing shares, byte progress
+reporting, and recovery after process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
