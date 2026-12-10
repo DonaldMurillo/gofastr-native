@@ -1,10 +1,18 @@
-// Package motion defines device-relative motion observations.
+// Package motion defines device-relative motion and environmental sensor observations.
 package motion
 
-// Accelerometer and Gyroscope identify independent operations under motion/v1.
+import (
+	"errors"
+	"math"
+)
+
+// Accelerometer, Gyroscope, Compass and Barometer identify independent
+// operations under motion/v1.
 const (
 	Accelerometer = "accelerometer"
 	Gyroscope     = "gyroscope"
+	Compass       = "compass"
+	Barometer     = "barometer"
 )
 
 // Acceleration measures acceleration in m/s², including the effect of gravity.
@@ -18,6 +26,14 @@ type Acceleration struct {
 	TimestampNanos int64 `json:"timestampNanos"`
 }
 
+// Validate checks that all acceleration components are finite and TimestampNanos is positive.
+func (sample Acceleration) Validate() error {
+	if sample.TimestampNanos <= 0 || !finite(sample.X) || !finite(sample.Y) || !finite(sample.Z) {
+		return errors.New("motion: invalid acceleration sample")
+	}
+	return nil
+}
+
 // AngularVelocity measures rotation about the device's X, Y and Z axes in
 // radians per second, with the right-hand sign convention.
 type AngularVelocity struct {
@@ -26,4 +42,50 @@ type AngularVelocity struct {
 	Z float64 `json:"z"`
 	// TimestampNanos uses the same elapsed-time clock as Acceleration.
 	TimestampNanos int64 `json:"timestampNanos"`
+}
+
+// Validate checks that all angular velocity components are finite and TimestampNanos is positive.
+func (sample AngularVelocity) Validate() error {
+	if sample.TimestampNanos <= 0 || !finite(sample.X) || !finite(sample.Y) || !finite(sample.Z) {
+		return errors.New("motion: invalid angular velocity sample")
+	}
+	return nil
+}
+
+// Heading measures magnetic azimuth in degrees in [0, 360), clockwise from
+// magnetic north (0 is north, 90 is east, 180 is south, 270 is west) along the
+// device's natural-orientation +Y axis. It is not corrected for magnetic
+// declination or display rotation.
+type Heading struct {
+	Degrees float64 `json:"degrees"`
+	// TimestampNanos uses the same elapsed-time clock as Acceleration.
+	TimestampNanos int64 `json:"timestampNanos"`
+}
+
+// Validate checks that Degrees is finite in [0, 360) and TimestampNanos is positive.
+func (sample Heading) Validate() error {
+	if sample.TimestampNanos <= 0 || !finite(sample.Degrees) || sample.Degrees < 0 || sample.Degrees >= 360 {
+		return errors.New("motion: invalid heading sample")
+	}
+	return nil
+}
+
+// Pressure measures ambient atmospheric pressure in hectopascals (hPa,
+// equivalent to millibars). Values are finite and strictly positive.
+type Pressure struct {
+	Hectopascals float64 `json:"hectopascals"`
+	// TimestampNanos uses the same elapsed-time clock as Acceleration.
+	TimestampNanos int64 `json:"timestampNanos"`
+}
+
+// Validate checks that Hectopascals is finite and positive, and TimestampNanos is positive.
+func (sample Pressure) Validate() error {
+	if sample.TimestampNanos <= 0 || !finite(sample.Hectopascals) || sample.Hectopascals <= 0 {
+		return errors.New("motion: invalid pressure sample")
+	}
+	return nil
+}
+
+func finite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }

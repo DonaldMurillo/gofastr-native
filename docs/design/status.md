@@ -2852,13 +2852,16 @@ bindings. Emulator service smoke, physical thermal behavior, and accessibility
 acceptance are **NOT RUN**. The emulator could not start because its installed
 version rejected a launch option.
 
-[Foreground motion sensors](../motion.md) provide typed accelerometer and
-gyroscope samples on native Android. Hardware discovery is independent for
-each sensor. Go and executable JVM checks with a fake sensor provider cover
-independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
-loss and late callbacks. The renderer compiles against the Android SDK and generated Go
-bindings. The Android 14 emulator exited before boot. Emulator services smoke,
-physical-device sensor and accessibility checks are **NOT RUN**.
+[Foreground motion sensors](../motion.md) provide typed accelerometer,
+gyroscope, compass (magnetic heading), and barometer (atmospheric pressure)
+samples on native Android. Hardware discovery is independent for each operation
+under `motion/v1` without prompting. Go and executable JVM checks with a fake
+sensor provider cover discovery, heading normalization, singular and
+gravity-free matrix rejection, pressure validation, independent polling, a
+50 ms delivery floor, last unsubscribe, pause, stop, destroy, owner loss and
+late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. Emulator services smoke, physical Android sensor hardware, and
+TalkBack accessibility checks are **NOT RUN**.
 
 [App orientation](../android.md#app-orientation) is available through a
 foreground screen action on native Android. Go and JVM tests cover discovery,

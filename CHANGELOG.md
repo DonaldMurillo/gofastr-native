@@ -51,9 +51,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps can opt into `oauth-web-login/v1` with
   `--android-oauth-redirect-uri`. Custom Tabs return a validated authorization
   code and state to the Go continuation. See [native sign-in](docs/authentication.md).
-- Native Android apps can subscribe to [foreground accelerometer and gyroscope
-  samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
-  availability under `motion/v1`.
+- Native Android apps can subscribe to [foreground accelerometer, gyroscope,
+  compass, and barometer samples](docs/motion.md) through `nativeui.AppEvents`
+  and check each sensor's availability independently under `motion/v1`.
 - Native Android apps can set and reset [app window brightness](docs/android.md#app-window-brightness).
   The override ends when the initiating screen leaves or the app loses focus.
 - Android 17 supports choosing names or multiple contacts with phone, email,
