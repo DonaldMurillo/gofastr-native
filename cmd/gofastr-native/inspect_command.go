@@ -148,6 +148,10 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilitySharing):   {sharing.ShareText},
 			}
 		}
+		if name == "windows-gpu" {
+			setSupport(caps, "available", "print")
+			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+		}
 		profiles = append(profiles, profile)
 	}
 	return profiles

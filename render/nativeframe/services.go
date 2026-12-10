@@ -24,6 +24,9 @@ type DesktopServices struct {
 	// ShareText answers on the controller's thread. Completed means the system
 	// received the content for its chooser.
 	ShareText func(title, text string, answer func(nativeui.EffectStatus))
+	// PrintPDF answers on the controller's thread. Completed means the OS
+	// accepted submission of the job.
+	PrintPDF func(nativeui.PrintRequest, func(nativeui.EffectStatus))
 }
 
 func (services DesktopServices) advertise(hello *nativeui.Hello) {
@@ -55,6 +58,9 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.ShareText != nil {
 		add(nativeui.CapabilitySharing, sharing.ShareText)
 	}
+	if services.PrintPDF != nil {
+		add(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)
+	}
 }
 
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
@@ -63,6 +69,12 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		return
 	}
 	switch {
+	case request.Print != nil:
+		if services.PrintPDF == nil {
+			answer(printResult(nativeui.EffectUnsupported))
+			return
+		}
+		services.PrintPDF(*request.Print, func(status nativeui.EffectStatus) { answer(printResult(status)) })
 	case request.Clipboard != nil:
 		answer(services.clipboard(*request.Clipboard))
 	case request.Share != nil:
@@ -83,6 +95,19 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."})
 	default:
 		answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: unsupportedEffect(nativeui.Result{Service: &request})})
+	}
+}
+
+func printResult(status nativeui.EffectStatus) nativeui.ServiceResult {
+	switch status {
+	case nativeui.EffectCompleted:
+		return nativeui.ServiceResult{Status: status, Message: "Print job submitted."}
+	case nativeui.EffectCancelled:
+		return nativeui.ServiceResult{Status: status, Message: "Printing cancelled."}
+	case nativeui.EffectUnsupported:
+		return nativeui.ServiceResult{Status: status, Message: "PDF printing is unavailable in this window."}
+	default:
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not confirm print submission."}
 	}
 }
 
@@ -164,11 +189,11 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 			c.finish("")
 			return
 		}
-		c.settleService(s, values, id, outcome)
+		c.settleService(s, values, id, outcome, service.Print != nil)
 	})
 }
 
-func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult) {
+func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult, keepScreen bool) {
 	s.stopCheckpoint()
 	submitted := maps.Clone(values)
 	if s.isForm() {
@@ -188,7 +213,7 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 			if s.isForm() && reply.Error.Code == "validation" && len(reply.Error.Fields) != 0 {
 				// Go rejected the editor values before running the continuation.
 				// Keep the OS outcome and retry settlement after the next edit.
-				retry := func() { c.settleService(s, values, id, outcome) }
+				retry := func() { c.settleService(s, values, id, outcome, keepScreen) }
 				if s.revision != sent {
 					retry()
 					return
@@ -203,6 +228,6 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 			return
 		}
 		// Read completion even if the result acknowledgement was lost.
-		c.complete(request, s, 1, submitted, outcome.Message, nil)
+		c.complete(request, s, 1, submitted, outcome.Message, nil, keepScreen)
 	})
 }

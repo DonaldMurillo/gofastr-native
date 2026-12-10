@@ -270,12 +270,15 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			request := authentication.Request{Operation: operation, Nonce: state}
 			if operation == authentication.OAuth {
 				redirect := "dev.gofastr.features:/oauth"
+				if goruntime.GOOS == "android" {
+					redirect = "dev.gofastr.features.oauth://signin/callback"
+				}
 				challenge := sha256.Sum256([]byte(demoToken()))
 				query := url.Values{"response_type": {"code"}, "client_id": {"demo"}, "redirect_uri": {redirect},
 					"state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])},
 					"code_challenge_method": {"S256"}}
 				request = authentication.Request{Operation: operation, State: state, RedirectURI: redirect,
-					AuthorizationURL: "https://example.com/?" + query.Encode(), PreferEphemeralSession: true}
+					AuthorizationURL: "https://example.com/?" + query.Encode(), PreferEphemeralSession: goruntime.GOOS != "android"}
 			}
 			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "sign-in", Authentication: &request}}, nil
 		}
