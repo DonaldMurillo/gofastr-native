@@ -2,6 +2,7 @@
 package files
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -52,6 +53,15 @@ func (document Document) Validate() error {
 		return errors.New("files: documents must be 1 MiB or smaller")
 	}
 	return validateMediaType(document.MediaType)
+}
+
+// ValidatePDF checks the bounded transfer, media type and PDF signature.
+// The platform still has to parse the document before using it.
+func (document Document) ValidatePDF() error {
+	if document.Validate() != nil || document.MediaType != "application/pdf" || !bytes.HasPrefix(document.Data, []byte("%PDF-")) {
+		return errors.New("files: a valid bounded PDF document is required")
+	}
+	return nil
 }
 
 func validateMetadata(name, mediaType string) error {

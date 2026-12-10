@@ -44,6 +44,7 @@ type ServiceRequest struct {
 	ID             string                  `json:"id"`
 	Notification   *notifications.Request  `json:"notification,omitempty"`
 	Share          *sharing.Request        `json:"share,omitempty"`
+	Print          *PrintRequest           `json:"print,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
 	AppSettings    *settings.Request       `json:"appSettings,omitempty"`
@@ -108,7 +109,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.AppSettings != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.AppSettings != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -135,6 +136,11 @@ func (request ServiceRequest) Validate() error {
 		return request.Notification.Validate()
 	case request.Share != nil:
 		return request.Share.Validate()
+	case request.Print != nil:
+		if request.Commit {
+			return errors.New("nativeui: printing cannot commit editor state")
+		}
+		return request.Print.Validate()
 	case request.Clipboard != nil:
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
@@ -191,6 +197,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityNotifications
 	case request.Share != nil:
 		return CapabilitySharing
+	case request.Print != nil:
+		return CapabilityPrint
 	case request.Clipboard != nil:
 		return CapabilityClipboard
 	case request.OpenURL != nil:
