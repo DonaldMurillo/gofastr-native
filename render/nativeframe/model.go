@@ -124,6 +124,7 @@ type PaneView struct {
 	Table                *TableView
 	Form                 *FormView
 	Text                 string
+	Progress             *nativeui.Progress
 	Media                []MediaView
 	// FileDrop identifies the screen and editor revision displayed in this pane.
 	FileDrop *FileDropTarget
@@ -306,6 +307,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia, order nat
 		pane.Table = mapTable(*table, order, picked)
 	}
 	pane.Text = screen.Text
+	pane.Progress = screen.Progress
 	if screen.Form != nil {
 		pane.Form = mapForm(*screen.Form)
 	}

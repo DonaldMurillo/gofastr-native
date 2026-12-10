@@ -21,11 +21,11 @@ const liveRetries = 3
 // liveLine is the status line while a list's data is watched.
 const liveLine = "Live updates"
 
-// Live updates (live/v1): while a list whose screen declares Live is on
+// Live updates (live/v1): while a list or progress screen declaring Live is on
 // view and nothing else is going on, the controller sends the runtime a
 // watch for it. The runtime answers when the list's data has a new
 // version, or after nativeui.WatchTimeout with the same one. A new version
-// reads the list again with the same query, keeping its selection and
+// reads the screen again with the same query, keeping its selection and
 // its place; the same version is watched again after LivePause.
 //
 // A watch can block for seconds, so it does not wait in the command
@@ -33,10 +33,10 @@ const liveLine = "Live updates"
 // the window's thread against what is on view by then. Any other command
 // for the list, and any screen opened, makes the runtime end the watch.
 
-// shownLive is the topmost screen on view that is a list declaring Live,
+// shownLive is the topmost list or progress screen on view declaring Live,
 // when the renderer provides live/v1, or nil. form reports whether a form
 // is on view beside it. There is none while a sheet is open.
-func (c *Controller) shownLive() (list *session, form bool) {
+func (c *Controller) shownLive() (screen *session, form bool) {
 	if c.renderer.Capabilities[nativeui.CapabilityLive] != nativeui.SupportAvailable || c.sheetAt >= 0 || len(c.stack) == 0 {
 		return nil, false
 	}
@@ -46,7 +46,7 @@ func (c *Controller) shownLive() (list *session, form bool) {
 		shown = append(shown, c.stack[n-2])
 	}
 	i := slices.IndexFunc(shown, func(s *session) bool {
-		return (s.screen.List != nil || s.screen.Table != nil) && s.screen.Live != nil && c.renderer.blocked(s.screen) == ""
+		return (s.screen.List != nil || s.screen.Table != nil || s.screen.Progress != nil) && s.screen.Live != nil && c.renderer.blocked(s.screen) == ""
 	})
 	if i < 0 {
 		return nil, false
@@ -54,9 +54,8 @@ func (c *Controller) shownLive() (list *session, form bool) {
 	return shown[i], slices.ContainsFunc(shown, (*session).isForm)
 }
 
-// liveList is the list whose data the window would watch: shownLive,
-// unless a form is on view or live updates stopped for the list.
-func (c *Controller) liveList() *session {
+// liveScreen is shownLive unless an editor is on view or live updates stopped.
+func (c *Controller) liveScreen() *session {
 	s, form := c.shownLive()
 	if s == nil || form || s.liveStopped != "" {
 		return nil
@@ -78,13 +77,13 @@ func (c *Controller) liveStatus() string {
 	return liveLine
 }
 
-// liveTarget is the list to watch now: liveList, while the controller is
-// idle and the list has no query waiting to be read.
+// liveTarget is the live screen to watch while the controller is idle and
+// has no query waiting to be read.
 func (c *Controller) liveTarget() *session {
 	if c.busy || c.asking || c.filePending || c.cancelSearch != nil {
 		return nil
 	}
-	s := c.liveList()
+	s := c.liveScreen()
 	if s == nil || s.pending != nil || s.loading || s.closed || s.dataVersion == "" {
 		return nil
 	}
@@ -248,7 +247,7 @@ func (c *Controller) watchReplied(s *session, generation uint64, reply nativeui.
 		// The list's instance is no longer the one on view. It is read
 		// again once; a second refusal stops live updates.
 		if s.liveRecovered {
-			c.liveFailed(s, "This list changed.")
+			c.liveFailed(s, "This screen changed.")
 			return
 		}
 		c.refreshLive(s, true)
@@ -261,7 +260,7 @@ func (c *Controller) watchReplied(s *session, generation uint64, reply nativeui.
 		s.liveRetries++
 		c.watchAfter(LivePause)
 	case code != "":
-		c.liveFailed(s, firstNonEmpty(reply.Error.Message, "The app could not watch this list."))
+		c.liveFailed(s, firstNonEmpty(reply.Error.Message, "The app could not watch this screen."))
 	case reply.Changed:
 		c.refreshLive(s, false)
 	default:
@@ -282,9 +281,9 @@ func (c *Controller) liveFailed(s *session, message string) {
 	c.changed()
 }
 
-// refreshLive reads list s again with the query it shows and puts the new
+// refreshLive reads screen s again with the query it shows and puts the new
 // instance in its place. The selection carries over, and the new instance
-// keeps the pane's key, so the window keeps the list's scroll position
+// keeps the pane's key, so the window keeps its scroll position
 // and focus. recovered marks a read after the runtime refused a watch,
 // so a second refusal stops live updates instead of reading again.
 func (c *Controller) refreshLive(s *session, recovered bool) {
