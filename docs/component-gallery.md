@@ -42,6 +42,10 @@ In a Windows native or GPU window, drop the exported file from Explorer onto
 the Files pane to run the same import and check the digest again. The pane
 accepts one file up to 64 MiB.
 
+On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
+Progress indicator**. Focus **Advance** and press it to step from zero to
+four files copied. The next press resets the bar. Focus stays on the button.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -57,6 +61,7 @@ The root has four tabs.
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
 | `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32 and Windows GPU) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
 | `/gallery/document` | Document form style | editor |
@@ -85,7 +90,12 @@ press Enter or Space to change the order. Use the arrow keys in the table to
 select a row. Press Enter to open its stock note. In a wide window, type a
 note, then sort or use **Refresh counts** while the editor is still open.
 
-A screen whose requirement the renderer lacks is refused before any handler runs. Under the `webview` profile of `gofastr-native inspect`, `/device/protected`, `/device/clipboard` and `/device/share-text` are refused for privacy, clipboard and sharing. `TestInspectGalleryUnderSyntheticProfiles` checks this.
+A screen whose requirement the renderer lacks is refused before any handler
+runs. Under the `webview` profile of `gofastr-native inspect`,
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/table` and
+`/gallery/progress` are refused for privacy, clipboard, sharing, tables and
+progress.
+`TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests
 

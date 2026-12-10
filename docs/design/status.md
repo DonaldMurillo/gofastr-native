@@ -640,6 +640,20 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
+Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+The read-only bar has a task label and an integer range from zero to `Max`.
+Action refreshes and `Live` updates keep the pane's key and the focused control.
+The desktop controller pauses live updates while a form or sheet is open.
+The Win32 private-desktop fixture checked keyboard focus and read the bar's
+name, control type, current value, range and read-only state through Windows
+UI Automation at zero, after an action and at completion. The Win32 bar skips
+Tab traversal. Its native UI Automation proxy reports it as focusable.
+The GPU fixture checked focus, element identity and the read-only range
+through the provider callbacks without opening a GPU window. Both Gallery
+CLI builds passed.
+Interactive Gallery runs, DirectX drawing, Windows UI Automation client
+queries against a running GPU window and screen reader checks are NOT RUN.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -2459,11 +2473,15 @@ the UI. iOS 26.5 simulator acceptance passed, including visible coordinates
 for current position and duration-bounded tracking. First-use permission
 prompts, denial UI and physical-device checks are NOT RUN.
 
-The same example demonstrates native UIKit
-[Sign in with Apple and OAuth](../authentication.md). Android and WebView
-do not provide these sign-in services. Successful login requires app and
-provider configuration; the simulator demo only exercises system UI and
-graceful cancellation or failure.
+The device-features example demonstrates
+[Sign in with Apple and OAuth](../authentication.md) on UIKit and OAuth on
+native Android. Android OAuth uses Custom Tabs with a build-time exact
+callback route. Go and JVM fixtures cover callback validation, cancellation,
+stale callbacks, provider availability, one-shot settlement and the retained
+draft values. The opt-in renderer compiles against Android SDK 36 and generated
+Go bindings. Android emulator, real OAuth provider, physical-device and
+accessibility acceptance are NOT RUN. Sign in with Apple remains available on
+UIKit. WebView has no sign-in adapter.
 
 [Background refresh](../background-refresh.md) schedules periodic Go work
 through `BGTaskScheduler` on iOS and a persisted periodic `JobScheduler` job on
@@ -2841,10 +2859,10 @@ and complete device/accessibility acceptance remain roadmap work.
 
 ## Contact picker
 
-The [contact picker](../contacts-services.md) works through `contacts/v1` on iOS and the
-native Android renderer. iOS supports explicit single or multiple selection
-with requested fields only; its native and WebView hosts reuse the service
-runner. No Contacts authorization or `NSContactsUsageDescription` is needed
+The [contact picker](../contacts-services.md) works through `contacts/v1` on
+iOS, native Android, and Android WebView. iOS supports explicit single or
+multiple selection with requested fields only. Its native and WebView hosts
+reuse the service runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
 The native Android renderer supports names-only, single, and multiple picks
@@ -2853,7 +2871,16 @@ combination of phone, email, postal and organization data. The older row
 picker can return a single phone number, email address or postal address when
 the matching picker resolves. Neither picker requires `READ_CONTACTS`.
 Discovery reports the modes available on the device. Gallery's Device tab has
-a **Choose contact** demo. Android WebView does not advertise `contacts/v1`.
+a **Choose contact** demo.
+
+Android WebView advertises only `single-phone` when the AndroidX listener and
+a matching picker are available. Go must admit the action before the user can
+open the system picker. The host sends the selected contact only to the
+initiating main document and drops callbacks after that document changes.
+Controlled Go, Java, and WebView tests cover discovery, one-shot settlement,
+denial, cancellation, and stale callbacks. Manifest tests check picker
+visibility without broad contact permissions. Android WebView emulator,
+provider, physical device, and accessibility acceptance are **NOT RUN**.
 
 Synthetic picker and provider tests passed, along with SDK 36 compilation and
 packaging against generated Go bindings. An earlier Android 15 arm64 run

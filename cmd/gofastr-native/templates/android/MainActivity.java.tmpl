@@ -21,6 +21,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.util.Base64;
 import android.util.Log;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -79,7 +80,7 @@ public final class MainActivity extends Activity {
 {{end}}{{if .Debuggable}}        // chrome://inspect on the desktop attaches DevTools.
         WebView.setWebContentsDebuggingEnabled(true);
 {{end}}        web.setWebViewClient(new GoClient());
-        services = WebViewServices.attach(web, this, ORIGIN, {{.NetworkStatus}});
+        services = WebViewServices.attach(web, this, bridgeThreads, ORIGIN, {{.NetworkStatus}});
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileChoice != null) fileChoice.onReceiveValue(null);
@@ -139,6 +140,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (services != null && services.activityResult(requestCode, resultCode, data)) return;
         if (requestCode == 501 && fileChoice != null) {
             ValueCallback<Uri[]> callback = fileChoice; fileChoice = null;
             callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
@@ -233,6 +235,11 @@ public final class MainActivity extends Activity {
 
         @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (request.isForMainFrame() && services != null) services.navigationStarted();
+        }
+
+        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (services != null) services.navigationStarted();
+            return super.onRenderProcessGone(view, detail);
         }
 
         // Runs on a WebView background thread: a blocking call into Go is
