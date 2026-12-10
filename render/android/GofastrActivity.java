@@ -53,6 +53,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean biometricsEnabled() { return false; }
     protected boolean widgetsEnabled() { return false; }
     protected boolean backgroundRefreshEnabled() { return false; }
+    protected IAP createIAP(BooleanSupplier foreground) { return null; }
     private static final ExecutorService lifecycle = Executors.newSingleThreadExecutor();
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
@@ -115,7 +116,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 caps.put("oauth-web-login/v1", "unavailable");
-                caps.put("iap/v1", "unavailable");
+                caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
                 List<String> contactModes = Contacts.modes(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
@@ -126,8 +127,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 operations.put("calendar/v1", calendarProviderEnabled()
-                    ? Arrays.asList("edit", "status", "read", "calendars", "add")
+                    ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
+                if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));

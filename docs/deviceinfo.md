@@ -1,9 +1,11 @@
 # Device and battery information
 
-`device/deviceinfo` defines bounded snapshot reads. Native Android API 24+
-and UIKit implement `deviceinfo/v1` without permissions or build flags. WebView
-validates requests and returns `unsupported` if dispatched. Native Android also
-supports foreground battery subscriptions.
+`device/deviceinfo` defines bounded snapshot reads. Native Android API 24+,
+UIKit, and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
+implement `deviceinfo/v1` without permissions or build flags. The Android WebView
+host requires engine support for the origin-scoped AndroidX listener. Both
+reads run in the foreground. Native Android also supports foreground battery
+subscriptions.
 
 Return a service from an admitted Go action and register its continuation:
 

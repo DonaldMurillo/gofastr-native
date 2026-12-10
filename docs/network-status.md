@@ -1,11 +1,12 @@
 # Network status
 
 UIKit and native Android support one-shot observations of the active network.
-Native Android also supports subscriptions to network changes. Enable both
-Android operations with `--network-status --renderer native`. The flag adds
+The generated [Android WebView host](webview-hosting.md#android-native-snapshots)
+also supports snapshots when its engine supports the AndroidX listener.
+Enable the Android snapshot with `--network-status`. The flag adds
 `android.permission.ACCESS_NETWORK_STATE` to the generated manifest, which
-Android grants at install. UIKit needs no flag or permission. WebView reports
-the service as unsupported.
+Android grants at install. UIKit needs no flag or permission.
+Network change subscriptions require the native Android renderer.
 
 ## One-shot snapshot
 

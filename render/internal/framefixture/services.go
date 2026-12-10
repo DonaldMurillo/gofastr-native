@@ -37,6 +37,7 @@ func NewServices(t testing.TB) *Services {
 			return nativeui.Screen{Title: "Editor", Actions: []nativeui.Action{
 				{ID: "copy", Label: "Copy text", Primary: true},
 				{ID: "open", Label: "Open link", Icon: nativeui.IconInfo},
+				{ID: "read", Label: "Read clipboard", Icon: nativeui.IconNotes},
 				{ID: "share", Label: "Share text", Icon: nativeui.IconShare},
 			}, Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "body", Kind: "multiline", Label: "Text", Value: "saved text"},
@@ -50,13 +51,16 @@ func NewServices(t testing.TB) *Services {
 			"open": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "open", OpenURL: &links.Open{URL: request.Values["url"]}}}, nil
 			},
+			"read": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}}}, nil
+			},
 			"share": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{
 					Title: "Editor text", Text: request.Values["body"],
 				}}}, nil
 			},
 		},
-		Services: map[string]nativeui.ServiceRespond{"copy": settle, "open": settle, "share": settle},
+		Services: map[string]nativeui.ServiceRespond{"copy": settle, "open": settle, "read": settle, "share": settle},
 	})
 	if err != nil {
 		t.Fatal(err)

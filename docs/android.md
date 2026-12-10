@@ -78,7 +78,7 @@ WorkManager, AndroidX, or Gradle dependency is added.
 - Calendar `edit` requests open the installed calendar editor without calendar
   permission and report closure with the save outcome unknown. Build with
   `--calendar` for authorization status, bounded event reads, writable calendar
-  discovery and direct inserts with provider confirmation. See
+  discovery and confirmed provider inserts, updates and deletes. See
   [calendar events](calendar-events.md) for permissions, bounds and acceptance.
 - Recording requires `--microphone-usage`, then Android permission at the user's
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
@@ -363,7 +363,8 @@ camera/microphone, cloud document providers, notification delivery/reboot/taps,
 TalkBack, hardware IME/composition, and recipient delivery require separate device
 testing. Native Android does not implement PDF/Office rendering or cloud sync.
 The WebView keeps its existing disclosed browser fallbacks. Its Android shell
-now opens system file choosers; it does not advertise native Android services.
+opens system file choosers and offers [foreground network, device and battery
+snapshots](webview-hosting.md#android-native-snapshots).
 A library whose `webview` adapter lists `permissions` (`camera`,
 `geolocation`) adds those Android permissions to a WebView build, and the
 shell answers the page's matching requests once Android grants them.
