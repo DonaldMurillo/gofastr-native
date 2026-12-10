@@ -27,6 +27,7 @@ const (
 	CapabilityPresentation    Capability = "presentation/v1"
 	CapabilityFiles           Capability = "files/v1"
 	CapabilityPDFPreview      Capability = "pdf-preview/v1"
+	CapabilityPrint           Capability = "print/v1"
 	CapabilityPhotos          Capability = "photos/v1"
 	CapabilityCamera          Capability = "camera/v1"
 	CapabilityNotifications   Capability = "notifications/v1"
@@ -218,7 +219,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
-	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityScanner: true,
+	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
