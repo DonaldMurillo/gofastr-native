@@ -1,4 +1,4 @@
-// Package maps provides a compiled native map component.
+// Package maps provides a compiled map component.
 package maps
 
 import (
@@ -12,6 +12,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
 )
 
 // Name is the compiled component capability.
@@ -80,10 +81,12 @@ type Content struct {
 	Route *Route `json:"route,omitempty"`
 }
 
-//go:embed gofastr-native.extension.json GofastrMaps.swift *.java
+//go:embed gofastr-native.extension.json GofastrMaps.swift *.java maps.js
 var assets embed.FS
 
-// Definition returns the native adapters and authoritative Go validation.
+func init() { webassets.Register(Definition()) }
+
+// Definition returns the renderer adapters and authoritative Go validation.
 func Definition() extension.Definition {
 	data, _ := assets.ReadFile(extension.ManifestName)
 	manifest, _ := extension.ParseManifest(data)

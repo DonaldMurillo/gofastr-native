@@ -200,7 +200,11 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: printing requires a non-committing action")
 		}
 	}
-	return app.result(ctx, route, result, true)
+	form := screen.Form
+	if previous != nil {
+		form = previous.Form
+	}
+	return app.result(ctx, route, result, form, true)
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen) (Screen, Request, error) {
@@ -240,7 +244,7 @@ func unavailableAction(action string) *ActionError {
 	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
 }
 
-func (app *App) result(ctx context.Context, route Route, result Result, explicitAction bool) (Response, error) {
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
 	response := Response{Version: 1, Result: result}
 	if result.Service != nil {
 		if err := result.Service.Validate(); err != nil {
@@ -266,6 +270,11 @@ func (app *App) result(ctx context.Context, route Route, result Result, explicit
 			}
 		}
 		response.Service = cloneService(result.Service)
+		if source := result.Service.OCR; source != nil {
+			// Keep the snapshot with the action until the runtime admits it.
+			response.Service.OCR.Image = source.Image
+			response.Service.OCR.Image.Data = slices.Clone(source.Image.Data)
+		}
 	}
 	if result.Files != nil {
 		if err := validateFiles(*result.Files, route.Files, app.extensions); err != nil {
@@ -300,6 +309,15 @@ func (app *App) result(ctx context.Context, route Route, result Result, explicit
 		}
 	}
 	if result.Saved != nil {
+		if form != nil {
+			for _, field := range form.Fields {
+				value, present := result.Saved.Values[field.Key]
+				if present && field.Kind == "slider" &&
+					(fieldValueError(field, value, false) != "" || field.Disabled && value != field.Value) {
+					return Response{}, fmt.Errorf("nativeui: invalid saved slider value for %q", field.Key)
+				}
+			}
+		}
 		if _, err := app.Resolve(result.Saved.Route); err != nil {
 			return Response{}, err
 		}
@@ -373,7 +391,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		}), Requirement{Capability: CapabilityProgress})
 	}
 	if screen.List != nil {
-		for _, row := range screen.List.Rows {
+		for _, row := range screen.List.OrderedRows() {
 			if row.Destination == "" && (row.Disabled || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
 				continue
 			}
@@ -385,8 +403,18 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
 	}
-	if screen.Form != nil && slices.ContainsFunc(screen.Form.Fields, func(field Field) bool { return field.Kind == "number" }) {
-		screen.requireAvailable(CapabilityNumberField)
+	if screen.Form != nil {
+		for _, field := range screen.Form.Fields {
+			switch field.Kind {
+			case "number":
+				screen.requireAvailable(CapabilityNumberField)
+			case "slider":
+				screen.requireAvailable(CapabilitySlider)
+			}
+		}
+	}
+	if screen.List != nil && len(screen.List.Sections) != 0 {
+		screen.requireAvailable(CapabilitySectionedList)
 	}
 	if err := app.validateTabs(screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "tabs", err)

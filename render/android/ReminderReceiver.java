@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 import org.json.JSONObject;
+import java.net.URI;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -14,6 +15,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
     private static final String CHANNEL = "gofastr.reminders";
     private static final String DELIVER = "gofastr.reminder";
     private static final long DAY = 24 * 60 * 60 * 1000L;
+    private static final int MAX_WEBVIEW_PENDING = 64;
 
     static long firstTime(JSONObject request, long now) throws Exception {
         interval(request);
@@ -59,6 +61,13 @@ public final class ReminderReceiver extends BroadcastReceiver {
         return (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
     }
 
+    static boolean notificationsEnabled(Context context) {
+        NotificationManager manager = notifications(context);
+        if (!manager.areNotificationsEnabled()) return false;
+        NotificationChannel channel = Build.VERSION.SDK_INT >= 26 ? manager.getNotificationChannel(CHANNEL) : null;
+        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
     private static void arm(Context context, String id, String occurrence, long when) {
         alarms(context).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, when, pending(context, id, occurrence, 0));
     }
@@ -85,6 +94,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
     static void schedule(Context context, JSONObject request, long when) throws Exception {
         String id = request.getString("identifier");
         replaceAlarm(context, id, JSON.copy(request), when, store(context).getString(id, null));
+    }
+
+    static boolean scheduleWebView(Context context, JSONObject request, long when) throws Exception {
+        SharedPreferences reminders = store(context);
+        String id = request.getString("identifier");
+        String previous = reminders.getString(id, null);
+        if (previous == null && reminders.getAll().size() >= MAX_WEBVIEW_PENDING) return false;
+        replaceAlarm(context, id, JSON.copy(request), when, previous);
+        return true;
     }
 
     // Calls from Services and onReceive run on the main thread. Arm first so a
@@ -182,9 +200,24 @@ public final class ReminderReceiver extends BroadcastReceiver {
         }
     }
 
+    /** Returns only a local route from the notification tap intent. */
+    public static String tapRoute(Context context, Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(DELIVER, false)) return null;
+        Uri data = intent.getData();
+        if (data == null || !"gofastr-reminder".equals(data.getScheme()) ||
+                !context.getPackageName().equals(data.getAuthority())) return null;
+        String route = intent.getStringExtra("route");
+        if (route == null || route.length() > 4096 || !route.startsWith("/") || route.startsWith("//")) return null;
+        try {
+            URI parsed = URI.create(route);
+            if (parsed.isAbsolute() || parsed.getRawAuthority() != null || parsed.getRawFragment() != null) return null;
+            return parsed.toASCIIString();
+        } catch (IllegalArgumentException invalid) { return null; }
+    }
+
     private static void post(Context context, String id, JSONObject request) {
+        if (!notificationsEnabled(context)) return;
         NotificationManager manager = notifications(context);
-        if (!manager.areNotificationsEnabled()) return;
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT));
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch == null) return;

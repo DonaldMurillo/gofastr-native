@@ -71,17 +71,32 @@ independent one-shot or periodic Go handlers. Declare their names with
   mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery
   changes while the activity is visible and Go has a subscriber. Reads and
   subscriptions need no permission or build flag.
+- [Locale and time zone](deviceinfo.md#observe-locale-and-time-zone-changes-on-android)
+  uses the activity's resource language and Android's current time zone.
+  Discover `deviceinfo.ReadLocale` and `deviceinfo.ObserveLocale` under
+  `deviceinfo/v1`. The time zone receiver runs while the activity is visible
+  and Go has a subscriber. Neither operation requires location access or a
+  permission.
+- [Thermal status](deviceinfo.md#thermal-status-on-android) adds a `deviceinfo/v1`
+  snapshot and foreground subscriptions on API 29 and later. Apps discover
+  the two operations separately. No permission or build flag is required.
 - [Network status](network-status.md) offers snapshots and advertises
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
   subscription.
+- [Keep-awake](#keep-awake) lets an explicit screen action prevent the display
+  from timing out while that screen is in the foreground.
+- [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
+  for a foreground scan of advertised service UUIDs on Android 12+.
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
-- Clipboard writes and rich sharing require an admitted Go action. Sharing uses
-  private, randomly named content URIs with temporary grants. Transfer storage is
-  capped and old transfers expire after 24 hours. Closing the share sheet does not
-  prove recipient delivery.
+- [App window brightness](#app-window-brightness) is a temporary override for
+  the focused activity window. It needs no build flag or permission.
+- [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
+  Go action. Sharing uses private, randomly named content URIs with temporary
+  grants. Transfer storage is capped and old transfers expire after 24 hours.
+  Closing the share sheet does not prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar
   permission and report closure with the save outcome unknown. Build with
   `--calendar` for authorization status, bounded event reads, writable calendar
@@ -139,6 +154,130 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Keep-awake
+
+Check `contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set)`
+for `nativeui.SupportAvailable`. Native Android advertises the `set` operation
+under `keep-awake/v1` at connection time. Discovery leaves the Android window
+unchanged.
+
+Return a service request from an explicit action and register its ID in the
+route's `Services` map. Import `device/keepawake` for the request type.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "display",
+    KeepAwake: &keepawake.Request{Enabled: true},
+}}, nil
+```
+
+Use `Enabled: false` to release the request. A completed result reports that
+the renderer accepted the setting for the current screen. If the service
+reaches Android after its screen has lost foreground ownership, it returns
+`cancelled`.
+
+The renderer uses Android's `FLAG_KEEP_SCREEN_ON` on the activity or route
+dialog window. In-place content refreshes retain the request. Leaving the
+screen, switching tabs, pausing the activity, or destroying it releases the
+request. Returning to the screen requires a fresh action. The operation needs
+no build flag or permission.
+
+In the Device features example, open **Device and battery** and choose
+**Keep screen awake** or **Allow screen sleep** from the action menu.
+
+## App window brightness
+
+Native Android advertises `nativeui.CapabilityWindowBrightness`
+(`window-brightness/v1`) with the `set` and `reset` operations. Use
+`Contract.OperationSupport` to check each operation. Discovery leaves the
+window untouched. Only a Go-admitted service can start an override.
+
+Return a `nativeui.ServiceRequest` from an explicit screen action and register
+its ID in the route's `Services` map. For example, using `device/brightness`:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "brightness",
+    Brightness: &brightness.Request{Operation: brightness.Set, Percent: new(40)},
+}}, nil
+```
+
+`Set` takes a whole percent from 0 to 100 inclusive. Use
+`&brightness.Request{Operation: brightness.Reset}` to restore the previous
+window value. `Reset` succeeds if the screen has no override. The service
+returns a status and a message. `completed` means Android accepted the window
+attribute, which can differ from the physical brightness of the panel.
+
+The focused foreground activity window owns the Android attribute. The screen
+that set it owns the override until reset, departure, loss of window focus,
+backgrounding, or activity destruction. Setting it again on that screen keeps
+the original value for reset. Returning to the screen requires a new action.
+The service leaves system brightness settings, the screen's controls, and its
+draft intact.
+
+In native Android Gallery, open **Device**, then **Window brightness**. Choose
+**Set to 40%**, then **Reset**, or switch tabs to release the override.
+
+## Bluetooth LE discovery
+
+Build with `--renderer native --bluetooth-le`. Check
+`contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
+before showing the scan action. Android advertises `bluetooth-le/v1` and its
+`scan` operation when the build opts in and the device has BLE hardware on
+API 31 or later. Discovery of support does not request permission or check
+whether the radio is on.
+
+Return a `nativeui.ServiceRequest` from an explicit action and register the
+matching ID in the route's `Services` map:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "find-heart-rate-monitor",
+    BluetoothLE: &bluetoothle.Request{
+        Operation: bluetoothle.Scan,
+        ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"},
+        DurationMillis: 5000,
+        MaxResults: 8,
+    },
+}}, nil
+```
+
+Supply 1 to 8 unique full lowercase service UUIDs, a duration from 1 to 15,000
+milliseconds, and a limit from 1 to 32 devices. A device qualifies when its
+advertisement lists any requested service UUID. The scan ends at the time or
+device limit. A `completed` result contains a device list, which can be empty.
+Each entry includes an opaque ID, matching service UUIDs and signal strength in
+dBm from the most recent matching observation. IDs are scoped to the app
+process and can change when an accessory rotates its advertised address.
+
+The action can request the system Nearby devices permission. The build
+declares `BLUETOOTH_SCAN` with `neverForLocation`. Use this feature only for
+accessory discovery. Android can filter some beacons under this permission.
+`unsupported` means discovery is unavailable on the build or device.
+`failed` with a radio message means Bluetooth is off or unavailable.
+`denied` means the scan permission was denied or lost. Back, Cancel scan,
+backgrounding and loss of the owning screen release an active scan. A
+`cancelled` outcome carries no observations.
+[Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+
+## Clipboard
+
+Native Android advertises `read` and `write` under `clipboard/v1` when the
+system clipboard service is available. Discovery checks only for that service.
+Use the [typed clipboard request](design/device-services.md#reading-clipboard-text)
+from a user action on the resumed, focused screen. There is no build flag or
+runtime permission prompt. Android 10 and later restrict clipboard reads to
+the app with input focus or the default keyboard. The renderer requires
+screen and window ownership on every supported Android version. Android may
+show its system clipboard access notice.
+[Android copy and paste documentation](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+
+The result contains one directly supplied plain-text value of up to 64 KiB
+of UTF-8. The renderer drops formatting from the text and rejects URI and
+intent items. It leaves editor text, selection and focus in place.
+Write with empty text to clear the clipboard on API 28 and later. API 24–27
+replace the current contents with an empty plain-text item.
 
 ## Local reminders
 
