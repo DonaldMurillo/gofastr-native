@@ -23,7 +23,7 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			`apply(f,response,settled,actionGeneration,clipboardOwner)`,
 			`apply(frame,response,reply,-1,null)`,
 			`settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled())`,
-			`services.run(service,admittedAction,clipboardOwner,result ->`,
+			`services.run(service,admittedAction,f==current?f:null,clipboardOwner,result ->`,
 			`mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result)`,
 		},
 		"Services.java": {
