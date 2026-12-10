@@ -84,6 +84,9 @@ func TestWindowsHostSource(t *testing.T) {
 	if !bytes.Contains(source, []byte("Command: app.Command")) || bytes.Contains(source, []byte("Render")) {
 		t.Errorf("the generated main should pass Command, not Render:\n%s", source)
 	}
+	if bytes.Contains(source, []byte("NotificationAreaIcon")) {
+		t.Errorf("default Windows host opts into a notification-area icon:\n%s", source)
+	}
 	var overlay struct{ Replace map[string]string }
 	encoded, err := os.ReadFile(filepath.Join(work, "overlay.json"))
 	if err != nil || json.Unmarshal(encoded, &overlay) != nil {
@@ -91,6 +94,33 @@ func TestWindowsHostSource(t *testing.T) {
 	}
 	if got := overlay.Replace[filepath.Join(pkgDir, windowsMainDir, "main.go")]; got != filepath.Join(work, "main.go") || len(overlay.Replace) != 1 {
 		t.Errorf("overlay %v", overlay.Replace)
+	}
+}
+
+func TestWindowsNotificationAreaIconFlag(t *testing.T) {
+	for _, tc := range []struct {
+		sub, platform, renderer string
+		want                    int
+	}{
+		{"build", "windows", "native", 0},
+		{"run", "windows", "native", 0},
+		{"build", "windows", "webview", 2},
+		{"build", "windows", "gpu", 2},
+		{"build", "linux", "native", 2},
+		{"doctor", "windows", "native", 2},
+	} {
+		t.Run(tc.sub+"/"+tc.platform+"/"+tc.renderer, func(t *testing.T) {
+			code, _, stderr := runCLI(t, tc.sub, "--platform", tc.platform, "--renderer", tc.renderer,
+				"--pkg", "../../examples/notes/notesnative", "--notification-area-icon", "--dry-run")
+			if code != tc.want || (code != 0 && !strings.Contains(stderr, "--notification-area-icon requires")) {
+				t.Fatalf("exit %d, want %d: %s", code, tc.want, stderr)
+			}
+		})
+	}
+	a := app{PkgPath: "example.com/notes", Name: "Notes", ID: "com.example.notes", NotificationAreaIcon: true}
+	source, err := windowsMainSource(a)
+	if err != nil || !bytes.Contains(source, []byte("NotificationAreaIcon: true,")) {
+		t.Fatalf("generated host did not enable the icon: %v\n%s", err, source)
 	}
 }
 

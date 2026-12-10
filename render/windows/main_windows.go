@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -29,6 +30,9 @@ func Run(app App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("windows: %w", err)
 	}
+	if app.NotificationAreaIcon && (strings.TrimSpace(app.Name) == "" || strings.ContainsRune(app.Name, 0)) {
+		return fmt.Errorf("windows: a notification-area icon requires a valid App.Name")
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	dir, err := DataDir(app.ID)
@@ -43,6 +47,10 @@ func Run(app App) error {
 	w.update()
 	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
 	w.controller.Start(dir)
+	if app.NotificationAreaIcon {
+		w.startNotificationIcon()
+		defer w.removeNotificationIcon()
+	}
 	return w.loop()
 }
 

@@ -107,6 +107,8 @@ type app struct {
 	// CancelBackgroundRefresh().
 	BackgroundRefresh bool
 	Extensions        []compiledExtension
+	// NotificationAreaIcon enables the Win32 native host's shell icon.
+	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")
 	// that WebView adapters in the app declare. Android WebView builds only.
 	WebViewFeatures []string
