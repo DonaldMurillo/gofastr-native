@@ -2341,6 +2341,18 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
+
+Native Android advertises clipboard text reads and writes separately. Gallery's
+**Device → Clipboard** offers **Read clipboard** on supported renderers.
+The Android host accepts one bounded plain-text item after an explicit action
+on the current, resumed and focused screen. Controlled JVM tests cover
+discovery, focus loss, unsupported content, UTF-8 bounds and write/clear
+compatibility. Go tests cover admission and settlement with an edited draft.
+The renderer compiled against the Android SDK and generated Go bindings. The
+Android 14 emulator exited before boot on two attempts. Android service smoke,
+physical-device clipboard behavior, TalkBack and hardware IME are NOT RUN.
+See [Android clipboard access](../android.md#clipboard).
+
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
 closure with the save outcome unknown. Native Android builds with `--calendar`
