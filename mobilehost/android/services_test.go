@@ -32,7 +32,7 @@ func TestWebViewServicesWithControlledAndroid(t *testing.T) {
 		}
 		args = append(args, path)
 	}
-	for _, name := range []string{"WebViewServices.java", "DeviceInfo.java", "NetworkStatus.java", "JSON.java"} {
+	for _, name := range []string{"WebViewServices.java", "DeviceInfo.java", "NetworkStatus.java", "JSON.java", "Reminders.java", "ReminderReceiver.java"} {
 		sources := renderandroid.Sources
 		if name == "WebViewServices.java" {
 			sources = Sources

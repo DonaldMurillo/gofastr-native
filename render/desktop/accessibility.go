@@ -64,7 +64,8 @@ type accElement struct {
 	Value     string // committed field text, selected option, or row cells
 	Help      string // field error text, exposed as UIA HelpText
 	Enabled   bool
-	ReadOnly  bool
+	ReadOnly  bool // a field that takes the focus but refuses edits
+	Password  bool
 	Checked   bool
 	Selected  bool
 	Expanded  bool
@@ -162,6 +163,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			b := item.node.value.(Button)
 			add(accElement{
 				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Selected:  item.node.listSelected,
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
@@ -174,9 +176,9 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		case sliderNode:
 			r := item.node.value.(Range)
 			add(accElement{
-				Key: item.node.key, Role: accSliderRole, Name: r.Label,
+				Key: item.node.key, Role: accSliderRole, Name: r.Label, Help: item.node.help,
 				Min: r.Min, Max: r.Max, Step: r.Step,
-				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', 6, 64),
+				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', -1, 64),
 				Enabled: item.focusable(), Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 		case progressNode:
@@ -258,13 +260,16 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				role = accAreaRole
 			}
 			caret, anchor := -1, -1
-			if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
+			value := f.Value
+			if f.secure {
+				value = ""
+			} else if s.focus == item.node.key && item.state != nil && item.state.edit != nil && item.state.edit.value == f.Value {
 				b := item.state.edit
 				caret = utf8.RuneCountInString(f.Value[:b.cursor])
 				anchor = utf8.RuneCountInString(f.Value[:b.anchor])
 			}
 			add(accElement{
-				Key: item.node.key, Role: role, Name: name, Value: f.Value,
+				Key: item.node.key, Role: role, Name: name, Value: value, Password: f.secure,
 				Help: f.Error, Enabled: (f.Change != nil || f.ReadOnly) && !f.Disabled,
 				ReadOnly: f.ReadOnly, Caret: caret, Anchor: anchor,
 				Focusable: item.focusable(), Box: item.box, Parent: -1,
@@ -309,7 +314,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				})
 			}
 		case headingNode:
-			add(accElement{Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
+			add(accElement{Key: item.node.key, Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case statusNode:
 			add(accElement{Role: accStatusRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case textNode, paragraphNode:

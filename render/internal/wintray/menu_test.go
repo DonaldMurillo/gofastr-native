@@ -1,4 +1,4 @@
-package windows
+package wintray
 
 import (
 	"slices"
@@ -16,49 +16,22 @@ func TestNotificationIconCallbackSelection(t *testing.T) {
 		name            string
 		event, id       uintptr
 		added, menuOpen bool
-		want            notificationAction
+		want            Command
 	}{
-		{"mouse", wmLeftButtonUp, 1, true, false, openNotificationWindow},
-		{"select", ninSelect, 1, true, false, openNotificationWindow},
-		{"keyboard", ninKeySelect, 1, true, false, openNotificationWindow},
-		{"menu", wmContextMenu, 1, true, false, showNotificationMenu},
-		{"unknown event", 0xFFFF, 1, true, false, ignoreNotification},
-		{"wrong icon", ninSelect, 2, true, false, ignoreNotification},
-		{"removed icon", ninSelect, 1, false, false, ignoreNotification},
-		{"menu tracking", wmContextMenu, 1, true, true, ignoreNotification},
+		{"mouse", wmLeftButtonUp, 1, true, false, Open},
+		{"select", ninSelect, 1, true, false, Open},
+		{"keyboard", ninKeySelect, 1, true, false, Open},
+		{"menu", wmContextMenu, 1, true, false, ContextMenu},
+		{"unknown event", 0xFFFF, 1, true, false, None},
+		{"wrong icon", ninSelect, 2, true, false, None},
+		{"removed icon", ninSelect, 1, false, false, None},
+		{"menu tracking", wmContextMenu, 1, true, true, None},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if action := notificationEvent(test.id<<16|test.event, test.added, test.menuOpen); action != test.want {
 				t.Fatalf("action = %d, want %d", action, test.want)
 			}
 		})
-	}
-}
-
-func TestNotificationMenuChoiceRequiresCurrentIcon(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		choice      uintptr
-		same, added bool
-		generation  uint64
-		want        notificationAction
-	}{
-		{"dismiss", 0, true, true, 1, focusNotificationIcon},
-		{"open", notificationOpen, true, true, 1, openNotificationWindow},
-		{"close", notificationClose, true, true, 1, closeNotificationWindow},
-		{"screen action", notificationFirstAction, true, true, 1, selectNotificationScreenAction},
-		{"replaced icon", notificationFirstAction, false, true, 1, ignoreNotification},
-		{"removed icon", notificationFirstAction, true, false, 1, ignoreNotification},
-		{"re-registered icon", notificationFirstAction, true, true, 2, ignoreNotification},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if action := notificationMenuAction(test.choice, test.same, test.added, test.generation, 1); action != test.want {
-				t.Fatalf("action = %d, want %d", action, test.want)
-			}
-		})
-	}
-	if notificationCloseAllowed(notificationClose, false) || notificationCloseAllowed(notificationOpen, true) || !notificationCloseAllowed(notificationClose, true) {
-		t.Fatal("only Close with an enabled window may request a close")
 	}
 }
 
@@ -71,17 +44,17 @@ func TestNotificationScreenActionRequiresCurrentMenu(t *testing.T) {
 			p := nativeframe.PaneView{Key: "editor", Level: 1, NotificationAreaMenu: slices.Clone(entries)}
 			m := notificationMenu{owner: 1, key: p.Key, level: p.Level, entries: entries}
 			state := winmenu.State{HasController: true, WindowEnabled: true}
-			choice, owner := uintptr(notificationFirstAction), m.owner
+			choice, owner := uintptr(FirstActionItem), m.owner
 			want := ""
 			switch name {
 			case "current":
 				want = "save"
 			case "second entry":
-				choice, want = notificationFirstAction+1, "copy"
+				choice, want = FirstActionItem+1, "copy"
 			case "unknown choice":
 				choice = ^uintptr(0)
 			case "built-in choice":
-				choice = notificationClose
+				choice = CloseItem
 			case "different screen":
 				p.Key = "other"
 			case "different level":

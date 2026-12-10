@@ -29,7 +29,8 @@ func TestAndroidStatusBarLifecycleWiring(t *testing.T) {
 		{"protected void onDestroy", "JSONObject command(JSONObject request)", "statusBar.clearOverride();"},
 		{"private void mutate(", "private void fenceNavigation", `activeWindow && "action".equals(kind) ? foregroundGeneration : -1;`},
 		{"private void apply(", "private void ack(", "f==current && actionGeneration==foregroundGeneration"},
-		{"protected void onResume", "public void onConfigurationChanged", "apply(frame,response,reply,-1);"},
+		{"protected void onResume", "public void onConfigurationChanged", "applyDeferred(frame);"},
+		{"private void applyDeferred(", "private void apply(Frame f,", "apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null,ScreenOrientation.INELIGIBLE,false);"},
 	} {
 		if !strings.Contains(androidJavaSection(t, activity, section.start, section.end), section.want) {
 			t.Errorf("%s must include %q", section.start, section.want)

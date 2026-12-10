@@ -19,8 +19,10 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/browsersim"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/galleryweb"
+	"github.com/DonaldMurillo/gofastr-native/mobilehost"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/devtrace"
+	"github.com/DonaldMurillo/gofastr-native/render/webview"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
 )
 
@@ -38,6 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	headless := flags.Bool("headless", false, "run without a window (use with --screenshot)")
 	screenshot := flags.String("screenshot", "", "save a PNG of the first screen to this path, then exit")
 	chrome := flags.String("chrome", "", "browser executable; SIM_CHROME or discovery when empty")
+	mapConfig := flags.String("webview-map-config", "", "HTTPS XYZ map provider JSON for the Gallery map")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -67,14 +70,40 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "gallery-sim: --headless needs --screenshot; there is no window to close")
 		return 2
 	}
-	if err := serve(selected, *trace, *dark, *headless, *screenshot, *chrome, stderr); err != nil {
+	var tiles *webview.MapTiles
+	if *mapConfig != "" {
+		config, err := readMapTiles(*mapConfig)
+		if err != nil {
+			fmt.Fprintln(stderr, "gallery-sim:", err)
+			return 2
+		}
+		tiles = &config
+	}
+	if err := serve(selected, *trace, *dark, *headless, *screenshot, *chrome, stderr, tiles); err != nil {
 		fmt.Fprintln(stderr, "gallery-sim:", err)
 		return 1
 	}
 	return 0
 }
 
-func serve(platform mobileui.Platform, trace, dark, headless bool, screenshot, chrome string, stderr io.Writer) (failure error) {
+func readMapTiles(path string) (webview.MapTiles, error) {
+	var config webview.MapTiles
+	file, err := os.Open(path)
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+	const maxConfig = 8192
+	reader := &io.LimitedReader{R: file, N: maxConfig + 1}
+	decoder := json.NewDecoder(reader)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&config) != nil || decoder.Decode(new(any)) != io.EOF || reader.N == 0 {
+		return config, errors.New("expected a map provider JSON object of at most 8 KiB")
+	}
+	return config, nil
+}
+
+func serve(platform mobileui.Platform, trace, dark, headless bool, screenshot, chrome string, stderr io.Writer, tiles *webview.MapTiles) (failure error) {
 	dataDir, err := os.MkdirTemp("", "gofastr-gallery-")
 	if err != nil {
 		return err
@@ -96,7 +125,12 @@ func serve(platform mobileui.Platform, trace, dark, headless bool, screenshot, c
 			}
 		}()
 	}
-	host, _, err := galleryweb.Build(dataDir, platform, options)
+	var host *mobilehost.Host
+	if tiles == nil {
+		host, _, err = galleryweb.Build(dataDir, platform, options)
+	} else {
+		host, _, err = galleryweb.BuildWithMapTiles(dataDir, platform, options, *tiles)
+	}
 	if err != nil {
 		return err
 	}
