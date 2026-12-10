@@ -217,7 +217,7 @@ type FormView struct {
 type FieldView struct {
 	Key         string
 	Label       string
-	Kind        string // text, multiline, toggle, select, date or time
+	Kind        string // text, multiline, toggle, select, date, time or number
 	Placeholder string
 	Value       string
 	Error       string
@@ -335,7 +335,7 @@ func mapForm(form nativeui.Form) *FormView {
 			Required: field.Required, Disabled: field.Disabled,
 			Title: view.Document && field.Style == "title", Detail: view.Document && field.Style == "detail"}
 		switch mapped.Kind {
-		case "text", "multiline", "toggle", "select", "date", "time":
+		case "text", "multiline", "toggle", "select", "date", "time", "number":
 		default:
 			mapped.Kind = "text"
 		}

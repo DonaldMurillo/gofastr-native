@@ -120,6 +120,9 @@ This repository holds two Go modules, tagged separately:
   A panel belongs to the initiating window or sheet. Save As exports the
   submitted bytes and keeps the editor draft open. See
   [typed file services](docs/files-services.md).
+- AppKit also supports single-file Open and Save As streams. The owning
+  window or sheet shows a cancellable copy. Imports return a private Go
+  handle, and Save As replaces the destination after the full copy succeeds.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
@@ -144,6 +147,8 @@ This repository holds two Go modules, tagged separately:
   documents up to 1 MiB. Export leaves the current draft open for editing.
 - Win32 and Windows GPU can send text through the Windows Share chooser.
   The result confirms handoff to the chooser and leaves the editor draft open.
+- Win32 and Windows GPU support numeric form fields with inclusive bounds.
+  Optional blanks stay distinct from zero, and drafts keep partial input.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to

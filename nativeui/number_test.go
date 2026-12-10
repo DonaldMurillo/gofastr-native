@@ -1,0 +1,204 @@
+package nativeui_test
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+func TestNumberRangeParse(t *testing.T) {
+	r := nativeui.NumberRange{Min: -10.5, Max: 5.25}
+	for _, tc := range []struct {
+		text string
+		want float64
+	}{{"", 0}, {"0", 0}, {"-0.0", 0}, {"-10.5", -10.5}, {"5.25", 5.25}, {"-01.50", -1.5}} {
+		got, present, err := r.Parse(tc.text)
+		if err != nil || present != (tc.text != "") || got != tc.want {
+			t.Errorf("Parse(%q) = %v, %t, %v", tc.text, got, present, err)
+		}
+	}
+	for _, value := range []string{"-10.51", "5.251", "-", "1.", ".5", "0,5", "+1", " 1", "1\n", "١", "1e0", "0x1p0", "1_0", "NaN", "+Inf", strings.Repeat("0", 513)} {
+		if _, present, err := r.Parse(value); err == nil || present {
+			t.Errorf("accepted %q", value)
+		}
+	}
+	wide := nativeui.NumberRange{Min: -math.MaxFloat64, Max: math.MaxFloat64}
+	for _, value := range []string{strings.Repeat("9", 310), "0." + strings.Repeat("0", 400) + "1"} {
+		if _, _, err := wide.Parse(value); err == nil {
+			t.Error("accepted overflow or underflow")
+		}
+	}
+	if got, present, err := (nativeui.NumberRange{}).Parse("0"); err != nil || !present || got != 0 {
+		t.Errorf("zero-only range rejected zero: %v, %t, %v", got, present, err)
+	}
+}
+
+func numberForm() nativeui.Screen {
+	r := &nativeui.NumberRange{Min: -10.5, Max: 5.25}
+	return nativeui.Screen{Title: "Adjustments", Actions: []nativeui.Action{{ID: "save", Label: "Save", Commit: true}},
+		Form: &nativeui.Form{Fields: []nativeui.Field{
+			{Key: "offset", Label: "Offset", Kind: "number", Number: r},
+			{Key: "scale", Label: "Scale", Kind: "number", Number: r, Required: true},
+			{Key: "fixed", Label: "Reference", Kind: "number", Number: r, Disabled: true, Value: "0"},
+			{Key: "notes", Label: "Notes", Kind: "text", Value: "Baseline"},
+		}, Draft: &nativeui.Draft{Key: "adjustments"}}}
+}
+
+func TestNumberFieldDefinitionAndDispatch(t *testing.T) {
+	render := func(context.Context, nativeui.Request) (nativeui.Screen, error) { return numberForm(), nil }
+	var submitted map[string]string
+	save := func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		submitted = request.Values
+		return nativeui.Result{Saved: &nativeui.SavedState{Route: "/items"}}, nil
+	}
+	app := componentApp(t, render, save, nil)
+	encoded, err := app.RenderJSON(t.Context(), "/items", "{}")
+	var response nativeui.Response
+	if err != nil || json.Unmarshal([]byte(encoded), &response) != nil || response.Screen == nil {
+		t.Fatalf("render: %v %s", err, encoded)
+	}
+	screen := response.Screen
+	if !slices.Equal(screen.Requires, []nativeui.Requirement{{Capability: nativeui.CapabilityNumberField}}) ||
+		screen.Form.Fields[0].Number == nil || *screen.Form.Fields[0].Number != (nativeui.NumberRange{Min: -10.5, Max: 5.25}) ||
+		!maps.Equal(screen.Values, map[string]string{"offset": "", "scale": "", "fixed": "0", "notes": "Baseline"}) {
+		t.Fatalf("numeric wire definition: %s", encoded)
+	}
+	for _, input := range []struct{ key, text string }{{"offset", "5.26"}, {"offset", "-"}, {"scale", ""}, {"fixed", "0.0"}} {
+		values := map[string]string{"scale": "-10.5"}
+		values[input.key] = input.text
+		_, err := app.Dispatch(t.Context(), "/items", "save", values)
+		assertComponentFailure(t, err, input.key)
+	}
+	if submitted != nil {
+		t.Fatal("invalid input reached the save handler")
+	}
+	for _, value := range []string{"", "0", "-01.50"} {
+		reply, err := app.Dispatch(t.Context(), "/items", "save", map[string]string{"offset": value, "scale": "5.25", "extra": "kept"})
+		want := map[string]string{"offset": value, "scale": "5.25", "fixed": "0", "notes": "Baseline"}
+		if err != nil || submitted["extra"] != "kept" || reply.Saved == nil || !maps.Equal(reply.Saved.Values, want) {
+			t.Fatalf("save changed the raw values: input %q, %v, %v, %v", value, submitted, reply.Saved, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*nativeui.Field)
+	}{
+		{"missing bounds", func(f *nativeui.Field) { f.Number = nil }},
+		{"infinite bounds", func(f *nativeui.Field) { f.Number.Max = math.Inf(1) }},
+		{"NaN bounds", func(f *nativeui.Field) { f.Number.Min = math.NaN() }},
+		{"inverted bounds", func(f *nativeui.Field) { f.Number = &nativeui.NumberRange{Min: 1, Max: -1} }},
+		{"invalid default", func(f *nativeui.Field) { f.Value = "10" }},
+		{"select options", func(f *nativeui.Field) { f.Options = []nativeui.Option{{Value: "zero", Label: "Zero"}} }},
+		{"bounds on text", func(f *nativeui.Field) { f.Kind = "text" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				screen := numberForm()
+				tc.edit(&screen.Form.Fields[0])
+				return screen, nil
+			}, save, nil)
+			if _, err := app.Render(t.Context(), "/items", nil); err == nil {
+				t.Fatal("render accepted invalid field definition")
+			}
+		})
+	}
+	app = componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		return nativeui.Screen{Title: "Numbers", List: &nativeui.List{Filters: numberForm().Form.Fields[:1]}}, nil
+	}, save, nil)
+	if _, err := app.Render(t.Context(), "/items", nil); err == nil {
+		t.Fatal("render accepted a number as a collection filter")
+	}
+}
+
+func TestNumberFieldRuntimeDraftAndNegotiation(t *testing.T) {
+	var calls int
+	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		screen := numberForm()
+		screen.Requires = []nativeui.Requirement{{Capability: nativeui.CapabilityNumberField, AllowFallback: true}}
+		return screen, nil
+	}, func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		calls++
+		return nativeui.Result{Saved: &nativeui.SavedState{Route: "/items"}}, nil
+	}, nil)
+	store, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(cmd nativeui.Command) nativeui.Reply {
+		cmd.Version = nativeui.ProtocolVersion
+		return runtime.Handle(t.Context(), cmd)
+	}
+	open := func(renderer string, support nativeui.Support) nativeui.Reply {
+		t.Helper()
+		caps := map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityDrafts:     nativeui.SupportAvailable,
+		}
+		if support != "" {
+			caps[nativeui.CapabilityNumberField] = support
+		}
+		hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: caps}})
+		if hello.Error != nil {
+			t.Fatal(hello.Error)
+		}
+		reply := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/items"})
+		reply.Connection = hello.Connection
+		return reply
+	}
+	for _, support := range []nativeui.Support{"", nativeui.SupportFallback} {
+		if reply := open("webview", support); reply.Error == nil || reply.Error.Code != "unsupported" || reply.Instance != "" {
+			t.Fatalf("unsupported renderer mounted numeric form: %+v", reply)
+		}
+	}
+	first := open("win32", nativeui.SupportAvailable)
+	if first.Error != nil || first.Editor == nil {
+		t.Fatalf("open: %+v", first)
+	}
+	command := nativeui.Command{Kind: "action", Connection: first.Connection, Instance: first.Instance,
+		Action: "save", RequestID: "partial", Revision: 1, Values: map[string]string{"offset": "-1.", "scale": "0"}}
+	rejected := send(command)
+	if rejected.Error == nil || rejected.Error.Fields["offset"] == "" || calls != 0 ||
+		rejected.Editor.Values["offset"] != "-1." || !rejected.Editor.DraftStored {
+		t.Fatalf("invalid submit did not keep correction text: %+v", rejected)
+	}
+	command.Kind, command.Revision, command.Values = "checkpoint", 2, map[string]string{"fixed": "1"}
+	if reply := send(command); reply.Error == nil || reply.Error.Fields["fixed"] == "" || reply.Editor.Values["fixed"] != "0" {
+		t.Fatalf("disabled field changed: %+v", reply)
+	}
+	command.Kind, command.Values = "close", nil
+	if reply := send(command); reply.Error != nil {
+		t.Fatalf("close: %+v", reply)
+	}
+	command.Kind, command.Values = "checkpoint", map[string]string{"offset": "0"}
+	if reply := send(command); reply.Error == nil || reply.Error.Code != "expired" {
+		t.Fatalf("closed editor accepted a change: %+v", reply)
+	}
+	restored := open("gpu", nativeui.SupportAvailable)
+	if restored.Error != nil || restored.Editor == nil || !restored.Editor.Restored ||
+		!maps.Equal(restored.Editor.Values, map[string]string{"offset": "-1.", "scale": "0", "fixed": "0", "notes": "Baseline"}) {
+		t.Fatalf("restore changed the draft: %+v", restored)
+	}
+	command = nativeui.Command{Kind: "action", Connection: restored.Connection, Instance: restored.Instance,
+		Action: "save", RequestID: "complete", Revision: 1, Values: map[string]string{"offset": "-1.50"}}
+	if reply := send(command); reply.Error != nil || calls != 1 {
+		t.Fatalf("save after correction: %+v", reply)
+	}
+	command.Kind, command.Values = "complete", nil
+	if reply := send(command); reply.Error != nil || reply.Editor == nil || reply.Editor.Dirty ||
+		!maps.Equal(reply.Editor.Values, map[string]string{"offset": "-1.50", "scale": "0", "fixed": "0", "notes": "Baseline"}) {
+		t.Fatalf("settled values: %+v", reply)
+	}
+}
