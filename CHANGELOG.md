@@ -15,6 +15,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
+- Native Android maps can display regions and selectable pins using an
+  explicitly configured HTTPS raster provider. Builds with `--location`
+  can offer a foreground position indicator. See [maps](docs/maps.md).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
@@ -117,6 +120,8 @@ This repository holds two Go modules, tagged separately:
   `Command` in place of `Render` and `Dispatch`.
 - The Win32 renderer opens Windows Open and Save As dialogs for `files/v1`
   documents up to 1 MiB. Export leaves the current draft open for editing.
+- Win32 also supports `files/v1` streams for one file. The copy dialog offers
+  Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
   a named action in the focused pane or sheet on Windows Win32 and GPU.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
@@ -218,6 +223,9 @@ This repository holds two Go modules, tagged separately:
 - Win32 and Windows GPU windows handle explicit `nativeui` clipboard writes
   and HTTP(S) links. Go receives the outcome of the copy, clear, or handoff
   to the system URL handler while the editor keeps its draft.
+- Native Windows apps can opt into a notification-area icon with
+  `--notification-area-icon`. Its menu opens the window or requests a normal
+  close through the app's existing draft and dialog checks.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens

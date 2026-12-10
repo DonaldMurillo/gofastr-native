@@ -135,6 +135,7 @@ type window struct {
 	divider                      int
 	navWidth                     int
 	closing                      bool
+	notificationIcon             *notificationIcon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
 	// the window a sheet belongs to. sheetButtons are a sheet's bottom
@@ -1072,6 +1073,9 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		result, _, _ := defWindowProc.Call(hwnd, uintptr(msg), wparam, lparam)
 		return result
 	}
+	if w.notificationIcon != nil && w.notificationIconMessage(msg, lparam) {
+		return 0
+	}
 	switch msg {
 	case wmClose:
 		if w.owner != nil {
@@ -1081,6 +1085,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		w.requestClose()
 		return 0
 	case wmDestroy:
+		w.removeNotificationIcon()
 		if w.owner == nil {
 			postQuitMessage.Call(0)
 		}
@@ -1528,6 +1533,7 @@ func (w *window) close() {
 		return
 	}
 	w.closing = true
+	w.removeNotificationIcon()
 	showWindow.Call(w.hwnd, 0)
 	if w.controller != nil {
 		_ = w.controller.Shutdown()

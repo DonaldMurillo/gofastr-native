@@ -195,6 +195,7 @@ func TestStreamImportAppliesApplicationPolicy(t *testing.T) {
 		{"over limit", "notes.txt", "text/plain", "12345"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Release the transfer before TempDir removes its scratch file.
 			dir := t.TempDir()
 			f := newStreamFixture(t, false, FileRequest{StreamPick: pick}, nil)
 			err := filebridge.BeginImport(f.transfer, dir, test.file, test.mediaType)

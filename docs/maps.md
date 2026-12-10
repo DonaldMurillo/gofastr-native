@@ -1,9 +1,11 @@
-# iOS maps
+# Native maps
 
-`extension/maps` is an iOS-only compiled MapKit component, capability
-`gofastr.maps/v1`. Register `maps.Definition()` with `nativeui.NewWithExtensions`.
-Other renderers do not advertise it and refuse map screens with an unsupported
-capability error. No WebView or Android adapter is supplied.
+`extension/maps` provides the `gofastr.maps/v1` capability. Register
+`maps.Definition()` with `nativeui.NewWithExtensions`. The same Go screen
+uses MapKit on iOS and an online raster map in a configured native Android
+build. Android builds without a provider, WebView and desktop renderers
+report the capability unavailable. The runtime refuses screens that
+include the map component when the capability is unavailable.
 
 ```go
 block, err := maps.Block("places", maps.Content{
@@ -21,7 +23,7 @@ within [-180,180]. Region deltas are (0,180] and (0,360]. There may be at most
 200 pins, each with a unique `behavior.SafeToken` ID of at most 64 bytes, so the
 prefixed event key fits the generic destination-key limit. Titles and subtitles are
 plain UTF-8 without controls, at most 256 and 1024 bytes respectively. Destinations
-require a nonempty title so MapKit can show their callout, and are ordinary
+require a nonempty title for the pin callout and are ordinary
 registered local routes, validated by the screen runtime.
 
 ## Wire and lifecycle
@@ -30,8 +32,11 @@ The component payload is a JSON string containing `region` (optional), `pins`,
 and `showsUserLocation`. Region uses `latitude`, `longitude`, `latitudeDelta`,
 `longitudeDelta`; pins use `id`, `title`, `subtitle`, `latitude`, `longitude`,
 and optional `destination`. Only the component's exact `pin.<id>` destination
-allowlist authorizes navigation; Swift never routes using payload destinations.
-Select a pin and activate its detail-disclosure callout to navigate.
+allowlist authorizes navigation. The adapters emit the key and the host
+opens the matching Go route. Select a pin, then open its detail callout.
+Pins without destinations can display a title and subtitle.
+
+### iOS
 
 The 360-point map is retained on updates. Annotations reconcile by ID; callbacks
 rebind to the fresh emitter and revoke the old generation. Disposal removes
@@ -41,7 +46,7 @@ the system alert suspends the renderer. Re-created maps read the current grant
 and resume showing user location. Accessibility identifiers
 are `native.map` and `native.map.pin.<id>`; pin labels use their titles.
 
-## Location permission
+### iOS location permission
 
 Build with `--location --location-usage "Show your position on the map."` to add
 `NSLocationWhenInUseUsageDescription`. Location is opt-in; both flags are required
@@ -51,10 +56,80 @@ attached to a window, only if `ShowsUserLocation` is true and nonempty purpose
 text exists. Without permission or purpose text, pins and the map still render.
 No background location is requested; location is not sent to Go.
 
+## Android provider setup
+
+The Android adapter draws 256 × 256 PNG tiles from an HTTPS XYZ endpoint in
+native Android views. It includes pan, zoom buttons, region framing, keyed
+pins, selection and a detail callout. With no explicit region, the camera
+fits the pins, including clusters across the antimeridian. Coordinates
+beyond the Web Mercator latitude limits render at the projection edges.
+An unchanged camera request preserves the user's pan and zoom. A changed
+region or fitted pin extent reframes the view.
+
+Create a local provider JSON file. This example uses Stadia Maps Alidade
+Smooth. Use a mobile API key from your own Stadia Maps account, or substitute
+an HTTPS tile endpoint and attribution you control. The adapter displays
+the attribution text and opens its HTTPS credits page on tap.
+[Stadia Maps raster tiles](https://docs.stadiamaps.com/raster/) ·
+[Authentication](https://docs.stadiamaps.com/authentication/) ·
+[Attribution requirements](https://stadiamaps.com/attribution/)
+
+```json
+{
+  "tiles": "https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}.png?api_key=YOUR_PUBLIC_CLIENT_KEY",
+  "maxZoom": 20,
+  "attribution": "© Stadia Maps © OpenMapTiles © OpenStreetMap",
+  "attributionURL": "https://stadiamaps.com/attribution/"
+}
+```
+
+The tile URL must include each of `{z}`, `{x}` and `{y}` in its path.
+Set `maxZoom` between 1 and 22 to match your provider. Tile requests use
+HTTPS without redirects. The adapter ships no default endpoint, map
+imagery or provider SDK. It keeps a small, in-memory tile cache while the
+view is retained. The map remains interactive if tiles fail to load.
+The provider URL and any client key are readable in the APK. Keep the
+local JSON out of version control and use only keys intended for mobile
+clients. SDK compilation and standard tests require no live tile
+endpoint or key.
+
+```sh
+GOWORK=off go run ./cmd/gofastr-native build --platform android-emu --renderer native \
+  --pkg ./examples/gallery/gallerynative --android-map-config /path/to/provider.json \
+  --out dist/mobile/android-maps
+```
+
+Omit `--android-map-config` to leave the adapter out of the APK. The rest
+of Gallery still builds from the same package. Configured APKs advertise
+the map capability even when offline. The capability describes the
+packaged view, independently of tile availability.
+
+### Android location permission
+
+Add `--location` to the build and set `ShowsUserLocation` on the Go
+component to enable the location indicator. If neither foreground grant
+is present, **Show my location** asks for approximate location. A denial
+leaves the map and pins usable. A grant lets the component show the latest
+position while the map is current and the activity is in the foreground.
+Hiding or removing the view stops updates. The adapter sends no location
+fixes to Go or to the tile provider.
+
+Route overlays, geocoding and offline maps require separate contracts.
+Their follow-up scope is tracked in [issue #116](https://github.com/DonaldMurillo/gofastr-native/issues/116).
+
 ## Verification
 
 Go tests cover bounds, empty and malformed data, event allowlists, 200 pins,
-iOS-only manifests and unsupported renderer negotiation. Renderer tests execute
+and renderer negotiation with and without a compiled adapter. Android JVM
+tests with controlled view and location providers cover keyed pin and
+region updates, detail events, stale callbacks, grant and denial, and
+cleanup. On Windows, the standard CLI built both Gallery APK variants with
+SDK 36 and generated Go bindings. The configured build used a placeholder
+tile endpoint. Android emulator UI, live provider tiles, physical-device
+location and permission behavior, TalkBack, and hardware performance are
+NOT RUN. The Android 14 emulator process exited before boot.
+
+The iOS renderer tests execute
 Foundation payload decoding and compile/link the maps-enabled optimized UIKit
 source set for the iOS simulator. See `examples/gallery/gallerynative` for a
 Go-only map and detail routes.
