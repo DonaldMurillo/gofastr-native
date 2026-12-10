@@ -117,6 +117,8 @@ This repository holds two Go modules, tagged separately:
   `Command` in place of `Render` and `Dispatch`.
 - The Win32 renderer opens Windows Open and Save As dialogs for `files/v1`
   documents up to 1 MiB. Export leaves the current draft open for editing.
+- Win32 also supports `files/v1` streams for one file. The copy dialog offers
+  Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
   a named action in the focused pane or sheet on Windows Win32 and GPU.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
