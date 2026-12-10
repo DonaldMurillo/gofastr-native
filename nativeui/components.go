@@ -108,10 +108,20 @@ func validateList(list List, actions map[string]Handle) error {
 	if err := validateFields(list.Filters, keys, false); err != nil {
 		return err
 	}
+	if len(list.Sections) != 0 && len(list.Rows) != 0 {
+		return errors.New("nativeui: a list cannot have both rows and sections")
+	}
+	sections := make(map[string]bool)
+	for _, section := range list.Sections {
+		if !behavior.SafeToken(section.ID) || sections[section.ID] || strings.TrimSpace(section.Header) == "" || strings.ContainsAny(section.Header, "\x00\r\n") {
+			return errors.New("nativeui: invalid or duplicate list section")
+		}
+		sections[section.ID] = true
+	}
 	available := make(map[string]bool)
-	for _, row := range list.Rows {
+	for _, row := range list.OrderedRows() {
 		rowActions := append(append([]RowAction(nil), row.LeadingActions...), row.TrailingActions...)
-		if row.ID != "" || list.Selection != nil || len(rowActions) != 0 {
+		if row.ID != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
 			if !behavior.SafeToken(row.ID) {
 				return errors.New("nativeui: invalid row ID")
 			}
@@ -258,8 +268,9 @@ func invalidComponents(fields map[string]string) *ActionError {
 }
 
 func listRows(list List) map[string]bool {
-	available := make(map[string]bool, len(list.Rows))
-	for _, row := range list.Rows {
+	rows := list.OrderedRows()
+	available := make(map[string]bool, len(rows))
+	for _, row := range rows {
 		available[row.ID] = !row.Disabled
 	}
 	return available
@@ -354,7 +365,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 	identifier, rowSubmitted := values["row"]
 	if rowSubmitted {
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			for _, row := range screen.List.OrderedRows() {
 				if row.ID != identifier || row.Disabled {
 					continue
 				}
@@ -375,7 +386,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 		}
 	}
 	if screen.List != nil {
-		for _, row := range screen.List.Rows {
+		for _, row := range screen.List.OrderedRows() {
 			for _, candidates := range [][]RowAction{row.LeadingActions, row.TrailingActions} {
 				for _, candidate := range candidates {
 					if candidate.ID == action {

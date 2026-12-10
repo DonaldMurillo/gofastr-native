@@ -189,6 +189,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -491,7 +492,7 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 	if scrolls(p) {
 		// The toolbar stays put while a form or a list of check boxes
 		// scrolls under it.
-		body = []Node{Scroll(key+"-scroll:"+p.Key, VStack(8, body...))}
+		body = []Node{Scroll(key+"-scroll:"+bodyKey(p), VStack(8, body...))}
 	}
 	pane := VStack(8, append(rows, body...)...).Padding(12)
 	pane.dropFile = w.dropFile(p)
@@ -522,7 +523,14 @@ func (w *screens) dropFile(pane nativeframe.PaneView) func(string) {
 // form, media without a list, or a list drawn as check boxes.
 // A list with single selection is a table, which scrolls its own rows.
 func scrolls(p nativeframe.PaneView) bool {
-	return p.Form != nil || (p.List != nil && p.List.Multiple) || (p.List == nil && len(p.Media) > 0)
+	return p.Form != nil || (p.List != nil && (p.List.Multiple || p.List.Key != "")) || (p.List == nil && len(p.Media) > 0)
+}
+
+func bodyKey(p nativeframe.PaneView) string {
+	if p.List != nil && p.List.Key != "" {
+		return p.List.Key
+	}
+	return p.Key
 }
 
 // actionNodes are a pane's actions as buttons, with the actions that have
@@ -600,7 +608,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 		nodes = append(nodes, w.formNodes(p, sheet)...)
 	}
 	if media := w.mediaNodes(p); len(media) != 0 {
-		if !sheet && p.List != nil && !p.List.Multiple {
+		if !sheet && p.List != nil && !p.List.Multiple && p.List.Key == "" {
 			// Keep the list's table and viewport independent of the cards.
 			stack := VStack(8, media...)
 			media = []Node{Scroll(paneKey(p)+"-media-scroll:"+p.Key, stack).Height(min(192, scrollHeight(stack)))}
@@ -609,7 +617,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	}
 	// Without a table, a lone note field or a paragraph to fill the
 	// height, an empty node takes the rest of it.
-	fills := (p.List != nil && len(p.List.Rows) > 0 && !p.List.Multiple) ||
+	fills := (p.List != nil && len(p.List.Rows) > 0 && !p.List.Multiple && p.List.Key == "") ||
 		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil)
 	if !sheet && !fills {
 		nodes = append(nodes, Node{})
@@ -644,12 +652,14 @@ func (w *screens) listNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 		nodes = append(nodes, HStack(8, append(filters, Node{})...).Height(34))
 	}
 	// A table names its list in its header; other lists show it as text.
-	if len(list.Rows) == 0 || list.Multiple {
+	if len(list.Rows) == 0 || list.Multiple || list.Key != "" {
 		nodes = append(nodes, textLines(list.Header)...)
 	}
 	switch {
 	case len(list.Rows) == 0:
 		nodes = append(nodes, textLines(list.Empty)...)
+	case list.Key != "":
+		nodes = append(nodes, w.sectionNodes(p, sheet)...)
 	case list.Multiple:
 		// Check boxes: arrow keys in a table select a row, which here
 		// would add it to the selection. Side by side, picking one row
@@ -810,7 +820,7 @@ func (w *screens) sheetDialog(sheet nativeframe.SheetView) Dialog {
 	key, level := paneKey(p), p.Level
 	// The sheet's content scrolls when it is taller than the window has
 	// room for; its buttons stay below it.
-	content := []Node{Scroll("sheet-scroll:"+p.Key, VStack(8, w.bodyNodes(p, true, false)...))}
+	content := []Node{Scroll("sheet-scroll:"+bodyKey(p), VStack(8, w.bodyNodes(p, true, false)...))}
 	var row []Node
 	if p.CanGoBack {
 		row = append(row, PushButton(key+"-back", Button{Label: "Back", Icon: IconBack, Press: w.controller.Back}).Width(iconButtonWidth))

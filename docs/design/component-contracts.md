@@ -16,6 +16,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   Negotiated renderers without that capability refuse these screens.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
+- `nativeui.List.Sections []ListSection` groups rows in slice order. Each
+  section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.Selection` already served presentations. Its existing
   `Options`/`Selected`/`Multiple`/`Min`/`Max` API remains intact. Additive
   collection-only fields are `Key string` and `Maximum int`. Use only
@@ -78,6 +80,24 @@ Invalid submitted controls, selection IDs, and row targets return
 also wrap `ErrInvalidValues`. Runtime exposes safe message and field data.
 Application errors preserve their existing wrapping chain through Dispatch.
 Only declared actions can run, even if the route registers other actions.
+
+### Sectioned lists
+
+Set `List.Sections` and leave `List.Rows` empty. Give each section a stable
+token ID and a nonblank, single-line header. Give each row a stable token
+ID that is unique across the whole list, including when it moves to another
+section. The header of an empty section is omitted. The usual list empty
+message appears when there are no rows in any section.
+
+Selection, destinations, row actions, search, filters, and paging keep
+their existing contracts. Selection IDs and the `row` action value always
+identify rows. Win32 and Windows GPU display headers in reading order and
+skip them when moving through rows with the keyboard.
+
+Go adds a strict `sectioned-list/v1` requirement when the list declares
+sections. Win32 and Windows GPU advertise it. Other negotiated renderers
+refuse the screen. An application that can offer a flat view can return an
+ordinary list for those renderers.
 
 ### Numeric form fields
 

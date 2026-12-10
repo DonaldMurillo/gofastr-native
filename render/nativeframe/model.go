@@ -150,10 +150,14 @@ type ActionView struct {
 
 // ListView is one screen list.
 type ListView struct {
-	Header string
-	Footer string
-	Empty  string
-	Rows   []RowView
+	// Key identifies a sectioned list across query and live updates.
+	Key        string
+	Header     string
+	Footer     string
+	Empty      string
+	Rows       []RowView
+	Sections   []SectionView
+	RowActions map[string][]nativeui.RowAction
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
 	// Search is the search box above the list, or nil.
@@ -171,6 +175,12 @@ type ListView struct {
 	Chosen   []int
 }
 
+// SectionView locates its rows in the list's flat row indexes.
+type SectionView struct {
+	ID, Header string
+	Start, End int
+}
+
 // SearchView is a list's search box.
 type SearchView struct {
 	// Route is the list's screen. A reply for the same route keeps the
@@ -183,6 +193,7 @@ type SearchView struct {
 
 // RowView is one list row: a title line and a secondary detail line.
 type RowView struct {
+	ID    string
 	Title string
 	// Detail is Subtitle and Metadata on one line, for a renderer that
 	// shows a row as one line of columns.
@@ -264,10 +275,28 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		if mapped.Empty == "" {
 			mapped.Empty = "Nothing here yet."
 		}
-		for _, row := range list.Rows {
-			mapped.Rows = append(mapped.Rows, RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
+		for _, row := range list.OrderedRows() {
+			view := RowView{Title: row.Title, Detail: joinParts(row.Subtitle, row.Metadata),
 				Subtitle: row.Subtitle, Metadata: row.Metadata,
-				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled})
+				Enabled: !row.Disabled && row.Destination != "", Selectable: list.Selection != nil && !row.Disabled}
+			if len(list.Sections) != 0 {
+				view.ID = row.ID
+				if !row.Disabled && len(row.LeadingActions)+len(row.TrailingActions) > 0 {
+					if mapped.RowActions == nil {
+						mapped.RowActions = make(map[string][]nativeui.RowAction)
+					}
+					mapped.RowActions[row.ID] = slices.Concat(row.LeadingActions, row.TrailingActions)
+				}
+			}
+			mapped.Rows = append(mapped.Rows, view)
+		}
+		start := 0
+		for _, section := range list.Sections {
+			end := start + len(section.Rows)
+			if end > start {
+				mapped.Sections = append(mapped.Sections, SectionView{ID: section.ID, Header: section.Header, Start: start, End: end})
+			}
+			start = end
 		}
 		if list.SearchKey != "" {
 			placeholder := list.SearchPlaceholder

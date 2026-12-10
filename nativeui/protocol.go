@@ -19,6 +19,7 @@ const (
 	CapabilityNavigation      Capability = "navigation/v1"
 	CapabilityEditor          Capability = "editor/v1"
 	CapabilityNumberField     Capability = "number-field/v1"
+	CapabilitySectionedList   Capability = "sectioned-list/v1"
 	CapabilityDrafts          Capability = "drafts/v1"
 	CapabilityShare           Capability = "share/v1"
 	CapabilityHaptics         Capability = "haptics/v1"
@@ -213,7 +214,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityNavigation: true, CapabilityNetwork: true,
-	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,

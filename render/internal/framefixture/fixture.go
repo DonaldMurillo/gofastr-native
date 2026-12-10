@@ -41,6 +41,10 @@ type Fixture struct {
 	// NoArchived leaves the disabled Archived row out of the notes list,
 	// so a list without notes has no rows.
 	NoArchived bool
+	// Sections groups the Notes rows and enables a row action that reverses
+	// their order.
+	Sections   bool
+	RowApplied string
 	// OldTag adds Old to a note's tags. RetiredOldTag disables it, so a
 	// draft kept with Old reopens on an option that can no longer be
 	// chosen.
@@ -90,6 +94,18 @@ func New(t testing.TB) *Fixture {
 			if !f.NoArchived {
 				rows = append(rows, nativeui.Row{ID: "x", Title: "Archived", Disabled: true, Destination: "/notes/x"})
 			}
+			list := &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}
+			if f.Sections {
+				for i := range rows {
+					rows[i].TrailingActions = []nativeui.RowAction{{ID: "reverse", Label: "Reverse"}}
+				}
+				first := min(1, len(rows))
+				list.Rows = nil
+				list.Sections = []nativeui.ListSection{
+					{ID: "first", Header: "First", Rows: rows[:first]},
+					{ID: "rest", Header: "Rest", Rows: rows[first:]},
+				}
+			}
 			return tabbed("notes", nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true,
 				Actions: []nativeui.Action{
 					{ID: "new", Label: "New note", Icon: nativeui.IconCompose, Shortcut: "Ctrl+N"},
@@ -97,8 +113,13 @@ func New(t testing.TB) *Fixture {
 					{ID: "share", Label: "Share list", Shortcut: "Ctrl+S"},
 					{ID: "broken", Label: "Fail"},
 				},
-				List: &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}}), nil
+				List: list}), nil
 		}, Actions: map[string]nativeui.Handle{
+			"reverse": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				f.RowApplied = request.Values["row"]
+				slices.Reverse(f.Order)
+				return nativeui.Result{}, nil
+			},
 			"new": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/notes/new"}}, nil
 			},

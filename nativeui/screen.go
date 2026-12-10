@@ -92,6 +92,29 @@ type List struct {
 	Selection         *Selection `json:"selection,omitempty"`
 	Paging            *Paging    `json:"paging,omitempty"`
 	Rows              []Row      `json:"rows"`
+	// Sections replaces Rows. The renderer displays sections and their rows
+	// in slice order and omits headers for empty sections.
+	Sections []ListSection `json:"sections,omitempty"`
+}
+
+// ListSection groups rows under a plain-text heading. IDs are stable and
+// unique within the list. Row IDs are stable and unique across all sections.
+type ListSection struct {
+	ID     string `json:"id"`
+	Header string `json:"header"`
+	Rows   []Row  `json:"rows"`
+}
+
+// OrderedRows returns the list's rows in display order, without headings.
+func (list List) OrderedRows() []Row {
+	if len(list.Sections) == 0 {
+		return list.Rows
+	}
+	var rows []Row
+	for _, section := range list.Sections {
+		rows = append(rows, section.Rows...)
+	}
+	return rows
 }
 
 type Paging struct {
