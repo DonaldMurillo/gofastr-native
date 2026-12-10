@@ -301,7 +301,8 @@ func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
 	}
 	assertRedacted(t, temp, stdout, stderr)
 	report := decodeReport(t, stdout)
-	if report.Synthetic != inspectSyntheticNote || report.RoutePatterns || report.Redaction != inspectOpaqueNote || len(report.Results) != 8 || report.Failure != nil {
+	profileCount := len(inspectProfiles())
+	if report.Synthetic != inspectSyntheticNote || report.RoutePatterns || report.Redaction != inspectOpaqueNote || len(report.Results) != profileCount || report.Failure != nil {
 		t.Fatalf("report: %+v", report)
 	}
 	byProfile := map[string]map[string]inspectScreen{}
@@ -349,8 +350,9 @@ func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
 		t.Errorf("uikit s4 = %+v", got)
 	}
 	kinds := commandKinds(t, log)
-	// /weird never returns an instance. Only UIKit and Android open /locked.
-	if len(kinds) != 3 || kinds["hello"] != 8 || kinds["open"] != 48 || kinds["close"] != 34 {
+	// Every profile visits six routes and closes the four common instances.
+	// UIKit and Android also open and close /locked.
+	if len(kinds) != 3 || kinds["hello"] != profileCount || kinds["open"] != 6*profileCount || kinds["close"] != 4*profileCount+2 {
 		t.Errorf("command kinds = %v", kinds)
 	}
 	assertNoInspectLeftovers(t, module, temp, before)
@@ -716,7 +718,7 @@ func TestInspectRegistryAddsPatternsWithoutContent(t *testing.T) {
 		}
 	}
 	report := decodeReport(t, stdout)
-	if !report.RoutePatterns || report.Redaction != inspectRegistryNote || len(report.Results) != 8 {
+	if !report.RoutePatterns || report.Redaction != inspectRegistryNote || len(report.Results) != len(inspectProfiles()) {
 		t.Fatalf("report: %+v", report)
 	}
 	for _, result := range report.Results {
