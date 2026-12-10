@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"sync"
+
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
@@ -11,6 +13,56 @@ import (
 type fileDialogs struct {
 	choose         func(nativeui.FileRequest) (string, nativeui.EffectStatus)
 	chooseMultiple func(string, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+}
+
+func buildWindowsFileDialogs(chooserAvailable, subclassAvailable bool,
+	choose func(nativeui.FileRequest) (string, nativeui.EffectStatus),
+	chooseMultiple func(string, nativeui.FileRequest) ([]string, nativeui.EffectStatus),
+) fileDialogs {
+	if !chooserAvailable {
+		return fileDialogs{}
+	}
+	dialogs := fileDialogs{choose: choose}
+	if subclassAvailable {
+		dialogs.chooseMultiple = chooseMultiple
+	}
+	return dialogs
+}
+
+// multiFileOwnerBook tracks at most one unsettled multi-file import ticket per
+// native owner window so replacing or destroying the window revokes it.
+type multiFileOwnerBook struct {
+	owners sync.Map // uintptr -> string
+}
+
+func (b *multiFileOwnerBook) choose(owner uintptr, id string, request nativeui.FileRequest,
+	attach func(uintptr) bool,
+	choose func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus),
+) ([]string, nativeui.EffectStatus) {
+	if owner == 0 {
+		return nil, nativeui.EffectFailed
+	}
+	if attach == nil || !attach(owner) {
+		return nil, nativeui.EffectFailed
+	}
+	if previous, replaced := b.owners.Swap(owner, id); replaced && previous != id {
+		filebridge.Release(previous.(string))
+	}
+	return choose(owner, request)
+}
+
+func (b *multiFileOwnerBook) destroy(owner uintptr) {
+	if id, found := b.owners.LoadAndDelete(owner); found {
+		filebridge.Release(id.(string))
+	}
+}
+
+func (b *multiFileOwnerBook) ticket(owner uintptr) (string, bool) {
+	value, found := b.owners.Load(owner)
+	if !found {
+		return "", false
+	}
+	return value.(string), true
 }
 
 // File implements nativeframe.FileSurface. The chooser runs on the window

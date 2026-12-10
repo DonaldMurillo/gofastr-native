@@ -238,7 +238,7 @@ func TestGPUWindowMultiFileImportReleasesDestroyedOwner(t *testing.T) {
 			if !slices.Equal(statuses, []nativeui.EffectStatus{want}) || filebridge.Check(id) == nil || transfer.BorrowMultiImport() != nil {
 				t.Fatalf("owner destruction left a live batch or bad result: %v", statuses)
 			}
-			if _, tracked := multiFileOwners.Load(hwnd); tracked {
+			if _, tracked := multiFileOwners.ticket(hwnd); tracked {
 				t.Fatal("destroyed owner is still tracked")
 			}
 			checkGPUImportSnapshots(t, dir, 0)
@@ -276,7 +276,7 @@ func TestGPUWindowMultiFileImportOwnerKeepsLatestTicket(t *testing.T) {
 		{second, false, true},
 	} {
 		chooseMultiImport(hwnd, step.id, nativeui.FileRequest{MultiPick: pick}, choose)
-		if owner, _ := multiFileOwners.Load(hwnd); owner != step.id {
+		if owner, _ := multiFileOwners.ticket(hwnd); owner != step.id {
 			t.Fatalf("window tracks %v, want %q", owner, step.id)
 		}
 		if live := filebridge.Check(first) == nil; live != step.firstLive {
@@ -289,7 +289,7 @@ func TestGPUWindowMultiFileImportOwnerKeepsLatestTicket(t *testing.T) {
 	if ok, _, err := destroyWindow.Call(hwnd); ok == 0 {
 		t.Fatal(err)
 	}
-	if _, tracked := multiFileOwners.Load(hwnd); tracked || filebridge.Check(second) == nil || opens != 3 {
+	if _, tracked := multiFileOwners.ticket(hwnd); tracked || filebridge.Check(second) == nil || opens != 3 {
 		t.Fatalf("destroying the window left tracked %t, second live %t, opens %d", tracked, filebridge.Check(second) == nil, opens)
 	}
 }
