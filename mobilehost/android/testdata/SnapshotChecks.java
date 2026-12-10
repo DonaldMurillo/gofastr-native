@@ -82,6 +82,8 @@ public final class SnapshotChecks {
         send(2, "network-status", service(1));
         require(view.checks.isEmpty(), "no Go admission");
         admit(service(1), "network-status");
+        send(2, "network-status", service(99));
+        require(view.checks.isEmpty() && reply.replies.size() == 1, "unissued identity started a provider read");
         send(2, "battery", service(1));
         JavaScriptReplyProxy different = new JavaScriptReplyProxy();
         deliver(message(token, 2, "network-status", service(1)), ORIGIN, true, different, false);
@@ -137,6 +139,24 @@ public final class SnapshotChecks {
         bridge.close();
     }
 
+    private void refusesOverlappingReads() {
+        send(1, "capabilities", null);
+        admit(service(1), "battery");
+        send(2, "battery", service(1));
+        require(view.checks.size() == 1, "first admission scheduled one read");
+
+        admit(service(2), "battery");
+        send(3, "battery", service(2));
+        require(view.checks.size() == 1 && reply.replies.size() == 2 && context.batteryReads == 0,
+                "second admission replaced the pending read");
+        result(3, "status=failed");
+
+        view.confirm("true");
+        result(2, "status=completed");
+        require(context.batteryReads == 1 && reply.replies.size() == 3, "first read did not settle after the refusal");
+        bridge.close();
+    }
+
     private void lifecycle() {
         context.packages = null;
         send(1, "capabilities", null);
@@ -147,20 +167,24 @@ public final class SnapshotChecks {
         result(2, "status=cancelled");
         view.confirm("true");
         require(context.batteryReads == 0 && reply.replies.size() == 2, "pause fenced the queued read");
+        admit(service(9), "battery");
+        send(3, "battery", service(9));
+        result(3, "status=cancelled");
+        require(view.checks.isEmpty() && context.batteryReads == 0, "a background admission started a read");
         bridge.resume();
         admit(service(2), "battery");
-        send(3, "battery", service(2));
+        send(4, "battery", service(2));
         bridge.navigationStarted();
         bridge.navigationCommitted(view.url);
         String replacement = token();
         require(!replacement.equals(token), "same URL with a new generation");
         view.confirm("true");
-        require(context.batteryReads == 0 && reply.replies.size() == 2, "no late read or reply after navigation");
+        require(context.batteryReads == 0 && reply.replies.size() == 3, "no late read or reply after navigation");
 
         JavaScriptReplyProxy fresh = new JavaScriptReplyProxy();
-        deliver(message(token, 4, "capabilities", null), ORIGIN, true, reply, false);
+        deliver(message(token, 5, "capabilities", null), ORIGIN, true, reply, false);
         deliver(message(replacement, 1, "capabilities", null), ORIGIN, true, fresh, false);
-        require(reply.replies.size() == 2 && fresh.replies.size() == 1, "only the current document discovers");
+        require(reply.replies.size() == 3 && fresh.replies.size() == 1, "only the current document discovers");
         bridge.observeGoReply(JSON.object("document", token, "serviceId", service(3), "operation", "battery"));
         deliver(message(replacement, 2, "battery", service(3)), ORIGIN, true, fresh, false);
         require(view.checks.isEmpty(), "obsolete Go callback cannot admit the new document");
@@ -179,6 +203,7 @@ public final class SnapshotChecks {
                 WebViewCompat.listener == null, "unsupported engine has no listener");
         WebViewFeature.supported = true;
         new SnapshotChecks(true).providersAndAdmission();
+        new SnapshotChecks(true).refusesOverlappingReads();
         new SnapshotChecks(false).lifecycle();
     }
 }
