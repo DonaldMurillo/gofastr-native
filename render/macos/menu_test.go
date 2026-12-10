@@ -754,13 +754,13 @@ func checkMenuWiring(in dir: URL) throws {
            "Cmd+R pushes info detail screen")
     awaitUI("info detail screen mounts its menu") {
         menuTitles() == ["MenuFixture", "Edit", "Info", "Go", "Window"] &&
-        submenu("Info")?.items.map(\.title) == ["Replace info"]
+        submenu("Info")?.items.map(\.title) == ["Replace info"] && submenu("Info")?.items.first?.isEnabled == true
     }
     let actionsBeforeReplace = recordedActions().count
     submenu("Info")!.performActionForItem(at: 0)
     awaitUI("replaced detail screen swaps menu") {
         menuTitles() == ["MenuFixture", "Edit", "Document", "Go", "Window"] &&
-        submenu("Document")?.items.map(\.title) == ["Export replaced"]
+        submenu("Document")?.items.map(\.title) == ["Export replaced"] && submenu("Document")?.items.first?.isEnabled == true
     }
     expect(recordedActions().count == actionsBeforeReplace + 1, "replace action ran")
     expect(submenu("Document")!.items[0].keyEquivalent == "p", "replaced menu shows new shortcut Cmd+P")
