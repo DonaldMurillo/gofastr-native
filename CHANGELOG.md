@@ -202,11 +202,14 @@ This repository holds two Go modules, tagged separately:
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
-- AppKit advertises `sharing/v1` `text`. An explicit action can open the
-  system sharing chooser with one plain-text item and an optional subject,
-  anchored to the originating window or sheet. Attachments and shares from
-  continuations are refused. See
-  [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing).
+- AppKit advertises `sharing/v1` `text` and `files`. An explicit action can
+  open the system sharing chooser with plain text (up to 64 KiB), up to four
+  bounded documents (1 MiB combined), or both, with an optional subject,
+  anchored to the originating window or sheet. Shared files are validated,
+  staged in private temporary files, and removed on completion, cancellation,
+  failure, timeout or owner loss. Shares from continuations are refused. See
+  [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing) and
+  [AppKit file sharing](docs/design/device-services.md#appkit-file-sharing).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
