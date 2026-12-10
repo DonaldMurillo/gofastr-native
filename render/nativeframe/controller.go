@@ -248,6 +248,9 @@ func (c *Controller) hello(root string) {
 		if c.renderer.FileDrop {
 			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileDropOperation)
 		}
+		if c.renderer.MultiFilePick {
+			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileMultiImportOperation)
+		}
 	}
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
@@ -827,7 +830,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 					drop(reply.FileID, *file, answer)
 				})
 				return
-			case file.StreamPick != nil || file.StreamExport != nil:
+			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
 						surface.StreamFile(reply.FileID, *file, answer)

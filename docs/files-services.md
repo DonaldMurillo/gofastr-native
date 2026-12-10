@@ -115,8 +115,37 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-Folder and multi-file selection, restart-persistent grants, outgoing shares,
-transfer progress reporting, and recovery of exports after process death remain in
+## Import multiple files on Win32
+
+Check the renderer contract for `FileMultiImportOperation` (`multi-import`)
+under `files/v1` before offering the action. Return a `MultiPick` and register
+its ID in `Route.Files`.
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "import-files",
+    MultiPick: &files.MultiPick{
+        Title: "Choose files", Extensions: []string{".txt", ".md"},
+        MaxFiles: 8, MaxBytes: 16 << 20, MaxTotalBytes: 64 << 20,
+    },
+}}, nil
+```
+
+`MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
+must be positive. The active window or sheet owns the Open and copy dialogs.
+The host keeps selected paths and rejects the whole selection if any file
+cannot be copied or the selection exceeds a limit. Cancel in either dialog
+discards all snapshots and keeps the editor's draft and focus.
+
+The continuation receives `FileResult.Handles` in the order returned by
+Windows. Each handle is a private snapshot for the current process. The
+application owns every handle after successful settlement and must close
+each one. The runtime revokes the whole set if the continuation or its
+result fails, or if the owner disappears before settlement.
+
+Other renderers' multi-file pickers, folder selection, restart-persistent
+grants, outgoing shares, transfer progress reporting, and recovery of
+exports after process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
