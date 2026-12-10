@@ -1,9 +1,8 @@
 # Contact picker
 
-iOS and the native Android renderer provide an explicitly initiated contact
-picker through `contacts/v1`. The Android WebView renderer and plain browsers
-do not advertise support. The default native and WebView iOS hosts share the
-same service runner.
+iOS, native Android, and Android WebView provide an explicitly initiated
+contact picker through `contacts/v1`. Plain browsers report it as unavailable.
+The native and WebView iOS hosts share the same service runner.
 
 Return a `nativeui.ServiceRequest{ID: "contacts", Contacts: &contacts.Request{
 Fields: []contacts.Field{contacts.Phone}}}` from an action and register a
@@ -48,6 +47,14 @@ Use `Contract.OperationSupport` with `single-phone`, `single-email`,
 `session` covers single and multiple picks with any field combination. The
 renderer checks which picker can handle each request when it runs.
 
+The generated Android WebView host advertises `contacts/v1` with
+`single-phone` when its AndroidX listener and a matching picker are available.
+Request a single contact with `Fields: []contacts.Field{contacts.Phone}`.
+After Go admits the action, choose **Pick contact** to open the system picker.
+The result returns to the initiating main document only. See
+[WebView hosting](webview-hosting.md#android-native-snapshots) for discovery
+and lifecycle details.
+
 The app reads only the granted row or session URI on a worker. Ordinary
 manifests declare picker visibility queries and omit `READ_CONTACTS`. The
 picker closing without a selection returns `cancelled`. A missing picker or
@@ -88,8 +95,8 @@ multiple selection, field projection, cancellation, late results, denial,
 missing providers and oversized data. It validates completed results against
 the Go contract. The renderer compiled against SDK 36 and generated Go
 bindings. A native Notes APK built with minimum API 24 and target API 36.
-`TestNativeAndroidContactsPickerManifest` checks the picker queries and verifies
-that the ordinary manifest omits `READ_CONTACTS`.
+`TestAndroidContactsPickerManifest` checks the native and WebView picker
+queries and verifies that both manifests omit `READ_CONTACTS`.
 
 An earlier Android 15 arm64 run of `--contacts` verified single-phone selection,
 Back cancellation and reopening. It used a local Gallery build with the
