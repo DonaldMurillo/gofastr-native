@@ -433,7 +433,7 @@ func (c *Controller) pane(level, selected int) PaneView {
 		list.Loading = s.loading
 		if list.Reorder {
 			list.Selected = rowIndex(s.screen.List, s.selectedID)
-			if !c.busy && !c.asking {
+			if c.reorderList(level) == s {
 				list.MoveUp = s.moveTarget(level, -1)
 				list.MoveDown = s.moveTarget(level, 1)
 			}
