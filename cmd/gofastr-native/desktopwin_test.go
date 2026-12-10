@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,10 +119,25 @@ func TestWindowsNotificationAreaIconFlag(t *testing.T) {
 			}
 		})
 	}
-	a := app{PkgPath: "example.com/notes", Name: "Notes", ID: "com.example.notes", NotificationAreaIcon: true}
-	source, err := windowsMainSource(a)
-	if err != nil || !bytes.Contains(source, []byte("NotificationAreaIcon: true,")) {
-		t.Fatalf("generated host did not enable the icon: %v\n%s", err, source)
+	for _, enabled := range []bool{false, true} {
+		fs := flag.NewFlagSet("build", flag.ContinueOnError)
+		f := registerBuildFlags(fs)
+		args := []string{"--platform", "windows", "--renderer", "native", "--pkg", "../../examples/notes/notesnative"}
+		if enabled {
+			args = append(args, "--notification-area-icon")
+		}
+		if err := fs.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		a, code := f.resolveApp(&runner{ctx: t.Context(), out: io.Discard}, &stderr)
+		if code != 0 {
+			t.Fatalf("resolveApp: %d %s", code, &stderr)
+		}
+		source, err := windowsMainSource(a)
+		if err != nil || bytes.Contains(source, []byte("NotificationAreaIcon: true,")) != enabled {
+			t.Fatalf("generated host notification-area icon must be %t: %v\n%s", enabled, err, source)
+		}
 	}
 }
 

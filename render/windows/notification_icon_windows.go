@@ -2,8 +2,6 @@ package windows
 
 import (
 	"strconv"
-	"strings"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -11,19 +9,11 @@ import (
 
 const (
 	wmNotificationIcon = 0x8002 // WM_APP + 2
-	notificationIconID = 1
 	nimAdd             = 0
 	nimDelete          = 2
 	nimSetFocus        = 3
 	nimSetVersion      = 4
 	notifyIconVersion4 = 4
-	ninSelect          = 0x0400
-	ninKeySelect       = 0x0401
-	wmLeftButtonUp     = 0x0202
-	wmContextMenu      = 0x007b
-
-	notificationOpen  = 1
-	notificationClose = 2
 )
 
 var (
@@ -68,6 +58,7 @@ type notificationIcon struct {
 	notify         func(uint32, *notifyIconData) bool
 	added          bool
 	menuOpen       bool
+	generation     uint64
 }
 
 func (w *window) startNotificationIcon() {
@@ -93,14 +84,12 @@ func (icon *notificationIcon) add(hwnd uintptr, name string) {
 	data.Flags = 0x01 | 0x02 | 0x04 | 0x80 // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP
 	data.Callback = wmNotificationIcon
 	data.Icon = notificationWindowIcon(hwnd)
-	end := copy(data.Tip[:len(data.Tip)-1], utf16.Encode([]rune(strings.TrimSpace(name))))
-	if end > 0 && data.Tip[end-1] >= 0xd800 && data.Tip[end-1] <= 0xdbff {
-		data.Tip[end-1] = 0 // the last surrogate pair did not fit
-	}
+	data.Tip = notificationTip(name)
 	if !icon.notify(nimAdd, &data) {
 		return
 	}
 	icon.added = true
+	icon.generation++
 	data = newNotifyIconData(hwnd)
 	data.Version = notifyIconVersion4
 	if !icon.notify(nimSetVersion, &data) {
@@ -156,14 +145,10 @@ func (w *window) notificationIconMessage(msg uint32, lparam uintptr) bool {
 	if msg != wmNotificationIcon {
 		return false
 	}
-	if !icon.added || icon.menuOpen || uint16(lparam>>16) != notificationIconID {
-		return true
-	}
-	// Version 4 puts the icon ID in HIWORD and the event in LOWORD.
-	switch uint16(lparam) {
-	case ninSelect, ninKeySelect, wmLeftButtonUp:
+	switch notificationEvent(lparam, icon.added, icon.menuOpen) {
+	case openNotificationWindow:
 		w.notificationIconCommand(notificationOpen)
-	case wmContextMenu:
+	case showNotificationMenu:
 		w.notificationIconMenu()
 	}
 	return true
@@ -183,6 +168,7 @@ func (w *window) notificationIconMenu() {
 	appendMenu.Call(menu, 0, notificationClose, uintptr(unsafe.Pointer(wide("&Close"))))
 	anchor := notificationIconAnchor(w.hwnd)
 	icon := w.notificationIcon
+	generation := icon.generation
 	icon.menuOpen = true
 	// TrackPopupMenu requires a foreground owner and a posted message
 	// afterward so it dismisses on outside clicks and can reopen.
@@ -192,15 +178,13 @@ func (w *window) notificationIconMenu() {
 	postMessage.Call(owner, 0, 0, 0) // WM_NULL
 	destroyMenu.Call(menu)
 	icon.menuOpen = false
-	if w.notificationIcon != icon || !icon.added {
-		return
-	}
-	if choice == 0 {
+	switch notificationMenuAction(choice, w.notificationIcon == icon, icon.added, icon.generation, generation) {
+	case focusNotificationIcon:
 		data := newNotifyIconData(w.hwnd)
 		icon.notify(nimSetFocus, &data)
-		return
+	case openNotificationWindow, closeNotificationWindow:
+		w.notificationIconCommand(choice)
 	}
-	w.notificationIconCommand(choice)
 }
 
 func notificationIconAnchor(hwnd uintptr) point {
@@ -221,12 +205,10 @@ func notificationIconAnchor(hwnd uintptr) point {
 
 func (w *window) notificationIconCommand(choice uintptr) {
 	w.activateFromNotificationIcon()
-	if choice == notificationClose {
-		// A sheet participates in the main window's close guard. A native
-		// dialog over either window must finish before another close request.
-		if isWindowEnabled(w.dialogOwner()) {
-			w.requestClose()
-		}
+	// A native dialog over the main window or a sheet must finish before
+	// another close request.
+	if notificationCloseAllowed(choice, isWindowEnabled(w.dialogOwner())) {
+		w.requestClose()
 	}
 }
 
