@@ -52,6 +52,10 @@ This repository holds two Go modules, tagged separately:
   `--network-status` and advertise `network.Observe`. The Android observer runs
   while the renderer is visible and Go has a subscriber. See
   [app lifecycle](docs/mobile-lifecycle.md) and [network status](docs/network-status.md).
+- `nativeui.AppEvents.SubscribeBattery` reports battery level, charge state,
+  power source and battery saver changes on foregrounded native Android apps.
+  Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
+  [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for
