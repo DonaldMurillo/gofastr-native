@@ -661,6 +661,9 @@ func serviceRoute(path, title, text, action, label string, capability nativeui.C
 		return nativeui.Result{Service: &copied}, nil
 	}}, Services: map[string]nativeui.ServiceRespond{request.ID: func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
 		called(path + " " + request.ID + "-result")
+		if request.Share != nil && result.Message != "" {
+			return nativeui.Result{Announcement: result.Message}, nil
+		}
 		return nativeui.Result{Announcement: title + ": " + string(result.Status) + "."}, nil
 	}}}
 }
