@@ -139,10 +139,6 @@ class AndroidContactsPicker {
     }
     static class Organization { static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/organization"; }
     static class StructuredName { static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/name"; }
-    static class Services {
-        static JSONObject outcome(String status, String message) { return JSON.object("status", status, "message", message); }
-    }
-
     static class JSONObject {
         final Map<String, Object> fields;
         JSONObject() { this(Map.of()); }
@@ -221,9 +217,12 @@ class AndroidContactsPicker {
     }
     void negotiation() {
         check(Contacts.modes(host).isEmpty(), "reported a missing picker");
+        check(!Contacts.supportsSinglePhone(host), "phone mode reported without a picker");
         host.pm.session = true;
-        host.pm.legacy.add(Phone.CONTENT_URI);
         host.pm.legacy.add(StructuredPostal.CONTENT_TYPE);
+        check(!Contacts.supportsSinglePhone(host), "postal picker advertised phone mode");
+        host.pm.legacy.add(Phone.CONTENT_URI);
+        check(Contacts.supportsSinglePhone(host), "legacy phone picker was not discovered");
         check(Contacts.modes(host).equals(List.of("single-phone", "single-postal")), "unexpected API 34 modes");
         start(request(true, "phone", "email"));
         expect("unsupported");
@@ -240,6 +239,9 @@ class AndroidContactsPicker {
         check(host.resolver.acquired == 0, "cancelled selection read the provider");
 
         Build.VERSION.SDK_INT = 37;
+        host.pm.legacy.remove(Phone.CONTENT_URI);
+        check(Contacts.supportsSinglePhone(host), "session phone picker was not discovered");
+        host.pm.legacy.add(Phone.CONTENT_URI);
         host.pm.legacy.add(Email.CONTENT_URI);
         check(Contacts.modes(host).equals(List.of("single-phone", "single-email", "single-postal", "session")), "missing session modes");
         host.sessionLaunchError = new ActivityNotFoundException();

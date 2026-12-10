@@ -17,6 +17,8 @@ This repository holds two Go modules, tagged separately:
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
   supporting libraries from Google Maven. See
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
+  Trusted Android WebView screens can also use `contacts/v1` `single-phone`
+  to open the system contact picker after an explicit action.
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
@@ -267,6 +269,8 @@ This repository holds two Go modules, tagged separately:
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.
+- Win32 and Windows GPU screens draw read-only `nativeui.Screen.Progress`
+  indicators through `progress/v1`. The Gallery includes a progress demo.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.
