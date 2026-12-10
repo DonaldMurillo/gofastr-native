@@ -25,14 +25,21 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
 camera-free availability check and local plane detection with one anchor.
-The app can still run on an Android device without ARCore support. iOS and
-WebView do not advertise `ar/v1`. The separate iOS-only ARKit component
-(`gofastr.arkit/v1`) is available as `extension/arkit`; see [ARKit](../arkit.md)
-and its status below. It does not implement `ar/v1`.
+The app can still run on an Android device without ARCore support.
 Place → Cancel on API 34: **NOT RUN** (ARCore could not open the camera).
 An API 30 VirtualScene emulator verified Place → Cancel and intermittent
 camera tracking. Successful emulator plane detection and anchor placement:
 **NOT RUN**. Physical-device acceptance: **NOT RUN**.
+
+## UIKit augmented reality service
+
+The [UIKit AR service](../ios-ar.md) offers a camera-free ARKit availability
+check and one local anchor on a detected surface. The Swift executable checks
+authorization, stale callbacks and cleanup before settlement. The example linked
+with generated Go bindings for the iOS device and simulator SDKs. Interactive
+iOS simulator acceptance: **NOT RUN**. Physical iOS placement, permissions,
+interruption and camera reuse: **NOT RUN**. The [ARKit scene component](../arkit.md)
+is available separately.
 
 ## Windows desktop renderer prototype
 
@@ -2050,8 +2057,7 @@ the physical camera modes and configured optional inputs, and settles files
 through the shared Go recording catalog. The example linked against the
 iOS device and simulator SDKs with generated Go bindings. Interactive iOS
 simulator acceptance: **NOT RUN**. Physical iPhone recording, permissions
-and interruption acceptance: **NOT RUN**. The shared `ar/v1` service for
-UIKit remains open in [#109](https://github.com/DonaldMurillo/gofastr-native/issues/109).
+and interruption acceptance: **NOT RUN**.
 
 The headless Chromium recording check waits for a nonzero encoded-frame
 count before stopping. On December 9, 2026, it passed 30 consecutive runs

@@ -2,6 +2,8 @@
 
 `extension/arkit` is an iOS-only compiled ARKit component, capability
 `gofastr.arkit/v1`. Register `arkit.Definition()` with `nativeui.NewWithExtensions`.
+For a camera-free availability check and a one-shot placement flow, use the
+[UIKit AR service](ios-ar.md).
 Other renderers do not advertise it and refuse AR screens with an unsupported
 capability error. No WebView or Android adapter is supplied.
 
