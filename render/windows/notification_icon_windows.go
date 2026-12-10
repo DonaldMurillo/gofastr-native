@@ -75,7 +75,7 @@ func (w *window) notificationIconCommand(command wintray.Command) {
 	w.activateFromNotificationIcon()
 	// A native dialog over the main window or a sheet must finish before
 	// another close request.
-	if command == wintray.Close && isWindowEnabled(w.dialogOwner()) {
+	if wintray.CloseAllowed(command, isWindowEnabled(w.dialogOwner())) {
 		w.requestClose()
 	}
 }

@@ -25,12 +25,9 @@ func init() { gpuTraySubclass = windows.NewCallback(gpuTrayProc) }
 type gpuNotificationArea struct {
 	started bool // game loop only
 
-	hwnd       uintptr
-	icon       *wintray.Icon
-	view       screenNotificationArea
-	pending    wintray.Selection
-	popupClose bool
-	wake       func()
+	trayAdmission
+	icon *wintray.Icon
+	wake func()
 }
 
 func (w *gpuWindow) notificationAreaView() screenNotificationArea {
@@ -62,7 +59,7 @@ func (w *gpuWindow) notificationAreaUpdate() bool {
 			}
 		}
 		tray.sync(view)
-		pending = tray.pending.Command() != wintray.None
+		pending = tray.pendingCommand() != wintray.None
 	})
 	if !pending {
 		return false
@@ -113,7 +110,7 @@ func (m *gpuNotificationArea) detach() {
 		m.icon.Remove()
 		removeMenuSubclass.Call(m.hwnd, gpuTraySubclass, 0)
 		gpuTrayWindows.Delete(m.hwnd)
-		m.hwnd, m.icon, m.pending = 0, nil, wintray.Selection{}
+		m.hwnd, m.icon, m.pending = 0, nil, nil
 	}
 }
 
@@ -128,35 +125,11 @@ func (m *gpuNotificationArea) windowEnabled(enabled bool) {
 		return
 	}
 	m.icon.Invalidate(m.view.pane, m.hwnd, m.view.state)
-	canClose := m.closeAllowed()
-	if !canClose {
-		m.popupClose = false
-	}
-	switch m.pending.Command() {
-	case wintray.Close:
-		if canClose {
-			return
-		}
-	case wintray.ScreenAction:
-		if m.pending.Action(m.view.pane, m.hwnd, m.view.state) != "" {
-			return
-		}
-	}
-	m.pending = wintray.Selection{}
-}
-
-func (m *gpuNotificationArea) closeAllowed() bool {
-	state := m.view.state
-	return state.WindowEnabled && state.HasController && !state.Closing && !state.Prompt && !state.Busy
+	m.recheck()
 }
 
 func (m *gpuNotificationArea) take() (closeWindow bool, actionID string) {
-	pick := m.pending
-	m.pending = wintray.Selection{}
-	if !wintray.Restored(m.hwnd) {
-		return false, ""
-	}
-	return pick.Command() == wintray.Close && m.closeAllowed(), pick.Action(m.view.pane, m.hwnd, m.view.state)
+	return m.trayAdmission.take(wintray.Restored(m.hwnd))
 }
 
 func (m *gpuNotificationArea) activate() {
@@ -166,32 +139,21 @@ func (m *gpuNotificationArea) activate() {
 
 func (m *gpuNotificationArea) popup(track func(menu, owner, iconWindow uintptr) uintptr) {
 	m.windowEnabled(wintray.Enabled(m.hwnd))
-	if !m.view.state.WindowEnabled {
+	open, activate := m.popupAllowed()
+	if activate {
 		m.activate()
+	}
+	if !open {
 		return
 	}
-	if m.pending.Command() != wintray.None {
-		return
-	}
-	m.popupClose = m.closeAllowed()
 	m.icon.Popup(m.hwnd, m.view.pane, m.view.state, track, func(pick wintray.Selection) {
-		switch pick.Command() {
-		case wintray.Open:
+		queued, activate := m.choose(pick)
+		if activate {
 			m.activate()
-			return
-		case wintray.Close:
-			if !m.popupClose {
-				m.activate()
-				return
-			}
-		case wintray.ScreenAction:
-			if pick.Action(m.view.pane, m.hwnd, m.view.state) == "" {
-				return
-			}
 		}
-		m.pending = pick
-		m.activate()
-		m.wake()
+		if queued {
+			m.wake()
+		}
 	})
 }
 
