@@ -144,14 +144,53 @@ read `.syso` files through an overlay, so the manifest is a committed
 resource object per architecture in `render/windows/manifest`, which the
 generated package imports. An app icon is not built yet.
 
+Set `NotificationAreaIcon: true` and supply `Name` in `windows.App` to show
+an icon in the Windows notification area. With the CLI, add
+`--notification-area-icon` to `build` or `run` with `--platform windows
+--renderer native`. The shell uses the app name for the icon's tooltip and
+the main window's icon for its image. The default image is the Windows
+application icon.
+
+Click the icon or activate it with Enter or Space to restore or bring the
+current window forward. The icon's context menu offers Open and Close.
+Open brings the active modal window forward when one is open. Close uses
+the main window's normal draft prompts. While a system dialog is open, the
+icon brings that dialog forward so it can be answered first. Closing the
+main window stops the app and removes the icon. The renderer registers
+the icon again when the taskbar is recreated.
+
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
-documents. File actions launch a Windows Open or Save As dialog owned by
-the window or its active sheet. The renderer keeps each
-screen's buffer and revision, checkpoints 250 ms after typing stops, and
-sends `leave` before a dirty form closes. Commands run one at a time off
+documents and single-file streams. The active window or sheet owns the
+Windows Open or Save As dialog and the stream's cancellable copy dialog.
+The renderer keeps each screen's buffer and revision, checkpoints 250 ms
+after typing stops, and sends `leave` before a dirty form closes.
+Commands run one at a time off
 the window thread, in the order they were made.
+
+### Keyboard shortcuts for screen actions
+
+The Win32 and Windows GPU renderers run named screen actions from an
+optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
+
+```go
+nativeui.Action{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}
+```
+
+Use `Ctrl+S` or `Ctrl+Shift+S` with one uppercase ASCII letter in place
+of S. Either form reserves A, C, H, I, J, M, V, X, Y and Z for editing
+and control input. Screen validation rejects unsupported spelling and
+duplicate chords within one screen. Different screens can reuse a chord.
+Renderers without shortcut support ignore the field and still show the
+action.
+
+The foreground window handles a fresh key press for its one visible
+pane. In a split view, focus must be in the pane that owns the action.
+An open sheet owns the shortcuts until it closes. Composition, menus
+and popup controls take precedence. Invoking a shortcut uses the same
+action handler, form values and pending-action guards as the button.
+Bindings live inside the app window.
 
 ## Linux: GTK 4
 
