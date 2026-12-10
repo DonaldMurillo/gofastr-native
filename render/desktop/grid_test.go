@@ -118,7 +118,7 @@ func gridScene(t *testing.T, count, columns int, disabled map[int]bool) Node {
 	list := &nativeframe.ListView{Grid: &nativeframe.GridView{Columns: columns}}
 	node := Node{kind: gridNode, value: screenGrid{list: list, focus: func(string) {}}}
 	for i := range count {
-		id := fmt.Sprint("t", i)
+		id := fmt.Sprint("tile", i)
 		list.Rows = append(list.Rows, nativeframe.RowView{ID: id, Title: id, Enabled: !disabled[i]})
 		node.children = append(node.children, PushButton(id, Button{Label: id, Press: func() {}, Disabled: disabled[i]}))
 	}
@@ -131,14 +131,14 @@ func TestGPUGridLayoutDropsFocusFromADisabledTile(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.layout(image.Pt(800, 600))
-	if !s.request("t3") {
-		t.Fatal("t3 could not take focus")
+	if !s.request("tile3") {
+		t.Fatal("tile3 could not take focus")
 	}
 	if err := s.set(gridScene(t, 4, 4, map[int]bool{3: true})); err != nil {
 		t.Fatal(err)
 	}
 	s.layout(image.Pt(800, 600))
-	if s.focus == "t3" {
+	if s.focus == "tile3" {
 		t.Fatal("focus stayed on a disabled tile")
 	}
 }
@@ -149,15 +149,15 @@ func TestGPUGridRevealsTheFocusedTileAfterReflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.layout(image.Pt(800, 300))
-	if !s.request("t11") {
-		t.Fatal("t11 could not take focus")
+	if !s.request("tile11") {
+		t.Fatal("tile11 could not take focus")
 	}
-	if item, _ := s.find("t11"); item.grid.columns != 5 || !item.box.In(item.clip) {
-		t.Fatalf("t11 before reflow: %+v in %v", item.grid, item.clip)
+	if item, _ := s.find("tile11"); item.grid.columns != 5 || !item.box.In(item.clip) {
+		t.Fatalf("tile11 before reflow: %+v in %v", item.grid, item.clip)
 	}
 	s.layout(image.Pt(450, 300))
-	if item, _ := s.find("t11"); item.grid.columns != 2 || !item.box.In(item.clip) {
-		t.Fatalf("t11 after reflow: columns %d, box %v outside %v", item.grid.columns, item.box, item.clip)
+	if item, _ := s.find("tile11"); item.grid.columns != 2 || !item.box.In(item.clip) {
+		t.Fatalf("tile11 after reflow: columns %d, box %v outside %v", item.grid.columns, item.box, item.clip)
 	}
 }
 
