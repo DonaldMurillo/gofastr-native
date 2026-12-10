@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,25 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 		t.Fatal("failed open kept a window or connection")
 	}
 	second := open()
+	secondState, _ := second.controller.State(0)
+	var refused error
+	main.appWindows.openSecondary(gallery.Root, func(err error) { refused = err })
+	pumpAppWindows(t, main)
+	if refused == nil || main.appWindows.secondary != second || len(rt.Inspect().Connections) != 2 {
+		t.Fatalf("opening another route with a secondary window: %v", refused)
+	}
+	showWindow.Call(second.hwnd, 6) // SW_MINIMIZE
+	if minimized, _, _ := isIconic.Call(second.hwnd); minimized == 0 {
+		t.Fatal("secondary window did not minimize")
+	}
+	send(main.hwnd, wmCommand, uintptr(button.id), button.hwnd)
+	pumpAppWindows(t, main)
+	minimized, _, _ := isIconic.Call(second.hwnd)
+	reactivated, _ := second.controller.State(0)
+	if main.appWindows.secondary != second || minimized != 0 || reactivated.Instance != secondState.Instance {
+		t.Fatal("reopening the same route did not restore the existing window and screen")
+	}
+
 	edit := control(t, second.panes[0], "draft-text")
 	owner, _, _ := user32.NewProc("GetWindow").Call(second.hwnd, 4) // GW_OWNER
 	if owner != main.hwnd || !isWindowEnabled(main.hwnd) || windowOf(edit) != second || windowOf(button.hwnd) != main {
@@ -132,13 +152,45 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 	if !reopened.Dirty || reopened.Values["draft-text"] != "a draft in the second window" {
 		t.Fatalf("secondary draft was not restored: %+v", reopened)
 	}
-	second.ask = func(nativeframe.LeavePrompt) string { return "discard" }
+	rows := main.controller.Frame(main.wideNow).Panes[0].List.Rows
+	numberRow := slices.IndexFunc(rows, func(row nativeframe.RowView) bool { return row.Title == "Number field" })
+	if numberRow < 0 {
+		t.Fatal("Gallery has no number field row")
+	}
+	main.controller.OpenRow(0, numberRow)
+	pumpAppWindows(t, main)
+	setText(control(t, main.panes[len(main.frame.Panes)-1], "offset"), "4.5")
+	primaryEdit, ok := main.controller.State(1)
+	if !ok || !primaryEdit.Dirty || primaryEdit.Values["offset"] != "4.5" {
+		t.Fatalf("primary number editor: state %+v, status %q, sessions %+v", primaryEdit, main.frame.Status, rt.Inspect().Sessions)
+	}
+	var closePrompts []string
+	second.ask = func(nativeframe.LeavePrompt) string {
+		closePrompts = append(closePrompts, "secondary")
+		return "discard"
+	}
+	mainAnswer := ""
+	main.ask = func(nativeframe.LeavePrompt) string {
+		closePrompts = append(closePrompts, "primary")
+		if main.appWindows.secondary != nil || !second.closing || stops != 0 {
+			t.Error("primary prompted before the secondary closed")
+		}
+		return mainAnswer
+	}
+	send(main.hwnd, wmClose, 0, 0)
+	pumpAppWindows(t, main)
+	primaryEdit, ok = main.controller.State(1)
+	if !slices.Equal(closePrompts, []string{"secondary", "primary"}) || main.closing || stops != 0 ||
+		!ok || !primaryEdit.Dirty || primaryEdit.Values["offset"] != "4.5" {
+		t.Fatalf("primary Keep Editing: prompts %v, closing %t, stops %d, state %+v", closePrompts, main.closing, stops, primaryEdit)
+	}
+	mainAnswer = "discard"
 	send(main.hwnd, wmClose, 0, 0)
 	pumpAppWindows(t, main)
 	snapshot := rt.Inspect()
-	if starts != 1 || stops != 1 || active != nil || len(windowsByHandle) != 0 ||
+	if !slices.Equal(closePrompts, []string{"secondary", "primary", "primary"}) || starts != 1 || stops != 1 || active != nil || len(windowsByHandle) != 0 ||
 		len(snapshot.Connections) != 0 || len(snapshot.Sessions) != 0 || main.closeErr != nil || main.appWindows.secondaryErr != nil {
-		t.Fatalf("shutdown: starts %d, stops %d, snapshot %+v, errors %v / %v", starts, stops, snapshot, main.closeErr, main.appWindows.secondaryErr)
+		t.Fatalf("shutdown: prompts %v, starts %d, stops %d, snapshot %+v, errors %v / %v", closePrompts, starts, stops, snapshot, main.closeErr, main.appWindows.secondaryErr)
 	}
 }
 

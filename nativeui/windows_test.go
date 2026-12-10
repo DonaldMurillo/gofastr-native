@@ -51,6 +51,27 @@ func TestWindowActionContract(t *testing.T) {
 	}
 }
 
+func TestWindowActionRejectsGoHandlerCommitAndFileDrop(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		handler Handle
+		commit  bool
+		drop    string
+	}{
+		{name: "handler", handler: func(context.Context, Request) (Result, error) { return Result{}, nil }},
+		{name: "commit", commit: true},
+		{name: "file drop", drop: "open"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			screen := Screen{Title: "Source", Text: "Source", FileDropAction: test.drop,
+				Actions: []Action{{ID: "open", Label: "Open draft in new window", WindowRoute: "/draft", Commit: test.commit}}}
+			if err := validateScreen(screen, map[string]Handle{"open": test.handler}); err == nil {
+				t.Fatalf("accepted a window action with %s", test.name)
+			}
+		})
+	}
+}
+
 func TestWindowConnectionsKeepDraftOwnershipAndReleaseSessions(t *testing.T) {
 	app, err := New("/draft", Route{Path: "/draft", Screen: func(context.Context, Request) (Screen, error) {
 		return Screen{Title: "Draft", Form: &Form{Fields: []Field{{Key: "text", Label: "Draft", Kind: "text"}}, Draft: &Draft{Key: "shared"}}}, nil
@@ -113,6 +134,92 @@ func TestWindowConnectionsKeepDraftOwnershipAndReleaseSessions(t *testing.T) {
 	}
 	if !slices.Equal(closed, []string{"/other", "/other", "/other", "/draft"}) {
 		t.Fatalf("closed routes %v", closed)
+	}
+}
+
+func TestWindowDisconnectWaitsForActiveAction(t *testing.T) {
+	began, release := make(chan struct{}), make(chan struct{})
+	runtime, _, _ := runtimeFixture(t, func(ctx context.Context, _ Request) (Result, error) {
+		close(began)
+		select {
+		case <-release:
+			return Result{}, nil
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		}
+	})
+	connection := windowConnection(t, runtime)
+	send := func(command Command) Reply {
+		command.Version, command.Connection = ProtocolVersion, connection
+		return runtime.Handle(t.Context(), command)
+	}
+	opened := send(Command{Kind: "open", Route: "/new"})
+	if opened.Error != nil {
+		t.Fatal(opened.Error)
+	}
+	completed := make(chan Reply, 1)
+	go func() {
+		completed <- send(Command{Kind: "action", Instance: opened.Instance, Action: "save", RequestID: "save", Revision: 1,
+			Values: map[string]string{"title": "Saving"}})
+	}()
+	select {
+	case <-began:
+	case reply := <-completed:
+		t.Fatalf("action returned before reaching its handler: %+v", reply)
+	case <-time.After(5 * time.Second):
+		t.Fatal("action did not reach its handler")
+	}
+	if reply := send(Command{Kind: "disconnect"}); reply.Error == nil || reply.Error.Code != "pending" {
+		t.Fatalf("disconnect during active action: %+v", reply)
+	}
+	close(release)
+	if reply := <-completed; reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	if reply := send(Command{Kind: "complete", Instance: opened.Instance, RequestID: "save", Revision: 1}); reply.Error != nil {
+		t.Fatalf("refused disconnect retired the action's session: %+v", reply)
+	}
+	if reply := send(Command{Kind: "disconnect"}); reply.Error != nil {
+		t.Fatalf("disconnect after action: %+v", reply)
+	}
+}
+
+func TestMobileRendererReconnectTakesOverDraft(t *testing.T) {
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			runtime, _, _ := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+			drafts, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime.options.Drafts = drafts
+			send := func(command Command) Reply {
+				command.Version = ProtocolVersion
+				return runtime.Handle(t.Context(), command)
+			}
+			first := serviceConnectionForRenderer(t, runtime, renderer)
+			opened := send(Command{Connection: first, Kind: "open", Route: "/new"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			checkpoint := Command{Connection: first, Instance: opened.Instance, Kind: "checkpoint", Revision: 1, Values: map[string]string{"title": "Unsaved title"}}
+			if reply := send(checkpoint); reply.Error != nil || reply.Editor == nil || !reply.Editor.DraftStored {
+				t.Fatalf("store draft before reconnect: %+v", reply)
+			}
+			second := serviceConnectionForRenderer(t, runtime, renderer)
+			reopened := send(Command{Connection: second, Kind: "open", Route: "/new"})
+			if first == second || reopened.Error != nil || reopened.Editor == nil || !reopened.Editor.Restored || reopened.Editor.Values["title"] != "Unsaved title" {
+				t.Fatalf("new %s connection did not recover the draft: %+v", renderer, reopened)
+			}
+			checkpoint.Revision, checkpoint.Values["title"] = 2, "New title"
+			if reply := send(checkpoint); reply.Error == nil || reply.Error.Code != "superseded" {
+				t.Fatalf("original connection still owns the draft: %+v", reply)
+			}
+			checkpoint.Connection, checkpoint.Instance = second, reopened.Instance
+			if reply := send(checkpoint); reply.Error != nil || reply.Editor == nil || !reply.Editor.DraftStored {
+				t.Fatalf("new connection could not store its draft: %+v", reply)
+			}
+		})
 	}
 }
 
