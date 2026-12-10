@@ -30,6 +30,9 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 		if field.ReadOnly && field.Kind != FieldSecureText {
 			return errors.New("nativeui: only secure text fields accept read-only mode")
 		}
+		if field.Kind != "slider" && field.Slider != nil {
+			return errors.New("nativeui: only slider fields accept a slider range")
+		}
 		switch field.Kind {
 		case "text", "multiline", "toggle", "date", "time":
 		case FieldSecureText:
@@ -42,6 +45,13 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 			}
 			if err := field.Number.validate(); err != nil {
 				return fmt.Errorf("nativeui: invalid field %q: %w", field.Key, err)
+			}
+		case "slider":
+			if !form || field.Slider == nil {
+				return errors.New("nativeui: sliders require a form and a slider range")
+			}
+			if field.Style == "title" {
+				return errors.New("nativeui: a slider cannot be a document title")
 			}
 		case "select":
 			if len(field.Options) == 0 || len(field.Options) > 256 {
@@ -57,7 +67,7 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 		default:
 			return errors.New("nativeui: unsupported field kind")
 		}
-		if field.Value != "" {
+		if field.Value != "" || field.Kind == "slider" {
 			if message := fieldValueError(field, field.Value, false); message != "" {
 				return fmt.Errorf("nativeui: invalid field %q: %s", field.Key, message)
 			}
@@ -67,6 +77,12 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 }
 
 func fieldValueError(field Field, value string, required bool) string {
+	if field.Kind == "slider" {
+		if _, err := field.Slider.Parse(value); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
 	if value == "" {
 		if required && field.Required {
 			return "Required."
@@ -120,10 +136,20 @@ func validateList(list List, actions map[string]Handle) error {
 	if err := validateFields(list.Filters, keys, false); err != nil {
 		return err
 	}
+	if len(list.Sections) != 0 && len(list.Rows) != 0 {
+		return errors.New("nativeui: a list cannot have both rows and sections")
+	}
+	sections := make(map[string]bool)
+	for _, section := range list.Sections {
+		if !behavior.SafeToken(section.ID) || sections[section.ID] || strings.TrimSpace(section.Header) == "" || strings.ContainsAny(section.Header, "\x00\r\n") {
+			return errors.New("nativeui: invalid or duplicate list section")
+		}
+		sections[section.ID] = true
+	}
 	available := make(map[string]bool)
-	for _, row := range list.Rows {
+	for _, row := range list.OrderedRows() {
 		rowActions := append(append([]RowAction(nil), row.LeadingActions...), row.TrailingActions...)
-		if row.ID != "" || list.Selection != nil || len(rowActions) != 0 {
+		if row.ID != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
 			if !behavior.SafeToken(row.ID) {
 				return errors.New("nativeui: invalid row ID")
 			}
@@ -199,6 +225,10 @@ func componentValues(screen *Screen) error {
 				values[field.Key] = field.Value
 			} else if field.Disabled && value != field.Value {
 				return invalidComponents(map[string]string{field.Key: "This control is disabled."})
+			} else if field.Kind == "slider" {
+				if message := fieldValueError(field, value, false); message != "" {
+					return invalidComponents(map[string]string{field.Key: message})
+				}
 			}
 		}
 	}
@@ -280,8 +310,9 @@ func invalidComponents(fields map[string]string) *ActionError {
 }
 
 func listRows(list List) map[string]bool {
-	available := make(map[string]bool, len(list.Rows))
-	for _, row := range list.Rows {
+	rows := list.OrderedRows()
+	available := make(map[string]bool, len(rows))
+	for _, row := range rows {
 		available[row.ID] = !row.Disabled
 	}
 	return available
@@ -390,7 +421,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 	identifier, rowSubmitted := values["row"]
 	if rowSubmitted {
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			for _, row := range screen.List.OrderedRows() {
 				if row.ID != identifier || row.Disabled {
 					continue
 				}
@@ -411,7 +442,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 		}
 	}
 	if screen.List != nil {
-		for _, row := range screen.List.Rows {
+		for _, row := range screen.List.OrderedRows() {
 			for _, candidates := range [][]RowAction{row.LeadingActions, row.TrailingActions} {
 				for _, candidate := range candidates {
 					if candidate.ID == action {

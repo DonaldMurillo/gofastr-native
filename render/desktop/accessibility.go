@@ -163,6 +163,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			b := item.node.value.(Button)
 			add(accElement{
 				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Selected:  item.node.listSelected,
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})
@@ -175,9 +176,9 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 		case sliderNode:
 			r := item.node.value.(Range)
 			add(accElement{
-				Key: item.node.key, Role: accSliderRole, Name: r.Label,
+				Key: item.node.key, Role: accSliderRole, Name: r.Label, Help: item.node.help,
 				Min: r.Min, Max: r.Max, Step: r.Step,
-				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', 6, 64),
+				Value:   strconv.FormatFloat(sliderValue(r, r.Value), 'g', -1, 64),
 				Enabled: item.focusable(), Focusable: item.focusable(), Box: item.box, Parent: -1,
 			})
 		case progressNode:
@@ -313,7 +314,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 				})
 			}
 		case headingNode:
-			add(accElement{Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
+			add(accElement{Key: item.node.key, Role: accHeadingRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case statusNode:
 			add(accElement{Role: accStatusRole, Name: item.node.value.(string), Enabled: true, Box: item.box, Parent: -1})
 		case textNode, paragraphNode:

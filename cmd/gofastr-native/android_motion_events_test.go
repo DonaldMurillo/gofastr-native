@@ -88,7 +88,7 @@ public class MotionEventChecks {
     final AppEventRelay relay = new AppEventRelay("owner", this::call, main::post, control::add, networkWaits::add, sample -> {
         networkRegistered = true;
         return () -> networkRegistered = false;
-    }, null, motion);
+    }, null, null, motion);
 
     JSONObject call(JSONObject request) {
         check("owner".equals(request.optString("connection")), "owner connection");

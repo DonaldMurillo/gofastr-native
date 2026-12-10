@@ -62,8 +62,8 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		return
 	}
 	if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
-		if message := unavailableField(definition); message != "" {
-			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: message})
+		if reason := unavailableField(definition); reason != "" {
+			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: reason})
 			return
 		}
 		if strings.HasPrefix(request.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {

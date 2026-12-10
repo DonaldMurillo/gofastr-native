@@ -72,11 +72,13 @@ type session struct {
 	// changed marks edits the runtime has not acknowledged.
 	changed bool
 	serial  int
+	listKey int // survives a refresh of the same sectioned list
 	// row is the parent list row that opened this screen, or -1.
 	row int
 	// destination is the route of that row. Rows can move when the list
 	// is read again, so row is found again from it.
 	destination string
+	rowID       string // stable key when the parent is sectioned
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -171,6 +173,7 @@ type Controller struct {
 	filePending    bool
 	fileDrop       bool
 	servicePending bool
+	ocr            *textRecognition
 	services       DesktopServices
 	status         string
 	started        bool
@@ -300,6 +303,9 @@ func (c *Controller) Shutdown() error {
 	if c.startDone == nil {
 		return nil
 	}
+	if c.ocr != nil {
+		c.closeSession(c.ocr.owner)
+	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
 		s.secure = nil
@@ -417,6 +423,9 @@ func (c *Controller) pane(level, selected int) PaneView {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
 	}
 	if list := pane.List; list != nil {
+		if len(s.screen.List.Sections) != 0 {
+			list.Key = fmt.Sprint(s.listKey)
+		}
 		list.Selected = selected
 		list.Loading = s.loading
 		// The query being typed shows instead of the opened one.
@@ -430,7 +439,7 @@ func (c *Controller) pane(level, selected int) PaneView {
 				list.Filters[i].Value = value
 			}
 		}
-		for i, row := range s.screen.List.Rows {
+		for i, row := range s.screen.List.OrderedRows() {
 			if slices.Contains(s.picked, row.ID) {
 				list.Chosen = append(list.Chosen, i)
 			}
@@ -465,7 +474,7 @@ func (c *Controller) navigable(screen nativeui.Screen) bool {
 	if screen.List == nil || screen.Form != nil || c.renderer.blocked(screen) != "" {
 		return false
 	}
-	for _, row := range screen.List.Rows {
+	for _, row := range screen.List.OrderedRows() {
 		if row.Destination != "" {
 			return true
 		}
@@ -474,11 +483,13 @@ func (c *Controller) navigable(screen nativeui.Screen) bool {
 }
 
 // rowFor is the index of the row on s that opens route, or -1.
-func rowFor(s *session, route string) int {
+func rowFor(s *session, route, id string) int {
 	if s.screen.List == nil || route == "" {
 		return -1
 	}
-	return slices.IndexFunc(s.screen.List.Rows, func(row nativeui.Row) bool { return row.Destination == route })
+	return slices.IndexFunc(s.screen.List.OrderedRows(), func(row nativeui.Row) bool {
+		return row.Destination == route && (id == "" || row.ID == id && !row.Disabled)
+	})
 }
 
 // at returns the session at level, or nil.
@@ -497,16 +508,26 @@ func (c *Controller) OpenRow(level, index int) {
 	if s == nil {
 		return
 	}
-	if s.screen.List == nil || index < 0 || index >= len(s.screen.List.Rows) {
+	if s.screen.List == nil {
 		return
 	}
+	rows := s.screen.List.OrderedRows()
+	if index < 0 || index >= len(rows) {
+		return
+	}
+	row := rows[index]
+	if row.Disabled || row.Destination == "" {
+		return
+	}
+	var rowID string
+	if len(s.screen.List.Sections) != 0 {
+		rowID = row.ID
+	}
 	if c.busy {
-		// The list may be read again before this runs and its rows move,
-		// so the row is remembered by where it leads.
-		route := s.screen.List.Rows[index].Destination
+		// A reread can move the row before the pending open runs.
 		c.waiting = func() {
-			if parent := c.at(level); parent != nil {
-				if at := rowFor(parent, route); at >= 0 {
+			if parent := c.at(level); parent != nil && parent.listKey == s.listKey {
+				if at := rowFor(parent, row.Destination, rowID); at >= 0 {
 					c.OpenRow(level, at)
 				}
 			}
@@ -517,10 +538,6 @@ func (c *Controller) OpenRow(level, index int) {
 		return // the sheet is modal
 	}
 	if c.renderer.blocked(s.screen) != "" {
-		return
-	}
-	row := s.screen.List.Rows[index]
-	if row.Disabled || row.Destination == "" {
 		return
 	}
 	if len(c.stack) == level+2 && c.stack[level+1].row == index {
@@ -535,6 +552,7 @@ func (c *Controller) OpenRow(level, index int) {
 		c.begin("Opening…")
 		c.open(row.Destination, nil, func(fresh *session) {
 			fresh.row, fresh.destination = index, row.Destination
+			fresh.rowID = rowID
 			c.replaceAbove(level, serial, fresh)
 			c.finish("")
 		}, c.openFailed)
@@ -591,6 +609,11 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
+	if c.ocr != nil {
+		c.waiting = func() { c.Close(proceed) }
+		c.CancelTextRecognition()
+		return
+	}
 	if c.filePending || c.servicePending {
 		return
 	}
@@ -635,6 +658,11 @@ func (c *Controller) Edit(level int, key string, value string) {
 		c.changed()
 		return
 	}
+	if field := fields[i]; field.Kind == "slider" {
+		if _, err := field.Slider.Parse(value); err != nil {
+			return
+		}
+	}
 	if old, ok := s.values[key]; !ok || old == value {
 		return
 	}
@@ -671,7 +699,15 @@ func (c *Controller) checkpoint(s *session) {
 
 // Action runs action id on the screen at level and follows its result.
 func (c *Controller) Action(level int, id string) {
-	c.action(level, id, nil)
+	c.action(level, id, "", nil)
+}
+
+// RowAction runs an action exposed by an enabled row in a sectioned list.
+// It uses the row key directly and leaves the picked rows as they were.
+func (c *Controller) RowAction(level int, rowID, id string) {
+	if rowID != "" && !c.asking && (c.sheetAt < 0 || level >= c.sheetAt) {
+		c.action(level, id, rowID, nil)
+	}
 }
 
 // FileDropTarget identifies one displayed pane or sheet at its current revision.
@@ -692,7 +728,7 @@ func (c *Controller) DropFile(target FileDropTarget, stream func(string, nativeu
 	for _, pane := range panes {
 		if pane.FileDrop != nil && *pane.FileDrop == target {
 			s := c.stack[target.level]
-			c.action(target.level, target.action, func(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+			c.action(target.level, target.action, "", func(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 				if s.revision != target.revision {
 					answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
 					return
@@ -715,9 +751,18 @@ func (c *Controller) DropFile(target FileDropTarget, stream func(string, nativeu
 
 type fileStream func(string, nativeui.FileRequest, func(nativeui.FileResult))
 
-func (c *Controller) action(level int, id string, drop fileStream) {
+func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 	s := c.at(level)
-	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" || !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
+	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" {
+		return
+	}
+	if rowID == "" {
+		if !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
+			return
+		}
+	} else if list := s.screen.List; list == nil || len(list.Sections) == 0 || !slices.ContainsFunc(list.OrderedRows(), func(row nativeui.Row) bool {
+		return row.ID == rowID && !row.Disabled && (hasRowAction(row.LeadingActions, id) || hasRowAction(row.TrailingActions, id))
+	}) {
 		return
 	}
 	s.stopCheckpoint()
@@ -725,6 +770,12 @@ func (c *Controller) action(level int, id string, drop fileStream) {
 	values := maps.Clone(s.values)
 	if s.screen.List != nil && s.screen.List.Selection != nil {
 		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
+	}
+	if rowID != "" {
+		if values == nil {
+			values = make(map[string]string)
+		}
+		values["row"] = rowID
 	}
 	var secure map[string]secureInput
 	if drop == nil {
@@ -764,6 +815,10 @@ func (c *Controller) action(level int, id string, drop fileStream) {
 			c.complete(request, s, 1, values, "", drop, false)
 		}
 	})
+}
+
+func hasRowAction(actions []nativeui.RowAction, id string) bool {
+	return slices.ContainsFunc(actions, func(action nativeui.RowAction) bool { return action.ID == id })
 }
 
 // encodeSelection is the wire form of selected row IDs: a sorted JSON
@@ -1044,7 +1099,8 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 		c.leaveFrom(level+1, func() {
 			c.begin("Opening…")
 			c.open(route, nil, func(fresh *session) {
-				fresh.row, fresh.destination = rowFor(s, route), route
+				fresh.row, fresh.destination = rowFor(s, route, ""), route
+				fresh.rowID = sectionRowID(s, fresh.row)
 				c.replaceAbove(level, serial, fresh)
 				c.finish(announced)
 			}, c.openFailed)
@@ -1126,12 +1182,13 @@ func (c *Controller) reloadShowing(saved string, level int) {
 		serial := parent.serial
 		c.begin(c.status)
 		c.open(saved, nil, func(fresh *session) {
-			fresh.row, fresh.destination = rowFor(parent, saved), saved
+			fresh.row, fresh.destination = rowFor(parent, saved, ""), saved
+			fresh.rowID = sectionRowID(parent, fresh.row)
 			// In a list with multiple selection, one picked row is the
 			// row that is open, as picking one opens it. Several picked
 			// rows stay picked.
 			if list := parent.screen.List; list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
-				parent.picked = []string{list.Rows[fresh.row].ID}
+				parent.picked = []string{list.OrderedRows()[fresh.row].ID}
 			}
 			c.replaceAbove(level, serial, fresh)
 			c.finish(c.status)
@@ -1274,10 +1331,10 @@ func (c *Controller) requery(s *session) {
 // that are still there. The screen above, opened from one of fresh's
 // rows, finds its row again.
 func (c *Controller) adopt(old, fresh *session) {
-	fresh.row, fresh.destination = old.row, old.destination
+	fresh.row, fresh.destination, fresh.rowID, fresh.listKey = old.row, old.destination, old.rowID, old.listKey
 	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
 		fresh.picked = nil
-		for _, row := range list.Rows {
+		for _, row := range list.OrderedRows() {
 			if !row.Disabled && slices.Contains(old.picked, row.ID) {
 				fresh.picked = append(fresh.picked, row.ID)
 			}
@@ -1286,9 +1343,16 @@ func (c *Controller) adopt(old, fresh *session) {
 	}
 	if at := slices.Index(c.stack, old); at >= 0 {
 		if above := c.at(at + 1); above != nil && above.destination != "" {
-			above.row = rowFor(fresh, above.destination)
+			above.row = rowFor(fresh, above.destination, above.rowID)
 		}
 	}
+}
+
+func sectionRowID(s *session, index int) string {
+	if index >= 0 && s.screen.List != nil && len(s.screen.List.Sections) != 0 {
+		return s.screen.List.OrderedRows()[index].ID
+	}
+	return ""
 }
 
 // Select records the rows selected in a list with multiple selection.
@@ -1300,7 +1364,7 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	if s == nil || s.screen.List == nil || s.screen.List.Selection == nil {
 		return false
 	}
-	rows := s.screen.List.Rows
+	rows := s.screen.List.OrderedRows()
 	var ids []string
 	for _, i := range indexes {
 		if i >= 0 && i < len(rows) && !rows[i].Disabled {
@@ -1580,6 +1644,10 @@ func (c *Controller) closeSession(s *session) {
 	}
 	s.closed = true
 	s.secure = nil
+	if c.ocr != nil && c.ocr.owner == s {
+		c.busy, c.servicePending = false, false
+		c.stopTextRecognition()
+	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})
 }
@@ -1598,7 +1666,7 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 		c.serial++
 		c.opened++
 		fresh := &session{instance: reply.Instance, screen: *reply.Screen, media: c.renderer.mapMedia(*reply.Screen), editor: reply.Editor,
-			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, row: -1, opened: c.opened}
+			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, listKey: c.serial, row: -1, opened: c.opened}
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
 		}
