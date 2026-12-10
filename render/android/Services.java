@@ -204,14 +204,15 @@ public final class Services {
         finish(brightness.perform(request, host.getWindow(), generation));
     }
     public void run(JSONObject request,Consumer<JSONObject> callback) {
-        run(request, false, null, null, callback);
+        run(request, false, null, null, null, callback);
     }
-    void run(JSONObject request,boolean admittedAction,Object owner,BooleanSupplier clipboardOwner,Consumer<JSONObject> callback) {
+    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
             else if(request.has("clipboard")) finish(clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner));
             else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("keepAwake")) finish(host.keepAwake.perform(scope,request.getJSONObject("keepAwake")));
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));

@@ -29,6 +29,10 @@ This repository holds two Go modules, tagged separately:
 - Native Android advertises `repeating-notifications/v1` for local reminders
   with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
   See [local reminders](docs/android.md#local-reminders).
+- Native Android screens can use `device/keepawake.Request` with the
+  `keep-awake/v1` `set` operation. The display override ends when the
+  app pauses or the user leaves the screen. No permission is needed.
+  See [Keep-awake](docs/android.md#keep-awake).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).

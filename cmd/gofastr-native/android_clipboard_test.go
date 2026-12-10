@@ -20,10 +20,10 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			`if (!focused && current != null && !current.modal) clipboardGeneration++`,
 			`if (!focused && current == frame) clipboardGeneration++`,
 			`if(current!=frame)clipboardGeneration++`,
-			`apply(f,response,settled,actionGeneration,generation,brightnessReceipt!=null,clipboardOwner)`,
-			`apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null)`,
+			`apply(f,response,settled,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner)`,
+			`apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null)`,
 			`settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled())`,
-			`services.run(service,admittedAction,f==current?f:null,clipboardOwner,result ->`,
+			`services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,result ->`,
 			`mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result)`,
 		},
 		"Services.java": {

@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
@@ -90,6 +91,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", message)
 			return
 		}
+	}
+	if definition.KeepAwake != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
+		return
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("pending", "This service source is no longer available.")

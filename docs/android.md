@@ -78,6 +78,8 @@ independent one-shot or periodic Go handlers. Declare their names with
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
   subscription.
+- [Keep-awake](#keep-awake) lets an explicit screen action prevent the display
+  from timing out while that screen is in the foreground.
 - [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
   for a foreground scan of advertised service UUIDs on Android 12+.
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
@@ -146,6 +148,37 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Keep-awake
+
+Check `contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set)`
+for `nativeui.SupportAvailable`. Native Android advertises the `set` operation
+under `keep-awake/v1` at connection time. Discovery leaves the Android window
+unchanged.
+
+Return a service request from an explicit action and register its ID in the
+route's `Services` map. Import `device/keepawake` for the request type.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "display",
+    KeepAwake: &keepawake.Request{Enabled: true},
+}}, nil
+```
+
+Use `Enabled: false` to release the request. A completed result reports that
+the renderer accepted the setting for the current screen. If the service
+reaches Android after its screen has lost foreground ownership, it returns
+`cancelled`.
+
+The renderer uses Android's `FLAG_KEEP_SCREEN_ON` on the activity or route
+dialog window. In-place content refreshes retain the request. Leaving the
+screen, switching tabs, pausing the activity, or destroying it releases the
+request. Returning to the screen requires a fresh action. The operation needs
+no build flag or permission.
+
+In the Device features example, open **Device and battery** and choose
+**Keep screen awake** or **Allow screen sleep** from the action menu.
 
 ## App window brightness
 
