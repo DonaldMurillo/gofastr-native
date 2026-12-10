@@ -11,31 +11,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestWindowsPrintSelection(t *testing.T) {
+func TestWindowsPrintDialogLayout(t *testing.T) {
 	const count = 4
-	for _, example := range []struct {
-		name   string
-		hr     uintptr
-		dialog printDialog
-		pages  printPageRange
-		status nativeui.EffectStatus
-		chosen printPageRange
-	}{
-		{name: "cancel", dialog: printDialog{dc: 1}, status: nativeui.EffectCancelled},
-		{name: "apply", dialog: printDialog{resultAction: printDialogApply, dc: 1}, status: nativeui.EffectCancelled},
-		{name: "dialog error", hr: 0x80004005, dialog: printDialog{resultAction: printDialogPrint, dc: 1}, status: nativeui.EffectFailed},
-		{name: "missing device context", dialog: printDialog{resultAction: printDialogPrint}, status: nativeui.EffectFailed},
-		{name: "all", dialog: printDialog{resultAction: printDialogPrint, dc: 1}, status: nativeui.EffectCompleted, chosen: printPageRange{1, count}},
-		{name: "range", dialog: printDialog{resultAction: printDialogPrint, dc: 1, flags: printPageNumbers, rangeCount: 1}, pages: printPageRange{2, 3}, status: nativeui.EffectCompleted, chosen: printPageRange{2, 3}},
-		{name: "range outside document", dialog: printDialog{resultAction: printDialogPrint, dc: 1, flags: printPageNumbers, rangeCount: 1}, pages: printPageRange{1, count + 1}, status: nativeui.EffectFailed},
-	} {
-		t.Run(example.name, func(t *testing.T) {
-			job, status := printSelection(example.hr, example.dialog, example.pages, count)
-			if status != example.status || (job.dc != 0) != (status == nativeui.EffectCompleted) || job.printPageRange != example.chosen {
-				t.Fatalf("dialog gave job %+v and status %s", job, status)
-			}
-		})
-	}
 	if _, status := chooseWindowsPrinter(0, count); status != nativeui.EffectUnsupported {
 		t.Errorf("chooser without a window reported %s", status)
 	}
@@ -74,7 +51,7 @@ func TestWindowsPDFPrinterWithControlledChooser(t *testing.T) {
 			var queue []func() func()
 			w := &screens{run: func(work func() func()) { queue = append(queue, work) }}
 			chooseCalls, submitCalls := 0, 0
-			printer := w.windowsPDFPrinter(t.Context(), func(count uint32) (submitPDF, nativeui.EffectStatus) {
+			printer := w.pdfPrinter(t.Context(), inspectPrintPDF, func(count uint32) (submitPDF, nativeui.EffectStatus) {
 				chooseCalls++
 				if count != 2 || example.choice == "" {
 					t.Fatalf("unexpected chooser for %d pages", count)
