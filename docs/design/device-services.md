@@ -1,9 +1,9 @@
 # Typed device services and bounded live reads
 
-Implemented November 5, 2026. This is the Go request/transport contract, not
-evidence of real microphone, notification-provider, share-provider or physical
-device acceptance. Native Android remains deferred. No production dependency
-was added. Existing files/photos and legacy `share/v1` remain compatible.
+The Go request and transport contract dates to November 5, 2026. Platform
+behavior and device checks are documented in the
+[implementation status](status.md). Existing files/photos and legacy
+`share/v1` remain compatible.
 
 ## Public API
 
@@ -102,7 +102,8 @@ schedule a one-shot reminder. See [Android local reminders](../android.md#local-
 
 ### Reading clipboard text
 
-AppKit, Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
+AppKit, Win32, Windows GPU, and native Android advertise `read` and `write` for
+`clipboard/v1` when the clipboard service is available. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -127,12 +128,26 @@ returns a failure without a text result. Clipboard contention, unreadable
 data and text over the byte limit also return failures. A missing window
 returns `unsupported`.
 
+Native Android checks for the system clipboard service during discovery.
+Reading requires an explicit action from the current, resumed screen in a
+focused window. If the screen changes or loses focus while the action is
+pending, the host cancels the read. The Android host reads the primary clip
+once and accepts one `text/plain` item with directly supplied text. URI and
+intent items, multiple items, missing text, NUL, malformed Unicode and text
+over 64 KiB return a failure with no clipboard content. An empty string in a
+plain-text item completes successfully. Android can deny access or return no
+clip under its clipboard policy. See [Android clipboard access](../android.md#clipboard).
+
 The renderer leaves the editor and its draft in place. Clipboard text travels
 only in the typed outcome. Keep it out of logs, status messages and automatic
 saves. A lost acknowledgement can be checked with `complete` using the
 service-result request ID. The renderer reports when it cannot confirm the
 result and does not read the clipboard again during recovery. The ordinary
 editor Paste command still inserts text with the editor's existing behavior.
+
+In Gallery, open **Device → Clipboard**, choose **Copy text**, then **Read
+clipboard**. The result displays the byte count. The read action appears
+when the renderer advertises it.
 
 ### Reading and copying clipboard images
 

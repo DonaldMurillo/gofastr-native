@@ -76,6 +76,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private FrameLayout viewport;
     private Frame current;
     private boolean destroyed, started, foreground, navigationPending;
+    private long clipboardGeneration;
     private long foregroundGeneration;
     private int watchGeneration;
     private int privacyGeneration;
@@ -109,7 +110,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 BackendRuntime.acquire(backend,getFilesDir().getAbsolutePath()+"/app");
                 backendAcquired = true;
                 Map<String,String> caps = new LinkedHashMap<>();
-                for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "clipboard", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
+                for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
                 caps.put("repeating-notifications/v1", "available");
@@ -126,6 +127,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
+                List<String> clipboardModes = services.clipboardOperations();
+                caps.put("clipboard/v1", clipboardModes.isEmpty() ? "unavailable" : "available");
                 List<String> contactModes = Contacts.modes(this);
                 List<String> motionSensors = MotionSensors.available(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
@@ -136,6 +139,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
+                if (!clipboardModes.isEmpty()) operations.put("clipboard/v1", clipboardModes);
                 if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
@@ -209,7 +213,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(frame.deferredResponse!=null){
                 JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
                 frame.deferredResponse=null;frame.deferredReply=null;
-                apply(frame,response,reply,-1);
+                apply(frame,response,reply,-1,null);
             }
             if(current!=null)current.resumeComponents();
             if(!frame.busy)watch(frame);
@@ -225,12 +229,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (!focused && current != null && !current.modal) clipboardGeneration++;
         if (events != null) events.motionVisibility(foreground && focused);
     }
 
     @Override protected void onPause() {
         foregroundGeneration++;
         foreground=false;
+        clipboardGeneration++;
         if (events != null) events.motionVisibility(false);
         stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
@@ -439,6 +445,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void close(Frame frame) { frame.dispose(); if(!frame.instance.isEmpty()) retire(frame.instance); }
     private void show(Frame frame) {
         if(frame.retired)return;
+        if(current!=frame)clipboardGeneration++;
         if(frame.screen.has("protection"))getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         stopWatch();
@@ -447,7 +454,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for(ArrayList<Frame> stack:stacks.values())for(Frame retained:stack)if(retained!=frame && retained.routeDialog!=null)retained.routeDialog.hide();
         if(frame.modal){
             if(frame.routeDialog==null){
-                Dialog dialog=new Dialog(this){@Override public void onBackPressed(){GofastrActivity.this.back();}};
+                Dialog dialog=new Dialog(this){
+                    @Override public void onBackPressed(){GofastrActivity.this.back();}
+                    @Override public void onWindowFocusChanged(boolean focused) {
+                        super.onWindowFocusChanged(focused);
+                        if (!focused && current == frame) clipboardGeneration++;
+                    }
+                };
                 dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);dialog.setCancelable(false);dialog.setCanceledOnTouchOutside(false);
                 LinearLayout body=column();body.setBackgroundColor(background());frame.modalBar=row();body.addView(frame.modalBar);
                 if(frame.scroll.getParent()!=null)((ViewGroup)frame.scroll.getParent()).removeView(frame.scroll);
@@ -609,10 +622,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject extras=JSON.object("action",action);
         mutate(f,"action",extras,extra,null,null);
     }
+    private boolean clipboardWindowFocused(Frame f) {
+        return foreground && !destroyed && !isFinishing() && f == current && !f.retired
+            && !navigationPending && presentation == null && f.scroll.isAttachedToWindow() && f.scroll.hasWindowFocus();
+    }
+    private BooleanSupplier clipboardOwner(Frame f) {
+        long generation = clipboardGeneration;
+        String instance = f.instance;
+        boolean focused = clipboardWindowFocused(f);
+        return () -> focused && generation == clipboardGeneration && instance.equals(f.instance)
+            && clipboardWindowFocused(f);
+    }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         if(f.busy || f.retired || destroyed)return;
         // A pause ends the foreground action's authority to open a sign-in tab.
         long actionGeneration = foreground && "action".equals(kind) ? foregroundGeneration : -1;
+        BooleanSupplier clipboardOwner = kind.equals("action") ? clipboardOwner(f) : null;
         f.busy=true; stopWatch(); toolbar(); main.removeCallbacks(f.checkpointTask);
         String id=UUID.randomUUID().toString(); JSONObject req=request(f,kind); put(req,"requestId",id);
         if(extra!=null) { JSONObject values=req.optJSONObject("values"); for(Map.Entry<String,String> e:extra.entrySet())put(values,e.getKey(),e.getValue()); }
@@ -632,7 +657,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled,actionGeneration);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled,actionGeneration,clipboardOwner);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -648,7 +673,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision);
-                    if(response!=null) apply(f,response,settled,actionGeneration);
+                    if(response!=null) apply(f,response,settled,actionGeneration,clipboardOwner);
                     if(f.checkpointDeferred) { f.checkpointDeferred=false; checkpoint(f,null); }
                     if(f==current && !f.busy && presentation==null && !services.busy())watch(f);
                 });
@@ -661,8 +686,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(response!=null && response.has("navigation")){response.remove("navigation");Map<String,String> ids=JSON.values(reply.optJSONObject("effectIds"));ack(f,ids.get("navigation"),"navigation/v1","cancelled");f.status("Your latest changes are still a draft.");}
         f.checkpointDeferred=true;
     }
-    private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration) {
+    private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration,BooleanSupplier clipboardOwner) {
         if(f.retired)return;
+        JSONObject service = response.optJSONObject("service");
+        boolean clipboardRead = ClipboardAccess.isRead(service);
+        // Settle an admitted read even if its window was hidden while Go ran.
+        // A later resume cannot grant focus to that old action.
+        if (clipboardRead && (clipboardOwner == null || !clipboardOwner.getAsBoolean())) {
+            settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled());
+            return;
+        }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
@@ -686,11 +719,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String id=reply.optString("fileId");
             services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
-        if(response.has("service")) {
+        if(service!=null) {
             boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
-            services.run(response.optJSONObject("service"),admittedAction,result -> mutate(f,"service-result",JSON.object("serviceId",reply.optString("serviceId"),"serviceResult",result),null,null,null));
+            services.run(service,admittedAction,clipboardOwner,result ->
+                settleService(f,reply.optString("serviceId"),result));
         }
         if(nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
+    }
+    private void settleService(Frame f,String id,JSONObject result) {
+        mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result),null,null,null);
     }
     private void ack(Frame f,String id,String capability,String status) {
         if(id==null || id.isEmpty())return;

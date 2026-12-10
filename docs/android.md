@@ -78,10 +78,10 @@ independent one-shot or periodic Go handlers. Declare their names with
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
-- Clipboard writes and rich sharing require an admitted Go action. Sharing uses
-  private, randomly named content URIs with temporary grants. Transfer storage is
-  capped and old transfers expire after 24 hours. Closing the share sheet does not
-  prove recipient delivery.
+- [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
+  Go action. Sharing uses private, randomly named content URIs with temporary
+  grants. Transfer storage is capped and old transfers expire after 24 hours.
+  Closing the share sheet does not prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar
   permission and report closure with the save outcome unknown. Build with
   `--calendar` for authorization status, bounded event reads, writable calendar
@@ -139,6 +139,24 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Clipboard
+
+Native Android advertises `read` and `write` under `clipboard/v1` when the
+system clipboard service is available. Discovery checks only for that service.
+Use the [typed clipboard request](design/device-services.md#reading-clipboard-text)
+from a user action on the resumed, focused screen. There is no build flag or
+runtime permission prompt. Android 10 and later restrict clipboard reads to
+the app with input focus or the default keyboard. The renderer requires
+screen and window ownership on every supported Android version. Android may
+show its system clipboard access notice.
+[Android copy and paste documentation](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+
+The result contains one directly supplied plain-text value of up to 64 KiB
+of UTF-8. The renderer drops formatting from the text and rejects URI and
+intent items. It leaves editor text, selection and focus in place.
+Write with empty text to clear the clipboard on API 28 and later. API 24–27
+replace the current contents with an empty plain-text item.
 
 ## Local reminders
 

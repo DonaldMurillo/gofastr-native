@@ -145,8 +145,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		filesRoute(called),
 		serviceRoute("/device/calendar", "Add to calendar", "Opens an editable one-hour event. Closing the editor does not confirm a save.", "calendar", "Add to calendar", nativeui.CapabilityCalendar, nativeui.ServiceRequest{ID: "calendar", Calendar: &calendar.Request{Operation: calendar.Edit}}, called),
 		contactsRoute(demo),
-		serviceRoute("/device/clipboard", "Clipboard", "Copies a fixed sentence to the clipboard. The result shows the status the OS reported.", "copy", "Copy text",
-			nativeui.CapabilityClipboard, nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "Copied from the GoFastr gallery."}}, called),
+		clipboardRoute(called),
 		serviceRoute("/device/share-text", "System share", "Opens the system share sheet with a fixed sentence.", "share", "Share text",
 			nativeui.CapabilitySharing, nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{Title: "Gallery", Text: "Shared from the GoFastr gallery."}}, called),
 		{Path: "/device/protected", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -730,6 +729,33 @@ func mediaType(value string) string {
 		return "an unrecognized type"
 	}
 	return kind + "/" + subtype
+}
+
+func clipboardRoute(called func(string)) nativeui.Route {
+	const path = "/device/clipboard"
+	route := serviceRoute(path, "Clipboard", "Copy text puts a sample sentence on the clipboard.", "copy", "Copy text",
+		nativeui.CapabilityClipboard, nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "Copied from the GoFastr gallery."}}, called)
+	screen := route.Screen
+	route.Screen = func(ctx context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		result, err := screen(ctx, request)
+		if contract, ok := nativeui.RendererContract(ctx); ok && contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead) == nativeui.SupportAvailable {
+			result.Actions = append(result.Actions, nativeui.Action{ID: "read", Label: "Read clipboard", Leading: true})
+			result.Text += " Read clipboard reports the number of UTF-8 bytes in the text."
+		}
+		return result, err
+	}
+	route.Actions["read"] = func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		called(path + " read")
+		return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "read-clipboard", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}}}, nil
+	}
+	route.Services["read-clipboard"] = func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+		called(path + " read-clipboard-result")
+		if result.Status == nativeui.EffectCompleted {
+			return nativeui.Result{Announcement: fmt.Sprintf("Read %d bytes of clipboard text.", len(result.Clipboard.Text))}, nil
+		}
+		return nativeui.Result{Announcement: "Could not read clipboard text."}, nil
+	}
+	return route
 }
 
 func serviceRoute(path, title, text, action, label string, capability nativeui.Capability, request nativeui.ServiceRequest, called func(string)) nativeui.Route {
