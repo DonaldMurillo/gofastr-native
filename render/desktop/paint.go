@@ -96,6 +96,7 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	}
 	w.drawTooltip(p, time.Now())
 	w.previews.releaseHidden()
+	w.publishFileDrops()
 	w.drewFrame()
 }
 

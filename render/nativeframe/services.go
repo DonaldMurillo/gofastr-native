@@ -160,6 +160,6 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 			return
 		}
 		// Read completion even if the result acknowledgement was lost.
-		c.complete(request, s, 1, submitted, outcome.Message)
+		c.complete(request, s, 1, submitted, outcome.Message, nil)
 	})
 }

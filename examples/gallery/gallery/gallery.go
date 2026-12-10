@@ -580,6 +580,10 @@ func filesRoute(called func(string)) nativeui.Route {
 			screen.Actions = append(screen.Actions,
 				nativeui.Action{ID: "stream-export", Label: "Export 2 MiB sample"},
 				nativeui.Action{ID: "stream-import", Label: "Import large file"})
+			if contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable {
+				screen.FileDropAction = "stream-import"
+				screen.Prompt = "Drop one file up to 64 MiB onto this pane."
+			}
 		}
 		return screen, nil
 	}, Actions: map[string]nativeui.Handle{
