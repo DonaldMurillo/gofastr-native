@@ -1,11 +1,14 @@
 package desktop
 
 import (
+	"context"
 	"runtime"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
@@ -17,7 +20,9 @@ func TestScreenServiceActions(t *testing.T) {
 	windows := runtime.GOOS == "windows"
 	if (services.ReadClipboard != nil) != windows || (services.WriteClipboard != nil) != windows ||
 		(services.ReadClipboardImage != nil) != windows || (services.WriteClipboardImage != nil) != windows ||
-		(services.OpenURL != nil) != windows {
+		(services.OpenURL != nil) != windows || (services.KeepAwake != nil) != windows ||
+		(services.ReadDeviceInfo != nil) != windows || (services.ReadDeviceBattery != nil) != windows ||
+		(services.ReadDeviceLocale != nil) != windows {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
 	}
 
@@ -91,5 +96,110 @@ func TestScreenServiceActions(t *testing.T) {
 	}
 	if err := h.w.controller.Shutdown(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
+	var outcomes []nativeui.ServiceResult
+	var rt *nativeui.Runtime
+	uiApp, err := nativeui.New("/", nativeui.Route{
+		Path: "/",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title: "Device", Text: "GPU device services",
+				Actions: []nativeui.Action{
+					{ID: "info", Label: "Info", Primary: true},
+					{ID: "battery", Label: "Battery"},
+					{ID: "locale", Label: "Locale"},
+					{ID: "awake", Label: "Keep awake"},
+					{ID: "sleep", Label: "Allow sleep"},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"info": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "device", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}}}, nil
+			},
+			"battery": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "device", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}}}, nil
+			},
+			"locale": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "device", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadLocale}}}, nil
+			},
+			"awake": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "device", KeepAwake: &keepawake.Request{Enabled: true}}}, nil
+			},
+			"sleep": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "device", KeepAwake: &keepawake.Request{Enabled: false}}}, nil
+			},
+		},
+		Services: map[string]nativeui.ServiceRespond{"device": func(_ context.Context, _ nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
+			outcomes = append(outcomes, outcome)
+			return nativeui.Result{Announcement: outcome.Message}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := nativeframe.App{
+		Name: "Device", ID: "dev.example.device",
+		Start: func(string) error {
+			var err error
+			rt, err = nativeui.NewRuntime(uiApp, nativeui.RuntimeOptions{})
+			return err
+		},
+		Stop:    func() error { return nil },
+		Root:    func() string { return uiApp.Root() },
+		Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
+	}
+	h := &screensHarness{t: t}
+	h.w = newScreens(app, t.TempDir(), func(work func() func()) { work()() }, func(_ time.Duration, run func()) func() bool {
+		h.timers = append(h.timers, run)
+		return func() bool { return true }
+	}, nil, nil)
+	var awakeCalls []bool
+	sampleInfo := deviceinfo.Info{Platform: "windows", Manufacturer: "Contoso", Model: "Desk", OSVersion: "10.0.22631", Locale: "en-US"}
+	sampleBattery := deviceinfo.Battery{State: deviceinfo.UnknownState, PowerSource: deviceinfo.AC}
+	sampleLocale := deviceinfo.Locale{LanguageTag: "en-US", TimeZone: "America/New_York"}
+	h.w.services = nativeframe.DesktopServices{
+		KeepAwake: func(enabled bool) bool {
+			awakeCalls = append(awakeCalls, enabled)
+			return true
+		},
+		ReadDeviceInfo: func() nativeui.ServiceResult {
+			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Info: &sampleInfo}}
+		},
+		ReadDeviceBattery: func() nativeui.ServiceResult {
+			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Battery: &sampleBattery}}
+		},
+		ReadDeviceLocale: func() nativeui.ServiceResult {
+			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &sampleLocale}}
+		},
+	}
+	h.refresh()
+	h.w.controller.Action(0, "info")
+	h.w.controller.Action(0, "battery")
+	h.w.controller.Action(0, "locale")
+	h.w.controller.Action(0, "awake")
+	if len(outcomes) != 4 ||
+		*outcomes[0].DeviceInfo.Info != sampleInfo ||
+		*outcomes[1].DeviceInfo.Battery != sampleBattery ||
+		*outcomes[2].DeviceInfo.Locale != sampleLocale ||
+		outcomes[3].Status != nativeui.EffectCompleted {
+		t.Fatalf("unexpected GPU outcomes: %+v", outcomes)
+	}
+	if !slices.Equal(awakeCalls, []bool{true}) {
+		t.Fatalf("keep-awake calls before teardown = %v", awakeCalls)
+	}
+	// View teardown runs before Ebiten exits and releases keep-awake once.
+	if h.view.teardown == nil {
+		t.Fatal("missing GPU view teardown hook")
+	}
+	h.view.teardown()
+	if err := h.w.controller.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(awakeCalls, []bool{true, false}) {
+		t.Fatalf("keep-awake calls after teardown/shutdown = %v", awakeCalls)
 	}
 }

@@ -93,6 +93,7 @@ func (c *Controller) liveTarget() *session {
 // changed redraws the window and starts or stops watching to match what
 // is now on view.
 func (c *Controller) changed() {
+	c.syncKeepAwake()
 	c.surface.Changed()
 	c.updateLive()
 }

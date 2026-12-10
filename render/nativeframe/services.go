@@ -4,6 +4,8 @@ import (
 	"context"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -33,6 +35,12 @@ type DesktopServices struct {
 	RecognizeText func(context.Context, ocr.Request, func(ocr.Result, error))
 	// ShareFiles handles requests that include documents, with the same answer contract.
 	ShareFiles func(request sharing.Request, answer func(nativeui.EffectStatus))
+	// KeepAwake enables or clears the window thread's continuous keep-awake request.
+	KeepAwake func(enabled bool) bool
+	// ReadDeviceInfo, ReadDeviceBattery and ReadDeviceLocale read on-demand snapshots.
+	ReadDeviceInfo    func() nativeui.ServiceResult
+	ReadDeviceBattery func() nativeui.ServiceResult
+	ReadDeviceLocale  func() nativeui.ServiceResult
 }
 
 func (services DesktopServices) advertise(hello *nativeui.Hello) {
@@ -73,6 +81,18 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.PrintPDF != nil {
 		add(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)
 	}
+	if services.KeepAwake != nil {
+		add(nativeui.CapabilityKeepAwake, keepawake.Set)
+	}
+	if services.ReadDeviceInfo != nil {
+		add(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadInfo))
+	}
+	if services.ReadDeviceBattery != nil {
+		add(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadBattery))
+	}
+	if services.ReadDeviceLocale != nil {
+		add(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale))
+	}
 }
 
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
@@ -87,6 +107,8 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 			return
 		}
 		services.PrintPDF(*request.Print, func(status nativeui.EffectStatus) { answer(printResult(status)) })
+	case request.DeviceInfo != nil:
+		answer(services.deviceInfo(*request.DeviceInfo))
 	case request.Clipboard != nil:
 		answer(services.clipboard(*request.Clipboard))
 	case request.Share != nil:
@@ -167,6 +189,30 @@ func clipboardReadResult(request sharing.Clipboard, outcome nativeui.ServiceResu
 	return outcome
 }
 
+func (services DesktopServices) deviceInfo(request deviceinfo.Request) nativeui.ServiceResult {
+	var read func() nativeui.ServiceResult
+	switch request.Operation {
+	case deviceinfo.ReadInfo:
+		read = services.ReadDeviceInfo
+	case deviceinfo.ReadBattery:
+		read = services.ReadDeviceBattery
+	case deviceinfo.ReadLocale:
+		read = services.ReadDeviceLocale
+	}
+	if read == nil {
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "This window does not support the requested device snapshot."}
+	}
+	outcome := read()
+	if outcome.Status != nativeui.EffectCompleted {
+		outcome.DeviceInfo = nil
+		return outcome
+	}
+	if outcome.DeviceInfo == nil || request.Accept(*outcome.DeviceInfo) != nil {
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device returned an invalid snapshot."}
+	}
+	return outcome
+}
+
 func shareResult(status nativeui.EffectStatus, withFiles bool) nativeui.ServiceResult {
 	switch status {
 	case nativeui.EffectCompleted:
@@ -215,6 +261,14 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	}
 	if service.OCR != nil {
 		c.recognizeText(s, id, answer)
+		return
+	}
+	if service.KeepAwake != nil {
+		if err := service.Validate(); err != nil {
+			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."})
+			return
+		}
+		c.performKeepAwake(s, *service.KeepAwake, answer)
 		return
 	}
 	c.services.perform(service, answer)

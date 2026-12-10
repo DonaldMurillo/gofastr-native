@@ -179,6 +179,7 @@ type Controller struct {
 	fileDrop       bool
 	servicePending bool
 	ocr            *textRecognition
+	keepAwakeOwner *session
 	services       DesktopServices
 	status         string
 	started        bool
@@ -306,8 +307,10 @@ func (c *Controller) Started() bool { return c.started }
 // once, after Close lets the window go.
 func (c *Controller) Shutdown() error {
 	if c.startDone == nil {
+		c.ReleaseKeepAwake()
 		return nil
 	}
+	c.ReleaseKeepAwake()
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
 	}
@@ -362,6 +365,7 @@ func (c *Controller) Frame(wide bool) Frame {
 		// The window has room for more or fewer screens: the list on
 		// view may be another one.
 		c.wide = wide
+		c.syncKeepAwake()
 		c.updateLive()
 	}
 	frame := Frame{Title: c.app.Name, ActiveTab: -1, Busy: c.busy}
@@ -1355,6 +1359,9 @@ func (c *Controller) requery(s *session) {
 // that are still there. The screen above, opened from one of fresh's
 // rows, finds its row again.
 func (c *Controller) adopt(old, fresh *session) {
+	if c.keepAwakeOwner == old {
+		c.keepAwakeOwner = fresh
+	}
 	fresh.row, fresh.destination, fresh.rowID, fresh.listKey = old.row, old.destination, old.rowID, old.listKey
 	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
 		fresh.selectedID = old.selectedID
@@ -1672,6 +1679,9 @@ func (c *Controller) closeSession(s *session) {
 	}
 	s.closed = true
 	s.secure = nil
+	if c.keepAwakeOwner == s {
+		c.ReleaseKeepAwake()
+	}
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()

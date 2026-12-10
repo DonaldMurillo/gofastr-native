@@ -46,6 +46,8 @@ type View struct {
 	appMenu screenAppMenu
 	// notificationArea describes the opt-in Windows notification-area menu.
 	notificationArea screenNotificationArea
+	// teardown runs on window exit while the main UI thread is still live.
+	teardown func()
 }
 
 // Button is a push button. With an Icon the GPU window knows, it shows

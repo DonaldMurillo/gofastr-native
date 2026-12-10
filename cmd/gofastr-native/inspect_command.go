@@ -157,11 +157,13 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text")
+			setSupport(caps, "available", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
-				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
+				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},
+				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilityKeepAwake):  {keepawake.Set},
+				string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
 			}
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}

@@ -144,7 +144,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	windowsOperations := make(map[string][]string)
 	windowsGPUOperations := make(map[string][]string)
-	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
+	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (?:string\()?(\w+)\.(\w+)\)?\)`)
 	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
 		sourcePath := "device/" + match[2] + "/" + match[2] + ".go"
 		operations := windowsOperations
@@ -154,7 +154,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			// OCR is Windows GPU only; both Windows renderers print.
 			operations = windowsGPUOperations
 		}
-		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
+		operation := regexp.MustCompile(`\b` + match[3] + `\s+(?:\w+\s+)?=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
 		capability := constants[match[1]]
 		if len(operation) != 2 || capability == "" {
 			t.Fatalf("could not resolve %s", match[0])

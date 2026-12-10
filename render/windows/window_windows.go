@@ -1687,12 +1687,16 @@ func (w *window) close() {
 	w.removeNotificationIcon()
 	showWindow.Call(w.hwnd, 0)
 	if w.controller != nil {
+		w.controller.ReleaseKeepAwake()
 		_ = w.controller.Shutdown()
 	}
 	w.destroy()
 }
 
 func (w *window) destroy() {
+	if w.controller != nil {
+		w.controller.ReleaseKeepAwake()
+	}
 	if w.cancelPrint != nil {
 		w.cancelPrint()
 		w.printWorkers.Wait()
