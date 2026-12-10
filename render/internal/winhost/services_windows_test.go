@@ -11,7 +11,7 @@ func TestServicesRequireValidURLAndWindowOwner(t *testing.T) {
 	services := Services(func(run func(uintptr)) {
 		owners++
 		run(0)
-	})
+	}, func(run func()) { run() })
 	if services.OpenURL("file:///example") || owners != 0 {
 		t.Fatal("the invalid URL reached the window thread")
 	}

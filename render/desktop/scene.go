@@ -48,6 +48,7 @@ type scene struct {
 	// inScroll and scrollClip describe the scroll area being placed.
 	inScroll   string
 	scrollClip image.Rectangle
+	fileDrops  []fileDropArea
 }
 
 // set reconciles control state by key. Reordering a node keeps its state.
@@ -196,6 +197,8 @@ func (s *scene) layout(size image.Point) {
 	s.size, s.dirty = size, false
 	clear(s.items)
 	s.items = s.items[:0]
+	clear(s.fileDrops)
+	s.fileDrops = s.fileDrops[:0]
 	window := image.Rectangle{Max: size}
 	s.place(s.root, window)
 	for i := 0; i < len(s.dialogs); i++ {
@@ -204,6 +207,12 @@ func (s *scene) layout(size image.Point) {
 		// A dialog in a scroll area still covers the whole window.
 		item.scroll, item.clip = "", image.Rectangle{}
 		s.items = append(s.items, item)
+		// Only the top modal panel can receive a file while a dialog is open.
+		clear(s.fileDrops)
+		s.fileDrops = s.fileDrops[:0]
+		if item.node.dropFile != nil {
+			s.fileDrops = append(s.fileDrops, fileDropArea{box: item.split, drop: item.node.dropFile})
+		}
 		s.inDialog = item.node.key
 		s.place(item.node.children[1], item.split)
 	}
@@ -265,6 +274,9 @@ func (s *scene) place(node Node, box image.Rectangle) {
 	if node.height > 0 {
 		box.Max.Y = min(box.Max.Y, box.Min.Y+node.height)
 	}
+	if node.dropFile != nil && node.kind != dialogNode {
+		s.fileDrops = append(s.fileDrops, fileDropArea{box: box, drop: node.dropFile})
+	}
 	if node.padding > 0 {
 		box = box.Inset(min(node.padding, min(box.Dx(), box.Dy())/2))
 	}
@@ -311,6 +323,11 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		}
 		s.items = append(s.items, item)
 	}
+}
+
+type fileDropArea struct {
+	box  image.Rectangle
+	drop func(path string)
 }
 
 // scrollBarWidth is the width of the bar a scroll area keeps at its right
