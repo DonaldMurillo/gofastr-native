@@ -39,7 +39,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Background refresh](background-refresh.md): periodic work while the iOS or Android app is closed.
 - [Files](files-services.md)
 - [Photos](photos-services.md)
-- [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS and Android.
+- [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS and Android, and selected-image scanning in compatible WebViews.
 - [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
 - [Location](location.md): opt-in iOS permission, current position and bounded foreground updates.
