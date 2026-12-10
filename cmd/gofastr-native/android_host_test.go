@@ -40,15 +40,12 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "CalendarEvents"} {
+	for _, class := range []string{"DeviceLocation", "CalendarEvents", "Contacts", "ThermalStatus", "ThermalStatus$Api29"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", "Contacts.class")); err != nil {
-		t.Fatalf("Contacts.java was not compiled: %v", err)
-	}
-	t.Log("SDK javac compiled DeviceLocation.java, CalendarEvents.java and Contacts.java against generated Go bindings")
+	t.Log("SDK javac compiled DeviceLocation.java, CalendarEvents.java, Contacts.java and ThermalStatus.java against generated Go bindings")
 	entries, _ := renderandroid.Sources.ReadDir(".")
 	for _, entry := range entries {
 		want, _ := renderandroid.Sources.ReadFile(entry.Name())

@@ -3,7 +3,12 @@ package main
 import "testing"
 
 func TestAndroidAppEventRelayWithFakeBatteryBroadcasts(t *testing.T) {
-	runAndroidAppEventChecks(t, "BatteryEventChecks", []string{"DeviceInfo.java"}, map[string]string{
+	runAndroidDeviceEventChecks(t, "BatteryEventChecks", androidBatteryEventChecks)
+}
+
+func runAndroidDeviceEventChecks(t *testing.T, class, source string) {
+	t.Helper()
+	runAndroidAppEventChecks(t, class, []string{"DeviceInfo.java", "ThermalStatus.java"}, map[string]string{
 		"BroadcastReceiver.java": `package android.content;
 public abstract class BroadcastReceiver {
     public boolean initial;
@@ -14,7 +19,7 @@ public abstract class BroadcastReceiver {
 import android.os.PowerManager;
 public class Context {
     public static final String POWER_SERVICE = "power";
-    public final PowerManager power = new PowerManager();
+    public PowerManager power = new PowerManager();
     public Intent sticky;
     public BroadcastReceiver receiver;
     public int registrations, removals, reads;
@@ -66,7 +71,7 @@ public class IntentFilter {
 		"Build.java": `package android.os;
 public class Build {
     public static final String MANUFACTURER = "test", MODEL = "test";
-    public static class VERSION { public static final String RELEASE = "14"; public static final int SDK_INT = 34; }
+    public static class VERSION { public static final String RELEASE = "14"; public static int SDK_INT = 34; }
 }`,
 		"BatteryManager.java": `package android.os;
 public class BatteryManager {
@@ -74,13 +79,8 @@ public class BatteryManager {
     public static final int BATTERY_STATUS_CHARGING=2, BATTERY_STATUS_DISCHARGING=3, BATTERY_STATUS_NOT_CHARGING=4, BATTERY_STATUS_FULL=5;
     public static final int BATTERY_PLUGGED_AC=1, BATTERY_PLUGGED_USB=2, BATTERY_PLUGGED_WIRELESS=4;
 }`,
-		"PowerManager.java": `package android.os;
-public class PowerManager {
-    public static final String ACTION_POWER_SAVE_MODE_CHANGED = "power-save";
-    public boolean saving;
-    public boolean isPowerSaveMode() { return saving; }
-}`,
-		"BatteryEventChecks.java": androidBatteryEventChecks,
+		"PowerManager.java": androidEventPowerManager,
+		class + ".java":     source,
 	})
 }
 
@@ -104,7 +104,7 @@ public class BatteryEventChecks {
     final List<String> phases = new ArrayList<>();
     final List<JSONObject> changes = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            null, change -> DeviceInfo.observeBattery(context, change));
+            null, change -> DeviceInfo.observeBattery(context, change), null);
     long generation = 1;
     boolean wanted, hostLost;
 

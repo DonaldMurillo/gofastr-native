@@ -203,7 +203,12 @@ public final class Services {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));
             }
-            else if(request.has("deviceInfo")) finish(DeviceInfo.snapshot(host,request.getJSONObject("deviceInfo")));
+            else if(request.has("deviceInfo")) {
+                JSONObject snapshot = request.getJSONObject("deviceInfo");
+                finish("thermal".equals(snapshot.optString("operation"))
+                        ? ThermalStatus.snapshot(host, snapshot)
+                        : DeviceInfo.snapshot(host, snapshot));
+            }
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));

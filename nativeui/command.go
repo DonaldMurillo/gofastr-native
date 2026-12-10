@@ -30,6 +30,7 @@ type Command struct {
 	Lifecycle       LifecycleState      `json:"lifecycle,omitempty"`
 	NetworkChange   *network.Result     `json:"networkChange,omitempty"`
 	BatteryChange   *deviceinfo.Battery `json:"batteryChange,omitempty"`
+	ThermalChange   *deviceinfo.Thermal `json:"thermalChange,omitempty"`
 	EventGeneration uint64              `json:"eventGeneration,omitempty"`
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
@@ -76,6 +77,10 @@ type Reply struct {
 	AppEvents      bool              `json:"appEvents,omitempty"`
 	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
 	BatteryWatch   *BatteryWatch     `json:"batteryWatch,omitempty"`
+	// ThermalEvents confirms the app runtime implements thermal event commands.
+	// Older runtimes can echo operation names without implementing them.
+	ThermalEvents bool          `json:"thermalEvents,omitempty"`
+	ThermalWatch  *ThermalWatch `json:"thermalWatch,omitempty"`
 }
 
 // NetworkWatch tells the renderer whether Go wants a foreground observation.
@@ -88,3 +93,7 @@ type NetworkWatch struct {
 // BatteryWatch tells the renderer whether Go wants a foreground battery
 // observation. The generation fences callbacks from a stopped observer.
 type BatteryWatch NetworkWatch
+
+// ThermalWatch tells the renderer whether Go wants a foreground thermal
+// observation. The generation fences callbacks from a stopped observer.
+type ThermalWatch NetworkWatch
