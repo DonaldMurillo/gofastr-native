@@ -212,6 +212,7 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 }
 
 const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+const secureTextUnavailable = "This screen needs a secure text field. Open it in the Windows native or GPU renderer."
 const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
 const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
 
@@ -220,6 +221,8 @@ func unavailableField(screen nativeui.Screen) string {
 		switch requirement.Capability {
 		case nativeui.CapabilityNumberField:
 			return numberFieldUnavailable
+		case nativeui.CapabilitySecureTextField:
+			return secureTextUnavailable
 		case nativeui.CapabilitySlider:
 			return sliderUnavailable
 		case nativeui.CapabilitySectionedList:

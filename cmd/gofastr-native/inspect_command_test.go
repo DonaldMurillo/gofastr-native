@@ -782,7 +782,8 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
 	}
-	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/lists/sections": "sectioned-list/v1"} {
+	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
+		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1", "/lists/sections": "sectioned-list/v1"} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
 		}
@@ -796,7 +797,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 }
 
 func TestInspectWindowsFormFieldProfiles(t *testing.T) {
-	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1"} {
+	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1", "secure-text": "secure-text-field/v1"} {
 		if !slices.Contains(inspectFieldKinds, kind) {
 			t.Errorf("%s fields are missing from inspect output", kind)
 		}
