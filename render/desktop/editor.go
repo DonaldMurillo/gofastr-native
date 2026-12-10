@@ -188,12 +188,17 @@ func (w *gpuWindow) confirmInput() {
 }
 
 func (w *gpuWindow) startInput(key string) {
+	item, ok := w.scene.find(key)
+	// Secure inputs use direct keyboard characters. Starting a composer on
+	// Windows would associate the input method with the window again.
+	if !ok || !item.isText() || item.node.value.(Field).secure {
+		return
+	}
 	w.text.key = key
 	w.text.composer = textinput.Composer{
 		OnNewSession: func() *textinput.SessionOptions {
 			item, ok := w.scene.find(key)
-			if !ok || !item.editable() {
-				// A read-only field starts no input method session.
+			if !ok || !item.editable() || item.node.value.(Field).secure {
 				return nil
 			}
 			b := item.state.edit
@@ -212,13 +217,10 @@ func (w *gpuWindow) startInput(key string) {
 			}
 			caret.X = max(clip.Min.X, min(caret.X, clip.Max.X))
 			caret.Y = max(clip.Min.Y, min(caret.Y, clip.Max.Y))
-			options := &textinput.SessionOptions{
-				CaretBounds: w.deviceScale.rect(image.Rectangle{Min: caret, Max: caret.Add(image.Pt(2, textLineHeight))}),
+			return &textinput.SessionOptions{
+				CaretBounds:     w.deviceScale.rect(image.Rectangle{Min: caret, Max: caret.Add(image.Pt(2, textLineHeight))}),
+				TextBeforeCaret: b.value[:start], TextAfterCaret: b.value[end:],
 			}
-			if !item.node.value.(Field).secure {
-				options.TextBeforeCaret, options.TextAfterCaret = b.value[:start], b.value[end:]
-			}
-			return options
 		},
 		OnComposition: func(c *textinput.Composition) {
 			start, end := c.SelectionRangeInBytes()
@@ -236,15 +238,17 @@ func (w *gpuWindow) startInput(key string) {
 // carrying the IME's target-clause selection, or an empty one when the IME
 // cancelled. The clause range is clamped because IME offsets are untrusted.
 func (w *gpuWindow) preeditChanged(key, text string, selStart, selEnd int) {
+	item, ok := w.scene.find(key)
+	if !ok || !item.isText() || item.node.value.(Field).secure {
+		return
+	}
 	selStart, selEnd = max(0, min(selStart, len(text))), max(0, min(selEnd, len(text)))
 	if selStart > selEnd {
 		selStart, selEnd = selEnd, selStart
 	}
 	w.text.preedit, w.text.preeditStart, w.text.preeditEnd = text, selStart, selEnd
 	if text != "" {
-		if item, ok := w.scene.find(key); ok && item.isText() {
-			w.revealPreedit(item)
-		}
+		w.revealPreedit(item)
 	}
 }
 
@@ -255,17 +259,30 @@ func (w *gpuWindow) preeditChanged(key, text string, selStart, selEnd int) {
 // checked against the current buffer so a stale session cannot corrupt it.
 func (w *gpuWindow) commitInput(key, text string, replaced bool, prefix, suffix string) {
 	item, ok := w.scene.find(key)
-	if !ok || !item.editable() {
+	if !ok || !item.editable() || item.node.value.(Field).secure {
 		return
 	}
 	b := item.state.edit
 	start, end := b.selection()
-	if replaced && !item.node.value.(Field).secure {
+	if replaced {
 		start, end = len(prefix), len(b.value)-len(suffix)
 	}
 	if start >= 0 && end >= start && end <= len(b.value) {
 		w.replaceInput(item, start, end, text)
 	}
+}
+
+func (w *gpuWindow) insertSecureInput(key string, chars []rune) bool {
+	if len(chars) == 0 || key != w.scene.focus {
+		return false
+	}
+	item, ok := w.scene.find(key)
+	if !ok || !item.editable() || !item.node.value.(Field).secure {
+		return false
+	}
+	start, end := item.state.edit.selection()
+	w.replaceInput(item, start, end, string(chars))
+	return true
 }
 
 func (w *gpuWindow) replaceInput(item placedNode, start, end int, value string) {
@@ -306,14 +323,21 @@ func (w *gpuWindow) inputKeys() bool {
 	if w.drag == item.node.key {
 		return true
 	}
-	w.resumeInput(item)
-	handled, err := w.text.composer.Update()
-	if err != nil {
-		w.err = err
-		return true
-	}
-	if handled {
-		return true
+	if item.node.value.(Field).secure {
+		w.confirmInput()
+		if w.insertSecureInput(item.node.key, ebiten.AppendInputChars(nil)) {
+			return true
+		}
+	} else {
+		w.resumeInput(item)
+		handled, err := w.text.composer.Update()
+		if err != nil {
+			w.err = err
+			return true
+		}
+		if handled {
+			return true
+		}
 	}
 	item, ok = w.scene.find(w.scene.focus)
 	if !ok || !item.isText() || !item.focusable() {
@@ -409,7 +433,9 @@ func (w *gpuWindow) inputKeys() bool {
 	// Restart now so the very next character goes to the new caret session.
 	if next, ok := w.scene.find(w.scene.focus); w.err == nil && w.text.key == "" && ok && next.isText() && next.focusable() {
 		w.startInput(next.node.key)
-		_, w.err = w.text.composer.Update()
+		if w.text.key != "" {
+			_, w.err = w.text.composer.Update()
+		}
 	}
 	return true
 }
