@@ -112,7 +112,8 @@ independent one-shot or periodic Go handlers. Declare their names with
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
 - [Local reminders](#local-reminders) use the app's notification channel and
-  inexact alarms. Android supports one-shot and opt-in repeating schedules.
+  inexact alarms. Android supports one-shot, opt-in repeating schedules, and
+  up to three notification action buttons.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
   the native Android renderer; `--location-usage` is optional and unused on
@@ -356,12 +357,16 @@ replace the current contents with an empty plain-text item.
 
 ## Local reminders
 
-Native Android advertises `repeating-notifications/v1` alongside
-`notifications/v1`. Check `nativeui.CapabilityRepeatingNotifications` in the
-negotiated contract before offering a repeating reminder. The runtime rejects a
-repeat request if the renderer did not advertise support. A Go action can return
-the following request after registering its service ID and destination route.
-Use a future date and time on the device.
+Native Android advertises `repeating-notifications/v1` and
+`notification-actions/v1` alongside `notifications/v1`. Check
+`nativeui.CapabilityRepeatingNotifications` before offering a repeating
+reminder and `nativeui.CapabilityNotificationActions` before attaching action
+buttons. The runtime rejects a repeat or action-button request with
+`unsupported` if the renderer did not advertise available support for it. Plain
+reminders without `Repeat` or `Actions` continue to require only
+`notifications/v1`. A Go action can return the following request after
+registering its service ID and every destination route. Use a future date and
+time on the device.
 
 ```go
 return nativeui.Result{Service: &nativeui.ServiceRequest{
@@ -374,9 +379,31 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
         Date:       date,
         Time:       clock,
         Repeat:     notifications.RepeatEvery7Days,
+        Actions: []notifications.Action{
+            {ID: "open", Label: "Open note", Route: "/notes/42"},
+            {ID: "snooze", Label: "Snooze", Route: "/notes/42?action=snooze"},
+        },
     },
 }}, nil
 ```
+
+`Actions` is optional and only valid on `notifications.Schedule` (`Cancel` and
+`Status` reject non-empty actions). A reminder may include at most three
+actions (`notifications.MaxActions`), matching Android's visible notification
+action button limit; Android displays at most three action buttons on a
+notification and may truncate long button labels depending on screen width and
+font scale. Each action requires a non-empty unique token `ID` (at most 64
+bytes), a non-empty plain-text `Label` (at most 48 UTF-8 bytes without control
+characters), and a local `Route` registered on the Go `nativeui.App`.
+
+Each delivered action attaches a distinct immutable `PendingIntent` with its
+own request code per `(identifier, action index)` so buttons never overwrite
+each other. Persisted reminder records keep their actions across repeating
+deliveries and boot/app-update restores, and `Cancel` removes the stored
+record and displayed notification. Tapping either the notification body or an
+action button cancels the displayed notification and opens the validated local
+route through `GofastrActivity`'s guarded navigation path on both cold launch
+and warm resume; unregistered routes are never bypassed.
 
 `RepeatEvery24Hours` and `RepeatEvery7Days` are fixed intervals. Omit
 `Repeat` for a one-shot reminder. Android interprets the first

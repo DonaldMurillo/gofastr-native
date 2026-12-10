@@ -96,9 +96,14 @@ when support is unavailable: the adapter returns `unsupported` through the
 typed result so Go can render status. `Screen.Requires` still enforces hard
 capability requirements before a screen opens.
 
-Repeating reminders require `repeating-notifications/v1`. The runtime checks
-for available support before admitting a repeat so older hosts cannot silently
-schedule a one-shot reminder. See [Android local reminders](../android.md#local-reminders).
+Repeating reminders require `repeating-notifications/v1`, and notification
+action buttons require `notification-actions/v1`. The runtime checks for
+available support before admitting a repeat or action buttons so renderers
+without support (including UIKit, WebView, and older hosts) fail explicitly
+with `unsupported` instead of silently dropping the repeat or buttons. Android
+displays at most three action buttons per notification (`notifications.MaxActions`),
+and every action route must be registered on the Go app. See
+[Android local reminders](../android.md#local-reminders).
 
 ### Reading clipboard text
 

@@ -294,9 +294,16 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
 		}
-		if result.Service.Notification != nil && result.Service.Notification.Route != "" {
-			if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
-				return Response{}, err
+		if result.Service.Notification != nil {
+			if result.Service.Notification.Route != "" {
+				if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
+					return Response{}, err
+				}
+			}
+			for _, action := range result.Service.Notification.Actions {
+				if _, err := app.Resolve(action.Route); err != nil {
+					return Response{}, err
+				}
 			}
 		}
 		response.Service = cloneService(result.Service)

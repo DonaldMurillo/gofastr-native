@@ -84,13 +84,31 @@ public class NotificationChannel {
     public NotificationChannel(String id, String name, int importance) { this.importance = importance; }
     public int getImportance() { return importance; }
 }
+--- android/graphics/drawable/Icon.java
+package android.graphics.drawable;
+public class Icon {}
 --- android/app/Notification.java
 package android.app;
 import android.content.Context;
+import android.graphics.drawable.Icon;
+import java.util.ArrayList;
+import java.util.List;
 public class Notification {
     PendingIntent tap;
+    final List<Action> actions = new ArrayList<>();
     public static class BigTextStyle {
         public BigTextStyle bigText(String value) { return this; }
+    }
+    public static class Action {
+        public final CharSequence title;
+        public final PendingIntent actionIntent;
+        Action(CharSequence title, PendingIntent actionIntent) { this.title = title; this.actionIntent = actionIntent; }
+        public static class Builder {
+            private final CharSequence title;
+            private final PendingIntent intent;
+            public Builder(Icon icon, CharSequence title, PendingIntent intent) { this.title = title; this.intent = intent; }
+            public Action build() { return new Action(title, intent); }
+        }
     }
     public static class Builder {
         private final Notification value = new Notification();
@@ -102,6 +120,7 @@ public class Notification {
         public Builder setStyle(BigTextStyle style) { return this; }
         public Builder setAutoCancel(boolean enabled) { return this; }
         public Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+        public Builder addAction(Action action) { value.actions.add(action); return this; }
         public Notification build() { return value; }
     }
 }
@@ -450,5 +469,11 @@ package org.json;
 public class JSONArray {
     private final java.util.List<Object> items = new java.util.ArrayList<>();
     public void put(Object value) { items.add(value); }
+    public int length() { return items.size(); }
+    public JSONObject optJSONObject(int index) {
+        if (index < 0 || index >= items.size()) return null;
+        Object item = items.get(index);
+        return item instanceof JSONObject ? (JSONObject) item : null;
+    }
     public String toString() { return items.toString(); }
 }

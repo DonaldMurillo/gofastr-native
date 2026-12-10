@@ -230,6 +230,9 @@ func (request ServiceRequest) capability() Capability {
 	case request.Push != nil:
 		return CapabilityPush
 	case request.Notification != nil:
+		if len(request.Notification.Actions) > 0 {
+			return CapabilityNotificationActions
+		}
 		if request.Notification.Repeat != "" {
 			return CapabilityRepeatingNotifications
 		}

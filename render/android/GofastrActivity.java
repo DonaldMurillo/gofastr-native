@@ -122,6 +122,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("open-url/v1", "available");
                 caps.put("keep-awake/v1", "available");
                 caps.put("repeating-notifications/v1", "available");
+                caps.put("notification-actions/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
@@ -367,7 +368,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private String routeFrom(Intent intent) {
         if(intent==null) return "";
-        if(intent.getBooleanExtra("gofastr.reminder", false) || intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
+        if(intent.getBooleanExtra("gofastr.reminder", false)) {
+            String route = ReminderReceiver.tapRoute(this, intent);
+            if (route == null) return "";
+            ReminderReceiver.dismissNotification(this, intent);
+            return localRoute(route);
+        }
+        if(intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
         if(!Intent.ACTION_VIEW.equals(intent.getAction()))return "";
         android.net.Uri uri=intent.getData();
         if(uri==null) return "";
@@ -438,6 +445,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, "notification-actions/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -445,6 +453,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
+                    advertised.remove("notification-actions/v1");
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -455,6 +464,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             advertised.remove("lifecycle/v1");
             advertised.remove("background-jobs/v1");
+            advertised.remove("notification-actions/v1");
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);

@@ -93,6 +93,7 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilityNavigation,
 		CapabilityNetwork,
 		CapabilityNotifications,
+		CapabilityNotificationActions,
 		CapabilityOAuthWebLogin,
 		CapabilityOpenURL,
 		CapabilityPhotos,

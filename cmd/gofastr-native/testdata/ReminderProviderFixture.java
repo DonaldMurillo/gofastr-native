@@ -1,4 +1,5 @@
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -26,6 +27,7 @@ class ReminderProviderFixture {
         new ReminderProviderFixture().validationAndPermission();
         new ReminderProviderFixture().replaceCancelAndDelivery();
         new ReminderProviderFixture().restore();
+        new ReminderProviderFixture().notificationActions();
     }
 
     void validationAndPermission() throws Exception {
@@ -143,6 +145,121 @@ class ReminderProviderFixture {
         host.prefs.edit().putString(ID, reminder("Expired one-shot", null).put("when", when).toString()).commit();
         ReminderReceiver.receive(host, new Intent(Intent.ACTION_BOOT_COMPLETED), when + 1);
         check(!ReminderReceiver.exists(host, ID) && host.alarms.active.isEmpty(), "expired one-shot restored");
+    }
+
+    void notificationActions() throws Exception {
+        JSONArray threeActions = actionsArray(
+            action("open", "Open note", "/notes/one"),
+            action("snooze_15", "Snooze 15m", "/notes/one?action=snooze"),
+            action("done:1", "Mark done", "/notes/one/complete")
+        );
+        JSONObject base = reminder("Action reminder", DAILY).put("actions", threeActions);
+        long when = ReminderReceiver.firstTime(base, 0);
+        ReminderReceiver.schedule(host, base, when);
+        Alarm original = alarm();
+
+        // Invalid actions are rejected before prompting or replacing the armed alarm.
+        reject(reminder("Too many", null).put("actions", actionsArray(
+            action("a1", "One", "/a"), action("a2", "Two", "/b"),
+            action("a3", "Three", "/c"), action("a4", "Four", "/d")
+        )), "Too many reminder actions");
+        reject(reminder("Duplicate id", null).put("actions", actionsArray(
+            action("dup", "One", "/a"), action("dup", "Two", "/b")
+        )), "Invalid reminder action identifier");
+        reject(reminder("Bad id", null).put("actions", actionsArray(
+            action("bad/id", "One", "/a")
+        )), "Invalid reminder action identifier");
+        reject(reminder("Empty label", null).put("actions", actionsArray(
+            action("open", "   ", "/a")
+        )), "Invalid reminder action label");
+        reject(reminder("Control label", null).put("actions", actionsArray(
+            action("open", "Open\nnow", "/a")
+        )), "Invalid reminder action label");
+        reject(reminder("External route", null).put("actions", actionsArray(
+            action("open", "Open", "https://example.com/a")
+        )), "Invalid reminder action route");
+        reject(reminder("Fragment route", null).put("actions", actionsArray(
+            action("open", "Open", "/notes/one#top")
+        )), "Invalid reminder action route");
+        reject(reminder("Non-array actions", null).put("actions", "open"), "Invalid reminder actions");
+        check(original == alarm() && host.prompts == 0, "invalid actions disturbed armed reminder");
+
+        // Delivery attaches all three Notification.Actions with distinct non-zero request codes.
+        receive(original, when);
+        check(host.notifications.posts == 1 && host.notifications.last != null, "action reminder did not post");
+        Notification firstPosted = host.notifications.last;
+        check(firstPosted.tap.requestCode == 0, "body tap must use request code 0");
+        check(firstPosted.actions.size() == 3, "expected 3 actions, got " + firstPosted.actions.size());
+        Set<Integer> seenCodes = new HashSet<>();
+        seenCodes.add(firstPosted.tap.requestCode);
+        String[] wantIds = {"open", "snooze_15", "done:1"};
+        String[] wantLabels = {"Open note", "Snooze 15m", "Mark done"};
+        String[] wantRoutes = {"/notes/one", "/notes/one?action=snooze", "/notes/one/complete"};
+        for (int i = 0; i < 3; i++) {
+            Notification.Action a = firstPosted.actions.get(i);
+            check(wantLabels[i].equals(a.title), "wrong action label at " + i);
+            check((a.actionIntent.flags & PendingIntent.FLAG_IMMUTABLE) != 0, "mutable action PendingIntent");
+            check((a.actionIntent.flags & PendingIntent.FLAG_UPDATE_CURRENT) != 0, "action PendingIntent missing UPDATE_CURRENT");
+            check(a.actionIntent.requestCode > 0 && seenCodes.add(a.actionIntent.requestCode), "colliding action request code");
+            check(wantRoutes[i].equals(ReminderReceiver.tapRoute(host, a.actionIntent.intent)), "wrong tapRoute at " + i);
+            check(wantIds[i].equals(ReminderReceiver.tapAction(host, a.actionIntent.intent)), "wrong tapAction at " + i);
+        }
+        check(ReminderReceiver.tapAction(host, firstPosted.tap.intent) == null, "body tap reported an action id");
+        check("/notes/one".equals(ReminderReceiver.tapRoute(host, firstPosted.tap.intent)), "body tap route broken");
+
+        // Different reminder identifiers also produce distinct action request codes.
+        for (int i = 0; i < 3; i++) {
+            check(ReminderReceiver.actionRequestCode("notes:one", i) != ReminderReceiver.actionRequestCode("notes:two", i),
+                "different reminder identifiers collided on request code " + i);
+        }
+
+        // Tapping an action cancels the displayed notification without disarming the next repeat.
+        host.notifications.cancelled = null;
+        Alarm nextRepeat = alarm();
+        ReminderReceiver.dismissNotification(host, firstPosted.actions.get(1).actionIntent.intent);
+        check(ID.equals(host.notifications.cancelled) && alarm() == nextRepeat, "action dismiss failed or disarmed repeat");
+
+        // Spoofed/invalid intents are rejected by tapRoute, tapAction and dismissNotification.
+        host.notifications.cancelled = null;
+        Intent wrongScheme = new Intent("launch").setData(new Uri.Builder().scheme("https").authority(host.getPackageName()).appendPath(ID).build())
+            .putExtra("gofastr.reminder", true).putExtra("route", "/notes/one");
+        Intent wrongHost = new Intent("launch").setData(new Uri.Builder().scheme("gofastr-reminder").authority("other.pkg").appendPath(ID).build())
+            .putExtra("gofastr.reminder", true).putExtra("route", "/notes/one");
+        Intent badIndex = new Intent("launch").setData(new Uri.Builder().scheme("gofastr-reminder").authority(host.getPackageName()).appendPath(ID).appendPath("action").appendPath("9").build())
+            .putExtra("gofastr.reminder", true).putExtra("gofastr.reminder.action", "open").putExtra("route", "/notes/one");
+        Intent missingActionId = new Intent("launch").setData(new Uri.Builder().scheme("gofastr-reminder").authority(host.getPackageName()).appendPath(ID).appendPath("action").appendPath("0").build())
+            .putExtra("gofastr.reminder", true).putExtra("route", "/notes/one");
+        Intent externalRoute = new Intent("launch").setData(new Uri.Builder().scheme("gofastr-reminder").authority(host.getPackageName()).appendPath(ID).appendPath("action").appendPath("0").build())
+            .putExtra("gofastr.reminder", true).putExtra("gofastr.reminder.action", "open").putExtra("route", "https://evil.example/x");
+        for (Intent bogus : new Intent[]{wrongScheme, wrongHost, badIndex, missingActionId, externalRoute}) {
+            check(ReminderReceiver.tapRoute(host, bogus) == null, "accepted spoofed intent");
+            check(ReminderReceiver.tapAction(host, bogus) == null, "accepted spoofed action");
+            ReminderReceiver.dismissNotification(host, bogus);
+            check(host.notifications.cancelled == null, "spoofed intent dismissed notification");
+        }
+
+        // Repeating reschedule and reboot restore retain persisted action buttons.
+        host.alarms.active.clear();
+        ReminderReceiver.receive(host, new Intent(Intent.ACTION_BOOT_COMPLETED), nextRepeat.when - 1);
+        Alarm restored = alarm();
+        receive(restored, nextRepeat.when);
+        check(host.notifications.posts == 2 && host.notifications.last.actions.size() == 3
+            && "Snooze 15m".equals(host.notifications.last.actions.get(1).title), "restore/repeat lost action buttons");
+
+        // Cancel cleans up persisted reminder record (including actions) and notification.
+        notification(JSON.object("operation", "cancel", "identifier", ID));
+        check(!ReminderReceiver.exists(host, ID) && host.alarms.active.isEmpty() && ID.equals(host.notifications.cancelled),
+            "cancel did not clean up reminder with actions");
+    }
+
+    static JSONObject action(String id, String label, String route) {
+        return JSON.object("id", id, "label", label, "route", route);
+    }
+
+    static JSONArray actionsArray(JSONObject... items) {
+        JSONArray array = new JSONArray();
+        for (JSONObject item : items) array.put(item);
+        return array;
     }
 
     void reject(JSONObject request, String message) throws Exception {
@@ -263,16 +380,23 @@ class ReminderProviderFixture {
     static class PendingIntent {
         static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4;
         final Context context;
+        final int requestCode;
         final Intent intent;
-        PendingIntent(Context context, Intent intent) { this.context = context; this.intent = intent; }
+        final int flags;
+        PendingIntent(Context context, int requestCode, Intent intent, int flags) {
+            this.context = context;
+            this.requestCode = requestCode;
+            this.intent = intent;
+            this.flags = flags;
+        }
         static PendingIntent getBroadcast(Context context, int code, Intent intent, int flags) {
             check((flags & FLAG_IMMUTABLE) != 0, "mutable alarm");
             List<String> key = intent.data.path;
             if ((flags & FLAG_NO_CREATE) != 0) return context.broadcasts.get(key);
-            return context.broadcasts.computeIfAbsent(key, ignored -> new PendingIntent(context, intent));
+            return context.broadcasts.computeIfAbsent(key, ignored -> new PendingIntent(context, code, intent, flags));
         }
         static PendingIntent getActivity(Context context, int code, Intent intent, int flags) {
-            return new PendingIntent(context, intent);
+            return new PendingIntent(context, code, intent, flags);
         }
         void cancel() { context.broadcasts.remove(intent.data.path); }
     }
@@ -297,6 +421,7 @@ class ReminderProviderFixture {
         boolean enabled = true;
         int posts;
         String title, tapRoute, cancelled;
+        Notification last;
         boolean areNotificationsEnabled() { return enabled; }
         NotificationChannel getNotificationChannel(String id) { return null; }
         void createNotificationChannel(NotificationChannel channel) {}
@@ -304,6 +429,7 @@ class ReminderProviderFixture {
         void notify(String id, int number, Notification n) {
             check(ID.equals(id), "wrong notification owner");
             posts++;
+            last = n;
             title = n.title;
             tapRoute = (String) n.tap.intent.extras.get("route");
         }
@@ -313,10 +439,23 @@ class ReminderProviderFixture {
         NotificationChannel(String id, String name, int importance) { this.importance = importance; }
         int getImportance() { return importance; }
     }
+    static class Icon {}
     static class Notification {
         String title;
         PendingIntent tap;
+        final List<Action> actions = new ArrayList<>();
         static class BigTextStyle { BigTextStyle bigText(String value) { return this; } }
+        static class Action {
+            final CharSequence title;
+            final PendingIntent actionIntent;
+            Action(CharSequence title, PendingIntent actionIntent) { this.title = title; this.actionIntent = actionIntent; }
+            static class Builder {
+                final CharSequence title;
+                final PendingIntent intent;
+                Builder(Icon icon, CharSequence title, PendingIntent intent) { this.title = title; this.intent = intent; }
+                Action build() { return new Action(title, intent); }
+            }
+        }
         static class Builder {
             final Notification value = new Notification();
             Builder(Context c) {}
@@ -327,27 +466,66 @@ class ReminderProviderFixture {
             Builder setStyle(BigTextStyle style) { return this; }
             Builder setAutoCancel(boolean cancel) { return this; }
             Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+            Builder addAction(Action action) { value.actions.add(action); return this; }
             Notification build() { return value; }
+        }
+    }
+    static class JSONArray {
+        final List<Object> items = new ArrayList<>();
+        JSONArray() {}
+        JSONArray(List<Object> copy) { items.addAll(copy); }
+        JSONArray put(Object value) { items.add(value); return this; }
+        int length() { return items.size(); }
+        JSONObject optJSONObject(int index) {
+            if (index < 0 || index >= items.size()) return null;
+            Object item = items.get(index);
+            return item instanceof JSONObject ? (JSONObject) item : null;
         }
     }
     static class JSONObject {
         static final List<Map<String, Object>> encoded = new ArrayList<>();
         final Map<String, Object> values;
         JSONObject() { values = new HashMap<>(); }
-        JSONObject(String text) { values = new HashMap<>(encoded.get(Integer.parseInt(text))); }
+        JSONObject(String text) { values = copyMap(encoded.get(Integer.parseInt(text))); }
+        static Map<String, Object> copyMap(Map<String, Object> source) {
+            Map<String, Object> out = new HashMap<>();
+            for (Map.Entry<String, Object> entry : source.entrySet()) {
+                Object v = entry.getValue();
+                if (v instanceof JSONArray) {
+                    JSONArray copied = new JSONArray();
+                    for (Object item : ((JSONArray) v).items) {
+                        copied.put(item instanceof JSONObject ? new JSONObject(item.toString()) : item);
+                    }
+                    out.put(entry.getKey(), copied);
+                } else if (v instanceof JSONObject) {
+                    out.put(entry.getKey(), new JSONObject(v.toString()));
+                } else {
+                    out.put(entry.getKey(), v);
+                }
+            }
+            return out;
+        }
         JSONObject put(String key, Object value) { values.put(key, value); return this; }
         boolean has(String key) { return values.containsKey(key); }
         Object opt(String key) { return values.get(key); }
+        JSONArray optJSONArray(String key) {
+            Object v = values.get(key);
+            return v instanceof JSONArray ? (JSONArray) v : null;
+        }
         String optString(String key) { return String.valueOf(values.getOrDefault(key, "")); }
         String getString(String key) { return (String) values.get(key); }
         long getLong(String key) { return (long) values.get(key); }
         @Override public String toString() {
-            encoded.add(new HashMap<>(values));
+            encoded.add(copyMap(values));
             return String.valueOf(encoded.size() - 1);
         }
     }
     static class JSON {
         static JSONObject copy(JSONObject value) { return new JSONObject(value.toString()); }
+        static JSONArray array(JSONObject object, String key) {
+            JSONArray array = object == null ? null : object.optJSONArray(key);
+            return array == null ? new JSONArray() : array;
+        }
         static JSONObject object(Object... pairs) {
             JSONObject object = new JSONObject();
             for (int i = 0; i < pairs.length; i += 2) object.put((String) pairs[i], pairs[i+1]);
