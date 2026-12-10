@@ -39,6 +39,7 @@ const (
 	CapabilityNotifications   Capability = "notifications/v1"
 	CapabilitySharing         Capability = "sharing/v1"
 	CapabilityBluetoothLE     Capability = "bluetooth-le/v1"
+	CapabilityNFC             Capability = "nfc/v1"
 	CapabilityBrowser         Capability = "browser/v1"
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
@@ -238,7 +239,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
-	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true, CapabilityNFC: true,
 	CapabilityListReorder:   true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,

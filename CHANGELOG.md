@@ -69,6 +69,11 @@ This repository holds two Go modules, tagged separately:
   independent schedule status and cancellation. Jobs can require a network
   connection, an unmetered connection, or charging. See
   [named background jobs](docs/background-refresh.md#named-jobs-on-android).
+- Native Android apps built with `--android-nfc` can use `device/nfc` and
+  `nfc/v1` (`read-ndef`) for bounded foreground NFC NDEF tag reading via
+  `NfcAdapter.enableReaderMode` and `android.nfc.tech.Ndef`. Tags return an
+  opaque process-scoped token and decoded NDEF records within a 16 KiB combined
+  payload cap. See [NFC NDEF tag reading](docs/nfc.md).
 - Native Android apps built with `--bluetooth-le` can use
   `device/bluetoothle` and `bluetooth-le/v1` to scan on Android 12 or later.
   With Nearby devices permission, a foreground scan filters up to eight service

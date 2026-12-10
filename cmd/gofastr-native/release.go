@@ -819,7 +819,7 @@ func newReleaseReport(a app, platform string) *releaseReport {
 		{len(a.AppLinkHosts) != 0, "app-links"},
 		{a.OAuthRedirect.URI != "", "oauth-web-login"},
 		{a.NetworkStatus, "network-status"}, {a.Push, "push"}, {a.ReceiveShares, "receive-shares"}, {a.SecureStorage, "secure-storage"}, {a.Calendar, "calendar"}, {a.Location, "location"}, {a.Widgets, "widgets"}, {a.AppGroup != "", "app-group"},
-		{a.SignInWithApple, "sign-in-with-apple"}, {a.BluetoothLE, "bluetooth-le"}} {
+		{a.SignInWithApple, "sign-in-with-apple"}, {a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}} {
 		if f.on {
 			rep.Features = append(rep.Features, f.name)
 		}

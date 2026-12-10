@@ -25,6 +25,27 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android NFC NDEF tag reading
+
+Native Android builds can opt into foreground read-only
+[NFC NDEF tag reading](../nfc.md) with `--android-nfc`. Capability discovery
+advertises `nfc/v1` and `read-ndef` only when the build opts in and NFC hardware
+is present, without prompting or requiring NFC to be enabled in system settings.
+Requests require an explicit, non-committing screen action and enforce bounded
+timeout, record count, per-record size, and a 16 KiB combined payload cap. Tag
+identifiers are opaque and scoped to the app process.
+
+Go checks cover `device/nfc` contract bounds, capability negotiation, operation
+discovery, `Requires`, admission, non-committing action guards, one-shot
+settlement outcomes, replay rejection, and oversized/invalid result rejection.
+Controlled JVM checks cover `NfcReader`, NDEF record decoding (UTF-8 and UTF-16
+Text, URI prefix table, absolute URI, MIME, external, unknown), malformed and
+oversized payload rejection, missing hardware, disabled NFC, tag I/O errors,
+`disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose, and
+legacy-hello fallback in `GofastrActivity.connect`. The native Android renderer
+compiled against the Android SDK and generated Go bindings. Physical Android NFC
+hardware, Android emulator runtime, and TalkBack checks are **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)

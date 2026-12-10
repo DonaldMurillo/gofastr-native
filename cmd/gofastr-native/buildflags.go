@@ -16,6 +16,7 @@ type buildFlags struct {
 	fs            *flag.FlagSet
 	networkStatus *bool
 	bluetoothLE   *bool
+	androidNFC    *bool
 	location      *bool
 	locationUsage *string
 	calendar      *bool
@@ -47,6 +48,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		fs:                fs,
 		networkStatus:     fs.Bool("network-status", false, "enable Android network status queries"),
 		bluetoothLE:       fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
+		androidNFC:        fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading on native Android"),
 		location:          fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
 		calendar:          fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
@@ -333,6 +335,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
 	a.BluetoothLE = *f.bluetoothLE
+	a.AndroidNFC = *f.androidNFC
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		fmt.Fprintln(stderr, err)
 		return app{}, 2

@@ -84,6 +84,7 @@ Flags (build, run):
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
   --bluetooth-le    enable foreground Bluetooth LE discovery on native Android 12+
+  --android-nfc     enable foreground NFC NDEF tag reading on native Android
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS

@@ -83,6 +83,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Bluetooth LE discovery requires the native Android renderer.")
 		return
 	}
+	if definition.NFC != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityNFC, definition.NFC.Operation) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "NFC tag reading is unavailable in this window.")
+		return
+	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
@@ -196,6 +201,12 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		}
 	}
 	if content := command.ServiceResult.OCR; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.NFC; content != nil {
 		if err := content.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
 			return reply
