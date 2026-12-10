@@ -294,7 +294,9 @@ operation.
   the pick's extension and byte limit, coordinates reads and atomic writes on a
   worker, and releases any security-scoped access after the transfer. It
   reports cancellation and provider errors with shared result statuses. The
-  editor stays open after Save As and its draft remains available.
+  editor stays open after Save As and its draft remains available. Bounded
+  outgoing file sharing (up to four documents totaling 1 MiB) uses `sharing/v1`
+  `files`; see [AppKit file sharing](design/device-services.md#appkit-file-sharing).
 - Browser selection/download needs an explicit user gesture after the Go
   response. The library supplies that dialog; a browser download means
   **download initiated**, not independently verified external persistence.

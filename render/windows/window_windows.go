@@ -59,6 +59,7 @@ const (
 	kindLoad    // Load More
 	kindDismiss // a sheet's Cancel or Close
 	kindMedia   // a linked attachment or image preview
+	kindTableSort
 	kindOpenRow
 	kindMoveUp
 	kindMoveDown
@@ -108,7 +109,10 @@ type pane struct {
 	openRow, moveUp, moveDown *button
 	moveTitle                 string
 	// selecting is set while a selection change waits to be read.
-	selecting bool
+	selecting      bool
+	table          uintptr
+	tableHeaders   []tableHeader
+	tableSelecting bool
 	// clicked is when a click last opened a row. The list view follows
 	// a double-click with LVN_ITEMACTIVATE, which must not open a second
 	// row from the screen the click already showed.
@@ -379,6 +383,8 @@ func (w *window) createControls() error {
 		p.flatList = keep(w.newList(lvsOwnerData))
 		p.groupedList = keep(w.newList(0))
 		p.list = p.flatList
+		p.table = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsNoColumnHeader, ""))
+		send(p.table, lvmSetExtendedStyle, lvsExFullRowSelect|lvsExDoubleBuffer, lvsExFullRowSelect|lvsExDoubleBuffer)
 		keep(w.createGrid(p))
 		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")
 		p.moveUp = w.newButton(kindMoveUp, 0, "Move up", i, "")
@@ -513,7 +519,7 @@ func (w *window) rowHeight() int {
 
 func (w *window) setFonts() {
 	for _, p := range w.panes {
-		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.text, p.empty} {
+		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.table, p.text, p.empty} {
 			send(hwnd, wmSetFont, w.fonts.body, 1)
 		}
 		if p.richText != 0 {
@@ -576,6 +582,10 @@ func (w *window) applyTheme() {
 			send(list, lvmSetBkColor, 0, uintptr(w.colors.layer))
 			send(list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
 		}
+		themeControl(p.table, w.colors)
+		send(p.table, lvmSetBkColor, 0, uintptr(w.colors.layer))
+		send(p.table, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
+		send(p.table, lvmSetTextColor, 0, uintptr(w.colors.text))
 		themeControl(p.text, w.colors)
 		if p.richText != 0 {
 			themeControl(p.richText, w.colors)
@@ -809,7 +819,7 @@ func (w *window) show(frame nativeframe.Frame) {
 			return
 		}
 	}
-	inMaster := len(frame.Panes) == 2 && previousFocus == w.panes[0].list
+	inMaster := len(frame.Panes) == 2 && (previousFocus == w.panes[0].list || previousFocus == w.panes[0].table)
 	// A search's results replace the list's screen; typing goes on.
 	inSearch := false
 	for _, p := range w.panes {
@@ -852,6 +862,14 @@ func shape(frame nativeframe.Frame) string {
 			}
 			frame.Panes[i].List = &copied
 		}
+		if table := frame.Panes[i].Table; table != nil {
+			copied := *table
+			if len(table.Rows) > 0 {
+				copied.Empty = ""
+			}
+			copied.Rows, copied.Order, copied.Selected = nil, nativeui.TableOrder{}, -1
+			frame.Panes[i].Table = &copied
+		}
 		if form := frame.Panes[i].Form; form != nil {
 			copied := *form
 			copied.Fields = slices.Clone(form.Fields)
@@ -886,7 +904,7 @@ func (w *window) focusPane(p *pane) {
 	if w.focusForm(p) || w.focusGrid(p) {
 		return
 	}
-	for _, hwnd := range []uintptr{p.list, p.text, p.richText} {
+	for _, hwnd := range []uintptr{p.list, p.table, p.text, p.richText} {
 		if isVisible(hwnd) {
 			setFocus.Call(hwnd)
 			return
@@ -974,8 +992,11 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	w.updateListControls(p, list)
 	if list == nil {
 		visible(p.list, false)
-		visible(p.empty, false)
-		for _, hwnd := range []uintptr{p.header, p.footer, p.empty} {
+		if view.Table == nil {
+			visible(p.empty, false)
+			setIfChanged(p.empty, "")
+		}
+		for _, hwnd := range []uintptr{p.header, p.footer} {
 			setIfChanged(hwnd, "")
 		}
 	} else {
@@ -1007,12 +1028,13 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 		}
 		invalidateRect.Call(p.list, 0, 1)
 	}
+	w.updateTable(p, old.Table, reset)
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
 	w.updateRichText(p, old)
 	w.updateForm(p, view.Form)
 	w.updateProgress(p, old.Progress, view.Progress)
-	return w.updateMedia(p, old)
+	return w.updateMedia(p, old) || view.Table != nil && old.Table != nil && len(old.Table.Rows) != len(view.Table.Rows)
 }
 
 func (w *window) selectRow(p *pane, row int, reset bool) {
@@ -1060,7 +1082,10 @@ func (w *window) updateCommands(p *pane, view nativeframe.PaneView) {
 
 func (w *window) hidePane(p *pane) {
 	p.shown = false
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
+	for _, header := range p.tableHeaders {
+		visible(header.hwnd, false)
+	}
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.table, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -1212,6 +1237,8 @@ func (w *window) layoutPane(p *pane, b rect) {
 		}
 		height := w.textHeight(p.empty, w.fonts.body, width)
 		move(p.empty, left, y+(bottom-y-height)/2, width, height)
+	} else if view.Table != nil {
+		w.layoutTable(p, left, y, width, bottom)
 	} else if view.Form != nil {
 		if view.Text != "" {
 			height := min(w.textHeight(p.text, w.fonts.body, width)+w.px(4), (bottom-y)/3)
@@ -1487,6 +1514,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 		w.act().CloseSheet()
 	case kindLoad:
 		w.act().LoadMore(p.view.Level)
+	case kindTableSort:
+		if b.hwnd == control {
+			w.act().SortTable(p.view.Level, p.view.Key, b.action)
+		}
 	case kindOpenRow, kindMoveUp, kindMoveDown:
 		if control == b.hwnd && !w.reconciling && w.sheet == nil {
 			w.reorderCommand(p, b.kind)
@@ -1547,6 +1578,9 @@ func (w *window) paneOfList(hwnd uintptr) *pane {
 func (w *window) notify(n *notification, lparam uintptr) uintptr {
 	if result, handled := w.formNotify(n, lparam); handled {
 		return result
+	}
+	if p := w.paneOfTable(n.From); p != nil {
+		return w.tableNotify(p, n.Code, lparam)
 	}
 	p := w.paneOfList(n.From)
 	if p == nil || p.view.List == nil {
@@ -1671,9 +1705,15 @@ func (w *window) translate(msg *message) bool {
 			if repeat && w.owner != nil {
 				return true // Held Enter may arrive after focus moves into a sheet.
 			}
-			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage || b.kind == kindCancelOCR) {
+			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage || b.kind == kindTableSort || b.kind == kindCancelOCR) {
 				if !repeat {
 					send(b.hwnd, bmClick, 0, 0)
+				}
+				return true
+			}
+			if p := w.paneOfTable(msg.Window); p != nil {
+				if !repeat {
+					w.openTableRow(p, tableRowIndex(p.table, lvisFocused))
 				}
 				return true
 			}
