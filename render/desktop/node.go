@@ -51,6 +51,7 @@ type Node struct {
 	value    any
 	card     *mediaCard
 	dropFile func(path string)
+	help     string
 }
 
 // HStack lays out children left to right, with a gap in logical pixels.

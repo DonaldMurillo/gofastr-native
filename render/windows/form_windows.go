@@ -14,9 +14,9 @@ import (
 )
 
 // Form controls. Each field is a native control: an edit, a multiline
-// edit, a check box, a drop-down list or a date and time picker. Labels sit
-// in a column to the left. A document form shows its title and body full
-// width and its detail fields in a group the person opens and closes.
+// edit, a check box, a drop-down list, a slider or a date and time picker.
+// Labels sit in a column to the left. A document form shows its title and
+// body full width and groups its detail fields under a disclosure button.
 
 const (
 	labelGapEP     = 12  // between a label and its control
@@ -69,11 +69,13 @@ var (
 
 // fieldControl is one field's controls.
 type fieldControl struct {
-	field   nativeframe.FieldView
-	label   uintptr // the label in the label column; 0 for a document's title and body
-	control uintptr
-	problem uintptr // the field's error message
-	options []nativeframe.OptionView
+	field     nativeframe.FieldView
+	label     uintptr // the label in the label column; 0 for a document's title and body
+	control   uintptr
+	readout   uintptr // the current slider position
+	sliderUIA *sliderProvider
+	problem   uintptr // the field's error message
+	options   []nativeframe.OptionView
 	// full marks a document's title or body, drawn full width.
 	full bool
 }
@@ -118,8 +120,12 @@ func (w *window) updateForm(p *pane, view *nativeframe.FormView) {
 	opened := false
 	for _, c := range f.fields {
 		next := fieldOf(view, c.field.Key)
-		if c.field.Kind == "number" && c.field.Error != next.Error {
+		if (c.field.Kind == "number" || c.field.Kind == "slider") && c.field.Error != next.Error {
 			w.access.setDescription(c.control, next.Error)
+			if c.sliderUIA != nil {
+				message := next.Error
+				c.sliderUIA.help.Store(&message)
+			}
 		}
 		c.field.Error = next.Error
 		setIfChanged(c.problem, next.Error)
@@ -166,6 +172,10 @@ func (w *window) createForm(p *pane, view nativeframe.FormView) *formControls {
 			c.label = add(w.create("STATIC", style, spec.Label))
 		}
 		c.control = add(w.fieldControl(c))
+		if spec.Kind == "slider" {
+			c.readout = add(w.create("STATIC", ssNoPrefix, ""))
+			w.secondary[c.readout] = true
+		}
 		c.problem = add(w.create("STATIC", ssNoPrefix, ""))
 		w.danger[c.problem] = true
 		send(c.problem, wmSetFont, w.fonts.caption, 0)
@@ -199,6 +209,9 @@ func (w *window) createForm(p *pane, view nativeframe.FormView) *formControls {
 	send(f.status, wmSetFont, w.fonts.caption, 0)
 	for _, c := range f.fields {
 		visible(c.control, !c.field.Detail)
+		if c.readout != 0 {
+			visible(c.readout, !c.field.Detail)
+		}
 		if c.label != 0 {
 			visible(c.label, !c.field.Detail)
 		}
@@ -226,6 +239,8 @@ func (w *window) fieldControl(c *fieldControl) uintptr {
 		// The check box's text is its accessible name; it draws only its
 		// box, beside the label in the label column.
 		return w.create("BUTTON", wsTabStop|bsAutoCheckBox, spec.Label)
+	case "slider":
+		return w.createSlider(c)
 	case "select":
 		hwnd := w.create("COMBOBOX", wsTabStop|wsVScroll|cbsDropDownList|cbsHasStrings, "")
 		c.control = hwnd
@@ -301,6 +316,13 @@ func (w *window) themeField(c *fieldControl) {
 // setFieldValue writes value into c's control.
 func (w *window) setFieldValue(c *fieldControl, value string) {
 	switch c.field.Kind {
+	case "slider":
+		position, _ := c.field.Slider.Parse(value)
+		send(c.control, tbmSetPos, 1, uintptr(position))
+		setIfChanged(c.readout, value)
+		if c.sliderUIA != nil {
+			c.sliderUIA.update(position)
+		}
 	case "toggle":
 		check := uintptr(0)
 		if value == "true" {
@@ -371,6 +393,8 @@ func (w *window) listOptions(c *fieldControl, value string) {
 // fieldValue reads c's control as a wire value.
 func (w *window) fieldValue(c *fieldControl) string {
 	switch c.field.Kind {
+	case "slider":
+		return sliderText(c.control)
 	case "toggle":
 		if send(c.control, bmGetCheck, 0, 0) == 1 {
 			return "true"
@@ -433,12 +457,19 @@ func (w *window) removeForm(p *pane) {
 		return
 	}
 	for _, c := range f.fields {
-		for _, hwnd := range []uintptr{c.label, c.control, c.problem} {
+		if c.sliderUIA != nil {
+			c.sliderUIA.closed.Store(true)
+		}
+		for _, hwnd := range []uintptr{c.label, c.control, c.problem, c.readout} {
 			if hwnd != 0 {
 				w.access.clear(hwnd)
 				delete(w.danger, hwnd)
+				delete(w.secondary, hwnd)
 				destroyWindow.Call(hwnd)
 			}
+		}
+		if c.sliderUIA != nil {
+			sliderUIADisconnect.Call(uintptr(unsafe.Pointer(c.sliderUIA)))
 		}
 	}
 	if f.details != nil {
@@ -470,6 +501,9 @@ func (w *window) setDetails(p *pane, open bool) {
 		if c.field.Detail {
 			visible(c.control, open)
 			visible(c.label, open)
+			if c.readout != 0 {
+				visible(c.readout, open)
+			}
 			visible(c.problem, open && c.field.Error != "")
 		}
 	}
@@ -541,10 +575,16 @@ func (w *window) formNotify(n *notification, lparam uintptr) (uintptr, bool) {
 }
 
 func (w *window) edited(p *pane, c *fieldControl) {
-	if w.reconciling || w.controller == nil {
+	if w.reconciling || w.controller == nil || c.field.Disabled {
 		return
 	}
 	value := w.fieldValue(c)
+	if c.readout != 0 {
+		setIfChanged(c.readout, value)
+		if c.sliderUIA != nil {
+			c.sliderUIA.update(sliderPosition(c.control))
+		}
+	}
 	w.controller.Edit(p.view.Level, c.field.Key, value)
 	if c.field.Kind == "select" {
 		// A disabled option leaves the list once another one is picked.
@@ -576,7 +616,7 @@ func (w *window) readFields(pickers bool) {
 		}
 		for _, c := range p.form.fields {
 			switch c.field.Kind {
-			case "text", "multiline", "number":
+			case "text", "multiline", "number", "slider":
 				w.edited(p, c)
 			case "date", "time":
 				if pickers && c.field.Required && !c.field.Disabled {
@@ -697,6 +737,11 @@ func (w *window) layoutForm(p *pane, left, y, width, bottom int) {
 			send(c.control, cbSetItemHt, ^uintptr(0), uintptr(w.px(controlEP)-w.px(8)))
 			move(c.control, x, y, controlWidth, w.px(controlEP)+w.px(240))
 		} else {
+			if c.readout != 0 {
+				readoutWidth := w.textWidth("-32768", w.fonts.body)
+				controlWidth = max(0, controlWidth-readoutWidth-tight)
+				move(c.readout, x+controlWidth+tight, y+(height-line)/2, readoutWidth, line)
+			}
 			move(c.control, x, y, controlWidth, height)
 		}
 		if c.field.Error != "" {
@@ -781,20 +826,29 @@ func (w *window) focusForm(p *pane) bool {
 	if f == nil || len(f.fields) == 0 {
 		return false
 	}
-	var title, body *fieldControl
+	var first, title, body *fieldControl
 	for _, c := range f.fields {
+		if c.field.Disabled || c.field.Detail && !f.open {
+			continue
+		}
+		if first == nil {
+			first = c
+		}
 		if c.full && c.field.Title {
 			title = c
 		} else if c.full {
 			body = c
 		}
 	}
-	target := f.fields[0]
+	target := first
 	switch {
 	case title != nil && windowText(title.control) == "":
 		target = title
 	case body != nil:
 		target = body
+	}
+	if target == nil {
+		return false
 	}
 	setFocus.Call(target.control)
 	return true
@@ -814,6 +868,9 @@ func (w *window) formFonts(p *pane) {
 		send(c.control, wmSetFont, font, 1)
 		if c.label != 0 {
 			send(c.label, wmSetFont, w.fonts.body, 1)
+		}
+		if c.readout != 0 {
+			send(c.readout, wmSetFont, w.fonts.body, 1)
 		}
 		send(c.problem, wmSetFont, w.fonts.caption, 1)
 	}

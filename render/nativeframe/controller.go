@@ -602,6 +602,11 @@ func (c *Controller) Edit(level int, key string, value string) {
 		c.changed()
 		return
 	}
+	if field := fields[i]; field.Kind == "slider" {
+		if _, err := field.Slider.Parse(value); err != nil {
+			return
+		}
+	}
 	if old, ok := s.values[key]; !ok || old == value {
 		return
 	}

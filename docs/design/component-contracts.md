@@ -8,12 +8,15 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 
 - `nativeui.Field` adds `Required bool`, `Disabled bool`, and `Options []Option`.
   `Option` has `Value string`, `Label string`, and `Disabled bool`. Field kinds
-  are `text`, `multiline`, `toggle`, `select`, `date`, `time`, and `number`. Any mixture and
+  are `text`, `multiline`, `toggle`, `select`, `date`, `time`, `number`, and `slider`. Any mixture and
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
   strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
   Negotiated renderers without that capability refuse these screens.
+  Slider fields require `Slider *nativeui.SliderRange`. On the wire,
+  `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
+  `slider/v1` requirement.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Selection` already served presentations. Its existing
@@ -69,9 +72,9 @@ Dates require a valid, positive-year `YYYY-MM-DD` date; times require `HH:MM` in
 24-hour notation. No timezone is inferred. Optional empty strings are accepted.
 Required controls may initially render empty for record creation. Disabled
 controls cannot change through render input, action input, or editor checkpoints.
-Incomplete enabled inputs remain checkpointable as drafts; strict validation
-happens at action admission. Rejected enabled input is still retained in the
-editor/draft, without starting a save or invoking the handler.
+Incomplete text inputs remain checkpointable as drafts. Strict text
+validation happens at action admission. The editor retains rejected text
+so the person can correct it.
 
 Invalid submitted controls, selection IDs, and row targets return
 `*nativeui.ActionError{Code: "validation", Fields: ...}`. Direct Dispatch errors
@@ -102,6 +105,32 @@ Number fields are available in forms. Collection filters use the existing
 field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
 consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
+
+### Sliders
+
+Use `Kind: "slider"` in a form and give the field a selectable initial
+`Value`, including for a disabled field. Set the inclusive bounds and step,
+for example `SliderRange{NumberRange: NumberRange{Min: -12, Max: 12}, Step: 3}`.
+The bounds must be whole numbers from -32768 to 32767 with Min below Max.
+The step is a positive integer that divides the span evenly. The available
+values start at Min and include Max. Sliders are unavailable as collection
+filters or document titles.
+
+`gain, err := bounds.Parse(request.Values["gain"])` returns the selected
+integer. Use canonical decimal strings such as `"-3"` and `"0"`. Empty
+strings, alternate spellings such as `"3.0"`, and values between steps fail
+validation. A malformed action or checkpoint leaves the last accepted draft
+values in place. If a saved draft's slider value falls outside a changed
+range or step, opening the draft uses the field's current default.
+
+Win32 and Windows GPU both display the current value. Left and Down subtract
+one step. Right and Up add one step. Home and End select Min and Max. Win32's
+Page Down and Page Up also move one step. Dragging snaps to the nearest step.
+UI Automation exposes the slider's name, bounds, value, and small change in
+the same units as the form. Disabled sliders expose their current value as
+read-only. Only the two Windows renderers advertise `slider/v1`. The legacy
+WebView page and action endpoint return an unavailable response for a slider
+screen.
 
 ## Collection values and pure behavior
 
