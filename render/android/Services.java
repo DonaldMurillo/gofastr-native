@@ -27,6 +27,7 @@ public final class Services {
     private final SecureStorage secureStorage;
     private final DeviceLocation location;
     private final Speech speech;
+    private final IAP iap;
     private final StreamFiles.Bridge fileBridge;
     private StreamFiles stream;
     private AlertDialog streamDialog;
@@ -47,8 +48,9 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.iap=host.createIAP(()->foreground);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
+    List<String> iapOperations() { return iap == null ? Collections.emptyList() : iap.operations(); }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
     private void finish(JSONObject outcome) {
@@ -271,7 +273,11 @@ public final class Services {
                 if(!host.widgetsEnabled()){finish(outcome("unsupported","Widgets are disabled."));return;}
                 HomeWidget.perform(host,request.getJSONObject("widget"),this::finish);
             }
-            else if(request.has("iap")) finish(outcome("unsupported","In-app purchases require the native iOS renderer."));
+            else if(request.has("iap")) {
+                JSONObject operation=request.getJSONObject("iap");
+                if(!iapOperations().contains(operation.optString("operation"))){finish(outcome("unsupported","This purchase operation is unavailable."));return;}
+                iap.perform(operation,taskCallback(this::finish));
+            }
             else if(request.has("contacts")) contacts(request.getJSONObject("contacts"));
             else if(request.has("extension")) {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
@@ -416,7 +422,7 @@ public final class Services {
     boolean back(){if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void dispose(){disposed=true;if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(outcome("completed","Calendar editor closed. Android does not confirm the event was saved."));return;}
