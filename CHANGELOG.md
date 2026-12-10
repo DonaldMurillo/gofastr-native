@@ -329,6 +329,12 @@ This repository holds two Go modules, tagged separately:
 - Windows GPU screens can preview pages of bounded PDF attachments.
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
+- Win32 screens advertise `pdf-preview/v1` when the Windows PDF APIs are
+  available. Attachment sheets offer **Preview PDF**, then show one page at
+  a time with **Previous page** and **Next page**. Each page renders off the
+  window thread with a 10-second deadline, and closing or changing the
+  preview cancels it. See
+  [PDF previews on Windows](docs/files-services.md#pdf-previews-on-windows).
 - Windows GPU screens can recognize text in one app-owned PNG or JPEG through
   `ocr/v1` when Windows has a recognizer for a profile language. See
   [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
