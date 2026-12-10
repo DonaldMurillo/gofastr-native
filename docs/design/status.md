@@ -2925,11 +2925,13 @@ The trusted Android WebView advertises `status`, `schedule` and `cancel`
 individually under `notifications/v1`. Go supplies each one-shot request.
 The host checks the current main document before performing it and again after
 any notification permission prompt. A stopped activity or replaced document
-retires pending work. Both Android renderers use the same inexact alarm store
-with a limit of 64 pending reminders per app.
+retires pending work. Both Android renderers use the same inexact alarm store.
+Only WebView scheduling limits it to 64 pending reminders per app.
 
 Go, JVM and WebView tests cover admission, discovery, denial, cancellation,
-stale callbacks and one-shot settlement. Manifest and SDK compilation checks
+stale callbacks, interrupted permission prompts and one-shot settlement. A Go
+test checks that the rendered shell routes permission results and `onStop` to
+the WebView services. Manifest and SDK compilation checks
 cover the Android WebView shell with generated Go bindings. Emulator acceptance,
 notification delivery, restart and tap behavior on Android, physical device
 and accessibility acceptance are **NOT RUN**.

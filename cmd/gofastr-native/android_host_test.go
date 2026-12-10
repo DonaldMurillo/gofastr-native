@@ -410,3 +410,53 @@ func TestDefaultAndroidAVDPrefersPhoneToTV(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// The WebView shell must hand notification permission results and onStop to
+// WebViewServices, with or without the page's own device features. The SDK
+// compile test skips without an Android SDK, so check the rendered source.
+func TestWebViewShellRoutesReminderLifecycle(t *testing.T) {
+	plain := notesApp(t).forAndroid(34)
+	plain.Renderer = "webview"
+	featured := plain
+	featured.WebViewFeatures = []string{"camera", "geolocation"}
+	featured.MicrophoneUsage = "Record sound with your video."
+	for name, a := range map[string]app{"plain": plain, "featured": featured} {
+		data, err := render("templates/android/MainActivity.java.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := string(data)
+		method := func(signature string) string {
+			t.Helper()
+			if strings.Count(source, signature) != 1 {
+				t.Fatalf("%s: want one %q", name, signature)
+			}
+			_, tail, _ := strings.Cut(source, signature)
+			depth := 0
+			for i, r := range tail {
+				switch r {
+				case '{':
+					depth++
+				case '}':
+					depth--
+					if depth == 0 {
+						return tail[:i]
+					}
+				}
+			}
+			t.Fatalf("%s: unbalanced %q", name, signature)
+			return ""
+		}
+		permissions := method("public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results)")
+		route := "if (services != null && services.permissionResult(requestCode, permissions, results)) return;"
+		at := strings.Index(permissions, route)
+		if at < 0 {
+			t.Errorf("%s: onRequestPermissionsResult does not route results to WebViewServices:\n%s", name, permissions)
+		} else if media := strings.Index(permissions, "MEDIA_PERMISSIONS"); media >= 0 && media < at {
+			t.Errorf("%s: page permission handling runs before WebViewServices", name)
+		}
+		if stop := method("protected void onStop()"); !strings.Contains(stop, "if (services != null) services.stop();") {
+			t.Errorf("%s: onStop does not stop WebViewServices:\n%s", name, stop)
+		}
+	}
+}
