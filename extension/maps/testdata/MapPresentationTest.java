@@ -150,6 +150,16 @@ public final class MapPresentationTest {
         check(MapViewport.northing(90) >= 0 && MapViewport.northing(-90) <= 1, "poles exceeded the Mercator projection");
         int zoom = MapViewport.fit(fit, 400, 360, 32, 256, 20);
         check(zoom > 5 && zoom <= 20, "pin fit used implausible zoom");
+
+        MapViewport.Region neighborhood = MapViewport.Region.degrees(37.78, -122.42, .08, .08);
+        check(MapViewport.fit(neighborhood, 400, 360, 32, 256, 20) == 12,
+                "small map region did not retain its fractional spans");
+        MapViewport.Region single = MapViewport.enclose(List.of(pins.iterator().next()));
+        check(MapViewport.fit(single, 400, 360, 32, 256, 20) == 16,
+                "single pin did not fit its minimum span");
+        MapViewport.Region pole = MapViewport.Region.degrees(90, 0, .08, .08);
+        check(MapViewport.fit(pole, 400, 360, 32, 256, 20) == 12,
+                "a zero vertical span should leave the horizontal fit in control");
     }
 
     public static void main(String[] args) {
