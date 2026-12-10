@@ -30,7 +30,7 @@ func newStreamFixture(t *testing.T, protected bool, request FileRequest, respond
 
 // openStreamFixture runs the "go" action and returns the first reply that
 // failed, or the completion that issued the stream.
-func openStreamFixture(t *testing.T, protected bool, request FileRequest, respond FileRespond) (*streamFixture, Reply) {
+func openStreamFixture(t *testing.T, protected bool, request FileRequest, respond FileRespond, operations ...string) (*streamFixture, Reply) {
 	t.Helper()
 	request.ID = "go"
 	screen := Screen{Title: "Files", Text: "Stream", Actions: []Action{{ID: "go", Label: "Go"}}}
@@ -56,7 +56,7 @@ func openStreamFixture(t *testing.T, protected bool, request FileRequest, respon
 	hello := f.send(Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "android",
 		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 			CapabilityFiles: SupportAvailable, CapabilityPrivacy: SupportAvailable},
-		Operations: map[Capability][]string{CapabilityFiles: {FileStreamOperation}}}})
+		Operations: map[Capability][]string{CapabilityFiles: append([]string{FileStreamOperation}, operations...)}}})
 	f.connection = hello.Connection
 	opened := f.send(Command{Kind: "open", Connection: f.connection, Route: "/files"})
 	f.instance = opened.Instance
