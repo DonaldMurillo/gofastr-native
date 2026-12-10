@@ -19,6 +19,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android supports explicit plain-text clipboard reads up to 64 KiB
   from a focused screen. Gallery's **Device → Clipboard** demonstrates the
   typed result. See [Android clipboard access](docs/android.md#clipboard).
+- Native Android screens can request portrait, landscape, or restoration of the
+  previous [app orientation preference](docs/android.md#app-orientation).
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven

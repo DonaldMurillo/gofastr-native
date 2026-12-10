@@ -8,7 +8,7 @@ import (
 func TestAndroidLocaleConfigurationManifest(t *testing.T) {
 	const common = "orientation|screenSize|screenLayout|keyboardHidden|uiMode"
 	for _, tc := range []struct{ renderer, changes string }{
-		{"native", common + "|locale|layoutDirection"},
+		{"native", common + "|smallestScreenSize|locale|layoutDirection"},
 		{"webview", common},
 	} {
 		t.Run(tc.renderer, func(t *testing.T) {

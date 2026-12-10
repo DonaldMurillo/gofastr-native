@@ -2759,6 +2759,15 @@ loss and late callbacks. The renderer compiles against the Android SDK and gener
 bindings. The Android 14 emulator exited before boot. Emulator services smoke,
 physical-device sensor and accessibility checks are **NOT RUN**.
 
+[App orientation](../android.md#app-orientation) is available through a
+foreground screen action on native Android. Go and JVM tests cover discovery,
+admission, continuation limits, activity eligibility, release on pause, screen
+change, loss of top-resumed state and destroy, restoring the previous
+preference, and rejecting stale replies.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator rotation, editor focus
+and services smoke, physical-device and accessibility checks are **NOT RUN**.
+
 [App window brightness](../android.md#app-window-brightness) supports typed set
 and reset on native Android. Go and JVM tests cover operation admission,
 draft preservation, restoration and stale requests. The renderer compiles

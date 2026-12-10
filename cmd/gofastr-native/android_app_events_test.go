@@ -107,6 +107,7 @@ import java.util.*;
 class AppEventHelloChecks {
     static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
+    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -254,6 +255,7 @@ public class JSONObject {
     public int length() { return fields.size(); }
     public boolean has(String key) { return fields.containsKey(key); }
     public JSONObject optJSONObject(String key) { return (JSONObject) fields.get(key); }
+    public JSONObject getJSONObject(String key) { return optJSONObject(key); }
     public String optString(String key) { return (String) fields.get(key); }
     public String getString(String key) { return optString(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }

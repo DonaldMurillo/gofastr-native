@@ -9,6 +9,12 @@ save outcome unknown. See [calendar events](../../docs/calendar-events.md).
 The main screen shows the available [scanner modes](../../docs/scanner.md).
 On iOS, **Scan selected image** works with camera access disabled.
 
+On native Android, open **App orientation** and enter text in **Sample draft**.
+Choose **Request portrait**, or use **More actions** for **Request landscape**
+and **Restore app preference**. Check that the text and caret stay in place
+when Android rotates. Leave the screen or background the app to release the
+override. The result reports that the request was accepted.
+
 ## Language and time zone on Android
 
 Open **Language and time zone** to see the last event from `SubscribeLocale`.
