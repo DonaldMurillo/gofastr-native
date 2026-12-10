@@ -92,6 +92,10 @@ This repository holds two Go modules, tagged separately:
   power source and battery saver changes on foregrounded native Android apps.
   Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
   [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
+- Native Android API 29 and later expose thermal pressure through
+  `deviceinfo.ReadThermal` and `nativeui.AppEvents.SubscribeThermal`.
+  Snapshots and foreground changes need no permission or build flag. See
+  [thermal status](docs/deviceinfo.md#thermal-status-on-android).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for

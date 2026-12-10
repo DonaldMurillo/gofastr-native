@@ -26,7 +26,7 @@ type RuntimeOptions struct {
 	Now         func() time.Time
 	MaxSessions int
 	IdleTimeout time.Duration
-	// Events owns the optional app lifecycle, network and battery subscriptions.
+	// Events owns the optional app lifecycle, network, battery and thermal subscriptions.
 	Events *AppEvents
 	// OnLock revokes application-owned foreground grants. OnClose releases an
 	// individual route's grant. Neither callback may reenter the runtime.
@@ -231,9 +231,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		}
 		reply.Connection = runtimeID()
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
-		if !reply.AppEvents || contract.Renderer != "android" {
-			if operations := contract.Operations[CapabilityDeviceInfo]; slices.Contains(operations, deviceinfo.ObserveBattery) {
-				operations = slices.DeleteFunc(operations, func(operation string) bool { return operation == deviceinfo.ObserveBattery })
+		android := contract.Renderer == "android"
+		if !reply.AppEvents || !android {
+			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == deviceinfo.ObserveBattery || operation == deviceinfo.ObserveThermal ||
+						(!android && operation == string(deviceinfo.ReadThermal))
+				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityDeviceInfo)
 				} else {
@@ -241,6 +245,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				}
 			}
 		}
+		reply.ThermalEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
@@ -258,7 +264,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	switch command.Kind {
-	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change", "events-close":
+	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
+		"thermal-interest", "thermal-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
