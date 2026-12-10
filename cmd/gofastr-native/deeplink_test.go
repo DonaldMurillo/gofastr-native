@@ -188,7 +188,7 @@ func TestInspectRecognizesOpenURLCapability(t *testing.T) {
 	}
 	for _, profile := range inspectProfiles() {
 		want := ""
-		if profile.Name == "android" || profile.Name == "uikit" || profile.Name == "win32" {
+		if profile.Name == "android" || profile.Name == "uikit" || profile.Name == "win32" || profile.Name == "windows-gpu" {
 			want = "available"
 		}
 		if got := profile.Caps["open-url/v1"]; got != want {

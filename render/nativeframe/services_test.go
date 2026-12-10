@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/links"
@@ -49,9 +50,137 @@ func TestServiceDiscoveryAndUnsupportedResult(t *testing.T) {
 		t.Fatalf("unexpected hello: %+v", hello)
 	}
 	c.Action(0, "open")
+	c.Action(0, "read")
+	if c.Frame(true).Panes[0].Form.Status != "This window cannot read the clipboard." || len(f.Calls) != 1 {
+		t.Fatal("a read was issued to a write-only host")
+	}
 	c.Action(0, "copy")
 	if len(f.Calls) != 2 || f.Calls[0].Outcome.Status != nativeui.EffectUnsupported || f.Calls[1].Outcome.Status != nativeui.EffectCompleted {
 		t.Fatalf("outcomes and foreground ownership: %+v", f.Calls)
+	}
+}
+
+func TestClipboardReadHostOutcomes(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		outcome nativeui.ServiceResult
+		want    nativeui.EffectStatus
+		message string
+	}{
+		{"bounded", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: strings.Repeat("é", sharing.MaxTextBytes/2)}, Message: "Read text from the clipboard."}, nativeui.EffectCompleted, "Read text from the clipboard."},
+		{"empty text", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{}, Message: "The clipboard text is empty."}, nativeui.EffectCompleted, "The clipboard text is empty."},
+		{"nontext", nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard contains no text."}, nativeui.EffectFailed, "The clipboard contains no text."},
+		{"owner unavailable", nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "The app window is unavailable for clipboard access."}, nativeui.EffectUnsupported, "The app window is unavailable for clipboard access."},
+		{"busy", nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard is busy or unavailable."}, nativeui.EffectFailed, "The clipboard is busy or unavailable."},
+		{"denied", nativeui.ServiceResult{Status: nativeui.EffectDenied, Permission: "clipboard", Message: "Clipboard access was denied."}, nativeui.EffectDenied, "Clipboard access was denied."},
+		{"oversized", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: strings.Repeat("a", sharing.MaxTextBytes+1)}}, nativeui.EffectFailed, "The clipboard returned invalid text."},
+		{"NUL", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "a\x00b"}}, nativeui.EffectFailed, "The clipboard returned invalid text."},
+		{"invalid UTF-8", nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "\xff"}}, nativeui.EffectFailed, "The clipboard returned invalid text."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := framefixture.NewServices(t)
+			app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+			reads := 0
+			surface := &serviceSurface{services: DesktopServices{
+				ReadClipboard: func() nativeui.ServiceResult { reads++; return test.outcome },
+				WriteClipboard: func(string) bool {
+					t.Error("reading the clipboard invoked a write")
+					return false
+				},
+			}}
+			c := NewController(testRenderer, app, surface, inline)
+			c.Start(t.TempDir())
+			t.Cleanup(func() {
+				if err := c.Shutdown(); err != nil {
+					t.Error(err)
+				}
+			})
+			initial, _ := c.State(0)
+			c.Edit(0, "body", "unsaved draft")
+			surface.fire()
+			if reads != 0 {
+				t.Fatal("opening and editing the form read the clipboard")
+			}
+			c.Action(0, "read")
+			state, _ := c.State(0)
+			if reads != 1 || len(f.Calls) != 1 || c.Busy() || state.Instance != initial.Instance || !state.Dirty || state.Values["body"] != "unsaved draft" {
+				t.Fatalf("read count %d, continuation count %d, editor %+v", reads, len(f.Calls), state)
+			}
+			got := f.Calls[0].Outcome
+			var wantClipboard *sharing.ClipboardResult
+			if test.want == nativeui.EffectCompleted {
+				wantClipboard = test.outcome.Clipboard
+			}
+			if got.Status != test.want || got.Permission != test.outcome.Permission ||
+				!reflect.DeepEqual(got.Clipboard, wantClipboard) || c.Frame(true).Status != test.message {
+				t.Fatalf("outcome %s, status %q", got.Status, c.Frame(true).Status)
+			}
+		})
+	}
+}
+
+func TestClipboardReadResultRecovery(t *testing.T) {
+	for _, delivered := range []bool{true, false} {
+		name := "result lost"
+		if delivered {
+			name = "acknowledgement lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := framefixture.NewServices(t)
+			app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root}
+			var results int
+			app.Command = func(payload string) (string, error) {
+				var command nativeui.Command
+				if err := json.Unmarshal([]byte(payload), &command); err != nil {
+					t.Fatal(err)
+				}
+				if command.Kind != "service-result" {
+					return f.Command(payload)
+				}
+				results++
+				if delivered {
+					if _, err := f.Command(payload); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return "", errors.New("lost service-result response")
+			}
+			const clipboard = "transient clipboard sample"
+			reads := 0
+			surface := &serviceSurface{services: DesktopServices{ReadClipboard: func() nativeui.ServiceResult {
+				reads++
+				return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: clipboard}, Message: "Read text from the clipboard."}
+			}}}
+			dir := t.TempDir()
+			c := NewController(testRenderer, app, surface, inline)
+			c.Start(dir)
+			initial, _ := c.State(0)
+			c.Edit(0, "body", "unsaved draft")
+			c.Action(0, "read")
+			state, _ := c.State(0)
+			wantCalls, wantMessage := 0, serviceUnconfirmed
+			frame := c.Frame(true)
+			message := frame.Panes[0].Form.Status
+			if delivered {
+				wantCalls, wantMessage, message = 1, "Read text from the clipboard.", frame.Status
+			}
+			if reads != 1 || results != 1 || len(f.Calls) != wantCalls || c.Busy() || message != wantMessage {
+				t.Fatalf("reads %d, result commands %d, continuation calls %d, status %q", reads, results, len(f.Calls), message)
+			}
+			if state.Instance != initial.Instance || state.Values["body"] != "unsaved draft" || !state.Dirty {
+				t.Fatalf("editor changed during recovery: %+v", state)
+			}
+			if err := c.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			c = NewController(testRenderer, app, surface, inline)
+			c.Start(dir)
+			defer c.Shutdown()
+			restored, _ := c.State(0)
+			if restored.Values["body"] != "unsaved draft" || reads != 1 {
+				t.Fatal("restoring the draft copied or reread clipboard text")
+			}
+		})
 	}
 }
 

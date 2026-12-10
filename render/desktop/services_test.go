@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -13,7 +14,7 @@ import (
 func TestScreenServiceActions(t *testing.T) {
 	services := platformServices()
 	windows := runtime.GOOS == "windows"
-	if (services.WriteClipboard != nil) != windows || (services.OpenURL != nil) != windows {
+	if (services.ReadClipboard != nil) != windows || (services.WriteClipboard != nil) != windows || (services.OpenURL != nil) != windows {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
 	}
 
@@ -21,13 +22,19 @@ func TestScreenServiceActions(t *testing.T) {
 	app := nativeframe.App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
 	h := &screensHarness{t: t, w: newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil)}
 	var writes, urls []string
+	var reads int
+	const sample = "clipboard sample"
 	h.w.services = nativeframe.DesktopServices{
+		ReadClipboard: func() nativeui.ServiceResult {
+			reads++
+			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: sample}, Message: "Read text from the clipboard."}
+		},
 		WriteClipboard: func(text string) bool { writes = append(writes, text); return true },
 		OpenURL:        func(url string) bool { urls = append(urls, url); return true },
 	}
 	h.refresh()
 	initial, _ := h.w.controller.State(0)
-	if len(writes)+len(urls) != 0 {
+	if reads+len(writes)+len(urls) != 0 {
 		t.Fatal("the first draw performed a service")
 	}
 	h.typeInto("pane0-field-body", "")
@@ -47,6 +54,14 @@ func TestScreenServiceActions(t *testing.T) {
 		f.Calls[0].Outcome.Status != nativeui.EffectCompleted || f.Calls[1].Outcome.Status != nativeui.EffectCompleted {
 		frame := h.w.controller.Frame(true)
 		t.Fatalf("URLs %q, status %q, editor status %q, continuations %+v", urls, h.status(), frame.Panes[0].Form.Status, f.Calls)
+	}
+	if reads != 0 {
+		t.Fatal("another action read the clipboard")
+	}
+	h.press("pane0-do-read")
+	if reads != 1 || len(f.Calls) != 3 || f.Calls[2].Outcome.Clipboard == nil ||
+		f.Calls[2].Outcome.Clipboard.Text != sample || h.status() != "Read text from the clipboard." {
+		t.Fatal("the clipboard read did not settle through the GPU window")
 	}
 	state, _ := h.w.controller.State(0)
 	if !state.Dirty || state.Instance != initial.Instance || state.Values["url"] != url || state.Values["body"] != "" {
