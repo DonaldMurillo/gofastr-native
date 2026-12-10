@@ -69,6 +69,8 @@ The root has four tabs.
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (Win32 and Windows GPU) |
+| `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
@@ -85,8 +87,9 @@ The capability screen lists every known capability. It shows the value the rende
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text` and
-`/gallery/progress` are refused for privacy, clipboard, sharing and progress.
+`/device/protected`, `/device/clipboard`, `/device/share-text`,
+`/gallery/progress` and `/lists/reorder` are refused for privacy, clipboard,
+sharing, progress and list reordering.
 `TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests

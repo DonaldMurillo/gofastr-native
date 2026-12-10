@@ -196,6 +196,9 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			attempts = append(attempts, attempt{id: action.ID, form: values})
 		}
 		if screen.List != nil {
+			if screen.List.ReorderAction != "" {
+				attempts = append(attempts, attempt{id: screen.List.ReorderAction, row: "pack", form: map[string]string{"moveBefore": "plan"}})
+			}
 			for _, row := range screen.List.Rows {
 				for _, action := range append(append([]nativeui.RowAction(nil), row.LeadingActions...), row.TrailingActions...) {
 					if !dispatched[pattern+" "+action.ID] {

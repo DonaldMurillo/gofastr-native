@@ -313,7 +313,11 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		if node.kind == tableNode {
 			rows, _ := item.tableBounds()
 			table := node.value.(Table)
+			newRows := item.state.viewport.key != table.Key
 			item.state.viewport.update(table, rows.Dy()/table.rowHeight())
+			if newRows && node.rowID != nil && table.Selected >= 0 {
+				item.state.viewport.reveal(table.Selected)
+			}
 		}
 		if node.kind == inputNode || node.kind == areaNode {
 			if item.state.edit == nil {

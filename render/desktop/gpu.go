@@ -632,6 +632,9 @@ func (w *gpuWindow) press(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
 		item.node.value.(Button).Press()
+		if item.node.returnFocus != "" {
+			w.scene.focus = item.node.returnFocus
+		}
 		w.refresh()
 	}
 }
@@ -841,6 +844,9 @@ func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 		w.selectRow(item, 0)
 	case ev.end:
 		w.selectRow(item, table.Count-1)
+	case ev.enter && item.node.activateRow != nil && table.Selected >= 0 && table.Selected < table.Count:
+		item.node.activateRow(table.Selected)
+		w.refresh()
 	case ev.controlC:
 		w.copyMessage(table.Copy)
 	}

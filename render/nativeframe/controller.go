@@ -74,6 +74,9 @@ type session struct {
 	// destination is the route of that row. Rows can move when the list
 	// is read again, so row is found again from it.
 	destination string
+	// rowID identifies the row that opened this detail in a reorderable list.
+	// selectedID is this list's selection when it supports reordering.
+	rowID, selectedID string
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -405,6 +408,13 @@ func (c *Controller) pane(level, selected int) PaneView {
 	if list := pane.List; list != nil {
 		list.Selected = selected
 		list.Loading = s.loading
+		if list.Reorder {
+			list.Selected = rowIndex(s.screen.List, s.selectedID)
+			if !c.busy && !c.asking {
+				list.MoveUp = s.moveTarget(level, -1)
+				list.MoveDown = s.moveTarget(level, 1)
+			}
+		}
 		// The query being typed shows instead of the opened one.
 		if list.Search != nil {
 			if value, ok := s.pending[list.Search.Key]; ok {
@@ -519,6 +529,9 @@ func (c *Controller) OpenRow(level, index int) {
 		c.begin("Opening…")
 		c.open(row.Destination, nil, func(fresh *session) {
 			fresh.row, fresh.destination = index, row.Destination
+			if c.renderer.reorders(s.screen.List) {
+				fresh.rowID = row.ID
+			}
 			c.replaceAbove(level, serial, fresh)
 			c.finish("")
 		}, c.openFailed)
@@ -687,9 +700,14 @@ func (c *Controller) action(level int, id string, drop fileStream) {
 	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" || !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
 		return
 	}
+	c.runAction(s, id, nil, drop)
+}
+
+func (c *Controller) runAction(s *session, id string, extra map[string]string, drop fileStream) {
 	s.stopCheckpoint()
 	request := requestID()
 	values := maps.Clone(s.values)
+	maps.Copy(values, extra)
 	if s.screen.List != nil && s.screen.List.Selection != nil {
 		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
 	}
@@ -787,6 +805,12 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			s.editor = reply.Editor
 		}
 		if reply.Error != nil {
+			if s.screen.List != nil && s.screen.List.ReorderAction != "" && (values["moveBefore"] != "" || values["moveAfter"] != "") &&
+				(reply.Error.Code == "conflict" || reply.Error.Code == "forbidden" || reply.Error.Code == "not_found") {
+				c.status = reply.Error.Message
+				c.reload(nil)
+				return
+			}
 			if settlingService && reply.Error.Code == "pending" {
 				c.report(s, &nativeui.ActionError{Code: "unknown", Message: serviceUnconfirmed})
 				return
@@ -1222,7 +1246,10 @@ func (c *Controller) requery(s *session) {
 // that are still there. The screen above, opened from one of fresh's
 // rows, finds its row again.
 func (c *Controller) adopt(old, fresh *session) {
-	fresh.row, fresh.destination = old.row, old.destination
+	fresh.row, fresh.destination, fresh.rowID = old.row, old.destination, old.rowID
+	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
+		fresh.selectedID = old.selectedID
+	}
 	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
 		fresh.picked = nil
 		for _, row := range list.Rows {
@@ -1235,6 +1262,9 @@ func (c *Controller) adopt(old, fresh *session) {
 	if at := slices.Index(c.stack, old); at >= 0 {
 		if above := c.at(at + 1); above != nil && above.destination != "" {
 			above.row = rowFor(fresh, above.destination)
+			if above.rowID != "" {
+				above.row = rowIndex(fresh.screen.List, above.rowID)
+			}
 		}
 	}
 }
