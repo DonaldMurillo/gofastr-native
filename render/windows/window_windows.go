@@ -126,6 +126,8 @@ type window struct {
 	services       nativeframe.DesktopServices
 	cancelPrint    context.CancelFunc
 	printWorkers   sync.WaitGroup
+	cancelSpeech   context.CancelFunc
+	speechWorkers  sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
@@ -1604,7 +1606,13 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 		switch msg.WParam {
-		case 0x1b: // Escape from a read-only multiline preview.
+		case 0x1b: // Escape cancels speech or dismisses a read-only multiline preview.
+			if w.act().SpeakingText() {
+				if msg.LParam&(1<<30) == 0 {
+					w.act().CancelSpeech()
+				}
+				return true
+			}
 			if item := w.mediaItem(msg.Window); item != nil {
 				handled, dismiss := previewEscape(w.owner != nil, item.spec.kind, msg.LParam&(1<<30) != 0)
 				if dismiss {
@@ -1755,7 +1763,7 @@ func (w *window) requestClose() {
 func (w *window) checkClose(proceed, cancelled func()) {
 	app := w.appWindows
 	multiWindowClose := app != nil && (app.quitting || app.secondary == w)
-	if w.closing || w.checkingClose || (multiWindowClose && w.controller.Busy()) {
+	if w.closing || w.checkingClose || (multiWindowClose && w.controller.Busy() && !w.controller.SpeakingText()) {
 		cancelled()
 		return
 	}
@@ -1808,6 +1816,10 @@ func (w *window) destroy() {
 	if w.cancelPrint != nil {
 		w.cancelPrint()
 		w.printWorkers.Wait()
+	}
+	if w.cancelSpeech != nil {
+		w.cancelSpeech()
+		w.speechWorkers.Wait()
 	}
 	w.pdf.clear()
 	for _, p := range w.panes {

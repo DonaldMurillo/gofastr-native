@@ -1,0 +1,227 @@
+package nativeui
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
+)
+
+func speechTestFixture(t *testing.T, definition *ServiceRequest, handler ServiceRespond, hello Hello) (*Runtime, Command) {
+	t.Helper()
+	app, err := New("/editor", Route{
+		Path: "/editor",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title:   "Speech",
+				Actions: []Action{{ID: "start", Label: "Start"}},
+				Form:    &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Body", Value: "saved"}}},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"start": func(context.Context, Request) (Result, error) { return Result{Service: definition}, nil },
+		},
+		Services: map[string]ServiceRespond{"device": handler},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := serviceCommand(t, context.Background(), runtime, Command{Kind: "hello", Hello: &hello})
+	if reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	opened := serviceCommand(t, context.Background(), runtime, Command{Kind: "open", Connection: reply.Connection, Route: "/editor"})
+	if opened.Error != nil {
+		t.Fatal(opened.Error)
+	}
+	return runtime, Command{
+		Connection: reply.Connection,
+		Instance:   opened.Instance,
+		Revision:   1,
+		Values:     map[string]string{"body": "saved"},
+	}
+}
+
+func TestDesktopTextToSpeechAdmissionAndOutcomes(t *testing.T) {
+	for _, renderer := range []string{"win32", "gpu"} {
+		t.Run(renderer, func(t *testing.T) {
+			for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectUnsupported, EffectFailed} {
+				t.Run(string(status), func(t *testing.T) {
+					var calls atomic.Int32
+					definition := &ServiceRequest{ID: "device", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello Windows", Language: "en-US"}}
+					hello := Hello{
+						Minimum:  1,
+						Maximum:  1,
+						Renderer: renderer,
+						Capabilities: map[Capability]Support{
+							CapabilityNavigation:   SupportAvailable,
+							CapabilityEditor:       SupportAvailable,
+							CapabilityTextToSpeech: SupportAvailable,
+						},
+						Operations: map[Capability][]string{
+							CapabilityTextToSpeech: {string(speech.Speak)},
+						},
+					}
+					runtime, command := speechTestFixture(t, definition, func(_ context.Context, request Request, outcome ServiceResult) (Result, error) {
+						calls.Add(1)
+						if request.Values["body"] != "newer draft" || outcome.Status != status || outcome.Transcript != "" {
+							t.Errorf("unexpected continuation input: values=%v outcome=%+v", request.Values, outcome)
+						}
+						return Result{Announcement: string(outcome.Status)}, nil
+					}, hello)
+
+					shown := admitService(t, runtime, command)
+					if shown.ServiceID == "" || shown.Response == nil || shown.Response.Service == nil || shown.Response.Service.Speech == nil {
+						t.Fatalf("speech request was not admitted: %+v", shown)
+					}
+
+					// Synthesis must reject any transcript on completion.
+					bad := command
+					bad.Kind, bad.RequestID, bad.ServiceID, bad.Revision = "service-result", "bad-transcript", shown.ServiceID, 2
+					bad.Values = map[string]string{"body": "newer draft"}
+					bad.ServiceResult = &ServiceResult{Status: EffectCompleted, Transcript: "unexpected"}
+					if reply := serviceCommand(t, context.Background(), runtime, bad); reply.Error == nil || reply.Error.Code != "validation" || calls.Load() != 0 {
+						t.Fatalf("transcript on synthesis was not rejected: %+v", reply)
+					}
+
+					command.Kind, command.RequestID, command.ServiceID, command.Revision = "service-result", "settled", shown.ServiceID, 2
+					command.Values = map[string]string{"body": "newer draft"}
+					command.ServiceResult = &ServiceResult{Status: status}
+					reply := serviceCommand(t, context.Background(), runtime, command)
+					if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != string(status) || calls.Load() != 1 {
+						t.Fatalf("unexpected settlement reply: %+v (calls=%d)", reply, calls.Load())
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDesktopSpeechRefusesRecognizeAndUnadvertisedRenderers(t *testing.T) {
+	baseCaps := func() map[Capability]Support {
+		return map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		renderer string
+		caps     map[Capability]Support
+		ops      map[Capability][]string
+		speech   *speech.Request
+	}{
+		{
+			name:     "win32 without capability",
+			renderer: "win32",
+			caps:     baseCaps(),
+			speech:   &speech.Request{Operation: speech.Speak, Text: "Hello"},
+		},
+		{
+			name:     "gpu without operation",
+			renderer: "gpu",
+			caps: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityTextToSpeech: SupportAvailable,
+			},
+			speech: &speech.Request{Operation: speech.Speak, Text: "Hello"},
+		},
+		{
+			name:     "win32 fallback capability refused",
+			renderer: "win32",
+			caps: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityTextToSpeech: SupportFallback,
+			},
+			ops:    map[Capability][]string{CapabilityTextToSpeech: {string(speech.Speak)}},
+			speech: &speech.Request{Operation: speech.Speak, Text: "Hello"},
+		},
+		{
+			name:     "win32 recognize refused even if advertised",
+			renderer: "win32",
+			caps: map[Capability]Support{
+				CapabilityNavigation:        SupportAvailable,
+				CapabilityEditor:            SupportAvailable,
+				CapabilityTextToSpeech:      SupportAvailable,
+				CapabilitySpeechRecognition: SupportAvailable,
+			},
+			ops: map[Capability][]string{
+				CapabilityTextToSpeech:      {string(speech.Speak)},
+				CapabilitySpeechRecognition: {string(speech.Recognize)},
+			},
+			speech: &speech.Request{Operation: speech.Recognize},
+		},
+		{
+			name:     "gpu recognize refused",
+			renderer: "gpu",
+			caps: map[Capability]Support{
+				CapabilityNavigation:        SupportAvailable,
+				CapabilityEditor:            SupportAvailable,
+				CapabilityTextToSpeech:      SupportAvailable,
+				CapabilitySpeechRecognition: SupportAvailable,
+			},
+			ops: map[Capability][]string{
+				CapabilityTextToSpeech:      {string(speech.Speak)},
+				CapabilitySpeechRecognition: {string(speech.Recognize)},
+			},
+			speech: &speech.Request{Operation: speech.Recognize},
+		},
+		{
+			name:     "appkit speak refused",
+			renderer: "appkit",
+			caps: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityTextToSpeech: SupportAvailable,
+			},
+			ops:    map[Capability][]string{CapabilityTextToSpeech: {string(speech.Speak)}},
+			speech: &speech.Request{Operation: speech.Speak, Text: "Hello"},
+		},
+		{
+			name:     "gtk speak refused",
+			renderer: "gtk",
+			caps: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityTextToSpeech: SupportAvailable,
+			},
+			ops:    map[Capability][]string{CapabilityTextToSpeech: {string(speech.Speak)}},
+			speech: &speech.Request{Operation: speech.Speak, Text: "Hello"},
+		},
+		{
+			name:     "webview speak refused",
+			renderer: "webview",
+			caps: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityTextToSpeech: SupportAvailable,
+			},
+			ops:    map[Capability][]string{CapabilityTextToSpeech: {string(speech.Speak)}},
+			speech: &speech.Request{Operation: speech.Speak, Text: "Hello"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			definition := &ServiceRequest{ID: "device", Speech: tc.speech}
+			runtime, command := speechTestFixture(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Error("refused speech request invoked continuation")
+				return Result{}, nil
+			}, Hello{Minimum: 1, Maximum: 1, Renderer: tc.renderer, Capabilities: tc.caps, Operations: tc.ops})
+			command.Kind, command.RequestID, command.Action = "action", "start", "start"
+			if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			reply := serviceCommand(t, context.Background(), runtime, command)
+			if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+				t.Fatalf("expected unsupported refusal, got %+v", reply)
+			}
+		})
+	}
+}

@@ -74,12 +74,16 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
 	printContext, cancelPrint := context.WithCancel(ctx)
 	w.services.PrintPDF = w.platformPDFPrinter(printContext)
+	speechContext, cancelSpeech := context.WithCancel(ctx)
+	w.services.SpeakText = w.platformSpeaker(speechContext)
 	err := run(ctx, w.view, w.updates)
 	cancelPrint()
+	cancelSpeech()
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
 	w.printWorkers.Wait()
+	w.speechWorkers.Wait()
 	return errors.Join(err, w.controller.Shutdown())
 }
 
@@ -114,22 +118,23 @@ func ScreensDataDir(id string) (string, error) {
 // methods run on the window thread; work finished elsewhere is posted and
 // runs at the start of the next view.
 type screens struct {
-	app          nativeframe.App
-	dir          string
-	controller   *nativeframe.Controller
-	started      bool
-	updates      chan struct{}
-	after        func(time.Duration, func()) func() bool
-	run          nativeframe.Runner
-	fileDialog   fileDialog
-	fileDrops    bool
-	fileTransfer string
-	fileWorkers  sync.WaitGroup
-	printWorkers sync.WaitGroup
-	services     nativeframe.DesktopServices
-	decodePDF    pdfDecoder
-	pdf          *pdfPreview
-	pdfWorking   bool
+	app           nativeframe.App
+	dir           string
+	controller    *nativeframe.Controller
+	started       bool
+	updates       chan struct{}
+	after         func(time.Duration, func()) func() bool
+	run           nativeframe.Runner
+	fileDialog    fileDialog
+	fileDrops     bool
+	fileTransfer  string
+	fileWorkers   sync.WaitGroup
+	printWorkers  sync.WaitGroup
+	speechWorkers sync.WaitGroup
+	services      nativeframe.DesktopServices
+	decodePDF     pdfDecoder
+	pdf           *pdfPreview
+	pdfWorking    bool
 
 	mu     sync.Mutex
 	posted []func()
@@ -328,6 +333,9 @@ func (w *screens) build() View {
 	}
 	if w.controller.RecognizingText() {
 		content = DialogLayer("ocr", Dialog{Title: "Recognizing text", Cancel: "Cancel", OnCancel: w.controller.CancelTextRecognition}, content)
+	}
+	if w.controller.SpeakingText() {
+		content = DialogLayer("speech", Dialog{Title: "Speaking", Cancel: "Cancel", OnCancel: w.controller.CancelSpeech}, content)
 	}
 	if a := w.asking; a != nil {
 		content = DialogLayer("ask", w.askDialog(a), content)

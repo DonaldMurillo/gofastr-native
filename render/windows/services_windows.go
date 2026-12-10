@@ -25,6 +25,11 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 		w.cancelPrint = cancel
 		services.PrintPDF = w.pdfPrinter(ctx, winhost.ChoosePDFPrinter)
 	}
+	if winhost.SpeechAvailable() {
+		ctx, cancel := context.WithCancel(context.Background())
+		w.cancelSpeech = cancel
+		services.SpeakText = winhost.SpeechSpeaker(ctx, &w.speechWorkers, w.post)
+	}
 	return services
 }
 
