@@ -229,6 +229,41 @@ values. Keep clipboard text in the typed result and use a plain announcement
 for status. An outcome-only continuation keeps the mounted controls and their
 selection. The standard Edit menu continues to use AppKit's responder chain.
 
+### AppKit text sharing
+
+Check `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareText)`
+before offering a Share action. Register its `Route.Services` continuation
+and return `ServiceRequest{ID: "share", Share: &sharing.Request{Title: title, Text: text}}`
+from the action. Text must be nonempty UTF-8 without NUL and fit in 64 KiB.
+The optional title is at most 200 UTF-8 bytes without control characters.
+AppKit sends one plain-text item to the system chooser and sets the chosen
+provider's subject when a title is supplied. Providers decide how to use it.
+
+The runtime admits the request on `complete` for the explicit action.
+The renderer opens the chooser from the originating pane of the foreground
+window or app sheet. AppKit advertises `text` under `sharing/v1`; attachment
+requests and requests from continuations are refused before admission.
+
+`EffectCompleted` confirms AppKit's provider handoff callback. Recipient
+delivery remains unconfirmed. Chooser dismissal, a provider reporting user
+cancellation and loss of the originating window or sheet return
+`EffectCancelled`. A provider error or an unconfirmed handoff after 30 seconds
+returns `EffectFailed`. Each result contains a status and a plain message.
+
+The Go continuation receives the admitted action values in
+`request.ServiceValues` and the current validated values in `request.Values`.
+If newer form edits fail validation, the continuation uses the admitted values
+and the editor keeps the newer draft. A changed target outside the form still
+returns `conflict`, and this fallback applies only to sharing: clipboard and
+open-URL results with an invalid form still fail validation. An outcome-only
+continuation keeps the
+mounted editor, its selection and focus. The host can retransmit the same
+result once if its acknowledgement is lost. The runtime uses the result
+identity to return the prior observation without rerunning the continuation.
+The owner can lose key-window status while the provider runs, so the adapter
+checks foreground status before opening and tracks window or sheet loss
+through settlement.
+
 ### Foreground ownership and recovery
 
 The per-connection foreground owner is shared with presentations and files.

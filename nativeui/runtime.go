@@ -553,7 +553,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			reply.Error = commandFailure("pending", "This action is already running.")
 		} else {
 			response := previous.response
-			response.Service = actionService(response.Service)
+			response.Service = actionService(response.Service, session.contract.Renderer)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -651,14 +651,14 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	observed := record.response
-	observed.Service = actionService(observed.Service)
+	observed.Service = actionService(observed.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }
 
-// Send a print document only when complete admits it to an available provider.
-func actionService(request *ServiceRequest) *ServiceRequest {
-	if request != nil && request.Print != nil {
+// Give the host the print document or AppKit share only after complete admits it.
+func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
+	if request != nil && (request.Print != nil || renderer == "appkit" && request.Share != nil) {
 		return nil
 	}
 	return cloneService(request)
