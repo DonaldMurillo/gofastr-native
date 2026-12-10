@@ -537,6 +537,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if action.Icon != "" && knownIcon(action.Icon) == "" {
 			return definitionPart("actions", errors.New("nativeui: unsupported action icon"))
 		}
+		if action.ID == screen.FileDropAction && action.Commit {
+			return definitionPart("file-drop", errors.New("nativeui: file drop action cannot commit"))
+		}
 		if action.Shortcut != "" {
 			if err := validateShortcut(action.Shortcut); err != nil {
 				return definitionPart("actions", fmt.Errorf("nativeui: action %q: %w", action.ID, err))
@@ -550,6 +553,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 			shortcuts[action.Shortcut] = action.ID
 		}
 		seen[action.ID] = true
+	}
+	if screen.FileDropAction != "" && !seen[screen.FileDropAction] {
+		return definitionPart("file-drop", errors.New("nativeui: file drop requires a declared screen action"))
 	}
 	if err := validateAppMenu(screen.AppMenu, seen); err != nil {
 		return definitionPart("app-menu", err)

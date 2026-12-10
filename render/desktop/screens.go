@@ -62,7 +62,7 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 		return err
 	}
 	w := newScreens(app, dir, nil, nil, platformFileDialog())
-	w.services = platformServices()
+	w.services = platformServices(w.post)
 	err = Run(ctx, w.view, w.updates)
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
@@ -108,6 +108,7 @@ type screens struct {
 	after        func(time.Duration, func()) func() bool
 	run          nativeframe.Runner
 	fileDialog   fileDialog
+	fileDrops    bool
 	fileTransfer string
 	fileWorkers  sync.WaitGroup
 	services     nativeframe.DesktopServices
@@ -175,6 +176,8 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if chooseFile != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+		w.fileDrops = platformFileDropsAvailable()
+		renderer.FileDrop = w.fileDrops
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
@@ -286,6 +289,7 @@ func (w *screens) build() View {
 	content := w.frameNode(frame)
 	if sheet := frame.Sheet; sheet != nil {
 		content = DialogLayer("sheet", w.sheetDialog(*sheet), content)
+		content.dropFile = w.dropFile(sheet.Pane)
 	}
 	if p := w.presenting; p != nil {
 		content = DialogLayer("present", w.presentDialog(p), content)
@@ -313,7 +317,7 @@ func (w *screens) build() View {
 		}
 	}
 	return View{
-		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized,
+		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},
@@ -474,7 +478,29 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 		// scrolls under it.
 		body = []Node{Scroll(key+"-scroll:"+p.Key, VStack(8, body...))}
 	}
-	return VStack(8, append(rows, body...)...).Padding(12)
+	pane := VStack(8, append(rows, body...)...).Padding(12)
+	pane.dropFile = w.dropFile(p)
+	return pane
+}
+
+func (w *screens) dropFile(pane nativeframe.PaneView) func(string) {
+	if pane.FileDrop == nil {
+		return nil
+	}
+	target := *pane.FileDrop
+	return func(path string) {
+		if w.presenting != nil || w.asking != nil || len(w.alerts) != 0 {
+			return
+		}
+		w.controller.DropFile(target, func(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+			w.fileTransfer = id
+			if path == "" || request.StreamPick == nil {
+				answer(nativeui.FileResult{Status: nativeui.EffectFailed})
+				return
+			}
+			w.streamSelectedFile(id, path, request, answer)
+		})
+	}
 }
 
 // scrolls reports whether a screen's content goes in a scroll area: a

@@ -49,10 +49,16 @@ func newFileTestApp(t *testing.T, request func() nativeui.FileRequest) *fileTest
 	if err != nil {
 		t.Fatal(err)
 	}
+	return bindFileTestApp(t, app)
+}
+
+func bindFileTestApp(t *testing.T, app *nativeui.App) *fileTestApp {
+	t.Helper()
 	a := &fileTestApp{}
 	var runtime *nativeui.Runtime
 	a.App = App{Name: "Files", ID: "dev.example.files",
 		Start: func(string) error {
+			var err error
 			runtime, err = nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
 			return err
 		},

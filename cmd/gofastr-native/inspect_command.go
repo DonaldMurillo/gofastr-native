@@ -127,10 +127,11 @@ func inspectProfiles() []inspectProfile {
 		}
 		profile := inspectProfile{Name: renderer, Renderer: renderer, Caps: caps}
 		if renderer == "win32" {
-			setSupport(caps, "available", "files", "clipboard", "open-url", "number-field")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing", "number-field")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText},
 			}
 		}
 		profiles = append(profiles, profile)

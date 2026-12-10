@@ -37,6 +37,10 @@ On Windows GPU, run `gofastr-native run --platform windows --renderer gpu
 **Import large file**. Compare the reported size and SHA-256 with the
 saved file.
 
+In the Windows GPU window, drop the exported file from Explorer onto the
+Files pane to run the same import and check the digest again. The pane
+accepts one file up to 64 MiB.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
