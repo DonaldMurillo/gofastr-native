@@ -604,9 +604,12 @@ menu. Windows GPU offers them next to the row. See the
 Gallery's **Sectioned list**.
 
 The hidden Win32 fixture read the native group names and tested keyboard
-navigation and row menus. The Windows GPU fixture checked heading roles,
-keyboard focus, selection and row actions in its scene. The controller
-fixture kept an unsaved detail open while a direct row action moved its row.
+navigation and row menus. Portable GPU tests check heading roles, row actions,
+keyboard boundaries, and selection and focus after a reorder. Windows GPU
+reports the selected row through UI Automation's ItemStatus property. A
+provider test checks that the status clears when the row is deselected.
+Controller tests cover pending opens, duplicate destinations, modal guards,
+and an unsaved detail that stays open when a row action moves its row.
 The all-profile inspection opened the Gallery demo under Win32 and Windows
 GPU and refused it under the other seven profiles. The WebView Gallery
 confirmed the refusal in both phone shapes.

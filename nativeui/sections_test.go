@@ -71,7 +71,10 @@ func TestSectionedListDefinitionValidation(t *testing.T) {
 		{"missing header", func(l *nativeui.List) { l.Sections[0].Header = " " }},
 		{"multiline header", func(l *nativeui.List) { l.Sections[0].Header = "Split\nheader" }},
 		{"duplicate row across sections", func(l *nativeui.List) { l.Sections[2].Rows[1].ID = "a" }},
-		{"unkeyed row", func(l *nativeui.List) { l.Selection = nil; l.Sections[2].Rows[0].ID = "" }},
+		{"unkeyed row", func(l *nativeui.List) {
+			l.Selection = nil
+			l.Sections = []nativeui.ListSection{{ID: "first", Header: "First", Rows: []nativeui.Row{{Title: "Unkeyed"}}}}
+		}},
 		{"invalid destination", func(l *nativeui.List) { l.Sections[2].Rows[0].Destination = "/missing" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
