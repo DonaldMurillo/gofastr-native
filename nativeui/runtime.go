@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -25,7 +26,7 @@ type RuntimeOptions struct {
 	Now         func() time.Time
 	MaxSessions int
 	IdleTimeout time.Duration
-	// Events is the optional app-owned native lifecycle and network event stream.
+	// Events owns the optional app lifecycle, network and battery subscriptions.
 	Events *AppEvents
 	// OnLock revokes application-owned foreground grants. OnClose releases an
 	// individual route's grant. Neither callback may reenter the runtime.
@@ -233,10 +234,21 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("busy", "Too many active renderer connections. Close an unused app window.")
 			return reply
 		}
-		negotiated := contract.clone()
-		reply.Connection, reply.Contract = runtimeID(), &negotiated
-		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
+		reply.Connection = runtimeID()
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
+		if !reply.AppEvents || contract.Renderer != "android" {
+			if operations := contract.Operations[CapabilityDeviceInfo]; slices.Contains(operations, deviceinfo.ObserveBattery) {
+				operations = slices.DeleteFunc(operations, func(operation string) bool { return operation == deviceinfo.ObserveBattery })
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityDeviceInfo)
+				} else {
+					contract.Operations[CapabilityDeviceInfo] = operations
+				}
+			}
+		}
+		negotiated := contract.clone()
+		reply.Contract = &negotiated
+		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
 		return reply
 	}
 	runtime.mu.Lock()
@@ -254,7 +266,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	switch command.Kind {
-	case "lifecycle", "network-interest", "network-change", "events-close":
+	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)

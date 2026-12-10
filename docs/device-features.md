@@ -12,7 +12,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 
 | Feature | Go request | Android adapter | iOS adapter |
 | --- | --- | --- | --- |
-| Device and battery snapshots | `ServiceRequest.DeviceInfo` | Build metadata, sticky battery intent, PowerManager | Unsupported |
+| Device and battery information | `ServiceRequest.DeviceInfo`, `AppEvents.SubscribeBattery` | Build metadata, battery snapshots and foreground changes | Device and battery snapshots |
 | In-app browser | `ServiceRequest.Browser` | [Custom Tabs](android.md#in-app-browsing) when a provider is installed (`browser/v1`) | SFSafariViewController (`browser/v1`) |
 | Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
 | Receive shares | `ServiceRequest.IncomingShare` | SEND intents and a private inbox | Share extension and App Group inbox |
@@ -26,9 +26,9 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Speech | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer (`text-to-speech/v1`, `speech-recognition/v1`); see [speech](android.md#speech) | Not implemented; the runtime refuses the request |
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
 
-[Device and battery snapshots](deviceinfo.md) require no opt-in or permission on
-Android. The demo offers Device info and Battery actions; iOS and WebView return
-unsupported without advertising `deviceinfo/v1`.
+[Device and battery information](deviceinfo.md) requires no opt-in or permission
+on Android. The demo offers Device info and Battery snapshot actions. WebView
+reports `deviceinfo/v1` as unsupported.
 
 [Location](location.md) is an additional opt-in service on iOS and Android.
 Build the demo with `--location --location-usage "Show nearby places in the foreground."`

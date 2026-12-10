@@ -1,10 +1,6 @@
 package windows
 
-import (
-	"errors"
-
-	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
-)
+import "errors"
 
 // appWindows owns one optional secondary window for the primary window's
 // lifetime. The primary controller is the only one that starts and stops Go.
@@ -23,7 +19,7 @@ func (w *window) start(dataDir string) {
 }
 
 func (w *window) attachController(dataDir string) {
-	w.controller = nativeframe.NewController(renderer, w.app, &fileWindow{window: w, dataDir: dataDir}, w.runner)
+	w.bindController(dataDir)
 	w.update()
 }
 

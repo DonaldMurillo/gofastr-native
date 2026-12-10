@@ -8,6 +8,9 @@ import (
 	"runtime"
 	"strings"
 	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // Main runs app in a window until the window closes and returns the
@@ -56,6 +59,13 @@ func Run(app App) error {
 		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
 	}
 	return errors.Join(err, w.closeErr, w.appWindows.secondaryErr)
+}
+
+func (w *window) bindController(dir string) {
+	w.files = &fileWindow{window: w, dataDir: dir}
+	r := renderer
+	r.FileDrop = winhost.ShellDropsAvailable()
+	w.controller = nativeframe.NewController(r, w.app, w.files, w.runner)
 }
 
 // DataDir is the app's private data directory, %LOCALAPPDATA%\<id>,
