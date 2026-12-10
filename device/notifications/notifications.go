@@ -16,6 +16,15 @@ const (
 	Status   = "status"
 )
 
+// Repeat sets a fixed interval between scheduled occurrences. The zero value
+// schedules one occurrence.
+type Repeat string
+
+const (
+	RepeatEvery24Hours Repeat = "every-24-hours"
+	RepeatEvery7Days   Repeat = "every-7-days"
+)
+
 // Request uses the device's local calendar; the host must reject past times and
 // nonexistent local times without requesting permission for cancel or status.
 type Request struct {
@@ -26,6 +35,7 @@ type Request struct {
 	Route      string `json:"route,omitempty"`
 	Date       string `json:"date,omitempty"`
 	Time       string `json:"time,omitempty"`
+	Repeat     Repeat `json:"repeat,omitempty"`
 }
 
 // Validate checks shape only, never interprets a schedule in the Go timezone.
@@ -38,13 +48,18 @@ func (request Request) Validate() error {
 	}
 	switch request.Operation {
 	case Cancel, Status:
-		if request.Date != "" || request.Time != "" || request.Route != "" || request.Title != "" || request.Body != "" {
+		if request.Date != "" || request.Time != "" || request.Route != "" || request.Title != "" || request.Body != "" || request.Repeat != "" {
 			return errors.New("notifications: only scheduling accepts reminder content")
 		}
 		return nil
 	case Schedule:
 	default:
 		return errors.New("notifications: unsupported operation")
+	}
+	switch request.Repeat {
+	case "", RepeatEvery24Hours, RepeatEvery7Days:
+	default:
+		return errors.New("notifications: unsupported repeat interval")
 	}
 	date, dateErr := time.Parse("2006-01-02", request.Date)
 	clock, timeErr := time.Parse("15:04", request.Time)

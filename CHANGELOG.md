@@ -19,6 +19,9 @@ This repository holds two Go modules, tagged separately:
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
   Trusted Android WebView screens can also use `contacts/v1` `single-phone`
   to open the system contact picker after an explicit action.
+- Native Android advertises `repeating-notifications/v1` for local reminders
+  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
+  See [local reminders](docs/android.md#local-reminders).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).

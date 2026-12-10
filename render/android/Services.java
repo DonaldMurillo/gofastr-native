@@ -17,7 +17,6 @@ import android.util.Log;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
-import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -330,12 +329,10 @@ public final class Services {
             String message=ReminderReceiver.exists(host,id)?"Reminder is scheduled.":"No reminder is scheduled.";
             finish(JSON.object("status","completed","permission",permission,"identifier",id,"message",message));return;
         }
+        if(!operation.equals("schedule"))throw new IllegalArgumentException("Unsupported reminder operation");
+        long when=ReminderReceiver.firstTime(request,System.currentTimeMillis());
         if(Build.VERSION.SDK_INT>=33 && host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGranted=()->{try{notification(request);}catch(Exception e){failed(e);}};host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);return;}
         if(!manager.areNotificationsEnabled()){finish(JSON.object("status","denied","permission","denied","identifier",id,"message","Notifications are disabled for this app."));return;}
-        SimpleDateFormat format=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.ROOT);format.setLenient(false);
-        String local=request.getString("date")+" "+request.getString("time");
-        Date time=format.parse(local);if(time==null || !format.format(time).equals(local))throw new IllegalArgumentException("This local time does not exist");
-        long when=time.getTime();if(when<=System.currentTimeMillis())throw new IllegalArgumentException("Choose a future reminder time");
         ReminderReceiver.schedule(host,request,when);
         finish(JSON.object("status","completed","identifier",id,"permission","authorized","message","Reminder scheduled. Android may delay delivery to save battery."));
     }
