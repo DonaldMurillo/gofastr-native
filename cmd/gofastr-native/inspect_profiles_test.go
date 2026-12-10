@@ -65,9 +65,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		android[match[1]] = match[2]
 	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
-	calendarEdit := regexp.MustCompile(`operations\.put\("calendar/v1", Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
-	if len(calendarEdit) != 2 {
+	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
+	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
+	}
+	var providerOps []string
+	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
+		providerOps = append(providerOps, match[1])
+	}
+	if want := []string{"edit", "status", "read", "calendars", "add"}; !slices.Equal(providerOps, want) {
+		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "...serviceCapabilities"))
@@ -86,6 +93,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
 		constants[match[1]] = match[2]
 	}
+	win32Operations := make(map[string][]string)
+	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
+	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
+		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read("device/" + match[2] + "/" + match[2] + ".go"))
+		if len(operation) != 2 || constants[match[1]] == "" {
+			t.Fatalf("could not resolve %s", match[0])
+		}
+		win32Operations[constants[match[1]]] = []string{operation[1]}
+	}
 	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
 		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
 		facts := make(map[string]string)
@@ -93,6 +109,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			facts[constants[match[1]]] = strings.ToLower(match[2])
 		}
 		declarations[renderer] = facts
+	}
+	for capability := range win32Operations {
+		declarations["win32"][capability] = "available"
 	}
 
 	for _, profile := range inspectProfiles() {
@@ -112,8 +131,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				return
 			}
 			if profile.Name == "android" {
-				if modes := profile.Operations["calendar/v1"]; len(modes) != 1 || modes[0] != calendarEdit[1] {
-					t.Errorf("calendar operations are %v in the profile and %q in the renderer", modes, calendarEdit[1])
+				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
+					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
 				}
 			}
 			if profile.Name == "uikit" {
@@ -131,6 +150,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 						t.Errorf("%s operations are declared only in the profile", capability)
 					}
 				}
+			}
+			if profile.Name == "win32" && !maps.EqualFunc(profile.Operations, win32Operations, slices.Equal[[]string]) {
+				t.Errorf("Win32 operations are %v in the profile and %v in the renderer", profile.Operations, win32Operations)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {
