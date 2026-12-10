@@ -25,6 +25,27 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android passkeys
+
+`device/passkeys` defines WebAuthn passkey creation (`create`) and sign-in
+(`sign-in`) under `passkeys/v1`. Native Android implements the adapter using
+the platform `android.credentials.CredentialManager` API on Android 14 (API 34)
+and newer with no external dependencies, advertising `passkeys/v1` only when
+the platform service is available without prompting. Challenge issuance and
+WebAuthn verification remain strictly with the Go application. Sensitive
+`RequestJSON` and `ResponseJSON` payloads are withheld from unadmitted replies,
+traces, error messages, and post-settlement replay records. See
+[passkeys](../passkeys.md).
+
+Go tests cover `device/passkeys` validation, `nativeui` discovery,
+non-committing action and continuation guards, and sensitive-payload redaction.
+Controlled JVM tests cover API 33 vs API 34+ discovery, `create` and `sign-in`
+bundle contracts, error mapping, `CancellationSignal` teardown on owner loss
+and disposal, `Services` admission gating, and legacy-hello fallback. The
+renderer compiled against the Android SDK and generated Go bindings. Android
+14+ device/emulator Credential Manager UI, Digital Asset Links verification,
+and TalkBack checks are **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)

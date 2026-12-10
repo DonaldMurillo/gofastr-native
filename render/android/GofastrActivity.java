@@ -134,6 +134,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 boolean oauth = services.supportsOAuth();
                 caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
+                boolean passkeys = Passkeys.available(this);
+                caps.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");
                 caps.put(ScreenOrientation.CAPABILITY, "available");
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
@@ -156,6 +158,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 if (!clipboardModes.isEmpty()) operations.put("clipboard/v1", clipboardModes);
                 if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
+                if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());
                 operations.put(ScreenOrientation.CAPABILITY, ScreenOrientation.operations());
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
@@ -333,6 +336,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         privacyGeneration++;navigationPending=false;privacyLockPending=true;
         if(current!=null && current.retired) {
             services.cancelOAuth();
+            services.cancelPasskeys();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -438,6 +442,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, Passkeys.CAPABILITY, message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -445,6 +450,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
+                    omitPasskeys(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -459,6 +465,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
             omitStatusBar(hello);
+            omitPasskeys(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -483,6 +490,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitWindowBrightness(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(WindowBrightness.CAPABILITY);
         hello.getJSONObject("operations").remove(WindowBrightness.CAPABILITY);
+    }
+    private static void omitPasskeys(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(Passkeys.CAPABILITY);
+        hello.getJSONObject("operations").remove(Passkeys.CAPABILITY);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));

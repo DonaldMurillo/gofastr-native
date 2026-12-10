@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Shared `device/passkeys` contract (`passkeys/v1`, operations `create` and
+  `sign-in`) and native Android 14+ `android.credentials.CredentialManager`
+  adapter. Challenges and WebAuthn verification stay with the Go app, requests
+  require an explicit non-committing screen action, and sensitive request and
+  response payloads are stripped from traces, error messages, and post-settlement
+  replay records. See [passkeys](docs/passkeys.md).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned
