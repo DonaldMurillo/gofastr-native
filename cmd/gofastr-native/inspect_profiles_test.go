@@ -85,9 +85,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	webview["files/v1"] = files[1]
 
+	appkit := read("render/macos/GofastrMac.swift")
+	appkitOperations := make(map[string][]string)
+	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(block(appkit, "var operations = [", "let hello:"), -1) {
+		for _, operation := range quoted.FindAllStringSubmatch(match[2], -1) {
+			appkitOperations[match[1]] = append(appkitOperations[match[1]], operation[1])
+		}
+	}
 	declarations := map[string]map[string]string{
 		"android": android, "uikit": ios, "webview": webview,
-		"appkit": dictionaryFacts(block(read("render/macos/GofastrMac.swift"), "let capabilities = [", "]")),
+		"appkit": dictionaryFacts(block(appkit, "let capabilities = [", "]")),
 	}
 	constants := make(map[string]string)
 	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
@@ -160,6 +167,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			}
 			if (profile.Name == "win32" || profile.Name == "windows-gpu") && !maps.EqualFunc(profile.Operations, windowsOperations, slices.Equal[[]string]) {
 				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, windowsOperations)
+			}
+			if profile.Name == "appkit" && !maps.EqualFunc(profile.Operations, appkitOperations, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, appkitOperations)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {

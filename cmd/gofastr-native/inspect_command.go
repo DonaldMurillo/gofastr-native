@@ -125,13 +125,17 @@ func inspectProfiles() []inspectProfile {
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
 		if renderer == "appkit" {
-			setSupport(caps, "available", "files")
+			setSupport(caps, "available", "files", "clipboard", "open-url")
 		} else {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "appkit" {
-			profile.Operations = map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+			}
 		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files")

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// checkProgram drives the renderer's decoding and navigation decisions
-// without opening a window. It prints "ok" when every check passes.
+// checkProgram drives renderer decisions and controlled AppKit windows.
+// It prints "ok" when every check passes.
 const checkProgram = `
 import AppKit
 
@@ -201,8 +201,10 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + `
 try checkFileStreams(in: filesTemp)
+try checkDesktopServices()
+try checkServiceWiring(in: filesTemp)
 print("ok")
 `
 

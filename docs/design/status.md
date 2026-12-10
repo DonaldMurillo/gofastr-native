@@ -1071,6 +1071,14 @@ and replaces the destination after the streamed copy closes successfully.
 The owning window or app sheet holds the cancellable copy sheet. See
 [typed file services](../files-services.md).
 
+AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
+and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
+the active window or app sheet can read up to 64 KiB of UTF-8 text, write
+text, clear with an empty write, or hand a validated link to macOS.
+The typed result reports the observed OS outcome. An outcome-only
+continuation leaves the live editor and focus in place. See
+[AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1080,8 +1088,8 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Clipboard, URL and sharing
-actions, drag and drop, application-defined menus and key equivalents,
+Quick Look and playback remain unavailable. Image clipboard, system sharing,
+drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
@@ -1090,8 +1098,7 @@ the list in the content column, not for a list in the detail column or a
 sheet. A search or filter change keeps the selected rows that are still
 listed (iOS clears the selection). An option list is not scrolled, so a
 presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Service and share results, and `protection`, are
-not handled yet.
+cannot be cleared. Legacy share effects and `protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1189,6 +1196,15 @@ Go import continuation.
 NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+The clipboard and link executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
+a controlled URL handler. It checked text bounds, clear and read outcomes,
+handoff acceptance and rejection, window and sheet ownership, lost result
+acknowledgement, and retention of the live draft and first responder. The
+normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
+interactive general-pasteboard and browser handoff, macOS pasteboard permission
+prompts, keyboard and accessibility verification, and other hardware or OS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
