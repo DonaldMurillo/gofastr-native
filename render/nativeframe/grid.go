@@ -130,8 +130,8 @@ func (c *Controller) OpenGridItem(level, key int, id string) {
 
 func (c *Controller) ToggleGridItem(level, key int, id string) bool {
 	s, index := c.gridItem(level, key, id)
-	if index < 0 || s.screen.List.Selection == nil {
-		return false
+	if index < 0 {
+		return false // Select refuses a grid without selection.
 	}
 	var chosen []int
 	for i, row := range s.screen.List.Rows {
