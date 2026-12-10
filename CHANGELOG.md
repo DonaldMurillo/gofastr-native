@@ -230,10 +230,10 @@ This repository holds two Go modules, tagged separately:
   copies can stay in the user's temporary folder for up to 15 minutes after
   handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
+  Optional blanks stay distinct from zero, and drafts keep partial input.
 - Win32 and Windows GPU support [shared sortable tables](docs/design/component-contracts.md#sortable-tables)
   with text and integer columns. Selection follows the row ID when the table
   is sorted or refreshed, and an open detail keeps its draft.
-  Optional blanks stay distinct from zero, and drafts keep partial input.
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
