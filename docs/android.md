@@ -75,9 +75,10 @@ WorkManager, AndroidX, or Gradle dependency is added.
   capped and old transfers expire after 24 hours. Closing the share sheet does not
   prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar
-  permission. Closing it does not confirm saving. Missing apps report
-  unsupported; `status`, `add` and `read` report unsupported.
-  See [calendar events](calendar-events.md) for bounds and acceptance limits.
+  permission and report closure with the save outcome unknown. Build with
+  `--calendar` for authorization status, bounded event reads, writable calendar
+  discovery and direct inserts with provider confirmation. See
+  [calendar events](calendar-events.md) for permissions, bounds and acceptance.
 - Recording requires `--microphone-usage`, then Android permission at the user's
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled
