@@ -2,12 +2,16 @@
 
 iOS native apps can opt into `push/v1` with `--push` for explicit APNs
 registration, token delivery to Go, no-prompt status, and unregistration.
+`next` and `acknowledge` operate on a 32-entry inbox of remote alerts
+observed in foreground delivery and default warm or cold taps. Executable
+Swift checks cover callback observations, retention, privacy and
+acknowledgement. See [APNs inbox](../../render/ios/docs/services.md#apns-inbox).
 Validated remote notification routes share local reminders' pending/cold-tap
 path; foreground pushes do not navigate. Notes exposes push settings and a
 push-tap destination. See [iOS services](../../render/ios/docs/services.md).
-On an iOS 26.5 simulator, simulated remote delivery displayed a banner and
-foreground delivery did not navigate. A warm default tap opened push settings
-in the same process after renderer resume. Local reminder taps share that
+Before the inbox change, simulated delivery on iOS 26.5 displayed a banner,
+and foreground delivery did not navigate. A warm default tap opened push
+settings in the same process after renderer resume. Local reminder taps share that
 resume retry; their warm lifecycle is covered by executable Swift checks, not
 a simulator reminder tap.
 Status displayed authorized/registered state without an observed device token;
@@ -15,8 +19,8 @@ Notes labels that as the OS registration flag with no token received.
 On an iOS 27.0 simulator, a cold-launch default tap (new process) opened the
 routed note, and a payload with a missing or external route opened the Notes
 list without navigating to it.
-APNs token issuance: **NOT RUN**.
-Real APNs delivery on hardware: **NOT RUN**.
+Simulator and physical-device runs with the inbox, APNs token issuance and
+real APNs delivery: **NOT RUN**.
 
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).

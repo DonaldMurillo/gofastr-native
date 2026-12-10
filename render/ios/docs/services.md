@@ -65,9 +65,8 @@ profile granting APNs, and preserves that profile's development/production value
 The simulator embeds APNs entitlements in the executable's
 `__TEXT,__entitlements` section rather than its macOS code signature.
 
-`device/push.Request` supports `register`, `unregister`, and `status` on iOS.
-The Android-only inbox operations `next` and `acknowledge` complete as
-unsupported, because iOS opens a tapped notification's route directly.
+`device/push.Request` supports `register`, `unregister`, `status`, `next`, and
+`acknowledge` on iOS.
 Register asks for alert, sound and badge permission, then registers with APNs.
 It settles once on the app-delegate token/failure callback or a 45-second timeout;
 denial returns denied without a token. Status never prompts or registers.
@@ -75,7 +74,9 @@ Unregister stops remote registration and clears the in-memory token. It does
 not revoke notification permission. Generated native delegates forward callbacks
 to `GofastrPush.didRegister(deviceToken:)` and `didFailToRegister(error:)`;
 custom hosts must forward those callbacks and call `GofastrPush.prepare()`
-at launch before creating the window.
+at launch before creating the window. Scene-based custom hosts should pass
+the scene's `options.notificationResponse` to
+`GofastrPush.handleSceneNotificationResponse(_:)` when present.
 
 Completed state includes permission, OS registration, `provider: "apns"`, and
 an optional lowercase hex token (1–256 bytes). A registered app may have no observed token after a
@@ -92,6 +93,56 @@ Missing/invalid routes and non-default actions forward to the previous delegate.
 Routes remain subject to normal Go routing and authorization.
 Pending taps retry after the renderer resumes, once navigation is active again;
 this applies to both remote pushes and local reminders.
+
+### APNs inbox
+
+The app can copy a remote notification given to
+`UNUserNotificationCenterDelegate.willPresent` in the foreground or supplied
+as a default tap in `didReceive` or scene connection options. An alert
+displayed while the app is in the background or terminated can enter the
+inbox when tapped. Opening the app from its icon provides no delivery callback
+for those alerts. Local reminders, custom actions and dismissals are excluded.
+The generated host does not subscribe to the `remote-notification` background
+mode or implement its fetch callback, so `content-available` alone cannot
+populate the inbox. The inbox does not enumerate Notification Center or
+provide delivery guarantees for pushes iOS did not expose to the app.
+
+Each entry stores a 32-character lowercase hexadecimal identifier and the
+system-resolved `UNNotificationContent` title and body when valid. Titles are
+bounded to 200 UTF-8 bytes and exclude control characters. Bodies allow up to
+4,096 UTF-8 bytes and exclude NUL. A top-level `gofastr.route` string is copied
+only if the existing remote tap guard accepts it, including its 2,048-byte
+limit. Invalid and empty fields are omitted. An event with no remaining
+fields is skipped. Attachments, subtitle, `aps`, headers, timestamps, raw
+request identifiers, tokens and arbitrary custom data are excluded. Keep
+sensitive content out of notification text and routes. The record is private
+app-support data, excluded from backup and protected until the first device
+unlock. Storage failures log a fixed diagnostic with no payload or identifier.
+
+`next` returns the oldest unacknowledged entry observed by the app, or a
+completed result without `State.Message` when empty. Repeated reads return the
+same entry until it is acknowledged or evicted. `acknowledge` removes exactly
+the requested inbox identifier. An already-removed or unknown well-formed
+identifier succeeds without a write. Both operations return observed
+permission and OS registration state without a token or permission prompt.
+Acknowledgement affects the inbox only. Tapping a system alert still uses the
+normal navigation guard. Unregistering leaves the inbox available.
+
+The inbox holds the newest 32 unique observed entries in observation order.
+It derives the identifier from the system request identity and notification
+delivery date to coalesce repeat callbacks for the same system notification.
+Duplicates leave the original entry and its position intact. The queue also
+retains the last 128 recorded or acknowledged identifiers across restarts to
+avoid reinserting a recently acknowledged or evicted message. This deduplication
+is bounded and depends on iOS supplying the same delivery identity.
+
+An atomic write updates the queue and identifiers together. A read or
+acknowledgement that cannot access the inbox returns `failed`; a damaged
+snapshot is left in place. A callback that fails to save a message still
+completes its presentation or tap handling. A later callback for that same
+notification can try to store it again.
+
+### Verification
 
 For the Notes example, open Settings → Push notifications. Register for push
 and Push status display permission/token results in rows with accessibility IDs
@@ -123,17 +174,22 @@ Install and launch the built app on a booted simulator, background it, then send
 xcrun simctl push <udid> <bundle-id> payload.json
 ```
 
-Tap the notification to open push settings. This exercises simulated payload
-delivery, not APNs token issuance or provider authentication.
-Real APNs delivery on hardware: **NOT RUN**.
+Tap the notification to open push settings. Simulator injection exercises
+payload callbacks without APNs token issuance or provider authentication.
 
-Simulator verification on iOS 26.5: Notes installed and launched; permission
+The inbox checks execute Swift callback observations, guarded routing, the
+private inbox and Go result validation on macOS. The generated host builds
+with the iOS Simulator SDK and Go bindings. Run the source-wiring checks on
+any Go host with `GOWORK=off go test ./render/ios ./cmd/gofastr-native -run 'TestPushInbox|TestPushOptIn'`.
+
+Before the inbox change, simulator verification on iOS 26.5 showed permission
 authorization and no-prompt status displayed authorized/registered state with
 no observed token. A simulated remote payload displayed a banner. A foreground
 payload displayed a banner without navigating. A warm default tap from the
 background opened push settings in the same process after renderer resume.
 On an iOS 27.0 simulator, a cold-launch default tap opened the routed note.
-Token issuance and hardware delivery remain **NOT RUN**.
+Simulator execution with the inbox, physical-device execution, APNs token
+issuance and real APNs delivery: **NOT RUN**.
 
 ## Device service overview
 

@@ -66,7 +66,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 "iap/v1": iap,
                 "scanner/v1": MobileScannerController.operations.isEmpty ? "unavailable" : "available",
                 "calendar/v1": GofastrCalendar.enabled ? "available" : "unavailable",
-                "push/v1": Bundle.main.object(forInfoDictionaryKey: "GofastrPush") as? Bool == true ? "available" : "unavailable",
+                "push/v1": GofastrPush.enabled ? "available" : "unavailable",
                 "secure-storage/v1": GofastrSecureStorage.enabled ? "available" : "unavailable",
                 "location/v1": GofastrLocation.enabled ? "available" : "unavailable",
                 "incoming-shares/v1": Bundle.main.object(forInfoDictionaryKey: "GofastrReceiveShares") as? Bool == true ? "available" : "unavailable",
@@ -180,10 +180,6 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let push = request.push {
             guard Self.capabilities()["push/v1"] == "available" else { finish(token, MobileServiceResult(status: "unsupported")); return }
-            guard !MobilePushRequest.inboxOperations.contains(push.operation) else {
-                finish(token, MobileServiceResult(status: "unsupported", message: "iOS has no push inbox; it opens a tapped notification's route directly."))
-                return
-            }
             durableServiceActive = true
             GofastrPush.perform(push) { [weak self] result in
                 self?.durableServiceActive = false
@@ -626,9 +622,30 @@ public enum GofastrPush {
     private static var token = ""
     private static var active: UUID?
     private static var completion: ((MobileServiceResult) -> Void)?
+    private static let inboxQueue = DispatchQueue(label: "gofastr.native.push-inbox", qos: .userInitiated)
+    private static let inbox = MobilePushInbox(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("gofastr-push", isDirectory: true))
+
+    static var enabled: Bool { Bundle.main.object(forInfoDictionaryKey: "GofastrPush") as? Bool == true }
 
     public static func prepare() {
         MobileNotificationRouter.shared.installDelegate()
+    }
+
+    /// Call from scene connection with its notification response, if any.
+    public static func handleSceneNotificationResponse(_ response: UNNotificationResponse) {
+        guard enabled, response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              response.notification.request.trigger is UNPushNotificationTrigger else { return }
+        MobileNotificationRouter.shared.handleDefaultTap(response.notification) { _ in }
+    }
+
+    static func record(_ message: MobilePushMessage?, completion: @escaping () -> Void) {
+        guard let message else { completion(); return }
+        inboxQueue.async {
+            do { try inbox.append(message) }
+            catch { NSLog("Could not save a push inbox entry.") }
+            DispatchQueue.main.async { completion() }
+        }
     }
 
     public static func didRegister(deviceToken: Data) {
@@ -655,6 +672,23 @@ public enum GofastrPush {
 
     static func perform(_ request: MobilePushRequest, completion: @escaping (MobileServiceResult) -> Void) {
         precondition(Thread.isMainThread)
+        if request.operation == "next" || request.operation == "acknowledge" {
+            inboxQueue.async {
+                do {
+                    let message = try inbox.perform(request)
+                    observe(includeToken: false) { state in
+                        var state = state
+                        state.message = message
+                        completion(MobileServiceResult(status: "completed", push: state))
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        completion(MobileServiceResult(status: "failed", message: "The push inbox could not be accessed."))
+                    }
+                }
+            }
+            return
+        }
         guard active == nil else { completion(MobileServiceResult(status: "failed", message: "APNs registration is active.")); return }
         if request.operation == "unregister" {
             UIApplication.shared.unregisterForRemoteNotifications()
@@ -688,7 +722,7 @@ public enum GofastrPush {
         callback?(result)
     }
 
-    private static func observe(_ completion: @escaping (MobilePushState) -> Void) {
+    private static func observe(includeToken: Bool = true, _ completion: @escaping (MobilePushState) -> Void) {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
             let environment = profile.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }.flatMap { MobilePushState.environment(profile: $0) }
@@ -703,7 +737,7 @@ public enum GofastrPush {
                 @unknown default: permission = "notDetermined"
                 }
                 let registered = UIApplication.shared.isRegisteredForRemoteNotifications
-                completion(MobilePushState(permission: permission, registered: registered, token: registered && !token.isEmpty ? token : nil, environment: environment))
+                completion(MobilePushState(permission: permission, registered: registered, token: includeToken && registered && !token.isEmpty ? token : nil, environment: environment))
             }
         }
     }
@@ -741,26 +775,44 @@ final class MobileNotificationRouter: NSObject, UNUserNotificationCenterDelegate
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let route = MobilePushRoute.route(remote: response.notification.request.trigger is UNPushNotificationTrigger,
-                  identifier: response.notification.request.identifier, userInfo: response.notification.request.content.userInfo) else {
-            if let previous, previous.responds(to: #selector(userNotificationCenter(_:didReceive:withCompletionHandler:))) {
+        let forward = {
+            if let previous = self.previous, previous.responds(to: #selector(self.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
                 previous.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
             } else { completionHandler() }
-            return
         }
-        DispatchQueue.main.async {
-            self.routes.pending = route
-            self.flush()
-            completionHandler()
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { forward(); return }
+        handleDefaultTap(response.notification) { handled in
+            if handled { completionHandler() } else { forward() }
         }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        if MobilePushRoute.shouldPresent(remote: notification.request.trigger is UNPushNotificationTrigger, identifier: notification.request.identifier, userInfo: notification.request.content.userInfo) { completionHandler([.banner, .sound]) }
-        else if let previous, previous.responds(to: #selector(userNotificationCenter(_:willPresent:withCompletionHandler:))) {
-            previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
-        } else { completionHandler([]) }
+        let observation = observe(notification, callback: .foreground)
+        GofastrPush.record(observation.inboxMessage) {
+            if observation.presentsInForeground { completionHandler([.banner, .sound]) }
+            else if let previous = self.previous, previous.responds(to: #selector(self.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
+                previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+            } else { completionHandler([]) }
+        }
+    }
+
+    func handleDefaultTap(_ notification: UNNotification, completion: @escaping (Bool) -> Void) {
+        let observation = observe(notification, callback: .defaultTap)
+        GofastrPush.record(observation.inboxMessage) {
+            guard let route = observation.tapRoute else { completion(false); return }
+            DispatchQueue.main.async {
+                self.routes.enqueue(route, remoteIdentifier: observation.inboxMessage?.identifier)
+                self.flush()
+                completion(true)
+            }
+        }
+    }
+
+    private func observe(_ notification: UNNotification, callback: MobileNotificationObservation.Callback) -> MobileNotificationObservation {
+        let request = notification.request
+        return MobileNotificationObservation(callback, remote: request.trigger is UNPushNotificationTrigger, pushEnabled: GofastrPush.enabled,
+            requestIdentifier: request.identifier, date: notification.date, title: request.content.title,
+            body: request.content.body, userInfo: request.content.userInfo)
     }
 }
