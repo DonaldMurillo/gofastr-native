@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -57,6 +58,7 @@ type Fixture struct {
 	liveVersion string
 	liveWatch   func(ctx context.Context, version string) (string, error)
 	watches     []string
+	progress    atomic.Int32
 }
 
 var fixtureTabs = []nativeui.Tab{
@@ -292,6 +294,20 @@ func New(t testing.TB) *Fixture {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"}}, nil
 			},
 		}},
+		nativeui.Route{Path: "/progress", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+			value := f.progress.Load()
+			screen := nativeui.Screen{Title: "Copy files", Progress: &nativeui.Progress{Label: "Files copied", Value: value, Max: 8},
+				Live: &nativeui.Live{Version: strconv.Itoa(int(value))}, Actions: []nativeui.Action{{ID: "advance", Label: "Advance", Primary: true}}}
+			if request.Values["form"] == "yes" {
+				screen.Form = &nativeui.Form{Fields: []nativeui.Field{{Key: "folder", Kind: "text", Label: "Folder"}}}
+			}
+			return screen, nil
+		}, Watch: func(context.Context, nativeui.Request, string) (string, error) {
+			return strconv.Itoa(int(f.progress.Load())), nil
+		}, Actions: map[string]nativeui.Handle{"advance": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			f.progress.Add(1)
+			return nativeui.Result{}, nil
+		}}},
 		// /live is a list that declares Live: a search, rows that open
 		// /row/{id}, an action that opens a sheet and one that pushes a
 		// form. SetLive changes its rows and data version; Watch decides
@@ -368,6 +384,9 @@ func (f *Fixture) SetLive(version string, rows ...string) {
 	defer f.live.Unlock()
 	f.liveVersion, f.liveRows = version, rows
 }
+
+// SetProgress changes what the /progress screen's next watch reads.
+func (f *Fixture) SetProgress(value int32) { f.progress.Store(value) }
 
 // Watch makes /live's watches call watch with the version the window
 // has; nil answers at once with the current version.

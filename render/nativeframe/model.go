@@ -115,12 +115,13 @@ type PaneView struct {
 	// Primary is set.
 	Primary *ActionView
 	// More holds the actions without an icon, shown in the More menu.
-	More    []ActionView
-	AppMenu []nativeui.MenuGroup
-	List    *ListView
-	Form    *FormView
-	Text    string
-	Media   []MediaView
+	More     []ActionView
+	AppMenu  []nativeui.MenuGroup
+	List     *ListView
+	Form     *FormView
+	Text     string
+	Progress *nativeui.Progress
+	Media    []MediaView
 	// FileDrop identifies the screen and editor revision displayed in this pane.
 	FileDrop *FileDropTarget
 	// Notice says what part of the screen this window does not draw yet.
@@ -298,6 +299,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		pane.List = mapped
 	}
 	pane.Text = screen.Text
+	pane.Progress = screen.Progress
 	if screen.Form != nil {
 		pane.Form = mapForm(*screen.Form)
 	}
