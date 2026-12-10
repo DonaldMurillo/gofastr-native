@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - AppKit bounded file panels
+- Scope: AppKit, file providers and editor drafts.
+- Trigger: the chooser can return before file I/O and settlement finish. A provider's coordination can also block on a non-regular item.
+- Approach: check the selected file before coordinating, bound the read of the opened object, and keep the originating screen busy through result completion.
+- Evidence: `GOWORK=off go test ./render/macos` exercises the panel configuration, callbacks, bounded transfers and command wiring.
+- Next time: check window and sheet ownership and distinguish accessibility API driving from VoiceOver coverage.
+- Status: active.
+
 ## 2026-12-09 - UIKit push inbox observation
 - Scope: UIKit push callbacks and app-private storage.
 - Trigger: a default tap can arrive through scene connection and the notification-center delegate, including after an earlier foreground delivery.

@@ -27,7 +27,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -118,14 +120,20 @@ func inspectProfiles() []inspectProfile {
 	}
 	for _, renderer := range []string{"appkit", "win32", "gtk", "gpu"} {
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
-		// The windows on render/nativeframe watch live lists; AppKit does not yet.
-		if renderer != "appkit" {
+		if renderer == "appkit" {
+			setSupport(caps, "available", "files")
+		} else {
 			setSupport(caps, "available", "live")
 		}
+		profile := inspectProfile{Name: renderer, Renderer: renderer, Caps: caps}
 		if renderer == "win32" {
-			setSupport(caps, "available", "files")
+			setSupport(caps, "available", "files", "clipboard", "open-url")
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+			}
 		}
-		profiles = append(profiles, inspectProfile{Name: renderer, Renderer: renderer, Caps: caps})
+		profiles = append(profiles, profile)
 	}
 	return profiles
 }
