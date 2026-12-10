@@ -21,32 +21,38 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		`"deviceinfo", "lifecycle"`,
 		`if(networkStatusEnabled())caps.put("network/v1", "available");`,
 		`if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));`,
-		`operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));`,
+		`operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale"));`,
 	} {
 		if !strings.Contains(hello, declaration) {
 			t.Errorf("missing event capability declaration %s", declaration)
 		}
 	}
-	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") {
+	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") || strings.Contains(hello, "DeviceLocale.") {
 		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
-		`eventWaits = Executors.newFixedThreadPool(2);`,
+		`eventWaits = Executors.newFixedThreadPool(3);`,
 		`motionWaits = Executors.newSingleThreadExecutor();`,
 		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
 		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
 		`canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");`,
+		`canObserveLocale = eventSource && hasOperation(deviceInfo, "observe-locale");`,
 		`events.visibility(appVisible);`,
 		`events.visibility(true);`,
 		`events.visibility(false);`,
 		`canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null`,
 		`canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null`,
+		`canObserveLocale ? deviceLocale::observe : null`,
 	} {
 		if !strings.Contains(activity, wiring) {
 			t.Errorf("missing lifecycle wiring %s", wiring)
 		}
+	}
+	configuration := androidJavaSection(t, activity, "public void onConfigurationChanged(", "private void systemBars()")
+	if !strings.Contains(configuration, "deviceLocale.configurationChanged();") {
+		t.Fatal("the activity must forward configuration changes to the locale observer")
 	}
 	pause := androidJavaSection(t, activity, "protected void onPause()", "protected void onSaveInstanceState")
 	resume := androidJavaSection(t, activity, "protected void onResume()", "public void onWindowFocusChanged")
@@ -212,7 +218,7 @@ public class AppEventChecks {
     boolean wanted;
     int interestCalls;
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            change -> NetworkStatus.observe(context, main, change), null, null);
+            change -> NetworkStatus.observe(context, main, change), null, null, null);
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");

@@ -31,6 +31,7 @@ type Command struct {
 	Lifecycle       LifecycleState      `json:"lifecycle,omitempty"`
 	NetworkChange   *network.Result     `json:"networkChange,omitempty"`
 	BatteryChange   *deviceinfo.Battery `json:"batteryChange,omitempty"`
+	LocaleChange    *deviceinfo.Locale  `json:"localeChange,omitempty"`
 	EventGeneration uint64              `json:"eventGeneration,omitempty"`
 
 	Acceleration    *motion.Acceleration    `json:"acceleration,omitempty"`
@@ -81,6 +82,7 @@ type Reply struct {
 	AppEvents      bool              `json:"appEvents,omitempty"`
 	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
 	BatteryWatch   *BatteryWatch     `json:"batteryWatch,omitempty"`
+	LocaleWatch    *LocaleWatch      `json:"localeWatch,omitempty"`
 	MotionWatch    *MotionWatch      `json:"motionWatch,omitempty"`
 }
 
@@ -94,6 +96,10 @@ type NetworkWatch struct {
 // BatteryWatch tells the renderer whether Go wants a foreground battery
 // observation. The generation fences callbacks from a stopped observer.
 type BatteryWatch NetworkWatch
+
+// LocaleWatch tells the renderer whether Go wants locale and time zone
+// updates. The generation fences callbacks from a stopped observer.
+type LocaleWatch NetworkWatch
 
 // MotionWatch carries the demand cursor and the lease for each active sensor.
 // A zero lease means no listener is needed for that sensor.

@@ -71,6 +71,12 @@ independent one-shot or periodic Go handlers. Declare their names with
   mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery
   changes while the activity is visible and Go has a subscriber. Reads and
   subscriptions need no permission or build flag.
+- [Locale and time zone](deviceinfo.md#observe-locale-and-time-zone-changes-on-android)
+  uses the activity's resource language and Android's current time zone.
+  Discover `deviceinfo.ReadLocale` and `deviceinfo.ObserveLocale` under
+  `deviceinfo/v1`. The time zone receiver runs while the activity is visible
+  and Go has a subscriber. Neither operation requires location access or a
+  permission.
 - [Network status](network-status.md) offers snapshots and advertises
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active

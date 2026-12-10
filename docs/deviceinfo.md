@@ -1,11 +1,11 @@
-# Device and battery information
+# Device, battery, and locale information
 
 `device/deviceinfo` defines bounded snapshot reads. Native Android API 24+,
 UIKit, and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
 implement `deviceinfo/v1` without permissions or build flags. The Android WebView
-host requires engine support for the origin-scoped AndroidX listener. Both
-reads run in the foreground. Native Android also supports foreground battery
-subscriptions.
+host requires engine support for the origin-scoped AndroidX listener. Snapshot
+reads run in the foreground. Native Android also supports locale and time zone
+snapshots and foreground subscriptions for battery and locale changes.
 
 Return a service from an admitted Go action and register its continuation:
 
@@ -18,8 +18,9 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 
 `Route.Services["device"]` receives a `nativeui.ServiceResult`. Only completed
 outcomes carry `DeviceInfo`. Check the status before reading the snapshot.
-Use `deviceinfo.ReadBattery` for the battery operation. Both requests contain
-only an operation; they never trigger a prompt.
+Use `deviceinfo.ReadBattery` for the battery operation and `deviceinfo.ReadLocale`
+for a locale and time zone snapshot on native Android. These requests take only
+an operation and never trigger a prompt.
 
 ## Results
 
@@ -40,6 +41,12 @@ only an operation; they never trigger a prompt.
   iOS reports `unknown` when it cannot distinguish charging sources or determine
   battery state. Low Power Mode comes from ProcessInfo independently of the
   battery reading, as it does from PowerManager on Android.
+- `Result.Locale` contains `languageTag` and `timeZone`. Android uses the first
+  locale in the activity's resource configuration and the system time zone ID.
+  The language tag uses BCP 47. The zone ID can be a name such as
+  `America/New_York` or a fixed offset such as `GMT+05:30`. Each field is at
+  most 128 bytes. An unknown language is `und`, and an unknown time zone is an
+  empty string. Both fields appear in JSON.
 
 `Request.Accept` rejects missing, mixed or mismatched snapshots, invalid text,
 platforms, locale shape, API levels, enum values and battery levels. Battery
@@ -81,11 +88,41 @@ Android SDK and generated Go bindings. The device-features example builds as
 a debug-signed APK for x86-64 and ARM64. Emulator, physical battery and
 accessibility acceptance for subscriptions are **NOT RUN**.
 
+## Observe locale and time zone changes on Android
+
+Check `contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale))`
+for the one-shot read and `contract.OperationSupport(nativeui.CapabilityDeviceInfo, deviceinfo.ObserveLocale)`
+for subscriptions. Each operation reports `nativeui.SupportAvailable` when
+supported. Observation also requires an [app event owner](mobile-lifecycle.md#foreground-and-background-events).
+Discovery and one-shot reads register no listeners. Both operations work on
+native Android API 24+ and need no permission, location access, or build flag.
+
+`events.SubscribeLocale()` returns a `<-chan deviceinfo.Locale` and a cancel
+function. The initial event reports the current settings. Activity configuration
+changes and system time zone broadcasts refresh the snapshot. During an
+observation, equal consecutive snapshots produce one event. A slow reader
+gets the newest pending snapshot. A change to the clock or the offset within
+the same time zone leaves the snapshot equal.
+
+A visible activity observes the time zone while at least one Go subscriber
+needs updates. The receiver stops on last unsubscribe, activity stop, teardown,
+or connection close. When observation resumes, Go receives a fresh snapshot.
+Cancel discards pending snapshots and closes the channel.
+
+Portable Go and controlled JVM tests cover the wire format, unknown values,
+configuration changes, broadcasts, and cleanup. Android SDK compilation checks
+the renderer against generated Go bindings. Emulator acceptance, physical-device
+checks, and accessibility checks are **NOT RUN**.
+
 ## Demo and checks
 
 `examples/devicefeatures/featuresnative` has a Device and battery screen with
 Device info and Battery actions. The latter displays, for example,
 `Battery: 42% charging (ac), power save off.`
+
+On native Android, open **Language and time zone**. The screen shows the last
+observed settings when it opens. Reopen it to see updates or choose **Read
+current settings** for a one-shot snapshot.
 
 ```sh
 GOWORK=off go test ./device/deviceinfo ./nativeui ./examples/devicefeatures/featuresnative

@@ -13,14 +13,15 @@ final class AppEventRelay {
     private final String connection;
     private final Call call;
     private final Executor main, control, waits;
-    private final Observation network, battery;
+    private final Observation network, battery, locale;
     private final MotionEventRelay motion;
     private boolean closed, visible, ready, motionVisible;
     private volatile long epoch;
 
     AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
                   Function<Consumer<JSONObject>, Runnable> observeNetwork,
-                  Function<Consumer<JSONObject>, Runnable> observeBattery, MotionEventRelay motion) {
+                  Function<Consumer<JSONObject>, Runnable> observeBattery,
+                  Function<Consumer<JSONObject>, Runnable> observeLocale, MotionEventRelay motion) {
         this.connection = connection;
         this.call = call;
         this.main = main;
@@ -28,6 +29,7 @@ final class AppEventRelay {
         this.waits = waits;
         network = new Observation("network", observeNetwork);
         battery = new Observation("battery", observeBattery);
+        locale = new Observation("locale", observeLocale);
         this.motion = motion;
     }
 
@@ -46,6 +48,7 @@ final class AppEventRelay {
         long current = ++epoch;
         network.reset();
         battery.reset();
+        locale.reset();
         if (motion != null) motion.stop();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
@@ -56,6 +59,7 @@ final class AppEventRelay {
                     ready = true;
                     network.poll();
                     battery.poll();
+                    locale.poll();
                     if (motion != null && motionVisible) motion.foreground();
                 });
             }
@@ -153,6 +157,7 @@ final class AppEventRelay {
         epoch++;
         network.reset();
         battery.reset();
+        locale.reset();
         if (motion != null) motion.stop();
     }
 }

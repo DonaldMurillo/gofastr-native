@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
@@ -36,6 +37,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	}
 	if definition.Print != nil && session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
+		return
+	}
+	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
+		(session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
 		return
 	}
 	if definition.Speech != nil && session.contract.Renderer != "android" {
