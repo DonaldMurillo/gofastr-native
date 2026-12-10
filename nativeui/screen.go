@@ -25,6 +25,7 @@ type Screen struct {
 	Requires    []Requirement         `json:"requires,omitempty"`
 	Tabs        []Tab                 `json:"tabs,omitempty"`
 	ActiveTab   string                `json:"activeTab,omitempty"`
+	AppMenu     []MenuGroup           `json:"appMenu,omitempty"`
 	Live        *Live                 `json:"live,omitempty"`
 	Components  []extension.Component `json:"components,omitempty"`
 	Protection  *ScreenProtection     `json:"protection,omitempty"`
@@ -51,6 +52,9 @@ type Action struct {
 	Leading bool   `json:"leading,omitempty"`
 	Primary bool   `json:"primary,omitempty"`
 	Commit  bool   `json:"commit,omitempty"`
+	// Shortcut is an optional Windows desktop key chord, such as "Ctrl+S"
+	// or "Ctrl+Shift+S". The active pane or sheet owns the binding.
+	Shortcut string `json:"shortcut,omitempty"`
 }
 
 // Icon is a semantic mobile icon, mapped to platform assets by the renderer.

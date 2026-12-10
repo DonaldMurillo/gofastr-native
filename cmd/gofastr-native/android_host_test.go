@@ -19,6 +19,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
+	a.Calendar = true
 	directory, sources := androidHostSources(t, &a)
 	for _, kind := range []string{"file", "component", "service"} {
 		files, err := scaffoldFiles("example.android-"+kind+"/v1", kind, "adapter")
@@ -39,10 +40,12 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", "DeviceLocation.class")); err != nil {
-		t.Fatalf("DeviceLocation.java was not compiled: %v", err)
+	for _, class := range []string{"DeviceLocation", "CalendarEvents"} {
+		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
+			t.Fatalf("%s.java was not compiled: %v", class, err)
+		}
 	}
-	t.Log("SDK javac compiled DeviceLocation.java against generated Go bindings")
+	t.Log("SDK javac compiled DeviceLocation.java and CalendarEvents.java against generated Go bindings")
 	entries, _ := renderandroid.Sources.ReadDir(".")
 	for _, entry := range entries {
 		want, _ := renderandroid.Sources.ReadFile(entry.Name())
@@ -94,6 +97,10 @@ func androidHostSources(t *testing.T, a *app) (string, []string) {
 	t.Helper()
 	var err error
 	a.Extensions, err = discoverPlatformExtensions(&runner{ctx: context.Background(), out: io.Discard}, a.PkgPath, "android")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.androidMapConfig, err = configureAndroidMaps(*a)
 	if err != nil {
 		t.Fatal(err)
 	}

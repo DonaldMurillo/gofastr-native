@@ -26,9 +26,11 @@ type buildFlags struct {
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	arcoreAAR                                                       *string
+	androidMapConfig                                                *string
 	appLinkHosts                                                    *string
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
+	notifyIcon                                                      *bool
 	wait                                                            *time.Duration
 
 	// phone is set by validate for --platform android-device, which then
@@ -42,7 +44,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		networkStatus:     fs.Bool("network-status", false, "enable Android network status queries"),
 		location:          fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
-		calendar:          fs.Bool("calendar", false, "enable iOS calendar events"),
+		calendar:          fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
 		calendarUsage:     fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
 		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
 		pkg:               fs.String("pkg", "", "bind package"),
@@ -68,12 +70,14 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		pushConfig:        fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
 		pushLibraries:     fs.String("push-libraries", "", "directory filled by gofastr-native push-libraries"),
 		arcoreAAR:         fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
+		androidMapConfig:  fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
 		dry:               fs.Bool("dry-run", false, "print the steps only"),
 		debugTrace:        fs.Bool("debug-trace", false, "enable redacted tracing in instrumented debug native apps"),
 		device:            fs.String("device", "", "simulator / device / AVD"),
 		shot:              fs.String("screenshot", "", "screenshot path"),
 		existingApp:       fs.String("app", "", "existing signed iOS device app (doctor only)"),
 		icon:              fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
+		notifyIcon:        fs.Bool("notification-area-icon", false, "show a notification-area icon (--platform windows --renderer native)"),
 		require:           fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:           fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:              fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
@@ -100,6 +104,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	}
 	if *f.devices && sub != "doctor" {
 		fmt.Fprintln(stderr, "--devices is only supported by doctor")
+		return 2
+	}
+	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || *f.renderer != "native") {
+		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows --renderer native")
 		return 2
 	}
 	if sub == "doctor" {
@@ -260,6 +268,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.HostTemplate = *f.hostTemplate
 	a.Icon = *f.icon
+	a.NotificationAreaIcon = *f.notifyIcon
 	a.Renderer = *f.renderer
 	a.DebugTrace = *f.debugTrace
 	a.CameraUsage = strings.TrimSpace(*f.cameraUsage)
@@ -273,7 +282,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.BackgroundRefresh = *f.backgroundRefresh
 	a.Push = *f.push
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup
-	for _, value := range []struct{ flag, dst *string }{{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR}} {
+	for _, value := range []struct{ flag, dst *string }{{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR}, {f.androidMapConfig, &a.AndroidMapConfig}} {
 		if *value.flag != "" {
 			absolute, err := filepath.Abs(*value.flag)
 			if err != nil {

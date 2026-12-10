@@ -15,7 +15,7 @@ func TestAndroidIntentCameraPermission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	capture := androidJavaSection(t, string(source), "    public void capture(", "    private static boolean calendarText(")
+	capture := androidJavaSection(t, string(source), "    public void capture(", "    private void calendar(")
 	permissions := androidJavaSection(t, string(source), "    void permissionsResult(", "\n}")
 	runAndroidJavaFixture(t, "CameraPermission", `import java.io.File;
 import java.util.Arrays;
@@ -48,6 +48,12 @@ class CameraPermission {
         static final int PERMISSION_REQUEST=497;
         void permissionsResult(int[] grants) { throw new AssertionError("wrong callback"); }
     }
+    static class CalendarEvents {
+        static final int PERMISSION_REQUEST=409;
+        int calls;
+        int[] received;
+        void permissionsResult(int[] grants) { calls++; received=grants; }
+    }
     static class JSON { static String object(String key,String value) { return value; } }
     static class Host {
         PackageManager manager=new PackageManager();
@@ -68,6 +74,7 @@ class CameraPermission {
     }
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
+    final CalendarEvents calendar=new CalendarEvents();
     final Host host=new Host();
     Runnable permissionGranted;
     Consumer<Uri> picked;
@@ -95,6 +102,16 @@ class CameraPermission {
             if ("deny".equals(mode)) {
                 if (!"denied".equals(service.status) || host.launches!=0) throw new AssertionError(mode);
             } else if (host.launches!=1 || service.picked!=callback || service.activityCode!=CAMERA) throw new AssertionError(mode);
+            if (service.calendar.calls!=0) throw new AssertionError("camera result reached the calendar");
+        }
+        CameraPermission service=new CameraPermission();
+        Runnable otherPermission=()->{ throw new AssertionError("calendar completed another permission request"); };
+        service.permissionGranted=otherPermission;
+        int[] grants={0,-1};
+        service.permissionsResult(409,grants);
+        if (service.calendar.calls!=1 || !Arrays.equals(service.calendar.received,grants)
+                || service.permissionGranted!=otherPermission || service.status!=null || service.host.launches!=0) {
+            throw new AssertionError("calendar permission must be forwarded exactly once");
         }
     }
 }`)

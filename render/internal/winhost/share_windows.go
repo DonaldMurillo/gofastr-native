@@ -23,37 +23,29 @@ var (
 )
 
 const (
-	wmTimer              = 0x0113
-	wmNCDestroy          = 0x0082
-	sharePoll            = 100 * time.Millisecond
-	shareDataDeadline    = 5 * time.Second
-	shareChooserDeadline = 30 * time.Second
-	shareReturnGrace     = 500 * time.Millisecond
-	shareFallbackTitle   = "Shared text"
-	shareFailedDisplay   = "Could not prepare text for sharing."
+	wmTimer            = 0x0113
+	wmNCDestroy        = 0x0082
+	sharePoll          = 100 * time.Millisecond
+	shareFallbackTitle = "Shared text"
+	shareFailedDisplay = "Could not prepare text for sharing."
 )
 
 // A share belongs to one top-level HWND. Only the owner thread manages the
 // subscription to its DataTransferManager, timer, and subclass. WinRT can
 // invoke package delegates on another thread.
 type windowShare struct {
-	owner, timer uintptr
-	started      time.Time
-	answer       func(nativeui.EffectStatus)
-	requested    shareSubscription
-	showing      bool
-	ownerLost    bool
+	shareSettlement
+	timer     uintptr
+	answer    func(nativeui.EffectStatus)
+	requested shareSubscription
+	showing   bool
+	ownerLost bool
 
 	mu          sync.Mutex
 	title, text string
 	closed      bool
-	handedOff   bool
-	result      nativeui.EffectStatus
 	canceled    shareSubscription
 	completed   shareSubscription
-
-	leftOwner bool
-	returned  time.Time
 }
 
 var (
@@ -73,7 +65,10 @@ func showTextShare(owner uintptr, title, text string, answer func(nativeui.Effec
 	if int32(hr) < 0 {
 		return nativeui.EffectUnsupported
 	}
-	share := &windowShare{owner: owner, title: title, text: text, started: time.Now(), answer: answer}
+	share := &windowShare{
+		shareSettlement: shareSettlement{owner: owner, started: time.Now()},
+		title:           title, text: text, answer: answer,
+	}
 	if _, busy := windowShares.LoadOrStore(owner, share); busy {
 		roUninitialize.Call()
 		return nativeui.EffectFailed
@@ -162,7 +157,10 @@ func shareWindowMessage(hwnd, message, wparam, lparam, id, _ uintptr) uintptr {
 		case message == wmTimer && wparam == id:
 			if !s.showing {
 				foreground, _, _ := shareForeground.Call()
-				if status := s.poll(time.Now(), foreground); status != "" {
+				s.mu.Lock()
+				status := s.poll(time.Now(), foreground)
+				s.mu.Unlock()
+				if status != "" {
 					s.finish(status)
 				}
 			}
@@ -171,33 +169,6 @@ func shareWindowMessage(hwnd, message, wparam, lparam, id, _ uintptr) uintptr {
 	}
 	result, _, _ := shareDefaultSubclass.Call(hwnd, message, wparam, lparam)
 	return result
-}
-
-func (s *windowShare) poll(now time.Time, foreground uintptr) nativeui.EffectStatus {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.result != "" {
-		return s.result
-	}
-	if !s.handedOff {
-		if now.Sub(s.started) >= shareDataDeadline {
-			s.result = nativeui.EffectFailed
-		}
-		return s.result
-	}
-	// Some chooser actions have no ending event. Allow cancellation to arrive
-	// when focus returns, and bound the wait when focus never returns.
-	if foreground != s.owner {
-		s.leftOwner = true
-		s.returned = time.Time{}
-	} else if s.leftOwner && s.returned.IsZero() {
-		s.returned = now
-	}
-	if s.canceled.source == nil || now.Sub(s.started) >= shareChooserDeadline ||
-		(!s.returned.IsZero() && now.Sub(s.returned) >= shareReturnGrace) {
-		s.result = nativeui.EffectCompleted
-	}
-	return s.result
 }
 
 func (s *windowShare) finish(status nativeui.EffectStatus) {
@@ -274,7 +245,8 @@ func (s *windowShare) provide(args *shareCOM) {
 		completed.close()
 		return
 	}
-	s.canceled, s.completed, s.handedOff = canceled, completed, true
+	s.canceled, s.completed = canceled, completed
+	s.handedOff, s.hasCancelEvent = true, canceled.source != nil
 	s.mu.Unlock()
 }
 
@@ -312,7 +284,7 @@ func (s *windowShare) watch(data *shareCOM, iid *windows.GUID, slot int, handler
 func (s *windowShare) observe(status nativeui.EffectStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed && s.result == "" {
-		s.result = status
+	if !s.closed {
+		s.shareSettlement.observe(status)
 	}
 }
