@@ -675,6 +675,15 @@ could not be confirmed, keeping the newer typing. Validation errors show
 under their fields. A saved new item stays open with its row selected. A
 row or tab chosen while a request runs opens after it.
 
+Screens with `AppMenu` show a native menu bar for the top screen. Its
+commands use the current form values, including unsaved text. A sheet, leave
+prompt, or pending command disables the bar. The Notes editor offers
+Save note and Export under File. Windows tests check command mapping,
+draft submission, modal ownership and menu cleanup. On a private Windows
+desktop, the built Notes app entered native menu mode through
+`SC_KEYMENU` and ran Save note with posted Down and Enter keys.
+Physical keyboard, UI Automation and screen-reader checks are NOT RUN.
+
 Checked on Windows 10 22H2 (build 19045), on two 2560 × 1440 monitors at
 150% scaling, in dark app mode:
 
@@ -2108,11 +2117,14 @@ Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
-closure with the save outcome unknown. WebView reports unsupported. Etar 1.0.57 on an Android API 34 emulator
-accepted an earlier epoch-millisecond revision of this request (expected title
-and next-hour slot, offline-calendar save with matching provider values,
-completed outcome); the current RFC 3339 wire has NOT RUN on an emulator.
-Google Calendar editor/save and accessibility acceptance are NOT RUN.
+closure with the save outcome unknown. Native Android builds with `--calendar`
+also offer permission status, bounded occurrence reads, writable calendar
+selection and provider inserts that return an event identifier. The generated
+host compiles against the SDK and Go bindings, and controlled provider tests
+exercise grants, reads, selection, insert results and failure paths. Current
+Android calendar runtime acceptance, physical device checks and accessibility
+are NOT RUN. WebView reports unsupported. See
+[calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
 contract (`State.Provider` is `fcm`) and add a private message inbox read with
