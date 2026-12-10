@@ -1507,15 +1507,22 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   Escape closes it and returns focus to the card. A dirty editor checkpoints
   before opening the sheet. Media refreshes after an action without replacing
   the open editor or its text controls. The window draws bounded JPEG previews
-  and displays supplied text as plain text, including Markdown source. For
-  PDF, audio and other attachments without an inline preview, it shows the
-  file metadata and an unavailable message. The GPU decodes images as they
-  come into view and keeps at most 16 preview textures.
-  A Windows DirectX fixture checked painted pixels in a photo thumbnail and
-  detail, activation and focus restoration. Windows Go tests checked text
-  previews, PDF fallback, accessibility semantics, removal, and the retained
-  draft and list selection. OS picker use, screen-reader listening, and macOS
-  and Linux runs of this feature: NOT RUN.
+  and displays supplied text as plain text, including Markdown source. It
+  decodes images as they come into view and keeps at most 16 preview textures.
+  Files without a supported preview show their metadata and a fallback message.
+- Windows GPU can render an authorized PDF from `FilePreview.PDF`. **Preview
+  PDF** starts a Windows.Data.Pdf worker. The window displays one bounded
+  raster page at a time and discards results after the preview closes or
+  changes. The file actions remain available if a page fails to render or the
+  Windows PDF runtime is unavailable. See [file previews](../files-services.md#pdf-previews-on-windows)
+  for source and raster limits.
+  On Windows 10, the DirectX fixture checked pixels in the photo thumbnail,
+  photo detail and both pages of a PDF. It also checked focus restoration and
+  release of the page texture. The Notes fixture selected a PDF through a
+  controlled picker, navigated pages, closed the sheet during decoding, and
+  checked the retained editor and draft. The native decoder test exercised a
+  corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
+  picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
   form, sheet or dialog is open. The controller watches its data through

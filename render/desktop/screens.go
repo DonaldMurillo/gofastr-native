@@ -64,6 +64,7 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	w := newScreens(app, dir, nil, nil, platformFileDialog())
 	w.services = platformServices()
 	err = Run(ctx, w.view, w.updates)
+	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
 	return errors.Join(err, w.controller.Shutdown())
@@ -111,6 +112,9 @@ type screens struct {
 	fileTransfer string
 	fileWorkers  sync.WaitGroup
 	services     nativeframe.DesktopServices
+	decodePDF    pdfDecoder
+	pdf          *pdfPreview
+	pdfWorking   bool
 
 	mu     sync.Mutex
 	posted []func()
@@ -159,7 +163,7 @@ const splitWidth = 360 + 480
 // newScreens makes the window's state. run and after default to a
 // goroutine and time.AfterFunc; tests pass their own.
 func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, chooseFile fileDialog) *screens {
-	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialog: chooseFile, typed: map[string]string{}}
+	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialog: chooseFile, typed: map[string]string{}, decodePDF: platformPDFDecoder()}
 	if w.after == nil {
 		w.after = func(delay time.Duration, run func()) func() bool { return time.AfterFunc(delay, run).Stop }
 	}
@@ -170,9 +174,14 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	w.run = run
 	renderer := screensRenderer
-	if chooseFile != nil {
+	if chooseFile != nil || w.decodePDF != nil {
 		renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	}
+	if chooseFile != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+	}
+	if w.decodePDF != nil {
+		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
 	}
 	w.controller = nativeframe.NewController(renderer, app, w, run)
 	return w
@@ -277,6 +286,9 @@ func (w *screens) wideAt() bool { return w.width == 0 || w.width >= splitWidth }
 func (w *screens) build() View {
 	w.wide = w.wideAt()
 	frame := w.controller.Frame(w.wide)
+	if w.pdf != nil && !ownsPDF(frame, w.pdf.pane, w.pdf.document) {
+		w.clearPDF()
+	}
 	w.forgetTyped(frame)
 	content := w.frameNode(frame)
 	if sheet := frame.Sheet; sheet != nil {
