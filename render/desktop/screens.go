@@ -51,8 +51,8 @@ func MainScreens(app nativeframe.App) int {
 // or ctx is canceled, after the app's Stop. The app runs in this process;
 // every screen is opened through the runtime's command protocol, which
 // owns form editing and drafts. On macOS call it from the main goroutine.
-// On Windows the system file dialog must close before the window loop can
-// observe context cancellation.
+// On Windows system dialogs must close before the window loop can observe
+// context cancellation.
 func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("desktop: %w", err)
@@ -67,10 +67,14 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 }
 
 func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
+	printContext, cancelPrint := context.WithCancel(ctx)
+	w.services.PrintPDF = w.platformPDFPrinter(printContext)
 	err := run(ctx, w.view, w.updates)
+	cancelPrint()
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
+	w.printWorkers.Wait()
 	return errors.Join(err, w.controller.Shutdown())
 }
 
@@ -116,6 +120,7 @@ type screens struct {
 	fileDrops    bool
 	fileTransfer string
 	fileWorkers  sync.WaitGroup
+	printWorkers sync.WaitGroup
 	services     nativeframe.DesktopServices
 	decodePDF    pdfDecoder
 	pdf          *pdfPreview

@@ -21,10 +21,10 @@ const (
 )
 
 func validatePDFDocument(file *files.Document) error {
-	if file == nil || file.Validate() != nil || file.MediaType != "application/pdf" || !bytes.HasPrefix(file.Data, []byte("%PDF-")) {
+	if file == nil {
 		return errors.New("invalid PDF document")
 	}
-	return nil
+	return file.ValidatePDF()
 }
 
 func pdfRasterDimensions(w, h float64) (uint32, uint32, error) {

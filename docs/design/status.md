@@ -1590,6 +1590,17 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   checked the retained editor and draft. The native decoder test exercised a
   corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
   picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
+- Windows GPU advertises `print/v1` for a bounded PDF when its local print
+  and PDF APIs are available. Notes exposes **More → Print PDF** on the
+  attachment detail. An explicit action opens the window-owned Windows print
+  dialog. The adapter keeps one rasterized page in memory at a time and
+  reports submission only after Windows accepts the job via `EndDoc`.
+  [Print a PDF on Windows](../files-services.md#print-a-pdf-on-windows)
+  documents the result statuses and limits. Windows tests used a controlled
+  chooser and submission to check validation, cancellation, unavailable
+  providers, and confirmation. The Notes fixture checked that printing kept
+  the preview, control focus and draft. Native print dialog UI, live spooler
+  submission, physical printing, and screen-reader verification: NOT RUN.
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
   form, sheet or dialog is open. The controller watches its data through
