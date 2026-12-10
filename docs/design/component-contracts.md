@@ -23,10 +23,14 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 - `nativeui.Screen` adds `Tabs []Tab` and `ActiveTab string`. `Tab` has
   `ID`, `Label`, `Route` strings and semantic `Icon` (`nativeui.Icon`). Tab routes
   must be distinct, literal registered roots, without queries or parameters.
+- `nativeui.Screen.AppMenu []MenuGroup` declares optional groups for a native
+  app menu bar. A `MenuGroup` has a `Label` and ordered `Entries []MenuEntry`.
+  Each `MenuEntry` has an `ActionID` and a menu `Label`. A renderer can show
+  these entries alongside its usual action controls.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
-`fullSwipe`, `tabs`, and `activeTab`. Existing presentation selection wire fields
+`fullSwipe`, `tabs`, `activeTab`, `appMenu`, and `actionId`. Existing presentation selection wire fields
 remain present; consumers should ignore fields they do not use.
 
 ## Definition and input validation
@@ -37,6 +41,13 @@ omit IDs. Rows with selection/actions (or disabled rows) may omit destinations.
 Action IDs must be registered and declared on that screen or target row. A row
 may expose an action ID on multiple records, but not twice on the same record.
 Roles are empty or `destructive`; destructive full-swipe is always rejected.
+
+An app menu has at most 16 groups and 1 to 32 entries per group. Group
+labels must be unique after trimming whitespace. Group and entry labels are
+nonblank, plain UTF-8 text without control characters. Each action ID can
+appear once in the menu and must name an existing `Screen.Actions` entry.
+Menu entries use the same handler, value validation, and draft rules as the
+screen's other action controls.
 
 Keys, IDs, nonempty option values, page tokens, and tab icon tokens use the shared
 `behavior.SafeToken` rule: 1–128 ASCII letters, digits, `_`, `-`, `.`, or `:`,

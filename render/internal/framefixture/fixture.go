@@ -47,6 +47,8 @@ type Fixture struct {
 	OldTag, RetiredOldTag bool
 	// First, when set, is the route the app opens first instead of /.
 	First string
+	// AppMenu supplies menu groups for the fixture's tabbed screens.
+	AppMenu func(nativeui.Screen) []nativeui.MenuGroup
 
 	// live guards the /live list's rows, data version and watch, which
 	// the runtime reads on its own goroutines.
@@ -70,6 +72,9 @@ func New(t testing.TB) *Fixture {
 		liveRows: []string{"Alpha", "Beta"}, liveVersion: "v1"}
 	tabbed := func(active string, screen nativeui.Screen) nativeui.Screen {
 		screen.Tabs, screen.ActiveTab = fixtureTabs, active
+		if f.AppMenu != nil {
+			screen.AppMenu = f.AppMenu(screen)
+		}
 		return screen
 	}
 	app, err := nativeui.New("/",

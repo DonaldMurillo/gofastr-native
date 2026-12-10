@@ -4,7 +4,7 @@ import "strings"
 
 // DefinitionError reports a screen definition that App.Render rejected.
 // Route is the registered route pattern, never the concrete destination, and
-// Part names the failing section: screen, actions, list, form, tabs,
+// Part names the failing section: screen, actions, app-menu, list, form, tabs,
 // components, images, attachments, file-preview, live, protection or
 // row-destination.
 //
@@ -30,7 +30,7 @@ func (err *DefinitionError) Error() string {
 func (err *DefinitionError) Unwrap() error { return err.Err }
 
 // definitionParts is the fixed vocabulary trace output may echo.
-var definitionParts = map[string]bool{"screen": true, "actions": true, "list": true, "form": true, "tabs": true, "components": true, "images": true,
+var definitionParts = map[string]bool{"screen": true, "actions": true, "app-menu": true, "list": true, "form": true, "tabs": true, "components": true, "images": true,
 	"attachments": true, "file-preview": true, "live": true, "protection": true, "row-destination": true}
 
 // definitionPart tags a validator failure inside validateScreen; Render adds
