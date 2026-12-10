@@ -1,11 +1,11 @@
-# Device and battery information
+# Device information, battery and thermal status
 
 `device/deviceinfo` defines bounded snapshot reads. Native Android API 24+,
 UIKit, and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
 implement `deviceinfo/v1` without permissions or build flags. The Android WebView
-host requires engine support for the origin-scoped AndroidX listener. Both
-reads run in the foreground. Native Android also supports foreground battery
-subscriptions.
+host requires engine support for the origin-scoped AndroidX listener. Reads run
+in the foreground. Native Android also supports foreground battery subscriptions.
+[Thermal status](#thermal-status-on-android) requires native Android API 29 or later.
 
 Return a service from an admitted Go action and register its continuation:
 
@@ -80,6 +80,39 @@ duplicate suppression and cancellation. The renderer compiles against the
 Android SDK and generated Go bindings. The device-features example builds as
 a debug-signed APK for x86-64 and ARM64. Emulator, physical battery and
 accessibility acceptance for subscriptions are **NOT RUN**.
+
+## Thermal status on Android
+
+Native Android API 29 and later use `PowerManager` for overall thermal pressure.
+Use `deviceinfo.ReadThermal` in a
+`ServiceRequest.DeviceInfo` to read it once. A completed outcome carries
+`ServiceResult.DeviceInfo.Thermal`, a `deviceinfo.Thermal` with a typed `Pressure`
+field. The values are `none`, `light`, `moderate`, `severe`, `critical`,
+`emergency`, `shutdown` and `unknown`. `none` means Android reports no thermal
+throttling. `unknown` means the API could not supply a recognized reading.
+See the [Android thermal status API](https://developer.android.com/reference/android/os/PowerManager#getCurrentThermalStatus()).
+
+Use `nativeui.RendererContract(ctx)` to check the two operations separately
+with `contract.OperationSupport(nativeui.CapabilityDeviceInfo, operation)`.
+Pass `string(deviceinfo.ReadThermal)` to check the snapshot and
+`deviceinfo.ObserveThermal` to check observation. The read requires API 29 or
+later and the power service. An unsupported renderer declines the request
+with `unsupported`. Observation also requires the app to supply
+`RuntimeOptions.Events`. Discovery needs no permission, build flag or listener.
+
+Call `snapshots, cancel := events.SubscribeThermal()` on the app's
+[event owner](mobile-lifecycle.md#foreground-and-background-events).
+The channel carries an initial snapshot, then distinct pressure changes. A
+new subscriber receives the latest snapshot if one is available. A slow reader
+gets the newest pending snapshot. A subscription without a supporting
+foreground renderer waits without receiving a value. If Android rejects
+listener registration, the subscription receives `unknown` and registration
+can be tried again on the next foreground observation.
+
+Android registers one listener per visible activity with active Go demand.
+The last unsubscribe, backgrounding, activity destruction or owner loss
+releases it. Call `cancel()` to discard pending values and close the channel.
+The next foreground observation takes a fresh snapshot.
 
 ## Demo and checks
 

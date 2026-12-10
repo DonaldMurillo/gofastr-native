@@ -194,6 +194,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
@@ -313,6 +314,9 @@ func (w *screens) build() View {
 	}
 	if p := w.presenting; p != nil {
 		content = DialogLayer("present", w.presentDialog(p), content)
+	}
+	if w.controller.RecognizingText() {
+		content = DialogLayer("ocr", Dialog{Title: "Recognizing text", Cancel: "Cancel", OnCancel: w.controller.CancelTextRecognition}, content)
 	}
 	if a := w.asking; a != nil {
 		content = DialogLayer("ask", w.askDialog(a), content)
@@ -793,6 +797,16 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			}
 		case "select":
 			nodes = append(nodes, Text(label), w.choiceNode(fieldKey, field, edit).Width(260))
+			if field.Error != "" {
+				nodes = append(nodes, Text(field.Error))
+			}
+		case "slider":
+			value, _ := field.Slider.Parse(field.Value)
+			slider := Slider(fieldKey, Range{Label: field.Label, Value: float64(value),
+				Min: field.Slider.Min, Max: field.Slider.Max, Step: float64(field.Slider.Step), Disabled: field.Disabled,
+				Change: func(value float64) { edit(strconv.Itoa(int(value))) }})
+			slider.help = field.Error
+			nodes = append(nodes, HStack(8, slider, Text(field.Value).Width(60)))
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))
 			}

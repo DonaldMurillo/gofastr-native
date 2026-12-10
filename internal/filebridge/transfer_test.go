@@ -49,6 +49,29 @@ func TestInterruptedImportDiscardsScratchFile(t *testing.T) {
 	}
 }
 
+func TestMultiFileImportBridgeEnforcesSelectionLimit(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	task := ClaimMultiImport(id, 1, 1, 1, func(string, string) error { return nil })
+	defer Release(id)
+	if err := BeginImport(id, dir, "empty.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishImport(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginImport(id, dir, "extra.txt", "text/plain"); err == nil {
+		t.Fatal("transfer accepted a file beyond the selection limit")
+	}
+	if err := FinishMultiImport(id); err == nil || task.BorrowMultiImport() != nil {
+		t.Fatal("transfer published part of an over-limit selection")
+	}
+	scratch := task.multi.finished[0].blob.file
+	Release(id)
+	if _, err := scratch.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("scratch descriptor survived release: %v", err)
+	}
+}
+
 func TestStreamExportCancelUnblocksRead(t *testing.T) {
 	id := t.Name()
 	reader, writer := io.Pipe()
