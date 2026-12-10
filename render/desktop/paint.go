@@ -172,6 +172,8 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		}
 	case sliderNode:
 		w.drawSlider(p, item, focus)
+	case progressNode:
+		w.drawProgress(p, item)
 	case scrollNode:
 		p.fill(scrollAreaThumb(item), border)
 	}

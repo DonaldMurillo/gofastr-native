@@ -44,6 +44,14 @@ final class Browser {
         }
     }
 
+    static boolean secureAvailable(Context context) {
+        try {
+            return provider(context, view(Uri.parse("https://example.com"))) != null;
+        } catch (SecurityException e) {
+            return false;
+        }
+    }
+
     private static Intent view(Uri uri) {
         return new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
     }
@@ -87,6 +95,10 @@ final class Browser {
             callback.accept(Services.outcome("failed", "The web URL or browser options are invalid."));
             return;
         }
+        openTab(url, callback);
+    }
+
+    void openTab(URI url, Consumer<JSONObject> callback) {
         if (settlement != null || nextCode == Integer.MAX_VALUE) {
             callback.accept(Services.outcome("failed", "The in-app browser could not open."));
             return;

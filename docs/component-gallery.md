@@ -42,6 +42,10 @@ In a Windows native or GPU window, drop the exported file from Explorer onto
 the Files pane to run the same import and check the digest again. The pane
 accepts one file up to 64 MiB.
 
+On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
+Progress indicator**. Focus **Advance** and press it to step from zero to
+four files copied. The next press resets the bar. Focus stays on the button.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -57,6 +61,7 @@ The root has four tabs.
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -84,7 +89,12 @@ the selection follow it. On Win32, right-click **Review budget** or use
 Shift+F10 on the row to choose **Mark done**. On Windows GPU, use the
 row's **Actions for Review budget** menu.
 
-A screen whose requirement the renderer lacks is refused before any handler runs. Under the `webview` profile of `gofastr-native inspect`, `/device/protected`, `/device/clipboard` and `/device/share-text` are refused for privacy, clipboard and sharing. `TestInspectGalleryUnderSyntheticProfiles` checks this.
+A screen whose requirement the renderer lacks is refused before any handler
+runs. Under the `webview` profile of `gofastr-native inspect`,
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/lists/sections` and
+`/gallery/progress` are refused for privacy, clipboard, sharing, sectioned
+lists and progress.
+`TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests
 
