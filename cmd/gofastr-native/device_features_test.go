@@ -98,14 +98,15 @@ func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
 		wellFormed(t, name, content)
 	}
 	manifest, _ := render("templates/android/AndroidManifest.xml.tmpl", a)
-	for _, expected := range []string{"android.intent.action.SEND", "USE_BIOMETRIC", "HomeWidget", "@xml/gofastr_widget"} {
+	const receiveShareAction = `android:name="android.intent.action.SEND"`
+	for _, expected := range []string{receiveShareAction, "USE_BIOMETRIC", "HomeWidget", "@xml/gofastr_widget"} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Error("missing", expected)
 		}
 	}
 	plain := nativeApp(t)
 	manifest, _ = render("templates/android/AndroidManifest.xml.tmpl", plain)
-	for _, absent := range []string{"ACCESS_NETWORK_STATE", "android.intent.action.SEND", "USE_BIOMETRIC", "HomeWidget"} {
+	for _, absent := range []string{"ACCESS_NETWORK_STATE", receiveShareAction, "USE_BIOMETRIC", "HomeWidget"} {
 		if bytes.Contains(manifest, []byte(absent)) {
 			t.Error("unsolicited feature", absent)
 		}
