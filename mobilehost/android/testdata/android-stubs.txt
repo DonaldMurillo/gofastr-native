@@ -5,6 +5,7 @@ package android;
 public final class Manifest {
     public static final class permission {
         public static final String ACCESS_NETWORK_STATE = "android.permission.ACCESS_NETWORK_STATE";
+        public static final String POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
     }
 }
 --- android/app/Activity.java
@@ -15,8 +16,99 @@ public class Activity extends Context {
     public static final int RESULT_OK = -1, RESULT_CANCELED = 0;
     public boolean phonePicker;
     public int pickerLaunches, pickerCode = 4095;
+    public int permissionRequests, permissionCode;
     public final ArrayDeque<Runnable> callbacks = new ArrayDeque<>();
     public void runOnUiThread(Runnable task) { callbacks.add(task); }
+    public void requestPermissions(String[] permissions, int code) {
+        if (!java.util.Arrays.equals(permissions, new String[]{android.Manifest.permission.POST_NOTIFICATIONS}))
+            throw new AssertionError("Unexpected permission");
+        permissionRequests++;
+        permissionCode = code;
+    }
+}
+--- android/app/AlarmManager.java
+package android.app;
+public class AlarmManager {
+    public static final int RTC_WAKEUP = 0;
+    public final java.util.Map<PendingIntent,Long> scheduled = new java.util.HashMap<>();
+    public int writes;
+    public boolean reject;
+    public void setAndAllowWhileIdle(int kind, long when, PendingIntent intent) {
+        if (reject) throw new IllegalStateException("Alarm rejected");
+        if (kind != RTC_WAKEUP) throw new AssertionError("Expected inexact wakeup alarm");
+        writes++;
+        scheduled.put(intent, when);
+    }
+    public void cancel(PendingIntent intent) { scheduled.remove(intent); }
+}
+--- android/app/PendingIntent.java
+package android.app;
+import android.content.Context;
+import android.content.Intent;
+public class PendingIntent {
+    public static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4;
+    private final java.util.Map<String,PendingIntent> alarms;
+    private final String key;
+    public final Intent intent;
+    private PendingIntent(java.util.Map<String,PendingIntent> alarms, String key, Intent intent) {
+        this.alarms = alarms; this.key = key; this.intent = intent;
+    }
+    public static PendingIntent getBroadcast(Context context, int code, Intent intent, int flags) {
+        if ((flags & FLAG_IMMUTABLE) == 0) throw new AssertionError("Mutable reminder");
+        String key = intent.getData().toString();
+        if ((flags & FLAG_NO_CREATE) != 0) return context.alarms.get(key);
+        return context.alarms.computeIfAbsent(key, id -> new PendingIntent(context.alarms, id, intent));
+    }
+    public static PendingIntent getActivity(Context context, int code, Intent intent, int flags) {
+        return new PendingIntent(context.alarms, "", intent);
+    }
+    public void cancel() { alarms.remove(key); }
+}
+--- android/app/NotificationManager.java
+package android.app;
+public class NotificationManager {
+    public static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
+    public boolean enabled = true;
+    public NotificationChannel channel;
+    public PendingIntent tap;
+    public boolean areNotificationsEnabled() { return enabled; }
+    public NotificationChannel getNotificationChannel(String id) { return channel; }
+    public void createNotificationChannel(NotificationChannel value) { if (channel == null) channel = value; }
+    public void notify(String tag, int id, Notification value) { tap = value.tap; }
+    public void cancel(String tag, int id) { tap = null; }
+}
+--- android/app/NotificationChannel.java
+package android.app;
+public class NotificationChannel {
+    private final int importance;
+    public NotificationChannel(String id, String name, int importance) { this.importance = importance; }
+    public int getImportance() { return importance; }
+}
+--- android/app/Notification.java
+package android.app;
+import android.content.Context;
+public class Notification {
+    PendingIntent tap;
+    public static class BigTextStyle {
+        public BigTextStyle bigText(String value) { return this; }
+    }
+    public static class Builder {
+        private final Notification value = new Notification();
+        public Builder(Context context) {}
+        public Builder(Context context, String channel) {}
+        public Builder setSmallIcon(int icon) { return this; }
+        public Builder setContentTitle(String title) { return this; }
+        public Builder setContentText(String text) { return this; }
+        public Builder setStyle(BigTextStyle style) { return this; }
+        public Builder setAutoCancel(boolean enabled) { return this; }
+        public Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+        public Notification build() { return value; }
+    }
+}
+--- android/R.java
+package android;
+public final class R {
+    public static final class drawable { public static final int ic_popup_reminder = 1; }
 }
 --- android/content/BroadcastReceiver.java
 package android.content;
@@ -30,14 +122,29 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.os.PowerManager;
 public class Context {
-    public static final String CONNECTIVITY_SERVICE = "connectivity", POWER_SERVICE = "power";
+    public static final String CONNECTIVITY_SERVICE = "connectivity", POWER_SERVICE = "power",
+            ALARM_SERVICE = "alarm", NOTIFICATION_SERVICE = "notification";
+    public static final int MODE_PRIVATE = 0;
     public ConnectivityManager network = new ConnectivityManager();
     public PowerManager power = new PowerManager();
     public PackageManager packages = new PackageManager();
     public Intent battery = new Intent();
-    public boolean networkPermission = true;
+    public android.app.AlarmManager alarmManager = new android.app.AlarmManager();
+    public android.app.NotificationManager notificationManager = new android.app.NotificationManager();
+    public final java.util.Map<String,android.app.PendingIntent> alarms = new java.util.HashMap<>();
+    private final SharedPreferences preferences = new SharedPreferences();
+    public boolean networkPermission = true, notificationPermission = false;
     public int batteryReads, permissionChecks;
-    public Object getSystemService(String name) { return name.equals(CONNECTIVITY_SERVICE) ? network : power; }
+    public Object getSystemService(String name) {
+        switch (name) {
+            case CONNECTIVITY_SERVICE: return network;
+            case POWER_SERVICE: return power;
+            case ALARM_SERVICE: return alarmManager;
+            case NOTIFICATION_SERVICE: return notificationManager;
+            default: return null;
+        }
+    }
+    public SharedPreferences getSharedPreferences(String name, int mode) { return preferences; }
     public PackageManager getPackageManager() { return packages; }
     public String getPackageName() { return "dev.gofastr.test"; }
     public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
@@ -48,15 +155,55 @@ public class Context {
     public void unregisterReceiver(BroadcastReceiver receiver) {
         throw new AssertionError("unregistered a receiver");
     }
-    public int checkSelfPermission(String name) { permissionChecks++; return networkPermission ? 0 : -1; }
+    public int checkSelfPermission(String name) {
+        permissionChecks++;
+        boolean granted = android.Manifest.permission.POST_NOTIFICATIONS.equals(name) ? notificationPermission : networkPermission;
+        return granted ? 0 : -1;
+    }
+}
+--- android/content/SharedPreferences.java
+package android.content;
+import java.util.HashMap;
+import java.util.Map;
+public class SharedPreferences {
+    private final Map<String,String> values = new HashMap<>();
+    public Map<String,?> getAll() { return new HashMap<>(values); }
+    public boolean contains(String key) { return values.containsKey(key); }
+    public String getString(String key, String fallback) { return values.getOrDefault(key, fallback); }
+    public Editor edit() { return new Editor(); }
+    public class Editor {
+        private final Map<String,String> changes = new HashMap<>();
+        public Editor putString(String key, String value) { changes.put(key, value); return this; }
+        public Editor remove(String key) { return putString(key, null); }
+        public boolean commit() {
+            changes.forEach((key, value) -> { if (value == null) values.remove(key); else values.put(key, value); });
+            return true;
+        }
+        public void apply() { commit(); }
+    }
 }
 --- android/content/Intent.java
 package android.content;
 import android.os.BatteryManager;
+import android.net.Uri;
 public class Intent {
     public org.json.JSONObject pickerResult;
-    public static final String ACTION_BATTERY_CHANGED = "battery";
-    public String getAction() { return ACTION_BATTERY_CHANGED; }
+    private String action = ACTION_BATTERY_CHANGED;
+    private Uri data;
+    private final java.util.Map<String,Object> extras = new java.util.HashMap<>();
+    public static final String ACTION_BATTERY_CHANGED = "battery", ACTION_BOOT_COMPLETED = "boot",
+            ACTION_MY_PACKAGE_REPLACED = "update";
+    public static final int FLAG_ACTIVITY_NEW_TASK = 1, FLAG_ACTIVITY_SINGLE_TOP = 2, FLAG_ACTIVITY_CLEAR_TOP = 4;
+    public Intent() {}
+    public Intent(Context context, Class<?> type) {}
+    public Intent setAction(String action) { this.action = action; return this; }
+    public Intent setData(Uri data) { this.data = data; return this; }
+    public Intent setFlags(int flags) { return this; }
+    public Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
+    public Uri getData() { return data; }
+    public String getAction() { return action; }
+    public boolean getBooleanExtra(String key, boolean fallback) { return (boolean) extras.getOrDefault(key, fallback); }
+    public String getStringExtra(String key) { return (String) extras.get(key); }
     public int getIntExtra(String key, int fallback) {
         if (key.equals(BatteryManager.EXTRA_LEVEL)) return 42;
         if (key.equals(BatteryManager.EXTRA_SCALE)) return 100;
@@ -77,6 +224,7 @@ public class PackageManager {
     public static final int PERMISSION_GRANTED = 0;
     public int reads;
     public PackageInfo getPackageInfo(String name, int flags) { reads++; return new PackageInfo(); }
+    public android.content.Intent getLaunchIntentForPackage(String name) { return new android.content.Intent(); }
 }
 --- android/content/pm/PackageInfo.java
 package android.content.pm;
@@ -89,9 +237,18 @@ public class Uri {
     public static Uri parse(String value) { return new Uri(value); }
     public String getScheme() { return uri.getScheme(); }
     public String getHost() { return uri.getHost(); }
+    public String getAuthority() { return uri.getAuthority(); }
+    public String getLastPathSegment() { return uri.getPath().substring(uri.getPath().lastIndexOf('/') + 1); }
     public String getUserInfo() { return uri.getUserInfo(); }
     public int getPort() { return uri.getPort(); }
     public String toString() { return uri.toString(); }
+    public static class Builder {
+        private String scheme, authority, path;
+        public Builder scheme(String value) { scheme = value; return this; }
+        public Builder authority(String value) { authority = value; return this; }
+        public Builder appendPath(String value) { path = value; return this; }
+        public Uri build() { return Uri.parse(scheme + "://" + authority + "/" + path); }
+    }
 }
 --- android/net/ConnectivityManager.java
 package android.net;
@@ -157,6 +314,7 @@ public class Handler {
     public static final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
     public Handler(Looper looper) {}
     public boolean post(Runnable task) { return tasks.add(task); }
+    public boolean postDelayed(Runnable task, long delay) { return tasks.add(task); }
     public void removeCallbacks(Runnable task) { tasks.remove(task); }
     public static void drain() { while (!tasks.isEmpty()) tasks.remove().run(); }
 }
@@ -164,6 +322,7 @@ public class Handler {
 package android.util;
 public class Log {
     public static int w(String tag, String message, Throwable cause) { return 0; }
+    public static int e(String tag, String message, Throwable cause) { return 0; }
 }
 --- android/webkit/ValueCallback.java
 package android.webkit;
@@ -260,20 +419,27 @@ package org.json;
 import java.util.LinkedHashMap;
 import java.util.Map;
 public class JSONObject {
+    // Keep object copies available for the fixture's private preference store.
+    private static final Map<String, Map<String,Object>> encoded = new LinkedHashMap<>();
     private final Map<String,Object> fields = new LinkedHashMap<>();
     public JSONObject() {}
-    public JSONObject(String json) { throw new UnsupportedOperationException(); }
+    public JSONObject(String json) { fields.putAll(encoded.get(json)); }
     public JSONObject(Map<String,String> values) { fields.putAll(values); }
     public int length() { return fields.size(); }
     public void put(String name, Object value) { fields.put(name, value); }
     public String optString(String name) { return String.valueOf(fields.getOrDefault(name, "")); }
     public String getString(String name) { return (String) fields.get(name); }
+    public long getLong(String name) { return (long) fields.get(name); }
     public JSONObject optJSONObject(String name) { return (JSONObject) fields.get(name); }
     public JSONArray optJSONArray(String name) { return (JSONArray) fields.get(name); }
     public java.util.Iterator<String> keys() { return fields.keySet().iterator(); }
     public Object get(String name) { return fields.get(name); }
     public static String quote(String value) { return "\"" + value + "\""; }
-    public String toString() { return fields.toString(); }
+    public String toString() {
+        String text = fields.toString();
+        encoded.put(text, new LinkedHashMap<>(fields));
+        return text;
+    }
 }
 --- org/json/JSONArray.java
 package org.json;

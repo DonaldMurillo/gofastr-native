@@ -286,6 +286,20 @@ func TestCaptureWebViewShellGrantsDeclaredFeatures(t *testing.T) {
 	if manifest, _ := render("templates/android/AndroidManifest.xml.tmpl", plain); bytes.Contains(manifest, []byte("CAMERA")) || bytes.Contains(manifest, []byte("RECORD_AUDIO")) {
 		t.Error("a shell without features declares device permissions")
 	}
+	for _, expected := range []string{
+		`"android.permission.POST_NOTIFICATIONS"`, `"android.permission.RECEIVE_BOOT_COMPLETED"`,
+		`android:name="dev.gofastr.nativeui.ReminderReceiver" android:exported="false"`,
+		`"android.intent.action.BOOT_COMPLETED"`, `"android.intent.action.MY_PACKAGE_REPLACED"`,
+	} {
+		if bytes.Count(manifest, []byte(expected)) != 1 {
+			t.Errorf("WebView manifest should include %s once", expected)
+		}
+	}
+	for _, absent := range []string{"SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM", "TransferProvider", "BackgroundService"} {
+		if bytes.Contains(manifest, []byte(absent)) {
+			t.Errorf("WebView manifest includes %s", absent)
+		}
+	}
 
 	sdk, err := findAndroidSDK(false)
 	if err != nil {

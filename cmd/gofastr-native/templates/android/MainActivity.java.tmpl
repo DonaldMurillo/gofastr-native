@@ -48,6 +48,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import dev.gofastr.nativeui.WebViewServices;
+import dev.gofastr.nativeui.ReminderReceiver;
 import {{.JavaPkg}}.{{.JavaClass}};
 import {{.JavaPkg}}.Response;
 import {{.JavaPkg}}.Stream;
@@ -60,6 +61,8 @@ public final class MainActivity extends Activity {
     private WebView web;
     private volatile boolean destroyed;
     private WebViewServices services;
+    private String reminderRoute;
+    private boolean pageFinished;
     private ValueCallback<Uri[]> fileChoice;
 {{if or .WebViewCamera .WebViewMicrophone .WebViewGeolocation}}    // At most one page request of each kind waits for the Android dialog.
     private PermissionRequest mediaRequest;
@@ -71,6 +74,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        reminderRoute = ReminderReceiver.tapRoute(this, getIntent());
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -106,7 +110,10 @@ public final class MainActivity extends Activity {
             try {
                 {{.JavaClass}}.start(dataDir, ORIGIN);
                 runOnUiThread(() -> {
-                    if (!destroyed) web.loadUrl(ORIGIN + "/");
+                    if (destroyed) return;
+                    String route = reminderRoute;
+                    reminderRoute = null;
+                    web.loadUrl(ORIGIN + (route == null ? "/" : route));
                 });
             } catch (Exception e) {
                 Log.e(TAG, "start failed", e);
@@ -122,6 +129,28 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         if (services != null) services.pause();
         super.onPause();
+    }
+
+    @Override protected void onStop() {
+        if (services != null) services.stop();
+        super.onStop();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String route = ReminderReceiver.tapRoute(this, intent);
+        if (route == null) return;
+        reminderRoute = route;
+        openReminderRoute();
+    }
+
+    private void openReminderRoute() {
+        String current = web.getUrl();
+        if (!pageFinished || reminderRoute == null || current == null || !trusted(Uri.parse(current))) return;
+        String route = reminderRoute;
+        reminderRoute = null;
+        web.evaluateJavascript("if (window === window.top && location.origin === " + JSONObject.quote(ORIGIN) +
+                ") window.__gofastr_webview?.openRoute(" + JSONObject.quote(route) + ");", null);
     }
 
     @Override
@@ -197,9 +226,10 @@ public final class MainActivity extends Activity {
         requestPermissions(new String[] {android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_PERMISSIONS);
     }
 
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+{{end}}    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == MEDIA_PERMISSIONS && mediaRequest != null) {
+        if (services != null && services.permissionResult(requestCode, permissions, results)) return;
+{{if or .WebViewCamera .WebViewMicrophone .WebViewGeolocation}}        if (requestCode == MEDIA_PERMISSIONS && mediaRequest != null) {
             PermissionRequest request = mediaRequest; mediaRequest = null;
             answerMedia(request);
         } else if (requestCode == LOCATION_PERMISSIONS && locationCallback != null) {
@@ -207,9 +237,9 @@ public final class MainActivity extends Activity {
             boolean allowed = granted(android.Manifest.permission.ACCESS_FINE_LOCATION) || granted(android.Manifest.permission.ACCESS_COARSE_LOCATION);
             callback.invoke(locationOrigin, allowed, false);
         }
-    }
+{{end}}    }
 
-{{end}}    private static boolean trusted(Uri url) {
+    private static boolean trusted(Uri url) {
         return "https".equals(url.getScheme()) && HOST.equals(url.getHost()) &&
             (url.getPort() == -1 || url.getPort() == 443) && url.getUserInfo() == null;
     }
@@ -226,6 +256,7 @@ public final class MainActivity extends Activity {
 
     private final class GoClient extends WebViewClient {
         @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            pageFinished = false;
             if (services != null) services.navigationStarted();
         }
 
@@ -311,6 +342,10 @@ public final class MainActivity extends Activity {
                 }
             });
             view.postWebMessage(new WebMessage("gofastr-mobile-bridge", new WebMessagePort[]{ports[1]}), Uri.parse(ORIGIN));
+            if (url.equals(view.getUrl())) {
+                pageFinished = true;
+                openReminderRoute();
+            }
         }
 
         @Override
