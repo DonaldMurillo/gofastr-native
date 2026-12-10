@@ -126,6 +126,12 @@ func fieldValueError(field Field, value string, required bool) string {
 }
 
 func validateList(list List, actions map[string]Handle) error {
+	if list.Grid != nil && (list.Grid.Columns < 1 || list.Grid.Columns > 6 || len(list.Rows) > 128) {
+		return errors.New("nativeui: a grid needs 1 to 6 columns and at most 128 items")
+	}
+	if list.Grid != nil && (len(list.Sections) != 0 || list.ReorderAction != "") {
+		return errors.New("nativeui: a grid cannot have sections or reordering")
+	}
 	if list.ReorderAction != "" {
 		if !behavior.SafeToken(list.ReorderAction) || actions[list.ReorderAction] == nil {
 			return errors.New("nativeui: invalid or undeclared list reorder action")
@@ -156,8 +162,11 @@ func validateList(list List, actions map[string]Handle) error {
 	}
 	available := make(map[string]bool)
 	for _, row := range list.OrderedRows() {
+		if list.Grid != nil && len(row.LeadingActions)+len(row.TrailingActions) > 0 {
+			return errors.New("nativeui: grid rows do not support swipe actions")
+		}
 		rowActions := append(append([]RowAction(nil), row.LeadingActions...), row.TrailingActions...)
-		if row.ID != "" || list.ReorderAction != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
+		if row.ID != "" || list.Grid != nil || list.ReorderAction != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
 			if !behavior.SafeToken(row.ID) {
 				return errors.New("nativeui: invalid row ID")
 			}

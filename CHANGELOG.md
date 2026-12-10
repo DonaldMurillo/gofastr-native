@@ -111,6 +111,9 @@ This repository holds two Go modules, tagged separately:
 - WebView screens can scan barcodes in a selected JPEG or PNG through
   `scanner/v1` when the browser provides barcode detection. See
   [selected-image scanning](docs/scanner.md#webview-selected-images).
+- WebView screens can request `scanner/v1` live camera scanning when the
+  document supports video capture and the browser provides barcode detection.
+  See [live camera scanning](docs/scanner.md#webview-live-camera).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
@@ -237,6 +240,8 @@ This repository holds two Go modules, tagged separately:
   handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support [opt-in collection grids](docs/design/desktop-renderers.md#opt-in-collection-grids).
+  Tiles reflow on resize and keep focus and selection by row ID as rows move.
 - Win32 and Windows GPU support read-only `Screen.RichText` with literal text
   and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Forms can declare a `slider` field with a bounded, whole-number

@@ -216,6 +216,7 @@ const secureTextUnavailable = "This screen needs a secure text field. Open it in
 const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
 const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
 const richTextUnavailable = "This screen needs rich text. Open it in the Windows native or GPU renderer."
+const gridUnavailable = "This screen needs a grid. Open it in the Windows native or GPU renderer."
 
 const listReorderUnavailable = "List reordering is available in the Windows native and GPU renderers."
 
@@ -234,6 +235,8 @@ func unavailableLegacyScreen(screen nativeui.Screen) string {
 			return sectionedListUnavailable
 		case nativeui.CapabilityRichText:
 			return richTextUnavailable
+		case nativeui.CapabilityGrid:
+			return gridUnavailable
 		}
 	}
 	return ""
