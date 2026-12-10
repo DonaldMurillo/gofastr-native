@@ -55,6 +55,30 @@ func TransferStream(id, path, dir string, pick *files.StreamPick, commit func(fu
 			return replace()
 		})
 	}
+	return streamStatus(id, err)
+}
+
+// TransferMultiImport copies the selection in picker order and marks it ready
+// only after the last input has closed. The caller releases rejected tickets.
+func TransferMultiImport(id string, paths []string, dir string, pick files.MultiPick) nativeui.EffectStatus {
+	if filebridge.Check(id) != nil {
+		return nativeui.EffectCancelled
+	}
+	if pick.Validate() != nil || len(paths) == 0 || len(paths) > pick.MaxFiles {
+		return nativeui.EffectFailed
+	}
+	for _, path := range paths {
+		if filebridge.Check(id) != nil {
+			return nativeui.EffectCancelled
+		}
+		if err := importStream(id, path, dir, pick.MaxBytes, os.Open); err != nil {
+			return streamStatus(id, err)
+		}
+	}
+	return streamStatus(id, filebridge.FinishMultiImport(id))
+}
+
+func streamStatus(id string, err error) nativeui.EffectStatus {
 	switch {
 	case err == nil:
 		return nativeui.EffectCompleted

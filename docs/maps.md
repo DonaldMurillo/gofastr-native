@@ -1,20 +1,21 @@
-# Native maps
+# Maps
 
 `extension/maps` provides the `gofastr.maps/v1` capability. Register
 `maps.Definition()` with `nativeui.NewWithExtensions`. The same Go screen
-uses MapKit on iOS and an online raster map in a configured native Android
-build. Android builds without a provider, WebView and desktop renderers
-report the capability unavailable. The runtime refuses screens that
-include the map component when the capability is unavailable.
+uses MapKit on iOS. Native Android and WebView use raster tiles when the host
+configures a provider. The capability is unavailable on native desktop and in
+Android or WebView builds without a provider. The runtime requires the capability
+on screens that include the map component.
 
 ```go
-block, err := maps.Block("places", maps.Content{
+content := maps.Content{
     Region: &maps.Region{Latitude: 37.78, Longitude: -122.42,
         LatitudeDelta: 0.08, LongitudeDelta: 0.08},
     Pins: []maps.Pin{{ID: "hall", Title: "City Hall", Subtitle: "San Francisco",
         Latitude: 37.7793, Longitude: -122.4193, Destination: "/places/hall"}},
     ShowsUserLocation: true,
-})
+}
+block, err := maps.Block("places", content)
 ```
 
 Put the block in `Screen.Components` and handle `err`. A region or at least one
@@ -35,6 +36,35 @@ and optional `destination`. Only the component's exact `pin.<id>` destination
 allowlist authorizes navigation. The adapters emit the key and the host
 opens the matching Go route. Select a pin, then open its detail callout.
 Pins without destinations can display a title and subtitle.
+
+### Route overlays
+
+Set `Content.Route` to draw one caller-supplied polyline. Give the route a
+`behavior.SafeToken` ID of at most 64 bytes and 2 to `maps.MaxRoutePoints`
+(2,048) ordered points. Each point has finite `latitude` and `longitude`
+within the same bounds as pins. Keep the ID to update a line in place.
+Use a new ID to replace it or omit the route to remove it. The region
+or pins still frame the map. The line has no tap or navigation events.
+
+```go
+if contract, ok := nativeui.RendererContract(ctx); ok &&
+    contract.OperationSupport(maps.Name, maps.RouteOverlayOperation) == nativeui.SupportAvailable {
+    content.Route = &maps.Route{ID: "city-hall-to-ferry", Points: []maps.Coordinate{
+        {Latitude: 37.7793, Longitude: -122.4193},
+        {Latitude: 37.7906, Longitude: -122.4008},
+        {Latitude: 37.7955, Longitude: -122.3937},
+    }}
+}
+block, err := maps.Block("places", content)
+```
+
+On the wire, `route` is an optional object with `id` and `points`.
+Android builds with a map provider advertise `route-overlay` under
+`gofastr.maps/v1`. The line uses the same Web Mercator projection as tiles
+and pins. Each segment takes the shortest horizontal path around the
+world, including across the antimeridian. iOS and WebView display
+the map and pins and ignore the optional route. Gallery includes an overlay
+when the operation is available.
 
 ### iOS
 
@@ -114,10 +144,57 @@ position while the map is current and the activity is in the foreground.
 Hiding or removing the view stops updates. The adapter sends no location
 fixes to Go or to the tile provider.
 
-Route overlays, geocoding and offline maps require separate contracts.
-Their follow-up scope is tracked in [issue #116](https://github.com/DonaldMurillo/gofastr-native/issues/116).
+Directions, geocoding and offline maps remain separate follow-up work in
+[issue #116](https://github.com/DonaldMurillo/gofastr-native/issues/116).
+
+## WebView provider setup
+
+Set `webhost.Options.MapTiles` to enable the map in a WebView host. For a host
+that mounts the renderer directly, use `webview.NewWithMapTiles` and call
+`renderer.MountMapTiles(router)` alongside the action route and UI host. The
+configuration belongs to the host. Map components keep using `maps.Block`.
+
+The Gallery simulator accepts the same configuration as a JSON file. Replace
+the example host with an HTTPS XYZ provider that serves public 256 × 256 PNG
+tiles and accepts the displayed text attribution.
+
+```json
+{
+  "tiles": "https://tiles.example.com/terrain/{z}/{x}/{y}.png",
+  "maxZoom": 18,
+  "attribution": "© Tile authors"
+}
+```
+
+```sh
+GOWORK=off go run ./examples/gallery/cmd/gallery-sim --webview-map-config /path/to/provider.json
+```
+
+Open **Controls**, then **Map**. The camera frames the supplied region or
+fits the pins, including clusters across the antimeridian. Select a marker
+or use the **Map pin** picker to show its callout. **Open pin details** appears
+for pins with a declared Go destination. Pins and attribution remain usable
+when tiles fail. WebView supports the base map capability. Location,
+geocoding, route overlays, and offline tiles are unavailable.
+
+Omit the provider to leave the tile endpoint and map module disabled. The
+browser requests XYZ coordinates at the app origin. Go expands them into the
+single configured template, which accepts no credentials, query parameters,
+or redirects. Each viewport displays up to 12 tiles and starts up to four
+loads at a time. The host allows up to eight concurrent requests, uses a
+five-second upstream timeout, and accepts up to 512 KiB per tile. It decodes
+and serves a static PNG with no persistent tile cache. Tile attempts and pin
+callbacks from replaced maps cannot update the new map or navigate from it.
 
 ## Verification
+
+Headless Chromium tests run the Gallery with iOS and Android styles against a
+controlled HTTPS provider. They cover the default startup without tile
+requests, configured tiles and attribution, pin navigation, and provider failure.
+Go tests also cover request limits and malformed responses. Node tests cover
+keyed updates, dateline framing, and cleanup after page or component replacement.
+Real provider tiles, WKWebView, Android WebView, WebView2, and accessibility
+acceptance are NOT RUN.
 
 Go tests cover bounds, empty and malformed data, event allowlists, 200 pins,
 and renderer negotiation with and without a compiled adapter. Android JVM
@@ -125,9 +202,12 @@ tests with controlled view and location providers cover keyed pin and
 region updates, detail events, stale callbacks, grant and denial, and
 cleanup. On Windows, the standard CLI built both Gallery APK variants with
 SDK 36 and generated Go bindings. The configured build used a placeholder
-tile endpoint. Android emulator UI, live provider tiles, physical-device
-location and permission behavior, TalkBack, and hardware performance are
-NOT RUN. The Android 14 emulator process exited before boot.
+tile endpoint. Route overlay checks cover Go payload bounds and negotiation,
+JVM updates and removal, projection at the antimeridian and poles, and SDK
+compilation with generated Go bindings. Android emulator UI, live provider
+tiles, physical-device location and permission behavior, TalkBack, and
+hardware performance are NOT RUN. The Android 14 emulator process exited
+before boot.
 
 The iOS renderer tests execute
 Foundation payload decoding and compile/link the maps-enabled optimized UIKit

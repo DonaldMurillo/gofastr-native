@@ -9,6 +9,26 @@ save outcome unknown. See [calendar events](../../docs/calendar-events.md).
 The main screen shows the available [scanner modes](../../docs/scanner.md).
 On iOS, **Scan selected image** works with camera access disabled.
 
+On native Android, open **App orientation** and enter text in **Sample draft**.
+Choose **Request portrait**, or use **More actions** for **Request landscape**
+and **Restore app preference**. Check that the text and caret stay in place
+when Android rotates. Leave the screen or background the app to release the
+override. The result reports that the request was accepted.
+
+## Language and time zone on Android
+
+Open **Language and time zone** to see the last event from `SubscribeLocale`.
+Change the language or time zone in Android settings, return to the app, and
+reopen the screen to see the new event. **Read current settings** reads one
+snapshot through `deviceinfo.ReadLocale`.
+
+## Status-bar icons on Android
+
+Open **Status-bar icons** and tap **Use light icons**. Under **More actions**,
+choose **Use dark icons** or **Use app theme**. Change the icons again, then go
+back or switch apps. The status-bar icons should follow the app theme when you
+return. See [status-bar appearance](../../docs/android.md#status-bar-appearance).
+
 ## Calendar simulator build
 
 ```sh

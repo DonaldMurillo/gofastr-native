@@ -6,6 +6,8 @@ import (
 	"image"
 	"slices"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/exp/textinput"
@@ -21,6 +23,22 @@ type gpuTextInput struct {
 }
 
 func (p placedNode) isText() bool { return p.node.kind == inputNode || p.node.kind == areaNode }
+
+// displayText is used for painting and measuring, including preedit. The
+// editing buffer still uses byte offsets into the original string.
+func (p placedNode) displayText(value string) string {
+	if p.node.value.(Field).secure {
+		return strings.Repeat("•", utf8.RuneCountInString(value))
+	}
+	return value
+}
+
+func (p placedNode) clipboardSelection(start, end int) string {
+	if p.node.value.(Field).secure {
+		return ""
+	}
+	return p.state.edit.value[start:end]
+}
 
 func (p placedNode) editBox() image.Rectangle {
 	box := p.box
@@ -64,6 +82,23 @@ func (w *gpuWindow) fieldPaintFace(item placedNode) *text.GoTextFace {
 	return w.paintTheme.body
 }
 
+func (w *gpuWindow) fieldAdvance(item placedNode, start, end int) float64 {
+	value := item.state.edit.value
+	face := w.fieldFace(item)
+	if len(item.node.bold) == 0 {
+		return text.Advance(item.displayText(value[start:end]), face)
+	}
+	var width float64
+	textParts(value, item.node.bold, start, end, func(part string, bold bool) {
+		runFace := face
+		if bold {
+			runFace = w.theme.heading
+		}
+		width += text.Advance(part, runFace)
+	})
+	return width
+}
+
 func visibleTextLines(item placedNode) int { return max(1, item.textClip().Dy()/textLineHeight) }
 
 // wrapText wraps a text area's lines to its width, so a long line reads on
@@ -74,7 +109,9 @@ func (w *gpuWindow) wrapText(item placedNode) {
 		return
 	}
 	face := w.fieldFace(item)
-	item.state.edit.wrap(item.textClip().Dx()-2, face, func(s string) float64 { return text.Advance(s, face) })
+	item.state.edit.wrap(item.textClip().Dx()-2, face, item.node.bold, func(start, end int) float64 {
+		return w.fieldAdvance(item, start, end)
+	})
 }
 
 func (w *gpuWindow) caret(item placedNode) image.Point {
@@ -82,7 +119,7 @@ func (w *gpuWindow) caret(item placedNode) image.Point {
 	b := item.state.edit
 	clip := item.textClip()
 	line := b.line(b.cursor)
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
+	x := int(w.fieldAdvance(item, b.lines[line], b.cursor))
 	return image.Pt(clip.Min.X+x-b.scrollX, clip.Min.Y+(line-b.scrollLine)*textLineHeight)
 }
 
@@ -99,7 +136,7 @@ func (w *gpuWindow) keepCaret(item placedNode) {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
+	x := int(w.fieldAdvance(item, b.lines[line], b.cursor))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 }
@@ -114,7 +151,7 @@ func (w *gpuWindow) revealPreedit(item placedNode) {
 	start, _ := b.selection()
 	lo, _ := b.lineBounds(line)
 	from := max(start, lo)
-	x := int(text.Advance(b.value[lo:from]+w.text.preedit, w.fieldFace(item)))
+	x := int(text.Advance(item.displayText(b.value[lo:from]+w.text.preedit), w.fieldFace(item)))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 	w.scene.reveal(item.node.key)
@@ -136,10 +173,9 @@ func (w *gpuWindow) stopNear(item placedNode, line int, x float64) int {
 	start, end := b.lines[line], b.lineEnd(line)
 	left, _ := slices.BinarySearch(b.stops, start)
 	right, _ := slices.BinarySearch(b.stops, end)
-	face := w.fieldFace(item)
 	i := sort.Search(right-left, func(i int) bool {
-		a := text.Advance(b.value[start:b.stops[left+i]], face)
-		z := text.Advance(b.value[start:b.stops[left+i+1]], face)
+		a := w.fieldAdvance(item, start, b.stops[left+i])
+		z := w.fieldAdvance(item, start, b.stops[left+i+1])
 		return (a+z)/2 >= x
 	})
 	return b.stops[left+i]
@@ -153,7 +189,7 @@ func (w *gpuWindow) verticalPosition(item placedNode, delta int) int {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	if !b.keepGoal {
-		b.goalX = text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item))
+		b.goalX = w.fieldAdvance(item, b.lines[line], b.cursor)
 	}
 	next := max(0, min(len(b.lines)-1, line+delta))
 	if next == line {
@@ -170,12 +206,17 @@ func (w *gpuWindow) confirmInput() {
 }
 
 func (w *gpuWindow) startInput(key string) {
+	item, ok := w.scene.find(key)
+	// Secure inputs use direct keyboard characters. Starting a composer on
+	// Windows would associate the input method with the window again.
+	if !ok || !item.isText() || item.node.value.(Field).secure {
+		return
+	}
 	w.text.key = key
 	w.text.composer = textinput.Composer{
 		OnNewSession: func() *textinput.SessionOptions {
 			item, ok := w.scene.find(key)
-			if !ok || !item.editable() {
-				// A read-only field starts no input method session.
+			if !ok || !item.editable() || item.node.value.(Field).secure {
 				return nil
 			}
 			b := item.state.edit
@@ -215,15 +256,17 @@ func (w *gpuWindow) startInput(key string) {
 // carrying the IME's target-clause selection, or an empty one when the IME
 // cancelled. The clause range is clamped because IME offsets are untrusted.
 func (w *gpuWindow) preeditChanged(key, text string, selStart, selEnd int) {
+	item, ok := w.scene.find(key)
+	if !ok || !item.isText() || item.node.value.(Field).secure {
+		return
+	}
 	selStart, selEnd = max(0, min(selStart, len(text))), max(0, min(selEnd, len(text)))
 	if selStart > selEnd {
 		selStart, selEnd = selEnd, selStart
 	}
 	w.text.preedit, w.text.preeditStart, w.text.preeditEnd = text, selStart, selEnd
 	if text != "" {
-		if item, ok := w.scene.find(key); ok && item.isText() {
-			w.revealPreedit(item)
-		}
+		w.revealPreedit(item)
 	}
 }
 
@@ -234,7 +277,7 @@ func (w *gpuWindow) preeditChanged(key, text string, selStart, selEnd int) {
 // checked against the current buffer so a stale session cannot corrupt it.
 func (w *gpuWindow) commitInput(key, text string, replaced bool, prefix, suffix string) {
 	item, ok := w.scene.find(key)
-	if !ok || !item.editable() {
+	if !ok || !item.editable() || item.node.value.(Field).secure {
 		return
 	}
 	b := item.state.edit
@@ -245,6 +288,19 @@ func (w *gpuWindow) commitInput(key, text string, replaced bool, prefix, suffix 
 	if start >= 0 && end >= start && end <= len(b.value) {
 		w.replaceInput(item, start, end, text)
 	}
+}
+
+func (w *gpuWindow) insertSecureInput(key string, chars []rune) bool {
+	if len(chars) == 0 || key != w.scene.focus {
+		return false
+	}
+	item, ok := w.scene.find(key)
+	if !ok || !item.editable() || !item.node.value.(Field).secure {
+		return false
+	}
+	start, end := item.state.edit.selection()
+	w.replaceInput(item, start, end, string(chars))
+	return true
 }
 
 func (w *gpuWindow) replaceInput(item placedNode, start, end int, value string) {
@@ -276,30 +332,47 @@ func (w *gpuWindow) resumeInput(item placedNode) {
 	w.startInput(item.node.key)
 }
 
+// gpuKeyboard reads the keyboard and updates the input method for
+// inputKeys. Tests replace it to run the keyboard loop without a game.
+var gpuKeyboard = struct {
+	focused     func() bool
+	chars       func([]rune) []rune
+	justPressed func(ebiten.Key) bool
+	pressed     func(ebiten.Key) bool
+	update      func(*textinput.Composer) (bool, error)
+}{ebiten.IsFocused, ebiten.AppendInputChars, inpututil.IsKeyJustPressed, ebiten.IsKeyPressed, (*textinput.Composer).Update}
+
 func (w *gpuWindow) inputKeys() bool {
 	item, ok := w.scene.find(w.scene.focus)
-	if !ok || !item.isText() || !item.focusable() || !ebiten.IsFocused() {
+	if !ok || !item.isText() || !item.focusable() || !gpuKeyboard.focused() {
 		w.confirmInput()
 		return false
 	}
 	if w.drag == item.node.key {
 		return true
 	}
-	w.resumeInput(item)
-	handled, err := w.text.composer.Update()
-	if err != nil {
-		w.err = err
-		return true
-	}
-	if handled {
-		return true
+	if item.node.value.(Field).secure {
+		w.confirmInput()
+		if w.insertSecureInput(item.node.key, gpuKeyboard.chars(nil)) {
+			return true
+		}
+	} else {
+		w.resumeInput(item)
+		handled, err := gpuKeyboard.update(&w.text.composer)
+		if err != nil {
+			w.err = err
+			return true
+		}
+		if handled {
+			return true
+		}
 	}
 	item, ok = w.scene.find(w.scene.focus)
 	if !ok || !item.isText() || !item.focusable() {
 		return false
 	}
-	just := inpututil.IsKeyJustPressed
-	ctrl, shift := ebiten.IsKeyPressed(shortcutKey), ebiten.IsKeyPressed(ebiten.KeyShift)
+	just := gpuKeyboard.justPressed
+	ctrl, shift := gpuKeyboard.pressed(shortcutKey), gpuKeyboard.pressed(ebiten.KeyShift)
 	w.wrapText(item)
 	b := item.state.edit
 	start, end := b.selection()
@@ -315,9 +388,9 @@ func (w *gpuWindow) inputKeys() bool {
 		b.selectAll()
 		w.revealCaret(item)
 	case ctrl && just(ebiten.KeyC):
-		w.copyMessage(b.value[start:end])
+		w.copyMessage(item.clipboardSelection(start, end))
 	case ctrl && just(ebiten.KeyX):
-		if start != end && item.editable() && w.copyText(b.value[start:end]) {
+		if value := item.clipboardSelection(start, end); value != "" && item.editable() && w.copyText(value) {
 			restart()
 			w.replaceInput(item, start, end, "")
 		}
@@ -388,7 +461,9 @@ func (w *gpuWindow) inputKeys() bool {
 	// Restart now so the very next character goes to the new caret session.
 	if next, ok := w.scene.find(w.scene.focus); w.err == nil && w.text.key == "" && ok && next.isText() && next.focusable() {
 		w.startInput(next.node.key)
-		_, w.err = w.text.composer.Update()
+		if w.text.key != "" {
+			_, w.err = gpuKeyboard.update(&w.text.composer)
+		}
 	}
 	return true
 }

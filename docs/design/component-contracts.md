@@ -8,14 +8,19 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 
 - `nativeui.Field` adds `Required bool`, `Disabled bool`, and `Options []Option`.
   `Option` has `Value string`, `Label string`, and `Disabled bool`. Field kinds
-  are `text`, `multiline`, `toggle`, `select`, `date`, `time`, and `number`. Any mixture and
+  are `text`, `multiline`, `toggle`, `select`, `date`, `time`, `number`, and `slider`. Any mixture and
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
   strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
   Negotiated renderers without that capability refuse these screens.
+  Slider fields require `Slider *nativeui.SliderRange`. On the wire,
+  `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
+  `slider/v1` requirement.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
+- `nativeui.List.Sections []ListSection` groups rows in slice order. Each
+  section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.Selection` already served presentations. Its existing
   `Options`/`Selected`/`Multiple`/`Min`/`Max` API remains intact. Additive
   collection-only fields are `Key string` and `Maximum int`. Use only
@@ -34,6 +39,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 - `nativeui.Screen.NotificationAreaMenu []MenuEntry` supplies up to 32 entries
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
+- `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
+  bold emphasis. Win32 and Windows GPU advertise `rich-text/v1`.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
@@ -72,15 +79,33 @@ Dates require a valid, positive-year `YYYY-MM-DD` date; times require `HH:MM` in
 24-hour notation. No timezone is inferred. Optional empty strings are accepted.
 Required controls may initially render empty for record creation. Disabled
 controls cannot change through render input, action input, or editor checkpoints.
-Incomplete enabled inputs remain checkpointable as drafts; strict validation
-happens at action admission. Rejected enabled input is still retained in the
-editor/draft, without starting a save or invoking the handler.
+Incomplete text inputs remain checkpointable as drafts. Strict text
+validation happens at action admission. The editor retains rejected text
+so the person can correct it.
 
 Invalid submitted controls, selection IDs, and row targets return
 `*nativeui.ActionError{Code: "validation", Fields: ...}`. Direct Dispatch errors
 also wrap `ErrInvalidValues`. Runtime exposes safe message and field data.
 Application errors preserve their existing wrapping chain through Dispatch.
 Only declared actions can run, even if the route registers other actions.
+
+### Sectioned lists
+
+Set `List.Sections` and leave `List.Rows` empty. Give each section a stable
+token ID and a nonblank, single-line header. Give each row a stable token
+ID that is unique across the whole list, including when it moves to another
+section. The header of an empty section is omitted. The usual list empty
+message appears when there are no rows in any section.
+
+Selection, destinations, row actions, search, filters, and paging keep
+their existing contracts. Selection IDs and the `row` action value always
+identify rows. Win32 and Windows GPU display headers in reading order and
+skip them when moving through rows with the keyboard.
+
+Go adds a strict `sectioned-list/v1` requirement when the list declares
+sections. Win32 and Windows GPU advertise it. Other negotiated renderers
+refuse the screen. An application that can offer a flat view can return an
+ordinary list for those renderers.
 
 ### Numeric form fields
 
@@ -105,6 +130,84 @@ Number fields are available in forms. Collection filters use the existing
 field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
 consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
+
+### Read-only rich text
+
+Use `Screen.RichText` as the screen's content.
+
+```go
+nativeui.Screen{
+    Title: "Reading room hours",
+    RichText: nativeui.RichText{
+        {Text: "Saturday", Bold: true},
+        {Text: "\n10 a.m. to 4 p.m."},
+    },
+}
+```
+
+The wire field is `richText`, an array of objects with `text` and optional
+`bold` fields. A document has 1 to 64 nonempty UTF-8 spans and up to 8 KiB of
+text total. Use LF for line breaks. Other control characters are invalid.
+The combined text must be nonblank. Spans concatenate without separators and
+markup displays literally. The span model has no editing, links or inline media.
+
+Go adds a strict `rich-text/v1` requirement. Renderers without that capability
+refuse the screen. Keep using `Screen.Text` for a plain-text screen. A screen
+can contain one of `Text`, `RichText`, `Form`, `List` or `FilePreview`.
+Both Windows renderers allow selection and copying and expose the text to
+UI Automation. In the Gallery, open **Controls → Rich text** and choose
+**Switch hours** to refresh the notice.
+
+### Secure text fields
+
+Use `Field{Key: "sample", Label: "Sample text", Kind: FieldSecureText}`
+in a form. A secure text field starts empty and takes one line of UTF-8
+text. `Required` rejects empty or whitespace-only input. Submission preserves
+the exact text, including leading and trailing spaces. A disabled field is
+unavailable, and a read-only field can take focus. Both refuse edits.
+
+Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
+mask committed text, allow keyboard paste and block copy, cut and reveal.
+Windows GPU takes direct keyboard characters without opening an input-method
+composition session. Other renderers refuse the form. The accessibility
+element identifies the input as a password field and omits its value.
+
+Enter the value again when reopening the form. An explicit action receives
+the value in `Request.Values`. The renderer clears the input when Go accepts
+the action. If settlement later reports an unknown outcome, the input stays
+empty. The value stays out of checkpoints, saved baselines, drafts,
+inspection, traces, file-drop actions, and file, service or presentation
+continuations. A draft still recovers the
+other fields. Keep submitted values out of application logs, returned
+messages and any application storage that should exclude them. Masking
+changes the display. The live control and submitted request hold plaintext
+in process memory.
+
+### Sliders
+
+Use `Kind: "slider"` in a form and give the field a selectable initial
+`Value`, including for a disabled field. Set the inclusive bounds and step,
+for example `SliderRange{NumberRange: NumberRange{Min: -12, Max: 12}, Step: 3}`.
+The bounds must be whole numbers from -32768 to 32767 with Min below Max.
+The step is a positive integer that divides the span evenly. The available
+values start at Min and include Max. Sliders are unavailable as collection
+filters or document titles.
+
+`gain, err := bounds.Parse(request.Values["gain"])` returns the selected
+integer. Use canonical decimal strings such as `"-3"` and `"0"`. Empty
+strings, alternate spellings such as `"3.0"`, and values between steps fail
+validation. A malformed action or checkpoint leaves the last accepted draft
+values in place. If a saved draft's slider value falls outside a changed
+range or step, opening the draft uses the field's current default.
+
+Win32 and Windows GPU both display the current value. Left and Down subtract
+one step. Right and Up add one step. Home and End select Min and Max. Win32's
+Page Down and Page Up also move one step. Dragging snaps to the nearest step.
+UI Automation exposes the slider's name, bounds, value, and small change in
+the same units as the form. Disabled sliders expose their current value as
+read-only. Only the two Windows renderers advertise `slider/v1`. The legacy
+WebView page and action endpoint return an unavailable response for a slider
+screen.
 
 ## Collection values and pure behavior
 
@@ -134,6 +237,28 @@ opens the route with `Paging.Next`; the application's screen function returns
 accumulated rows. Stable IDs remain selectable across those accumulated rows.
 Adapters/application query transitions use `WithQuery` semantics; Go rejects
 mutations that attempt to bypass that transition with a stale query/selection.
+
+### List reordering
+
+An ordinary list can set `List.ReorderAction` to the ID of a registered Go
+handler reserved for moves. Each row needs a unique, stable ID. Use this
+option on a list without search, filters, paging or multiple selection.
+Win32 and Windows GPU advertise `list-reorder/v1`. A screen can require
+that capability when reordering is essential to the task.
+
+Move up submits `row` and `moveBefore`. Move down submits `row` and
+`moveAfter`. Both values are row IDs. The second identifies the adjacent
+row the move will cross. The runtime checks the displayed order and
+rerenders in Go to check the current order before it calls the handler.
+Either row being missing or disabled, or the neighbor having changed,
+refuses the move. First and last rows can only move toward the list's
+interior.
+
+The handler owns the write. Check adjacency and record access again inside
+the transaction that updates the order. Return an optional announcement
+and render the updated order on the next open. The Gallery's
+[`reorderRoutes`](../../examples/gallery/gallery/reorder.go) uses a lock
+to demonstrate the same check with in-memory state.
 
 ## Authorization and retained actions
 
