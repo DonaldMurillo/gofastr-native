@@ -248,6 +248,30 @@ and popup controls take precedence. Invoking a shortcut uses the same
 action handler, form values and pending-action guards as the button.
 Bindings live inside the app window.
 
+### Keep-awake and device-info snapshots on Windows
+
+Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
+(`info`, `battery`, `locale`). Both require explicit Go-admitted service
+actions and need no permissions or build flags.
+
+Keep-awake calls `SetThreadExecutionState` on the window's owning UI thread
+with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED` when enabled
+and `ES_CONTINUOUS` when released. Ownership belongs to the foreground screen
+that requested it: in-place screen refreshes keep the request, while explicit
+release (`Enabled: false`), closing or navigating away from the owning screen,
+opening a modal sheet over it, narrowing a split view so it leaves the view,
+closing the window, or shutting down the app releases it. Stale requests from
+inactive screens settle as `cancelled`.
+
+Device-info snapshots are one-shot reads using `RtlGetVersion`, optional
+non-placeholder SMBIOS manufacturer/product values, `GetSystemPowerStatus`
+(reporting `levelKnown=false`, `level=0`, `state="unknown"` on desktops without
+a system battery), `GetUserDefaultLocaleName`, and
+`GetDynamicTimeZoneInformation` mapped through Windows' `icu.dll` with a
+`GMT±HH:MM` fallback. Windows does not advertise `observe-battery`,
+`observe-locale`, `thermal`, or `observe-thermal`. See
+[device information](../deviceinfo.md).
+
 ## Linux: GTK 4
 
 `render/linux` is written in Go over GTK 4, in the same process as the

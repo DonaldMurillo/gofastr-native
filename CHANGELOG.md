@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Win32 and Windows GPU renderers support `keep-awake/v1` (`set`) and
+  `deviceinfo/v1` snapshot reads (`info`, `battery`, `locale`). Keep-awake uses
+  `SetThreadExecutionState` on the owning UI thread and releases when the
+  owning screen leaves the foreground, closes, or the window/app exits.
+  Device-info reads OS version, non-identifying hardware metadata, power/battery
+  status (including no-battery desktops), and locale/time zone. Observation and
+  thermal reads remain unadvertised on Windows. See
+  [device information](docs/deviceinfo.md) and
+  [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

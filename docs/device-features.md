@@ -31,8 +31,10 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
 
 [Device and battery information](deviceinfo.md) requires no opt-in or permission
-on Android. The demo offers Device info and Battery snapshot actions. WebView
-reports `deviceinfo/v1` as unsupported.
+on Android, UIKit, Win32, or Windows GPU. The demo offers Device info and
+Battery snapshot actions, plus Locale and Keep-awake where advertised. WebView
+reports `deviceinfo/v1` as unsupported unless the generated Android WebView host
+supplies native snapshots.
 
 [Location](location.md) is an additional opt-in service on iOS and Android.
 Build the demo with `--location --location-usage "Show nearby places in the foreground."`
