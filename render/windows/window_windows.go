@@ -1325,6 +1325,7 @@ func (w *window) translate(msg *message) bool {
 				return true
 			}
 		}
+		return w.translateShortcut(msg)
 	case wmXButtonUp:
 		if uint16(msg.WParam>>16) == 1 { // XBUTTON1, the mouse's back button
 			w.act().Back()
