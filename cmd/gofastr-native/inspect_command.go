@@ -68,7 +68,7 @@ build tag.
   --dry-run      print the plan; build and run nothing
 `
 
-const inspectProfileNames = "uikit, android, webview, minimal, appkit, win32, gtk, gpu or all"
+const inspectProfileNames = "uikit, android, webview, minimal, appkit, win32, gtk, gpu, windows-gpu or all"
 
 // inspectTag is passed to go list and go build so an app can keep its
 // InspectApp export out of gomobile and release builds.
@@ -118,18 +118,25 @@ func inspectProfiles() []inspectProfile {
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
-	for _, renderer := range []string{"appkit", "win32", "gtk", "gpu"} {
+	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu"} {
+		renderer := name
+		if name == "windows-gpu" {
+			renderer = "gpu"
+		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
 		if renderer == "appkit" {
 			setSupport(caps, "available", "files")
 		} else {
 			setSupport(caps, "available", "live")
 		}
-		profile := inspectProfile{Name: renderer, Renderer: renderer, Caps: caps}
+		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "win32" {
-			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
+			setSupport(caps, "available", "files")
+		}
+		if renderer == "win32" || name == "windows-gpu" {
+			setSupport(caps, "available", "clipboard", "open-url", "sharing")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardWrite},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText},
 			}

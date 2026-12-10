@@ -659,11 +659,13 @@ sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
 
-Win32 also advertises `write` for `clipboard/v1` and `open` for
-`open-url/v1`. An explicit action can copy Unicode text, clear the
-clipboard with empty text, or hand a validated HTTP(S) URL to Windows.
-The Go service continuation receives the outcome and the current editor
-values. A successful URL result reports that Windows accepted the handoff.
+Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
+`open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
+clipboard text, clear the clipboard with empty text, or hand a validated
+HTTP(S) URL to Windows. Clipboard reads use the originating window or
+sheet. The Go service continuation receives the outcome and current
+editor values. A successful URL result reports that Windows accepted
+the handoff.
 
 On supported Windows systems, Win32 and GPU advertise `text` for
 `sharing/v1`. An explicit action hands bounded text and its optional title
@@ -678,9 +680,11 @@ focus returns or after a wait of up to 30 seconds. The open editor keeps
 its draft through settlement.
 
 Tests drove a hidden Win32 window with simulated clipboard and URL
-handlers. They checked the status after success and failure and verified
-that both actions kept the open editor and its draft. Actual clipboard
-writes, browser handoff and screen-reader checks for these actions: NOT RUN.
+handlers. The read delivered text to the continuation, showed a status
+without its contents, and kept the editor and draft. Shared controller
+tests covered missing and empty text, access failures, oversized data
+and lost results. Live clipboard access, browser handoff, hardware
+acceptance and screen-reader checks for these actions: NOT RUN.
 
 The Gallery's Device > System share > Share text action opened the Windows
 10 Share chooser in both CLI-built renderers. Both showed the handoff
@@ -1552,13 +1556,13 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window also advertises clipboard writing and
-  external HTTP(S) handoff, plus text sharing when the chooser is available.
-  It calls the Windows APIs on the GPU window's
-  owning thread and sends the outcome through the same Go service protocol
-  as Win32. GPU screen tests with simulated handlers checked clear, handoff,
-  rejection of an invalid URL, and retention of the open draft. Actual
-  clipboard access and browser handoff in the GPU window: NOT RUN. The
+- On Windows, the GPU window advertises clipboard reading and writing
+  and external HTTP(S) handoff, plus text sharing when the chooser is available.
+  It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
+  service protocol as Win32. GPU screen tests with simulated handlers
+  checked read, clear, handoff, rejection of an invalid URL and retention
+  of the open draft. Live clipboard access, browser handoff, hardware
+  acceptance and screen-reader checks for these actions: NOT RUN. The
   macOS and Linux GPU hosts leave these typed operations unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
