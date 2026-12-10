@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,6 +67,21 @@ func TestMapScreenCommandBar(t *testing.T) {
 	withIcon := testRenderer.MapScreen(nativeui.Screen{Title: "List", Actions: []nativeui.Action{{ID: "new", Label: "New", Icon: nativeui.IconCompose, Primary: true}}})
 	if withIcon.Primary != nil || withIcon.Default() != "new" || len(withIcon.More) != 0 {
 		t.Errorf("primary icon action: %+v", withIcon)
+	}
+}
+
+func TestAppMenuMapsOnlyOnAnAvailablePane(t *testing.T) {
+	f := framefixture.New(t)
+	menu := []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{{ActionID: "new", Label: "New note"}}}}
+	f.AppMenu = func(nativeui.Screen) []nativeui.MenuGroup { return menu }
+	c := NewController(testRenderer, appOf(f), &recorder{}, inline)
+	c.Start(t.TempDir())
+	if menus := c.Frame(false).Panes[0].AppMenu; !reflect.DeepEqual(menus, menu) {
+		t.Fatalf("mapped menu = %+v, want %+v", menus, menu)
+	}
+	c.at(0).screen.Requires = []nativeui.Requirement{{Capability: nativeui.CapabilityFiles}}
+	if pane := c.Frame(false).Panes[0]; len(pane.AppMenu) != 0 || pane.Text == "" {
+		t.Fatalf("unavailable pane exposed a menu: %+v", pane)
 	}
 }
 
