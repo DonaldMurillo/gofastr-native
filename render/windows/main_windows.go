@@ -3,13 +3,15 @@ package windows
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -32,7 +34,7 @@ func Run(app App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("windows: %w", err)
 	}
-	if app.NotificationAreaIcon && (strings.TrimSpace(app.Name) == "" || strings.ContainsRune(app.Name, 0)) {
+	if app.NotificationAreaIcon && !wintray.ValidName(app.Name) {
 		return fmt.Errorf("windows: a notification-area icon requires a valid App.Name")
 	}
 	runtime.LockOSThread()
@@ -63,7 +65,14 @@ func Run(app App) error {
 
 func (w *window) bindController(dir string) {
 	w.files = &fileWindow{window: w, dataDir: dir}
-	r := renderer
+	if winhost.PDFAvailable() {
+		w.pdf.decode = winhost.DecodePDF
+	}
+	r := rendererWithPDF(w.pdf.decode)
+	if w.panes[0].richText == 0 {
+		r.Capabilities = maps.Clone(r.Capabilities)
+		delete(r.Capabilities, nativeui.CapabilityRichText)
+	}
 	r.FileDrop = winhost.ShellDropsAvailable()
 	w.controller = nativeframe.NewController(r, w.app, w.files, w.runner)
 }

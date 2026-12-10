@@ -105,6 +105,22 @@ A streamed pick yields an owned Go handle, and Save As reports its
 outcome. Export leaves the editor and draft open. See
 [typed file services](../files-services.md#stream-a-file).
 
+Use `nativeui.ServiceRequest.Clipboard` and `.OpenURL` from a registered
+AppKit action. The renderer advertises `clipboard/v1` with `read` and `write`,
+and `open-url/v1` with `open`. An empty clipboard write clears the system
+pasteboard. The adapter starts the OS operation after Go admits it for the
+current window or app sheet. It submits the result with the live editor
+buffer and retains the editor and its selection for an outcome-only
+continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
+first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
+
+An AppKit action can share text through `nativeui.ServiceRequest.Share`
+and `sharing/v1` operation `text`. Go admission precedes the system chooser,
+which belongs to the originating pane in the foreground window or app sheet.
+The typed result reports provider handoff, cancellation or failure. Outcome-only
+responses preserve the editor, selection and focus. See
+[AppKit text sharing](device-services.md#appkit-text-sharing).
+
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
 card activates its registered event. Opening a card checkpoints a dirty
@@ -145,6 +161,7 @@ draws its frames; the GPU renderer draws the same frames.
 | Leaving a dirty form | A task dialog with the form's Keep Draft, Discard and Keep Editing words |
 | List queries | A search box above the list, a Filter button whose menu holds the select and toggle filters, and a Load More button below the list |
 | Multiple selection | The list view without `LVS_SINGLESEL`, held to the selection's maximum; the detail pane shows the count |
+| List reordering | On an opted-in list, Open, Move up and Move down buttons below the list. Windows GPU supports the same controls. |
 | Sheets | An owned modal window over the disabled main window, with a bottom row of Back, the actions, the primary action (the default) and Cancel or Close; Escape cancels |
 | Presentations | A task dialog: the choices as buttons and a single choice as radio buttons; a destructive choice is never the default. A multiple choice is a small dialog of check boxes, since a task dialog has none |
 
@@ -160,12 +177,12 @@ read `.syso` files through an overlay, so the manifest is a committed
 resource object per architecture in `render/windows/manifest`, which the
 generated package imports. An app icon is not built yet.
 
-Set `NotificationAreaIcon: true` and supply `Name` in `windows.App` to show
-an icon in the Windows notification area. With the CLI, add
-`--notification-area-icon` to `build` or `run` with `--platform windows
---renderer native`. The shell uses the app name for the icon's tooltip and
-the main window's icon for its image. The default image is the Windows
-application icon.
+Set `NotificationAreaIcon: true` and supply `Name` in `windows.App` for
+Win32 or `nativeframe.App` for Windows GPU. With the CLI, add
+`--notification-area-icon` to `build` or `run` with `--platform windows`
+and either `--renderer native` or `--renderer gpu`. The shell uses the app
+name for the icon's tooltip and the main window's icon for its image. The
+default image is the Windows application icon.
 
 Click the icon or activate it with Enter or Space to restore or bring the
 current window forward. The icon's context menu offers Open and Close.
@@ -180,9 +197,9 @@ to add existing screen actions between Open and Close. The menu uses the
 top screen in the main window, which is the detail when both panes are open.
 The selected action restores the window and submits the same field values as
 the screen's action control. A sheet, a modal dialog, or a pending command
-blocks screen actions. If the screen or its menu changes while the popup is
-open, the old selection is discarded. Native Notes adds **Save note** to its
-editor's notification-area menu.
+blocks screen actions. If the active screen, its menu, or the icon
+registration changes before dispatch, the renderer drops the old selection.
+Native Notes adds **Save note** to its editor's notification-area menu.
 
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
@@ -210,7 +227,23 @@ and editor state. If one window owns a draft, the other can open it after
 that owner closes the editor. Closing the secondary window uses its
 normal draft prompt and leaves the app running. Closing the primary
 window closes the secondary through its draft prompt before stopping the
-app. Keep Editing cancels the close.
+app. Keep Editing cancels the close. The notification-area icon and its
+menu belong to the primary window, so a screen's `NotificationAreaMenu`
+entries appear only while it is open there.
+
+### Reorder a list with the keyboard
+
+On a reorderable list, use the arrow keys to select a row and Tab to reach
+**Move up** or **Move down**. Enter or Space invokes the button and returns
+focus to the moved row. At a boundary or beside a disabled row, the
+corresponding move is disabled. Enter on a selected row or the **Open**
+button opens its detail. Selecting and moving rows keeps the open detail
+and its draft in place.
+
+Win32 uses standard buttons with accessible labels and the target row as
+their description. Windows GPU exposes the buttons with UI Automation's
+Invoke pattern and keeps the row's identity, selection and focus when its
+index changes. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 

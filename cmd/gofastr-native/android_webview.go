@@ -22,7 +22,7 @@ var webViewLibraries = []pushLibrary{
 
 func prepareAndroidWebViewSources(r *runner, dir string) ([]string, error) {
 	var sources []string
-	for _, name := range []string{"WebViewServices.java", "Contacts.java", "DeviceInfo.java", "NetworkStatus.java", "JSON.java"} {
+	for _, name := range []string{"WebViewServices.java", "Contacts.java", "DeviceInfo.java", "NetworkStatus.java", "JSON.java", "Reminders.java", "ReminderReceiver.java"} {
 		filesystem := renderandroid.Sources
 		if name == "WebViewServices.java" {
 			filesystem = hostandroid.Sources

@@ -84,7 +84,7 @@ func TestWindowActionRoutesOnlyFromAnActivePane(t *testing.T) {
 	t.Run("file drop", func(t *testing.T) {
 		check(t, func() {
 			// Valid screens cannot declare a window action as a drop target.
-			c.action(0, "window", func(string, nativeui.FileRequest, func(nativeui.FileResult)) {
+			c.action(0, "window", "", func(string, nativeui.FileRequest, func(nativeui.FileResult)) {
 				t.Fatal("window action read the file drop")
 			})
 		}, nil)

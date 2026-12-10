@@ -34,16 +34,18 @@ func (session *runtimeSession) draftOwner(instance string) draftOwner {
 	return draftOwner{instance: instance, connection: session.connection, win32: session.contract.Capabilities[CapabilitySecondaryWindows] == SupportAvailable}
 }
 
-func (runtime *Runtime) restoreDraft(ctx context.Context, session *runtimeSession, instance string) *ActionError {
+// restoreDraft makes the session the draft's owner and returns the instance
+// that owned it before.
+func (runtime *Runtime) restoreDraft(ctx context.Context, session *runtimeSession, instance string) (string, *ActionError) {
 	runtime.draftWrites.Lock()
 	defer runtime.draftWrites.Unlock()
 	owner, next := runtime.draftOwners[session.draftKey], session.draftOwner(instance)
 	if owner.instance != "" && owner.connection != next.connection && (owner.win32 || next.win32) {
-		return commandFailure("conflict", "This draft is open in another window. Close that editor before opening it here.")
+		return "", commandFailure("conflict", "This draft is open in another window. Close that editor before opening it here.")
 	}
 	draft, found, err := runtime.options.Drafts.Load(ctx, session.draftKey)
 	if err != nil {
-		return commandFailure("draft", "Local draft recovery is unavailable. Your saved note has not changed.")
+		return "", commandFailure("draft", "Local draft recovery is unavailable. Your saved note has not changed.")
 	}
 	if found {
 		revision := draft.DraftRevision()
@@ -51,20 +53,25 @@ func (runtime *Runtime) restoreDraft(ctx context.Context, session *runtimeSessio
 	}
 	if found && (draft.Pending || draft.Outcome == behavior.SaveUnknown || !maps.Equal(draft.Current, draft.Baseline)) {
 		screen := session.screen
-		draft.Current = editorValues(screen, draft.Current)
+		current := editorValues(screen, draft.Current)
+		baseline := editorValues(screen, draft.Baseline)
 		for _, field := range screen.Form.Fields {
-			if field.Disabled {
-				draft.Current[field.Key] = field.Value
+			if field.Disabled && field.Kind != FieldSecureText || field.Kind == "slider" && fieldValueError(field, current[field.Key], false) != "" {
+				current[field.Key] = field.Value
+			}
+			if field.Kind == "slider" && (field.Disabled || fieldValueError(field, baseline[field.Key], false) != "") {
+				baseline[field.Key] = field.Value
 			}
 		}
-		session.restoreBaseline = editorValues(screen, draft.Baseline)
+		draft.Current = current
+		session.restoreBaseline = baseline
 		if err := session.editor.Restore(draft); err != nil {
-			return commandFailure("draft", "The local draft could not be restored safely.")
+			return "", commandFailure("draft", "The local draft could not be restored safely.")
 		}
 		session.restored = true
 	}
 	runtime.draftOwners[session.draftKey] = next
-	return nil
+	return owner.instance, nil
 }
 
 // disconnect retires only sessions owned by the closing renderer connection.

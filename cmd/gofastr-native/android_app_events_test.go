@@ -21,32 +21,43 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		`"deviceinfo", "lifecycle"`,
 		`if(networkStatusEnabled())caps.put("network/v1", "available");`,
 		`if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));`,
-		`operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));`,
+		`operations.put("deviceinfo/v1", ThermalStatus.available(this)`,
+		`? Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale", "thermal", "observe-thermal")`,
+		`: Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale"));`,
 	} {
 		if !strings.Contains(hello, declaration) {
 			t.Errorf("missing event capability declaration %s", declaration)
 		}
 	}
-	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") {
+	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") ||
+		strings.Contains(hello, "DeviceLocale.") || strings.Count(hello, "ThermalStatus.") != 1 {
 		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
-		`eventWaits = Executors.newFixedThreadPool(2);`,
+		`eventWaits = Executors.newFixedThreadPool(4);`,
 		`motionWaits = Executors.newSingleThreadExecutor();`,
 		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
 		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
 		`canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");`,
+		`canObserveThermal = eventSource && reply.optBoolean("thermalEvents") && hasOperation(deviceInfo, "observe-thermal");`,
+		`canObserveLocale = eventSource && hasOperation(deviceInfo, "observe-locale");`,
 		`events.visibility(appVisible);`,
 		`events.visibility(true);`,
 		`events.visibility(false);`,
 		`canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null`,
 		`canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null`,
+		`canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null`,
+		`canObserveLocale ? deviceLocale::observe : null`,
 	} {
 		if !strings.Contains(activity, wiring) {
 			t.Errorf("missing lifecycle wiring %s", wiring)
 		}
+	}
+	configuration := androidJavaSection(t, activity, "public void onConfigurationChanged(", "private void systemBars()")
+	if !strings.Contains(configuration, "deviceLocale.configurationChanged();") {
+		t.Fatal("the activity must forward configuration changes to the locale observer")
 	}
 	pause := androidJavaSection(t, activity, "protected void onPause()", "protected void onSaveInstanceState")
 	resume := androidJavaSection(t, activity, "protected void onResume()", "public void onWindowFocusChanged")
@@ -64,6 +75,99 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	if stopLocal < 0 || closeGo <= stopLocal || release <= closeGo {
 		t.Fatal("activity destroy must revoke its observer and close its Go event source before releasing the backend")
 	}
+	services, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(services), `? ThermalStatus.snapshot(host, snapshot)`) {
+		t.Fatal("native services must dispatch thermal reads")
+	}
+	deviceInfo := androidJavaSection(t, string(services), `else if(request.has("deviceInfo")) {`, `else if(request.has("share"))`)
+	for _, routing := range []string{
+		`String operation = snapshot.optString("operation");`,
+		`finish("thermal".equals(operation) ? ThermalStatus.snapshot(host, snapshot)`,
+		`: "locale".equals(operation) ? DeviceLocale.read(host, snapshot)`,
+		`: DeviceInfo.snapshot(host, snapshot));`,
+	} {
+		if !strings.Contains(deviceInfo, routing) {
+			t.Errorf("native services must route device info reads by operation: missing %s", routing)
+		}
+	}
+}
+
+func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := androidJavaSection(t, string(activity), "private JSONObject connect(", "    private JSONObject request(")
+	runAndroidJavaFixture(t, "AppEventHelloChecks", `
+import java.util.*;
+
+class AppEventHelloChecks {
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
+    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
+    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class JSONObject extends LinkedHashMap<String,Object> {
+        JSONObject() {}
+        JSONObject(Map<String,?> values) { super(values); }
+        boolean has(String key) { return containsKey(key); }
+        JSONObject getJSONObject(String key) { return (JSONObject) get(key); }
+        JSONObject optJSONObject(String key) { return getJSONObject(key); }
+        String optString(String key) { return (String) get(key); }
+    }
+    static class JSONArray extends ArrayList<String> {
+        JSONArray(List<String> values) { super(values); }
+    }
+    static class JSON {
+        static JSONObject object(Object... fields) {
+            JSONObject result = new JSONObject();
+            for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+            return result;
+        }
+    }
+
+    final int level;
+    int calls;
+    AppEventHelloChecks(int level) { this.level = level; }
+
+    JSONObject command(JSONObject request) throws Exception {
+        calls++;
+        JSONObject hello = request.getJSONObject("hello");
+        if (level == 0 && hello.has("operations")) throw new Exception("nativeui: invalid command");
+        JSONObject caps = hello.getJSONObject("capabilities");
+        if (level < 2 && caps.has("lifecycle/v1")) return invalid("lifecycle/v1");
+        if (level < 3 && caps.has("background-jobs/v1")) return invalid("background-jobs/v1");
+        if (level < 4 && caps.has(MotionSensors.CAPABILITY)) return invalid(MotionSensors.CAPABILITY);
+        return hello;
+    }
+
+    static JSONObject invalid(String capability) {
+        return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"" + capability + "\""));
+    }
+
+    void verify(int attempts, boolean lifecycle, boolean namedJobs, boolean motion, List<String> operations) throws Exception {
+        JSONObject accepted = connect(Map.of("lifecycle/v1", "available", "background-jobs/v1", "unavailable",
+                MotionSensors.CAPABILITY, "available"),
+                Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery", "thermal", "observe-thermal"),
+                MotionSensors.CAPABILITY, List.of("accelerometer")));
+        JSONObject caps = accepted.getJSONObject("capabilities");
+        JSONObject ops = accepted.optJSONObject("operations");
+        if (calls != attempts || caps.has("lifecycle/v1") != lifecycle || caps.has("background-jobs/v1") != namedJobs ||
+                caps.has(MotionSensors.CAPABILITY) != motion || (ops != null && ops.has(MotionSensors.CAPABILITY)) != motion ||
+                !Objects.equals(ops == null ? null : ops.get("deviceinfo/v1"), operations)) throw new AssertionError(accepted);
+    }
+
+    public static void main(String[] args) throws Exception {
+        List<String> full = List.of("info", "battery", "observe-battery", "thermal", "observe-thermal");
+        new AppEventHelloChecks(4).verify(1, true, true, true, full);
+        new AppEventHelloChecks(3).verify(2, true, true, false, full);
+        new AppEventHelloChecks(2).verify(3, true, false, false, full);
+        new AppEventHelloChecks(1).verify(3, false, false, false, List.of("info", "battery"));
+        new AppEventHelloChecks(0).verify(2, false, false, false, null);
+    }
+    `+connect+"\n}")
 }
 
 func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
@@ -152,6 +256,7 @@ public class JSONObject {
     public int length() { return fields.size(); }
     public boolean has(String key) { return fields.containsKey(key); }
     public JSONObject optJSONObject(String key) { return (JSONObject) fields.get(key); }
+    public JSONObject getJSONObject(String key) { return optJSONObject(key); }
     public String optString(String key) { return (String) fields.get(key); }
     public String getString(String key) { return optString(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
@@ -212,7 +317,7 @@ public class AppEventChecks {
     boolean wanted;
     int interestCalls;
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            change -> NetworkStatus.observe(context, main, change), null, null);
+            change -> NetworkStatus.observe(context, main, change), null, null, null, null);
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");
