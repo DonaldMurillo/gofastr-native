@@ -21,7 +21,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let encoded = {{.Prefix}}Command(payload, &error)
             if let error { throw error }
             return encoded
-        }
+        },
+        fileStreams: GofastrMacFileStreams(
+            chunkSize: Int(MacfilebindChunkSize),
+            beginImport: { id, directory, name, mediaType in
+                try checkFileBridge { MacfilebindBeginImport(id, directory, name, mediaType, $0) }
+            },
+            writeImport: { id, data in try checkFileBridge { MacfilebindWriteImport(id, data, $0) } },
+            finishImport: { id in try checkFileBridge { MacfilebindFinishImport(id, $0) } },
+            readExport: { id in
+                var error: NSError?
+                let data = MacfilebindReadExport(id, &error)
+                if let error { throw error }
+                return data ?? Data()
+            },
+            check: { id in try checkFileBridge { MacfilebindCheck(id, $0) } },
+            cancel: { MacfilebindCancel($0) },
+            release: { MacfilebindRelease($0) }
+        )
     ))
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -43,6 +60,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+private func checkFileBridge(_ call: (AutoreleasingUnsafeMutablePointer<NSError?>) -> Bool) throws {
+    var error: NSError?
+    guard call(&error) else { throw error ?? CocoaError(.fileWriteUnknown) }
 }
 
 let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)

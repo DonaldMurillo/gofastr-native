@@ -114,7 +114,10 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
 		}},
-		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{string(nativeui.CapabilityCalendar): {string(calendar.Edit)}}},
+		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityCalendar):   {string(calendar.Edit)},
+			string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
+		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
@@ -130,13 +133,16 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
+		if renderer == "appkit" {
+			profile.Operations = map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
+		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText},
 			}
@@ -160,7 +166,7 @@ var (
 	}()
 	inspectCodes = []string{"protocol", "busy", "expired", "unsupported", "pending", "superseded", "stale", "invalid_request", "internal", "unknown",
 		"conflict", "validation", "not_found", "forbidden", "draft", "cancelled", "unsaved_changes", "save_pending", "save_unknown", "stale_completion", "invalid_outcome"}
-	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select"}
+	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number"}
 	inspectPhases     = []string{"start", "inspect-app", "root", "hello", "open", "close", "stop", "harness", "result"}
 )
 
