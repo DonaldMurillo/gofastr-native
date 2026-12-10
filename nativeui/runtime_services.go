@@ -211,7 +211,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, false)
+				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
 		}
 	}

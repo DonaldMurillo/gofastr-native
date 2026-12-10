@@ -142,7 +142,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 				effects, err = continuation(ctx, request, response)
 			}
 			if err == nil {
-				result, err = runtime.app.result(ctx, route, effects, false)
+				result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
 			}
 		}
 		if definition.Commit {

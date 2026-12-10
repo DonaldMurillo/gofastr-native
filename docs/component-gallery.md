@@ -62,6 +62,7 @@ The root has four tabs.
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
 | `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -85,8 +86,9 @@ The capability screen lists every known capability. It shows the value the rende
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text` and
-`/gallery/progress` are refused for privacy, clipboard, sharing and progress.
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
+`/gallery/slider` and `/gallery/progress` are refused for privacy, clipboard,
+sharing, number fields, sliders and progress.
 `TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests
