@@ -106,6 +106,8 @@ This repository holds two Go modules, tagged separately:
   group. A saved new item stays open and selected. `nativeui` accepts
   `win32` as a renderer name in `hello`, and `render/windows.App` takes
   `Command` in place of `Render` and `Dispatch`.
+- The Win32 renderer opens Windows Open and Save As dialogs for `files/v1`
+  documents up to 1 MiB. Export leaves the current draft open for editing.
 - `render/linux` draws `nativeui` screens with GTK 4, reached through
   purego without cgo: a header bar with the title, Back, icon buttons and
   a More menu for actions, tabs in a stack sidebar, and lists in a

@@ -3,13 +3,13 @@ package desktop
 import (
 	"errors"
 	"io"
-	"mime"
 	"os"
 	"path/filepath"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -26,7 +26,7 @@ func (w *screens) File(request nativeui.FileRequest, answer func(nativeui.FileRe
 		return
 	}
 	w.run(func() func() {
-		outcome := transferFile(path, request)
+		outcome := hostfiles.TransferDocument(path, request)
 		return func() { answer(outcome) }
 	})
 }
@@ -62,79 +62,6 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 	})
 }
 
-func transferFile(path string, request nativeui.FileRequest) nativeui.FileResult {
-	if pick := request.Pick; pick != nil {
-		if document := readPickedFile(path, *pick); document != nil {
-			return nativeui.FileResult{Status: nativeui.EffectCompleted, File: document}
-		}
-	} else if document := request.Export; document != nil && document.Validate() == nil && saveFile(path, document.Data) == nil {
-		return nativeui.FileResult{Status: nativeui.EffectCompleted}
-	}
-	return nativeui.FileResult{Status: nativeui.EffectFailed}
-}
-
-func readPickedFile(path string, pick files.Pick) *files.Document {
-	if pick.Validate() != nil {
-		return nil
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(pick.MaxBytes) {
-		return nil
-	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(pick.MaxBytes)+1))
-	if err != nil {
-		return nil
-	}
-	document := &files.Document{Name: filepath.Base(path), MediaType: fileMediaType(path), Data: data}
-	if pick.Accept(*document) != nil {
-		return nil
-	}
-	return document
-}
-
-// saveFile writes beside the selected destination before replacing it,
-// so a failed write cannot truncate an existing file.
-func saveFile(path string, data []byte) error {
-	return writeFile(path, func(file *os.File) error {
-		_, err := file.Write(data)
-		return err
-	}, nil)
-}
-
-func writeFile(path string, write func(*os.File) error, beforeRename func() error) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".gofastr-save-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	writeErr := write(file)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if beforeRename != nil {
-		if err := beforeRename(); err != nil {
-			return err
-		}
-	}
-	return os.Rename(file.Name(), path)
-}
-
-func fileMediaType(path string) string {
-	if kind := mime.TypeByExtension(filepath.Ext(path)); kind != "" {
-		return kind
-	}
-	return "application/octet-stream"
-}
-
 func transferStream(id, path, dir string, pick *files.StreamPick) nativeui.EffectStatus {
 	if filebridge.Check(id) != nil {
 		return nativeui.EffectCancelled
@@ -143,7 +70,7 @@ func transferStream(id, path, dir string, pick *files.StreamPick) nativeui.Effec
 	if pick != nil {
 		err = importStream(id, path, dir, pick.MaxBytes)
 	} else {
-		err = writeFile(path, func(file *os.File) error { return copyExport(id, file) },
+		err = hostfiles.WriteFile(path, func(file *os.File) error { return copyExport(id, file) },
 			func() error { return filebridge.Check(id) })
 	}
 	switch {
@@ -186,7 +113,7 @@ func importStream(id, path, dir string, maxBytes int64) error {
 	if !info.Mode().IsRegular() || info.Size() > maxBytes {
 		return errors.New("invalid input file")
 	}
-	if err := filebridge.BeginImport(id, dir, filepath.Base(path), fileMediaType(path)); err != nil {
+	if err := filebridge.BeginImport(id, dir, filepath.Base(path), hostfiles.MediaType(path)); err != nil {
 		return err
 	}
 	buf := make([]byte, filebridge.ChunkSize)
