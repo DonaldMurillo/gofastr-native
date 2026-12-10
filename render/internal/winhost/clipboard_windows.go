@@ -2,9 +2,6 @@ package winhost
 
 import (
 	"errors"
-	"slices"
-	"unicode/utf16"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -27,12 +24,10 @@ var (
 	globalFree               = kernel32.NewProc("GlobalFree")
 	globalSize               = kernel32.NewProc("GlobalSize")
 
-	errClipboardOwner   = errors.New("The app window is unavailable for clipboard access.")
-	errClipboardOpen    = errors.New("The clipboard is busy or unavailable.")
-	errClipboardNoText  = errors.New("The clipboard contains no text.")
-	errClipboardRead    = errors.New("Could not read text from the clipboard.")
-	errClipboardInvalid = errors.New("The clipboard contains invalid text.")
-	errClipboardTooLong = errors.New("Clipboard text exceeds 64 KiB.")
+	errClipboardOwner  = errors.New("The app window is unavailable for clipboard access.")
+	errClipboardOpen   = errors.New("The clipboard is busy or unavailable.")
+	errClipboardNoText = errors.New("The clipboard contains no text.")
+	errClipboardRead   = errors.New("Could not read text from the clipboard.")
 )
 
 const cfUnicodeText = 13
@@ -101,35 +96,6 @@ func copyClipboardBlock(block, units uintptr) []uint16 {
 		return nil
 	}
 	return data
-}
-
-func decodeClipboardText(data []uint16) (string, error) {
-	end := slices.Index(data, 0)
-	if end == -1 {
-		if len(data) > sharing.MaxTextBytes {
-			return "", errClipboardTooLong
-		}
-		return "", errClipboardInvalid
-	}
-	text := make([]byte, 0, end)
-	for i := 0; i < end; i++ {
-		r := rune(data[i])
-		if utf16.IsSurrogate(r) {
-			if i+1 == end {
-				return "", errClipboardInvalid
-			}
-			i++
-			r = utf16.DecodeRune(r, rune(data[i]))
-			if r == utf8.RuneError {
-				return "", errClipboardInvalid
-			}
-		}
-		text = utf8.AppendRune(text, r)
-		if len(text) > sharing.MaxTextBytes {
-			return "", errClipboardTooLong
-		}
-	}
-	return string(text), nil
 }
 
 // WriteClipboard writes Unicode text on the caller's window thread. Empty
