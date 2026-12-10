@@ -41,7 +41,7 @@ func TestAndroidOrientationWiring(t *testing.T) {
 		}
 		want := `android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode`
 		if renderer == "native" {
-			want += "|smallestScreenSize"
+			want += "|smallestScreenSize|locale|layoutDirection"
 		}
 		if !strings.Contains(string(manifest), want+`"`) || strings.Contains(string(manifest), "android.permission.WRITE_SETTINGS") {
 			t.Errorf("%s has unexpected orientation configuration", renderer)

@@ -15,6 +15,13 @@ and **Restore app preference**. Check that the text and caret stay in place
 when Android rotates. Leave the screen or background the app to release the
 override. The result reports that the request was accepted.
 
+## Language and time zone on Android
+
+Open **Language and time zone** to see the last event from `SubscribeLocale`.
+Change the language or time zone in Android settings, return to the app, and
+reopen the screen to see the new event. **Read current settings** reads one
+snapshot through `deviceinfo.ReadLocale`.
+
 ## Calendar simulator build
 
 ```sh

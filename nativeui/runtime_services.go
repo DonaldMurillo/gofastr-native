@@ -8,7 +8,11 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
 
 type runtimeService struct {
@@ -43,6 +47,26 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")
 		return
 	}
+	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
+		(session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
+		return
+	}
+	if share := definition.Share; share != nil && session.contract.Renderer == "appkit" {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
+			return
+		}
+		if len(share.Files) != 0 || session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "AppKit text sharing is unavailable for this request.")
+			return
+		}
+	}
+	if brightness := definition.Brightness; brightness != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityWindowBrightness, string(brightness.Operation)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
+		return
+	}
 	if definition.Speech != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
 		return
@@ -51,8 +75,27 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
 		return
 	}
+	if definition.BluetoothLE != nil && session.contract.Renderer != "android" {
+		reply.Error = commandFailure("unsupported", "Bluetooth LE discovery requires the native Android renderer.")
+		return
+	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
+		return
+	}
+	if definition.OCR != nil && session.contract.Renderer != "gpu" {
+		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
+		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")
+		return
+	}
+	if definition.DeviceInfo != nil && definition.DeviceInfo.Operation == deviceinfo.ReadThermal &&
+		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
+		return
+	}
+	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
+		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
@@ -68,6 +111,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", message)
 			return
 		}
+	}
+	if definition.KeepAwake != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
+		return
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
@@ -103,6 +151,13 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	identifier := runtimeID()
+	if source := definition.OCR; source != nil {
+		// Only the in-process GPU adapter can take this image, and only once.
+		if session.contract.OperationSupport(CapabilityOCR, source.Operation) == SupportAvailable {
+			ocrbridge.Claim(identifier, *source)
+		}
+		definition.OCR = &ocr.Request{Operation: source.Operation}
+	}
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
@@ -117,6 +172,9 @@ func (runtime *Runtime) releaseService(session *runtimeSession) {
 		return
 	}
 	runtime.releaseOwned(session, session.service.id)
+	if session.service.definition.OCR != nil {
+		ocrbridge.Release(session.service.id)
+	}
 	session.service = nil
 }
 
@@ -125,9 +183,15 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
 		return reply
 	}
-	// Validate clipboard content before encoding it for the result fingerprint.
+	// Validate the outcome before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
 	if content := command.ServiceResult.Clipboard; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.OCR; content != nil {
 		if err := content.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
 			return reply
@@ -158,6 +222,11 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("invalid_request", "This service task is no longer available.")
 		return reply
 	}
+	if pending.definition.OCR != nil && command.ServiceResult.Status == EffectCompleted &&
+		session.contract.OperationSupport(CapabilityOCR, pending.definition.OCR.Operation) != SupportAvailable {
+		reply.Error = commandFailure("validation", "This window did not advertise local text recognition.")
+		return reply
+	}
 	var outcome ServiceResult
 	encoded, _ = json.Marshal(command.ServiceResult)
 	_ = json.Unmarshal(encoded, &outcome)
@@ -172,11 +241,23 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		}
 	}
 	values, err := continuationValues(session, pending.action, pending.values, command.Values)
+	// The target the host submitted, before any fallback below replaces values.
+	live := values
 	if err != nil {
-		reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
-		return reply
+		var invalid *ActionError
+		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
+			!errors.As(err, &invalid) || invalid.Code != "validation" {
+			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
+			return reply
+		}
+		// The host has already observed the outcome. Settle it against the
+		// admitted action if the current form is invalid, keeping the newer draft.
+		// The live non-form target must still match the admitted one.
+		live = maps.Clone(pending.values)
+		maps.Copy(live, command.Values)
+		values = maps.Clone(pending.values)
 	}
-	if !sameServiceTarget(session.screen, pending.values, values) {
+	if !sameServiceTarget(session.screen, pending.values, live) {
 		reply.Error = commandFailure("conflict", "The admitted service target cannot change.")
 		return reply
 	}
@@ -214,7 +295,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, false)
+				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
 		}
 	}

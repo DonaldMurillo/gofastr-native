@@ -38,7 +38,7 @@ func TestProgressGPUKeepsFocusAndExposesRange(t *testing.T) {
 			t.Fatalf("progress name = %q", name)
 		}
 		var pattern *accIface
-		if hr := accCbSimplePattern(unsafe.Pointer(&obj.simple), 10003, unsafe.Pointer(&pattern)); hr != accHROk || pattern != &obj.rangeValue {
+		if hr := accCbSimplePattern(unsafe.Pointer(&obj.simple), 10003, unsafe.Pointer(&pattern)); hr != accHROk || pattern != &obj.progressRange {
 			t.Fatalf("RangeValue pattern = %p, HRESULT %#x", pattern, hr)
 		}
 		defer accCbSimpleRelease(unsafe.Pointer(pattern))
