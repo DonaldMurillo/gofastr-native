@@ -39,6 +39,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 - `nativeui.Screen.NotificationAreaMenu []MenuEntry` supplies up to 32 entries
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
+- `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
+  bold emphasis. Win32 and Windows GPU advertise `rich-text/v1`.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
@@ -128,6 +130,33 @@ Number fields are available in forms. Collection filters use the existing
 field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
 consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
+
+### Read-only rich text
+
+Use `Screen.RichText` as the screen's content.
+
+```go
+nativeui.Screen{
+    Title: "Reading room hours",
+    RichText: nativeui.RichText{
+        {Text: "Saturday", Bold: true},
+        {Text: "\n10 a.m. to 4 p.m."},
+    },
+}
+```
+
+The wire field is `richText`, an array of objects with `text` and optional
+`bold` fields. A document has 1 to 64 nonempty UTF-8 spans and up to 8 KiB of
+text total. Use LF for line breaks. Other control characters are invalid.
+The combined text must be nonblank. Spans concatenate without separators and
+markup displays literally. The span model has no editing, links or inline media.
+
+Go adds a strict `rich-text/v1` requirement. Renderers without that capability
+refuse the screen. Keep using `Screen.Text` for a plain-text screen. A screen
+can contain one of `Text`, `RichText`, `Form`, `List` or `FilePreview`.
+Both Windows renderers allow selection and copying and expose the text to
+UI Automation. In the Gallery, open **Controls → Rich text** and choose
+**Switch hours** to refresh the notice.
 
 ### Secure text fields
 

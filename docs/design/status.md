@@ -1086,6 +1086,28 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Read-only rich text
+
+Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
+optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
+reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+
+The Windows CLI built both Gallery executables. The Win32 fixture checked
+wrapping, bold ranges after a line break and a supplementary character,
+focus and selection during a refresh, and text read by a UI Automation
+client. A portable GPU test enables the capability itself, so it is not
+limited to Windows, and passed on Linux. It checks bold measurement, the caret after a bold run,
+wrapping at two widths, filling the pane, rewrapping after a style-only
+change, and focus, selection and the read-only accessible element across
+a refresh. A portable controller test checks that the pane key survives
+the refresh. A Windows-only GPU test checks the read-only value and the
+refused write in the UI Automation provider; that test is **NOT RUN** in
+its current form. No test checks which face paints a bold run.
+Windows GPU exposes the text as a read-only value rather than a text
+pattern, so screen-reader navigation by word or line can differ from Win32.
+Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
+**NOT RUN**.
+
 ### Secure text fields
 
 Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input

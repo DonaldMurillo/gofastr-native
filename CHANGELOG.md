@@ -234,6 +234,8 @@ This repository holds two Go modules, tagged separately:
   handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Win32 and Windows GPU support read-only `Screen.RichText` with literal text
+  and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.

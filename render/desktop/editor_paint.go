@@ -56,7 +56,7 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 		drawCaret := focused && item.focusable() && caretLine == line
 		caretX := x
 		if drawCaret {
-			caretX += int(text.Advance(item.displayText(b.value[lo:b.cursor]), face))
+			caretX += int(w.fieldAdvance(item, lo, b.cursor))
 		}
 		var preeditX, clauseLeft, clauseRight int
 		if composing && drawCaret {
@@ -76,14 +76,26 @@ func (w *gpuWindow) drawField(p gpuPainter, item placedNode, focused bool) {
 			}
 		} else if focused && start < end && start <= hi && end > lo {
 			from, to := max(lo, start), min(hi, end)
-			left := x + int(text.Advance(item.displayText(b.value[lo:from]), face))
-			right := x + int(text.Advance(item.displayText(b.value[lo:to]), face))
+			left := x + int(w.fieldAdvance(item, lo, from))
+			right := x + int(w.fieldAdvance(item, lo, to))
 			if end > hi {
 				right += 6
 			}
 			p.fill(image.Rect(left, y, right, y+textLineHeight).Intersect(clip), selected)
 		}
-		p.drawText(clip, item.displayText(value), paintFace, ink, float64(x), float64(y)+lift)
+		if len(item.node.bold) == 0 {
+			p.drawText(clip, item.displayText(value), paintFace, ink, float64(x), float64(y)+lift)
+		} else {
+			at := float64(x)
+			textParts(b.value, item.node.bold, lo, hi, func(part string, bold bool) {
+				logical, scaled := face, paintFace
+				if bold {
+					logical, scaled = w.theme.heading, w.paintTheme.heading
+				}
+				p.drawText(clip, part, scaled, ink, at, float64(y)+lift)
+				at += text.Advance(part, logical)
+			})
+		}
 		if drawCaret {
 			p.fill(image.Rect(caretX, y+2, caretX+1, y+18).Intersect(clip), accent)
 		}

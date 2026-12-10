@@ -19,6 +19,7 @@ type Screen struct {
 	List        *List                 `json:"list,omitempty"`
 	Form        *Form                 `json:"form,omitempty"`
 	Text        string                `json:"text,omitempty"`
+	RichText    RichText              `json:"richText,omitempty"`
 	Progress    *Progress             `json:"progress,omitempty"`
 	FilePreview *FilePreview          `json:"filePreview,omitempty"`
 	Images      []Image               `json:"images,omitempty"`

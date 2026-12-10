@@ -46,6 +46,7 @@ type state struct {
 	mu       sync.Mutex
 	saved    map[string]string
 	offset   string
+	revised  bool
 	gain     int
 	version  int
 	progress int32
@@ -81,6 +82,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			nativeui.Row{ID: "progress", Title: "Progress indicator", Destination: "/gallery/progress"},
 			nativeui.Row{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
 			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
+			nativeui.Row{ID: "rich-text", Title: "Rich text", Subtitle: "Read a notice with bold emphasis", Destination: "/gallery/rich-text"},
 			nativeui.Row{ID: "secure-text", Title: "Secure text field", Subtitle: "Masked input omitted from drafts", Destination: "/gallery/secure-text"},
 		), called),
 		fieldsRoute(demo, called),
@@ -91,6 +93,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
+		richTextRoute(demo, called),
 		tabRoot("/lists", "lists", "Lists", "Search, filter, select, and reorder rows.", []nativeui.Row{
 			{ID: "browse", Title: "Search, filter and page", Subtitle: "60 generated rows", Destination: "/lists/browse"},
 			{ID: "actions", Title: "Row actions", Subtitle: "Leading and trailing swipe actions", Destination: "/lists/actions"},
@@ -322,6 +325,34 @@ func numberRoute(demo *state, called func(string)) nativeui.Route {
 		demo.offset = request.Values["offset"]
 		demo.mu.Unlock()
 		return nativeui.Result{Saved: &nativeui.SavedState{Route: route}, Announcement: "Offset saved in memory."}, nil
+	}}}
+}
+
+func richTextRoute(demo *state, called func(string)) nativeui.Route {
+	const route = "/gallery/rich-text"
+	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		demo.mu.Lock()
+		revised := demo.revised
+		demo.mu.Unlock()
+		hours := "10 a.m. to 4 p.m."
+		if revised {
+			hours = "Noon to 6 p.m."
+		}
+		return nativeui.Screen{
+			Title:   "Reading room hours",
+			Actions: []nativeui.Action{{ID: "update", Label: "Switch hours", Primary: true}},
+			RichText: nativeui.RichText{
+				{Text: "Saturday", Bold: true},
+				{Text: "\n" + hours + "\n\nCheck in at the front desk before you enter. Ask staff for a locker if you need to store a bag."},
+			},
+		}, nil
+	}, Actions: map[string]nativeui.Handle{"update": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		called(route + " update")
+		demo.mu.Lock()
+		demo.revised = !demo.revised
+		demo.mu.Unlock()
+		return nativeui.Result{}, nil
 	}}}
 }
 
@@ -869,7 +900,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
