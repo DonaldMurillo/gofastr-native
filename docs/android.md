@@ -77,6 +77,9 @@ independent one-shot or periodic Go handlers. Declare their names with
   subscription.
 - [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
   for a foreground scan of advertised service UUIDs on Android 12+.
+- [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
+  availability independently. A visible activity observes a sensor only while
+  Go has an active subscription for it. No build flag or permission is required.
 - Clipboard writes and rich sharing require an admitted Go action. Sharing uses
   private, randomly named content URIs with temporary grants. Transfer storage is
   capped and old transfers expire after 24 hours. Closing the share sheet does not

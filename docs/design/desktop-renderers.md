@@ -175,6 +175,15 @@ icon brings that dialog forward so it can be answered first. Closing the
 main window stops the app and removes the icon. The renderer registers
 the icon again when the taskbar is recreated.
 
+Set `Screen.NotificationAreaMenu` to a list of `nativeui.MenuEntry` values
+to add existing screen actions between Open and Close. The menu uses the
+top screen in the main window, which is the detail when both panes are open.
+The selected action restores the window and submits the same field values as
+the screen's action control. A sheet, a modal dialog, or a pending command
+blocks screen actions. If the screen or its menu changes while the popup is
+open, the old selection is discarded. Native Notes adds **Save note** to its
+editor's notification-area menu.
+
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
