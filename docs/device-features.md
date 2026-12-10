@@ -20,6 +20,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
 | Receive shares | `ServiceRequest.IncomingShare` | SEND intents and a private inbox | Share extension and App Group inbox |
 | Secrets and authentication | `ServiceRequest.SecureStorage` | Keystore AES-GCM and BiometricPrompt | Keychain and LocalAuthentication |
+| [Passkeys](passkeys.md) | `ServiceRequest.Passkey` | Platform `CredentialManager` (`passkeys/v1`, `create` and `sign-in`) on API 34+ | Unavailable |
 | Home-screen summary | `ServiceRequest.Widget` | AppWidgetProvider and RemoteViews | WidgetKit extension and App Group snapshot |
 | Foreground location | `ServiceRequest.Location` | LocationManager, coarse/fine runtime permission, bounded updates | CoreLocation, when-in-use authorization, bounded updates |
 | App orientation | `ServiceRequest.Orientation` | [Foreground activity preference](android.md#app-orientation) | Unavailable |

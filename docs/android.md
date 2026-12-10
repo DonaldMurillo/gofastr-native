@@ -229,6 +229,19 @@ no build flag or permission.
 In the Device features example, open **Device and battery** and choose
 **Keep screen awake** or **Allow screen sleep** from the action menu.
 
+## Passkeys
+
+Native Android advertises `passkeys/v1` with `create` and `sign-in` on Android
+14 (API 34) and newer when `android.credentials.CredentialManager` is available.
+Older Android versions report `passkeys/v1` as unavailable. Discovery checks
+only the platform service and never prompts.
+
+Return a `device/passkeys.Request` from an explicit, non-committing screen
+action and verify the returned WebAuthn JSON payload on your relying party. The
+relying party domain must publish `/.well-known/assetlinks.json` authorizing
+the Android package and signing certificate. No extra build flag or external
+dependency is required. See [passkeys](passkeys.md).
+
 ## App window brightness
 
 Native Android advertises `nativeui.CapabilityWindowBrightness`

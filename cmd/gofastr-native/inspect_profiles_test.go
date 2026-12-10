@@ -85,6 +85,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android OAuth capability declaration")
 	}
 	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
+	passkeys := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/Passkeys.java"))
+	if len(passkeys) != 2 || !strings.Contains(androidHello, "caps.put(Passkeys.CAPABILITY,") {
+		t.Fatal("could not find the Android passkeys capability declaration")
+	}
+	android[passkeys[1]] = "unavailable" // API 34+ Credential Manager is optional on the baseline profile.
 	orientationSource := read("render/android/ScreenOrientation.java")
 	orientation := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(orientationSource)
 	if len(orientation) != 2 || !strings.Contains(androidHello, `caps.put(ScreenOrientation.CAPABILITY, "available")`) ||

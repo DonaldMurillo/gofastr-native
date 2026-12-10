@@ -219,6 +219,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: orientation requires a non-committing action")
 		}
 	}
+	if result.Service != nil && result.Service.Passkey != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: passkey requests require a non-committing action")
+		}
+	}
 	form := screen.Form
 	if previous != nil {
 		form = previous.Form
@@ -293,6 +299,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.Passkey != nil && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: passkey requests cannot commit or clear editor state")
 		}
 		if result.Service.Notification != nil && result.Service.Notification.Route != "" {
 			if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
