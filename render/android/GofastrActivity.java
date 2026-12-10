@@ -50,6 +50,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
     protected boolean bluetoothLEEnabled() { return false; }
+    protected boolean nfcEnabled() { return false; }
     protected boolean calendarProviderEnabled() { return false; }
     @Override public boolean canUseLocation() { return locationEnabled(); }
     protected boolean secureStorageEnabled() { return false; }
@@ -149,10 +150,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.putAll(Extensions.capabilities(this));
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
+                boolean nfc = NfcReader.available(this);
+                caps.put(NfcReader.CAPABILITY, nfc ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);
+                if (nfc) operations.put(NfcReader.CAPABILITY, Collections.singletonList(NfcReader.READ_NDEF));
+                else operations.remove(NfcReader.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 if (!clipboardModes.isEmpty()) operations.put("clipboard/v1", clipboardModes);
                 if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
@@ -438,6 +443,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, NfcReader.CAPABILITY, message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -445,6 +451,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
+                    omitNfc(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -459,6 +466,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
             omitStatusBar(hello);
+            omitNfc(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -483,6 +491,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitWindowBrightness(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(WindowBrightness.CAPABILITY);
         hello.getJSONObject("operations").remove(WindowBrightness.CAPABILITY);
+    }
+    private static void omitNfc(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(NfcReader.CAPABILITY);
+        hello.getJSONObject("operations").remove(NfcReader.CAPABILITY);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));

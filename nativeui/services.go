@@ -23,6 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
@@ -46,6 +47,7 @@ type ServiceRequest struct {
 	Brightness     *brightness.Request     `json:"brightness,omitempty"`
 	Push           *push.Request           `json:"push,omitempty"`
 	BluetoothLE    *bluetoothle.Request    `json:"bluetoothLE,omitempty"`
+	NFC            *nfc.Request            `json:"nfc,omitempty"`
 	Browser        *browser.Request        `json:"browser,omitempty"`
 	Contacts       *contacts.Request       `json:"contacts,omitempty"`
 	ID             string                  `json:"id"`
@@ -83,6 +85,7 @@ type ServiceResult struct {
 	DeviceInfo     *deviceinfo.Result     `json:"deviceInfo,omitempty"`
 	Push           *push.State            `json:"push,omitempty"`
 	BluetoothLE    *bluetoothle.Result    `json:"bluetoothLE,omitempty"`
+	NFC            *nfc.Result            `json:"nfc,omitempty"`
 	Contacts       *contacts.Selection    `json:"contacts,omitempty"`
 	Status         EffectStatus           `json:"status"`
 	Message        string                 `json:"message,omitempty"`
@@ -120,7 +123,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -140,6 +143,11 @@ func (request ServiceRequest) Validate() error {
 		return request.Brightness.Validate()
 	case request.BluetoothLE != nil:
 		return request.BluetoothLE.Validate()
+	case request.NFC != nil:
+		if request.Commit {
+			return errors.New("nativeui: NFC tag reading cannot commit editor state")
+		}
+		return request.NFC.Validate()
 	case request.Browser != nil:
 		return request.Browser.Validate()
 	case request.Contacts != nil:
@@ -217,6 +225,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityWindowBrightness
 	case request.BluetoothLE != nil:
 		return CapabilityBluetoothLE
+	case request.NFC != nil:
+		return CapabilityNFC
 	case request.Browser != nil:
 		return CapabilityBrowser
 	case request.Contacts != nil:
@@ -322,6 +332,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.BluetoothLE != nil && (request.BluetoothLE == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected Bluetooth LE content")
 	}
+	if outcome.NFC != nil && (request.NFC == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected NFC content")
+	}
+	if request.NFC != nil && outcome.Permission != "" {
+		return errors.New("nativeui: NFC outcomes cannot report permission")
+	}
 	if outcome.OCR != nil && (request.OCR == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected recognized text")
 	}
@@ -403,6 +419,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: Bluetooth LE result is required")
 			}
 			if err := request.BluetoothLE.Accept(*outcome.BluetoothLE); err != nil {
+				return err
+			}
+		}
+		if request.NFC != nil {
+			if outcome.NFC == nil {
+				return errors.New("nativeui: NFC result is required")
+			}
+			if err := request.NFC.Accept(*outcome.NFC); err != nil {
 				return err
 			}
 		}

@@ -85,6 +85,7 @@ type app struct {
 	SecureStorage   bool
 	NetworkStatus   bool
 	BluetoothLE     bool
+	AndroidNFC      bool
 	Calendar        bool
 	CalendarUsage   string
 	BiometricUsage  string
