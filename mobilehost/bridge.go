@@ -38,7 +38,7 @@ type BridgeRequest struct {
 	// answer as the page's new document instead of returning it to JS.
 	Navigate bool `json:"navigate,omitempty"`
 	// AndroidSnapshotDocument is the Android shell's per-document challenge.
-	// Go echoes it only for the typed snapshot admission or retirement.
+	// Go echoes it only for typed Android service admission or retirement.
 	AndroidSnapshotDocument string `json:"androidSnapshotDocument,omitempty"`
 }
 
