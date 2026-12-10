@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -123,6 +124,93 @@ func TestServiceUsesAdmittedInputAndSettlesOnce(t *testing.T) {
 	state, _ = c.State(0)
 	if !state.Dirty || state.Values["body"] != "latest draft" {
 		t.Fatalf("reopened draft: %+v", state)
+	}
+}
+
+func TestServiceSettlementAfterInvalidEdit(t *testing.T) {
+	for _, correctInFlight := range []bool{false, true} {
+		name := "after validation"
+		if correctInFlight {
+			name = "while validation is in flight"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := framefixture.NewServices(t)
+			app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root}
+			const correctedURL = "https://example.org/corrected"
+			var c *Controller
+			var actionID string
+			var results []nativeui.Command
+			app.Command = func(payload string) (string, error) {
+				var command nativeui.Command
+				if err := json.Unmarshal([]byte(payload), &command); err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := f.Command(payload)
+				switch {
+				case command.Kind == "action" && command.Action == "copy":
+					actionID = command.RequestID
+				case command.Kind == "complete" && command.RequestID == actionID:
+					c.Edit(0, "url", "")
+				case command.Kind == "service-result" && len(f.Calls) == 0:
+					var reply nativeui.Reply
+					if err == nil {
+						err = json.Unmarshal([]byte(encoded), &reply)
+					}
+					if err != nil || reply.Error == nil || reply.Error.Code != "validation" || reply.Error.Fields["url"] == "" {
+						t.Fatalf("expected URL validation before continuation, got %+v, %v", reply, err)
+					}
+					if correctInFlight {
+						c.Edit(0, "url", correctedURL)
+					}
+				}
+				if command.Kind == "service-result" {
+					results = append(results, command)
+				}
+				return encoded, err
+			}
+			var writes, urls []string
+			surface := &serviceSurface{services: DesktopServices{
+				WriteClipboard: func(text string) bool { writes = append(writes, text); return true },
+				OpenURL:        func(url string) bool { urls = append(urls, url); return true },
+			}}
+			c = NewController(testRenderer, app, surface, inline)
+			c.Start(t.TempDir())
+			t.Cleanup(func() {
+				if err := c.Shutdown(); err != nil {
+					t.Error(err)
+				}
+			})
+			c.Action(0, "copy")
+			if !correctInFlight {
+				if !c.Busy() || len(results) != 1 || len(f.Calls) != 0 || c.Frame(true).Panes[0].Form.Fields[1].Error == "" {
+					t.Fatalf("expected a field error and a deferred continuation, got %d results and %d continuations", len(results), len(f.Calls))
+				}
+				c.Action(0, "open")
+				c.Close(func() { t.Error("close interrupted service settlement") })
+				c.Edit(0, "url", correctedURL)
+			}
+			surface.fire()
+			if !slices.Equal(writes, []string{"saved text"}) || len(results) != 2 || len(f.Calls) != 1 {
+				t.Fatalf("writes %q, result commands %d, continuations %d", writes, len(results), len(f.Calls))
+			}
+			first, retry := results[0], results[1]
+			call := f.Calls[0]
+			if first.ServiceID == "" || first.ServiceID != retry.ServiceID || first.RequestID == retry.RequestID ||
+				first.Values["url"] != "" || retry.Values["url"] != correctedURL ||
+				first.ServiceResult.Status != nativeui.EffectCompleted || !reflect.DeepEqual(first.ServiceResult, retry.ServiceResult) ||
+				call.Request.Values["url"] != correctedURL || call.Request.ServiceValues["url"] == correctedURL {
+				t.Fatalf("first result %+v, retry %+v, continuation %+v", first, retry, call)
+			}
+			state, _ := c.State(0)
+			if c.Busy() || !state.Dirty || !c.at(0).editor.DraftStored || state.Values["url"] != correctedURL ||
+				c.Frame(true).Status != "Copied to the clipboard." || c.Frame(true).Panes[0].Form.Fields[1].Error != "" {
+				t.Fatalf("editor after settlement: %+v, status %q", state, c.Frame(true).Status)
+			}
+			c.Action(0, "open")
+			if !slices.Equal(urls, []string{correctedURL}) || len(f.Calls) != 2 {
+				t.Fatalf("the next service could not run, URLs %q, continuations %d", urls, len(f.Calls))
+			}
+		})
 	}
 }
 
