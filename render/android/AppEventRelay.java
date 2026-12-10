@@ -14,6 +14,7 @@ final class AppEventRelay {
     private final Call call;
     private final Executor main, control, waits;
     private final Function<Consumer<JSONObject>, Runnable> observe;
+    private final MotionEventRelay motion;
     private boolean closed, visible, ready, waiting;
     private volatile long epoch;
     private long generation;
@@ -21,13 +22,14 @@ final class AppEventRelay {
     private Runnable cancel;
 
     AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
-                  Function<Consumer<JSONObject>, Runnable> observe) {
+                  Function<Consumer<JSONObject>, Runnable> observe, MotionEventRelay motion) {
         this.connection = connection;
         this.call = call;
         this.main = main;
         this.control = control;
         this.waits = waits;
         this.observe = observe;
+        this.motion = motion;
     }
 
     void visibility(boolean visible) {
@@ -37,14 +39,16 @@ final class AppEventRelay {
         long current = ++epoch;
         generation = 0;
         stopObserver();
+        if (motion != null) motion.stop();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
                     "lifecycle", visible ? "foreground" : "background"));
-            if (visible && observe != null && reply != null && !reply.has("error")) {
+            if (visible && (observe != null || motion != null) && reply != null && !reply.has("error")) {
                 main.execute(() -> {
                     if (closed || current != epoch) return;
                     ready = true;
-                    poll();
+                    if (observe != null) poll();
+                    if (motion != null) motion.foreground();
                 });
             }
         });
@@ -110,6 +114,7 @@ final class AppEventRelay {
         closed = true;
         epoch++;
         stopObserver();
+        if (motion != null) motion.stop();
     }
 
     private void stopObserver() {

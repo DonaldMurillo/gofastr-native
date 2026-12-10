@@ -24,6 +24,7 @@ type AppEvents struct {
 	sources   map[string]*appEventSource
 	lifecycle latestEvent[LifecycleState]
 	network   latestEvent[network.Result]
+	motion    motionEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -70,8 +71,10 @@ func (events *AppEvents) Close() {
 	for ch := range events.network.subscribers {
 		events.network.cancel(ch)
 	}
+	events.motion.close()
 	for _, source := range events.sources {
 		close(source.changed)
+		events.motion.remove(source.motion)
 	}
 	clear(events.sources)
 }
@@ -103,11 +106,12 @@ func (event *latestEvent[T]) publish(value T) {
 		return
 	}
 	event.current, event.known = value, true
+	event.offer(value)
+}
+
+func (event *latestEvent[T]) offer(value T) {
 	for ch := range event.subscribers {
-		select {
-		case <-ch:
-		default:
-		}
+		discardPending(ch)
 		ch <- value
 	}
 }
@@ -117,11 +121,15 @@ func (event *latestEvent[T]) cancel(ch chan T) {
 		return
 	}
 	delete(event.subscribers, ch)
+	discardPending(ch)
+	close(ch)
+}
+
+func discardPending[T any](ch chan T) {
 	select {
 	case <-ch:
 	default:
 	}
-	close(ch)
 }
 
 type appEventSource struct {
@@ -130,6 +138,7 @@ type appEventSource struct {
 	watch   NetworkWatch
 	changed chan struct{}
 	waiting bool
+	motion  *motionSource
 }
 
 func (events *AppEvents) attach(id string, contract Contract) bool {
@@ -149,6 +158,7 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		network: contract.Renderer == "android" && contract.OperationSupport(CapabilityNetwork, network.Observe) == SupportAvailable,
 		watch:   NetworkWatch{Generation: 1},
 		changed: make(chan struct{}),
+		motion:  newMotionSource(contract),
 	}
 	return true
 }
@@ -165,6 +175,7 @@ func (events *AppEvents) removeSource(id string) {
 	if source := events.sources[id]; source != nil {
 		delete(events.sources, id)
 		close(source.changed)
+		events.motion.remove(source.motion)
 		events.updateLifecycle()
 		events.updateNetworkDemand()
 	}
@@ -233,6 +244,7 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		source.phase = command.Lifecycle
+		events.motion.updateDemand(source)
 		if source.network {
 			source.advance(events.wantsNetwork(source))
 		}

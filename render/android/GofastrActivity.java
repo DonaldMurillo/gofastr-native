@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.hardware.Sensor;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -59,6 +60,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
     private final ExecutorService eventWaits = Executors.newSingleThreadExecutor();
+    private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
     private boolean backendAcquired;
@@ -118,6 +120,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
                 List<String> contactModes = Contacts.modes(this);
+                List<String> motionSensors = MotionSensors.available(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
@@ -130,6 +133,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
+                if (!motionSensors.isEmpty()) {
+                    caps.put(MotionSensors.CAPABILITY, "available");
+                    operations.put(MotionSensors.CAPABILITY, motionSensors);
+                }
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -139,11 +146,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONObject acceptedOperations = contract == null ? null : contract.optJSONObject("operations");
                 JSONArray network = acceptedOperations == null ? null : acceptedOperations.optJSONArray("network/v1");
                 boolean canObserve = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
+                JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
+                boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
+                boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
                 main.post(() -> {
                     if (destroyed) return;
                     if (eventSource) {
+                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope
+                                ? new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,
+                                        hasAccelerometer ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_ACCELEROMETER, sample) : null,
+                                        hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null)
+                                : null;
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
-                                canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null);
+                                canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null, motionEvents);
                         events.visibility(appVisible);
                     }
                     started = true;
@@ -279,7 +294,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
-        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown();
+        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown(); motionWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
@@ -314,18 +329,29 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         try {
             JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
             JSONObject error = result.optJSONObject("error");
+            if (error != null && "nativeui: invalid capability \"motion/v1\"".equals(error.optString("message"))) {
+                omitMotion(hello);
+                result = command(JSON.object("kind", "hello", "hello", hello));
+                error = result.optJSONObject("error");
+            }
             if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
             // A binding built against an older Go runtime can still render.
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            omitMotion(hello);
             if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
             return command(JSON.object("kind", "hello", "hello", hello));
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             hello.getJSONObject("capabilities").remove("lifecycle/v1");
+            omitMotion(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
+    }
+    private static void omitMotion(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
+        hello.getJSONObject("operations").remove(MotionSensors.CAPABILITY);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));

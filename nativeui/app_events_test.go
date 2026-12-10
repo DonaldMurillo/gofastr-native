@@ -83,7 +83,7 @@ func needInterestReply(t *testing.T, done <-chan Reply, after string) Reply {
 	case reply := <-done:
 		return reply
 	default:
-		t.Fatalf("network interest still waiting after %s", after)
+		t.Fatalf("event interest still waiting after %s", after)
 		return Reply{}
 	}
 }

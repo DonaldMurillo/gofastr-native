@@ -51,6 +51,15 @@ func TestAndroidAppEventWiring(t *testing.T) {
 }
 
 func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
+	runAndroidAppEventJVM(t, "AppEventChecks")
+}
+
+func TestAndroidMotionEventRelayWithFakeSensorManager(t *testing.T) {
+	runAndroidAppEventJVM(t, "MotionEventChecks")
+}
+
+func runAndroidAppEventJVM(t *testing.T, program string) {
+	t.Helper()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -61,7 +70,7 @@ func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
 	}
 	dir := t.TempDir()
 	sources := map[string]string{}
-	for _, name := range []string{"AppEventRelay.java", "NetworkStatus.java"} {
+	for _, name := range []string{"AppEventRelay.java", "NetworkStatus.java", "MotionEventRelay.java", "MotionSensors.java"} {
 		raw, err := renderandroid.Sources.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -72,6 +81,7 @@ func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
 		"Context.java": `package android.content;
 public class Context {
     public static final String CONNECTIVITY_SERVICE = "connectivity";
+    public static final String SENSOR_SERVICE = "sensor";
     private final Object manager;
     public Context(Object manager) { this.manager = manager; }
     public Object getSystemService(String name) { return manager; }
@@ -133,6 +143,7 @@ public class JSONObject {
     public String optString(String key) { return (String) fields.get(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
     public long optLong(String key) { return ((Number) fields.get(key)).longValue(); }
+    public double optDouble(String key) { return ((Number) fields.get(key)).doubleValue(); }
     public boolean equals(Object other) { return other instanceof JSONObject && fields.equals(((JSONObject)other).fields); }
 }`,
 		"JSON.java": `package dev.gofastr.nativeui;
@@ -149,6 +160,9 @@ public class JSON {
 	for name, source := range stubs {
 		sources[name] = source
 	}
+	for name, source := range androidMotionEventStubs {
+		sources[name] = source
+	}
 	args := []string{"--release", "11", "-d", dir}
 	for name, source := range sources {
 		path := filepath.Join(dir, name)
@@ -160,7 +174,7 @@ public class JSON {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android app event checks: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AppEventChecks").CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui."+program).CombinedOutput(); err != nil {
 		t.Fatalf("Android app event checks: %v\n%s", err, output)
 	}
 }
@@ -188,7 +202,7 @@ public class AppEventChecks {
     boolean wanted;
     int interestCalls;
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            change -> NetworkStatus.observe(context, main, change));
+            change -> NetworkStatus.observe(context, main, change), null);
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");

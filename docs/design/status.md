@@ -2389,6 +2389,14 @@ action. Go and mocked Android provider tests cover delivery and cancellation.
 Android SDK compilation passes. Emulator, UIKit runtime, physical-device and
 accessibility acceptance for these subscriptions are **NOT RUN**.
 
+[Foreground motion sensors](../motion.md) provide typed accelerometer and
+gyroscope samples on native Android. Hardware discovery is independent for
+each sensor. Go and executable JVM checks with a fake sensor provider cover
+bounded delivery, last unsubscribe, backgrounding, owner loss and late
+callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. The Android 14 emulator exited before boot. Emulator services smoke,
+physical-device sensor and accessibility checks are **NOT RUN**.
+
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
 purpose strings for dictation and waits for authorization after an explicit
