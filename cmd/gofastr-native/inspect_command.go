@@ -142,7 +142,7 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
@@ -214,6 +214,7 @@ type inspectOutline struct {
 	ComponentNames []inspectComponent   `json:"componentNames,omitempty"`
 	Images         int                  `json:"images,omitempty"`
 	Attachments    int                  `json:"attachments,omitempty"`
+	Progress       bool                 `json:"progress,omitempty"`
 	Destinations   []string             `json:"destinations,omitempty"`
 	Links          []string             `json:"links,omitempty"`
 	LinksOmitted   int                  `json:"linksOmitted,omitempty"`
@@ -756,7 +757,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 			if outline == nil {
 				continue
 			}
-			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "components", "none"}) ||
+			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "components", "progress", "none"}) ||
 				!tokens(outline.ActionIDs, inspectToken.MatchString) || !tokens(outline.RowActionIDs, inspectToken.MatchString) ||
 				!tokens(outline.Destinations, inspectPattern) || len(outline.ComponentNames) != 0 && !registry {
 				return false
@@ -904,6 +905,7 @@ func (outline *inspectOutline) summary() string {
 	count("components", outline.Components)
 	count("images", outline.Images)
 	count("attachments", outline.Attachments)
+	flag("progress", outline.Progress && outline.Content != "progress")
 	flag("protected", outline.Protected)
 	flag("live", outline.Live)
 	flag("draft", outline.Draft)
