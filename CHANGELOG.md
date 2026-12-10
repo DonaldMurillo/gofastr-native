@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android screens can open HTTP and HTTPS links through `browser/v1`
+  when an installed browser supports Custom Tabs. See
+  [in-app browsing](docs/android.md#in-app-browsing).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).

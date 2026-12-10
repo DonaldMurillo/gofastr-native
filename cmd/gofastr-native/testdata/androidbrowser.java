@@ -19,7 +19,9 @@ class AndroidBrowserFixture {
         packages.add("app-link", true, 1, 0);
         packages.add("separate-task", true, 0, 2);
         check(!Browser.available(host), "ordinary browser and app link are insufficient");
-        for (String url : List.of("/relative", "file:///path", "https://@example.com", "https://example.com:0",
+        for (String url : List.of("/relative", "file:///path", "intent://example.invalid/tab",
+                "content://example.invalid/tab", "javascript://example.invalid/tab", "ftp://example.invalid/tab",
+                "https://@example.com", "https://example.com:0",
                 "https://example.com/a\u00a0b", "https://example.com/a\\b", "https://example.com/" + "é".repeat(1015))) {
             browser.open(request(url, "done"), settle);
             check(results.remove(0).equals("failed"), "invalid URL accepted: " + url);
@@ -82,6 +84,7 @@ class AndroidBrowserFixture {
         check(!browser.activityResult(destroyedCode) && results.isEmpty(), "destroyed host received a continuation");
         Browser restored = new Browser(host, saved);
         restored.open(request(URL, ""), settle);
+        check(host.code > destroyedCode, "recreated activity did not advance past the saved request code");
         check(!restored.activityResult(destroyedCode) && results.isEmpty(), "recreated activity reused a pending request code");
         restored.stopped();
         check(restored.activityResult(host.code) && results.equals(List.of("completed")), "recreated host could not settle");
