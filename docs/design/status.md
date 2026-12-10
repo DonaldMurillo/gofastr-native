@@ -2486,6 +2486,14 @@ backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
 
+[Foreground motion sensors](../motion.md) provide typed accelerometer and
+gyroscope samples on native Android. Hardware discovery is independent for
+each sensor. Go and executable JVM checks with a fake sensor provider cover
+independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
+loss and late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. The Android 14 emulator exited before boot. Emulator services smoke,
+physical-device sensor and accessibility checks are **NOT RUN**.
+
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
 purpose strings for dictation and waits for authorization after an explicit
