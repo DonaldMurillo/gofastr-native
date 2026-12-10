@@ -102,31 +102,42 @@
   const maxScanSide = 4096;
   const maxScanPixels = 16000000;
   const scanTimeout = 10000;
+  const liveScanTimeout = 30000;
+  const liveScanInterval = 100;
   let scannerDiscovery;
   const scanInput = () => element('input', '', {
     type: 'file', accept: 'image/png,image/jpeg', 'aria-label': 'Choose image', 'data-gfw-scan-input': '',
   });
   const canSelectImage = input => input.type === 'file' && typeof input.files?.item === 'function' && 'oncancel' in input;
+  const canScanImage = input => typeof window.createImageBitmap === 'function' &&
+    typeof window.ImageBitmap?.prototype?.close === 'function' && canSelectImage(input);
+  const canScanLive = video => {
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    return window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function' && 'srcObject' in video &&
+      typeof video.play === 'function' && typeof video.pause === 'function' && policy?.allowsFeature?.('camera') !== false;
+  };
   const discoverScanner = () => scannerDiscovery ||= (async () => {
     let timer;
     try {
       const Detector = window.BarcodeDetector;
       if (!window.isSecureContext || typeof Detector !== 'function' ||
-          typeof Detector.getSupportedFormats !== 'function' || typeof window.createImageBitmap !== 'function' ||
-          typeof window.ImageBitmap?.prototype?.close !== 'function' ||
-          typeof TextEncoder !== 'function' || !canSelectImage(scanInput())) return;
+          typeof Detector.getSupportedFormats !== 'function' || typeof TextEncoder !== 'function') return;
+      const modes = [];
+      if (canScanImage(scanInput())) modes.push('image');
+      if (canScanLive(document.createElement('video'))) modes.push('live');
+      if (!modes.length) return;
       const reported = await Promise.race([
         Detector.getSupportedFormats(), new Promise(resolve => { timer = setTimeout(resolve, 2000); }),
       ]);
       if (!Array.isArray(reported)) return;
       const formats = [...new Set(reported.filter(format => barcodeFormats.has(format)))];
-      if (formats.length && typeof new Detector({ formats }).detect === 'function') return { Detector, formats };
+      if (formats.length && typeof new Detector({ formats }).detect === 'function') return { Detector, formats, modes };
     } catch (_) {}
     finally { clearTimeout(timer); }
   })();
   const operations = async () => {
     const [snapshots, scanner] = await Promise.all([snapshotOperations(), discoverScanner()]);
-    return scanner ? { ...snapshots, [scannerCapability]: ['image'] } : snapshots;
+    return scanner ? { ...snapshots, [scannerCapability]: [...scanner.modes] } : snapshots;
   };
   const audioType = () => {
     if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== 'function' ||
@@ -215,8 +226,11 @@
     view.feedback.textContent = message;
     view.feedback.setAttribute('aria-live', error ? 'assertive' : 'polite');
   };
+  const stopStream = stream => {
+    for (const track of stream?.getTracks() || []) { track.onended = null; track.onmute = null; track.stop(); }
+  };
   const stopTracks = view => {
-    for (const track of view.stream?.getTracks() || []) { track.onended = null; track.onmute = null; track.stop(); }
+    stopStream(view.stream);
     view.stream = null;
   };
   const detachPlayer = (player, url) => {
@@ -240,6 +254,15 @@
   };
   const cleanupScan = view => {
     clearTimeout(view.scanTimer);
+    clearTimeout(view.scanFrameTimer);
+    stopStream(view.scanStream);
+    view.scanStream = null;
+    if (view.scanVideo) {
+      view.scanVideo.pause();
+      view.scanVideo.srcObject = null;
+      view.scanVideo.remove();
+      view.scanVideo = null;
+    }
     view.scanInput?.remove();
     view.scanInput = null;
     view.scanBitmap?.close();
@@ -353,7 +376,7 @@
   };
   const button = (view, label, selector, handler) => {
     const control = element('button', label, { type: 'button', [selector]: '' });
-    control.addEventListener('click', () => { if (!control.disabled && current === view && !view.sent) handler(); });
+    control.addEventListener('click', event => { if (!control.disabled && current === view && !view.sent) handler(event); });
     view.actions.append(control);
     return control;
   };
@@ -376,6 +399,74 @@
   };
   const scanDimensionsAllowed = (width, height) => Number.isInteger(width) && Number.isInteger(height) &&
     width > 0 && height > 0 && width <= maxScanSide && height <= maxScanSide && width * height <= maxScanPixels;
+  const activeLiveScan = view => {
+    if (current !== view || view.sent) return false;
+    if (!view.root.isConnected) { close(view.root, false); return false; }
+    if (document.hidden || !view.dialog.open || !view.root.contains(view.dialog) || !view.dialog.contains(view.scanVideo)) {
+      cancel(view);
+      return false;
+    }
+    return true;
+  };
+  const detectLiveScan = async view => {
+    if (!activeLiveScan(view)) return;
+    const video = view.scanVideo;
+    try {
+      if (video.readyState >= video.HAVE_CURRENT_DATA) {
+        if (!scanDimensionsAllowed(video.videoWidth, video.videoHeight)) throw new Error('Invalid camera frame size.');
+        const codes = await view.detector.detect(video);
+        if (!activeLiveScan(view)) return;
+        if (!Array.isArray(codes)) throw new Error('Invalid barcode detection result.');
+        const scan = scanResult(codes, view.scanFormats);
+        if (scan) { await settle(view, { status: 'completed', scan }); return; }
+      }
+      // Schedule only after detection settles, so frames never queue behind it.
+      view.scanFrameTimer = setTimeout(() => void detectLiveScan(view), liveScanInterval);
+    } catch (_) {
+      if (activeLiveScan(view)) await settle(view, { status: 'failed', message: 'The camera preview could not be scanned.' });
+    }
+  };
+  const startLiveScan = async (view, control) => {
+    if (view.started || !activeLiveScan(view)) return;
+    const video = view.scanVideo;
+    const unavailable = { status: 'unsupported', message: 'Live scanning is unavailable in this WebView.' };
+    if (!canScanLive(video)) { await settle(view, unavailable); return; }
+    view.started = true;
+    control.disabled = true;
+    view.cancelButton.focus({ preventScroll: true });
+    feedback(view, 'Requesting camera access…');
+    view.scanTimer = setTimeout(() => {
+      if (activeLiveScan(view)) void settle(view, { status: 'failed', message: 'Live scanning timed out.' });
+    }, liveScanTimeout);
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+    } catch (error) {
+      if (!activeLiveScan(view)) return;
+      if (error?.name === 'NotFoundError') await settle(view, unavailable);
+      else if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
+        await settle(view, { status: 'denied', permission: 'camera', message: 'Camera access was denied.' });
+      } else await settle(view, { status: 'failed', message: 'The camera could not be opened.' });
+      return;
+    }
+    if (!activeLiveScan(view)) { stopStream(stream); return; }
+    view.scanStream = stream;
+    try {
+      const tracks = stream.getVideoTracks();
+      if (!tracks.length || tracks.some(track => track.readyState === 'ended')) throw new Error('No active camera track.');
+      for (const track of tracks) { track.onended = () => cancel(view); track.onmute = () => cancel(view); }
+      video.srcObject = stream;
+      video.hidden = false;
+      await video.play();
+      if (!activeLiveScan(view)) return;
+      feedback(view, 'Point the camera at a barcode.');
+      void detectLiveScan(view);
+    } catch (_) {
+      if (activeLiveScan(view)) await settle(view, { status: 'failed', message: 'The camera preview could not start.' });
+    }
+  };
   const scanImageSize = async file => {
     const length = Math.min(file.size, maxScanHeaderBytes);
     const data = new DataView(await file.slice(0, length).arrayBuffer());
@@ -455,20 +546,38 @@
       const proceed = button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message }));
       if (view.cancelButton) view.actions.insertBefore(proceed, view.cancelButton);
     };
-    const { mode, symbologies = [] } = view.request.scan;
-    if (mode && mode !== 'image') { unsupported('This WebView can only scan selected images.'); return; }
-    feedback(view, 'Checking image scanning support…');
+    const { mode: requested, symbologies = [] } = view.request.scan;
+    if (requested && requested !== 'image' && requested !== 'live') { unsupported('This WebView cannot scan a still camera photo.'); return; }
+    feedback(view, 'Checking scanning support…');
     const scanner = await discoverScanner();
     if (!activeScan(view)) return;
-    const input = scanInput();
-    if (!scanner || !canSelectImage(input)) { unsupported('Image scanning is unavailable in this WebView.'); return; }
+    const mode = requested || scanner?.modes[0] || 'image';
+    const unavailable = (mode === 'live' ? 'Live' : 'Image') + ' scanning is unavailable in this WebView.';
+    if (!scanner?.modes.includes(mode)) { unsupported(unavailable); return; }
     const formats = scanner.formats.filter(format => !symbologies.length || symbologies.includes(barcodeFormats.get(format)));
     if (!formats.length) { unsupported('This WebView cannot scan the requested barcode formats.'); return; }
     try {
       view.detector = new scanner.Detector({ formats });
       if (typeof view.detector.detect !== 'function') throw new Error('Missing barcode detector.');
-    } catch (_) { unsupported('Image scanning is unavailable in this WebView.'); return; }
+    } catch (_) { unsupported(unavailable); return; }
     view.scanFormats = formats;
+    if (mode === 'live') {
+      const video = element('video', '', { muted: '', playsinline: '', 'data-gfw-scan-preview': '', 'aria-hidden': 'true' });
+      if (!canScanLive(video)) { unsupported(unavailable); return; }
+      video.muted = true;
+      video.hidden = true;
+      view.scanVideo = video;
+      view.dialog.insertBefore(video, view.actions);
+      view.dialog.addEventListener('close', () => cancel(view));
+      const start = button(view, 'Start camera', 'data-gfw-scan-start', event => {
+        if (event.isTrusted) void startLiveScan(view, start);
+      });
+      view.actions.insertBefore(start, view.cancelButton);
+      feedback(view, 'Use the camera to scan a barcode on this device.');
+      return;
+    }
+    const input = scanInput();
+    if (!canScanImage(input)) { unsupported(unavailable); return; }
     view.scanInput = input;
     input.addEventListener('change', event => {
       if (!event.isTrusted || !activeScan(view)) return;
@@ -804,6 +913,7 @@
   new MutationObserver(() => {
     releasePlayback(null, true);
     if (current && !current.root.isConnected) close(current.root, false);
+    else if (current?.scanVideo && current.started) activeLiveScan(current);
   }).observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('focusin', event => {
     if (current && !current.dialog.contains(event.target)) current.heading.focus({ preventScroll: true });
