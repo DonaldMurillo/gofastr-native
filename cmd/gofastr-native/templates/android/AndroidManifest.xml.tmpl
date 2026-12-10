@@ -29,7 +29,8 @@
 {{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
 {{end}}{{.LibraryPermissions}}{{end}}
 
-{{if eq .Renderer "native"}}    <queries>
+    <queries>
+{{if eq .Renderer "native"}}
 {{if .Calendar}}        <provider android:authorities="com.android.calendar" />
 {{end}}
 {{if .ARCoreAAR}}        <package android:name="com.google.ar.core" />
@@ -42,11 +43,11 @@
 {{if .CameraUsage}}        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
 {{end}}
 {{if .MicrophoneUsage}}        <intent><action android:name="android.speech.RecognitionService" /></intent>
-{{end}}        <intent>
+{{end}}{{end}}        <intent>
             <action android:name="android.intent.action.PICK" />
             <data android:mimeType="vnd.android.cursor.dir/phone_v2" />
         </intent>
-        <intent>
+{{if eq .Renderer "native"}}        <intent>
             <action android:name="android.intent.action.PICK" />
             <data android:mimeType="vnd.android.cursor.dir/email_v2" />
         </intent>
@@ -54,9 +55,8 @@
             <action android:name="android.intent.action.PICK" />
             <data android:mimeType="vnd.android.cursor.dir/postal-address_v2" />
         </intent>
-        <intent><action android:name="android.provider.action.PICK_CONTACTS" /></intent>
+{{end}}        <intent><action android:name="android.provider.action.PICK_CONTACTS" /></intent>
     </queries>
-{{end}}
     <application
         android:label="{{xml .Name}}"
         android:allowBackup="false"
