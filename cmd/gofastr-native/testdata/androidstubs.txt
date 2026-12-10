@@ -109,7 +109,11 @@ public class WebViewClient {
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {}
     public void onPageCommitVisible(WebView view, String url) {}
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {}
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) { return false; }
 }
+--- android/webkit/RenderProcessGoneDetail.java
+package android.webkit;
+public abstract class RenderProcessGoneDetail {}
 --- android/graphics/Bitmap.java
 package android.graphics;
 public final class Bitmap {}
@@ -176,7 +180,8 @@ public class WebChromeClient {
 --- dev/gofastr/nativeui/WebViewServices.java
 package dev.gofastr.nativeui;
 public final class WebViewServices {
-    public static WebViewServices attach(android.webkit.WebView view, android.content.Context context, String origin, boolean network) { return null; }
+    public static WebViewServices attach(android.webkit.WebView view, android.app.Activity activity, java.util.concurrent.Executor worker, String origin, boolean network) { return null; }
+    public boolean activityResult(int code, int status, android.content.Intent data) { return false; }
     public void resume() {}
     public void pause() {}
     public void close() {}
