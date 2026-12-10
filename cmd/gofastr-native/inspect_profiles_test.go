@@ -107,6 +107,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	photoLibrary := read("render/android/PhotoLibrary.java")
+	photoLibraryCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(photoLibrary)
+	photoLibrarySave := regexp.MustCompile(`static final String SAVE = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)
+	if len(photoLibraryCapability) != 2 || len(photoLibrarySave) != 2 ||
+		!strings.Contains(androidHello, `caps.put(PhotoLibrary.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, `operations.put(PhotoLibrary.CAPABILITY, PhotoLibrary.mergeOperations(`) {
+		t.Fatal("could not find the Android photo-library save capability declaration")
+	}
+	android[photoLibraryCapability[1]] = "available"
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -210,6 +219,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations[photoLibraryCapability[1]]; !slices.Equal(modes, []string{photoLibrarySave[1]}) {
+					t.Errorf("photo-library operations are %v in the profile and %v in the renderer", modes, []string{photoLibrarySave[1]})
 				}
 			}
 			if profile.Name == "uikit" {

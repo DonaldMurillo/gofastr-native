@@ -283,6 +283,8 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			record.failure = commandFailure("unknown", "The file operation outcome is unknown. Inspect the data before trying again; it was not retried.")
 		}
 	}
-	reply.Response, reply.Error, reply.Editor = &record.response, record.failure, runtime.editorState(session)
+	observed := record.response
+	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }

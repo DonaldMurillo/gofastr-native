@@ -3,13 +3,19 @@ package nativeui
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/jpeg"
+	"image/png"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
 func TestPhotosThroughCommandBoundary(t *testing.T) {
@@ -99,4 +105,374 @@ func TestPhotoFileRequestValidation(t *testing.T) {
 			t.Fatalf("accepted invalid photo request: %+v", request)
 		}
 	}
+}
+
+func testPhotoBytes(t *testing.T, asPNG bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 12, 8))
+	if asPNG {
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := jpeg.Encode(&buf, img, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+func TestSavePhotoValidationAndResultAcceptance(t *testing.T) {
+	jpegBytes := testPhotoBytes(t, false)
+	pngBytes := testPhotoBytes(t, true)
+	valid := ServiceRequest{ID: "save-photo", SavePhoto: &photos.SaveRequest{Name: "shot.jpg", MediaType: "image/jpeg", Data: jpegBytes}}
+	if err := valid.Validate(); err != nil || valid.capability() != CapabilityPhotos {
+		t.Fatalf("valid JPEG save request rejected: %v", err)
+	}
+	validPNG := ServiceRequest{ID: "save-photo", SavePhoto: &photos.SaveRequest{Name: "shot.png", MediaType: "image/png", Data: pngBytes}}
+	if err := validPNG.Validate(); err != nil || validPNG.capability() != CapabilityPhotos {
+		t.Fatalf("valid PNG save request rejected: %v", err)
+	}
+	committing := valid
+	committing.Commit = true
+	if committing.Validate() == nil {
+		t.Fatal("accepted committing photo save service")
+	}
+	competing := valid
+	competing.Clipboard = &sharing.Clipboard{Text: "copy"}
+	if competing.Validate() == nil {
+		t.Fatal("accepted competing service with SavePhoto")
+	}
+	corrupt := ServiceRequest{ID: "save-photo", SavePhoto: &photos.SaveRequest{Name: "shot.jpg", MediaType: "image/jpeg", Data: []byte("corrupt")}}
+	if corrupt.Validate() == nil {
+		t.Fatal("accepted corrupt image in SavePhoto")
+	}
+
+	if err := valid.accept(ServiceResult{Status: EffectCompleted, SavePhoto: &photos.SaveResult{Saved: true}}); err != nil {
+		t.Fatalf("valid completed save outcome rejected: %v", err)
+	}
+	for _, status := range []EffectStatus{EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
+		if err := valid.accept(ServiceResult{Status: status}); err != nil {
+			t.Fatalf("valid %s outcome rejected: %v", status, err)
+		}
+		if valid.accept(ServiceResult{Status: status, SavePhoto: &photos.SaveResult{Saved: true}}) == nil {
+			t.Fatalf("accepted SavePhoto payload on %s outcome", status)
+		}
+	}
+	for _, invalid := range []ServiceResult{
+		{Status: EffectCompleted},
+		{Status: EffectCompleted, SavePhoto: &photos.SaveResult{Saved: false}},
+		{Status: EffectCompleted, SavePhoto: &photos.SaveResult{Saved: true}, File: &files.Document{Name: "shot.jpg", MediaType: "image/jpeg", Data: jpegBytes}},
+	} {
+		if valid.accept(invalid) == nil {
+			t.Fatalf("accepted invalid save settlement: %+v", invalid)
+		}
+	}
+	other := ServiceRequest{ID: "clip", Clipboard: &sharing.Clipboard{Text: "hi"}}
+	if other.accept(ServiceResult{Status: EffectCompleted, SavePhoto: &photos.SaveResult{Saved: true}}) == nil {
+		t.Fatal("accepted unrelated SavePhoto result on non-photo service")
+	}
+}
+
+func TestSavePhotoNegotiationAdmissionAndSettlement(t *testing.T) {
+	ctx := t.Context()
+	pngBytes := testPhotoBytes(t, true)
+	encodedB64 := base64.StdEncoding.EncodeToString(pngBytes)
+
+	for _, tc := range []struct {
+		name       string
+		renderer   string
+		support    Support
+		operations []string
+		wantAdmit  bool
+	}{
+		{"android api29+ with save", "android", SupportAvailable, []string{photos.Save}, true},
+		{"android api28 without save", "android", SupportAvailable, nil, false},
+		{"android unavailable", "android", SupportUnavailable, nil, false},
+		{"uikit without save", "uikit", SupportAvailable, nil, false},
+		{"webview fallback with save", "webview", SupportFallback, []string{photos.Save}, false},
+		{"desktop without photos", "win32", "", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var traces []TraceEvent
+			var continuations int
+			app, err := New("/editor", Route{
+				Path: "/editor",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{
+						Title:   "Editor",
+						Actions: []Action{{ID: "save-photo", Label: "Save to Photos"}},
+						Form:    &Form{Fields: []Field{{Key: "body", Label: "Body", Kind: "text", Value: "saved"}}},
+					}, nil
+				},
+				Actions: map[string]Handle{
+					"save-photo": func(context.Context, Request) (Result, error) {
+						return Result{Service: &ServiceRequest{
+							ID:        "save-photo",
+							SavePhoto: &photos.SaveRequest{Name: "export.png", MediaType: "image/png", Data: bytes.Clone(pngBytes)},
+						}}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"save-photo": func(_ context.Context, req Request, outcome ServiceResult) (Result, error) {
+						continuations++
+						if outcome.Status != EffectCompleted || outcome.SavePhoto == nil || !outcome.SavePhoto.Saved {
+							t.Errorf("unexpected save outcome: %+v", outcome)
+						}
+						if req.Values["body"] != "live draft" {
+							t.Errorf("continuation lost live draft: %v", req.Values)
+						}
+						return Result{Announcement: "Saved to photo library."}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{Observer: func(ev TraceEvent) {
+				traces = append(traces, ev)
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := &Hello{
+				Minimum: 1, Maximum: 1, Renderer: tc.renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable,
+					CapabilityEditor:     SupportAvailable,
+				},
+			}
+			if tc.support != "" {
+				hello.Capabilities[CapabilityPhotos] = tc.support
+			}
+			if len(tc.operations) > 0 {
+				hello.Operations = map[Capability][]string{CapabilityPhotos: tc.operations}
+			}
+			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
+			if connected.Error != nil {
+				t.Fatalf("hello failed: %+v", connected.Error)
+			}
+			if got := connected.Contract.OperationSupport(CapabilityPhotos, photos.Save) == SupportAvailable; got != tc.wantAdmit {
+				t.Fatalf("OperationSupport(photos/v1, save) available = %v, want %v", got, tc.wantAdmit)
+			}
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/editor"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			cmd := Command{
+				Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
+				RequestID: "save-1", Action: "save-photo", Revision: 1, Values: map[string]string{"body": "draft"},
+			}
+			actionReply := serviceCommand(t, ctx, runtime, cmd)
+			if actionReply.Error != nil || actionReply.ServiceID != "" || actionReply.Response == nil || actionReply.Response.Service != nil {
+				t.Fatalf("raw action exposed unadmitted SavePhoto payload: %+v", actionReply)
+			}
+			cmd.Kind = "complete"
+			admitted := serviceCommand(t, ctx, runtime, cmd)
+			if !tc.wantAdmit {
+				if admitted.Error == nil || admitted.Error.Code != "unsupported" || admitted.ServiceID != "" || admitted.Response.Service != nil || continuations != 0 {
+					t.Fatalf("unsupported save was admitted: %+v", admitted)
+				}
+				return
+			}
+			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil || admitted.Response.Service.SavePhoto == nil {
+				t.Fatalf("save was not admitted: %+v", admitted)
+			}
+			if !bytes.Equal(admitted.Response.Service.SavePhoto.Data, pngBytes) {
+				t.Fatal("admitted SavePhoto data did not match")
+			}
+
+			// Invalid settlement (missing SavePhoto result) must fail validation without echoing raw bytes.
+			badSettle := Command{
+				Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+				RequestID: "bad-settle", ServiceID: admitted.ServiceID, Revision: 2,
+				Values:        map[string]string{"body": "live draft"},
+				ServiceResult: &ServiceResult{Status: EffectCompleted},
+			}
+			badReply := serviceCommand(t, ctx, runtime, badSettle)
+			if badReply.Error == nil || badReply.Error.Code != "validation" {
+				t.Fatalf("missing SavePhoto result was accepted: %+v", badReply)
+			}
+			badJSON, _ := json.Marshal(badReply)
+			if strings.Contains(string(badJSON), encodedB64) {
+				t.Fatal("settlement error echoed raw image payload")
+			}
+
+			// Valid settlement completes once and preserves live draft.
+			goodSettle := badSettle
+			goodSettle.RequestID = "good-settle"
+			goodSettle.ServiceResult = &ServiceResult{Status: EffectCompleted, SavePhoto: &photos.SaveResult{Saved: true}}
+			for range 2 {
+				if reply := serviceCommand(t, ctx, runtime, goodSettle); reply.Error != nil || reply.Response.Announcement != "Saved to photo library." {
+					t.Fatalf("valid save settlement failed: %+v", reply)
+				}
+			}
+			goodSettle.Kind = "complete"
+			settled := serviceCommand(t, ctx, runtime, goodSettle)
+			if settled.Error != nil || continuations != 1 || !settled.Editor.Dirty || settled.Editor.Values["body"] != "live draft" {
+				t.Fatalf("save settlement lost draft or replayed continuation: %+v, calls=%d", settled, continuations)
+			}
+
+			// Replaying the original action's complete must not reissue the settled photo bytes.
+			replayed := serviceCommand(t, ctx, runtime, cmd)
+			if replayed.ServiceID != "" || (replayed.Response != nil && replayed.Response.Service != nil) {
+				t.Fatalf("settled photo save was reissued: %+v", replayed)
+			}
+
+			// Verify traces never contain raw image bytes or base64 payload.
+			traceJSON, _ := json.Marshal(traces)
+			if strings.Contains(string(traceJSON), encodedB64) || strings.Contains(string(traceJSON), "export.png") {
+				t.Fatalf("trace leaked photo payload or filename: %s", traceJSON)
+			}
+		})
+	}
+}
+
+func TestSavePhotoRequiresExplicitNonCommittingActionAndRefusesContinuations(t *testing.T) {
+	ctx := t.Context()
+	jpegBytes := testPhotoBytes(t, false)
+	saveReq := &ServiceRequest{ID: "save-photo", SavePhoto: &photos.SaveRequest{Name: "pic.jpg", MediaType: "image/jpeg", Data: jpegBytes}}
+
+	// 1. Committing action and editor-mutating results are refused.
+	for _, tc := range []struct {
+		name   string
+		commit bool
+		clear  bool
+		saved  *SavedState
+		want   string
+	}{
+		{"committing action", true, false, nil, "non-committing action"},
+		{"clear draft", false, true, nil, "preserves the screen and editor"},
+		{"saved state", false, false, &SavedState{Route: "/", DraftKey: "k"}, "preserves the screen and editor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Photo", Actions: []Action{{ID: "save", Label: "Save", Commit: tc.commit}},
+						Form: &Form{Fields: []Field{{Key: "body", Label: "Body", Kind: "text"}}}}, nil
+				},
+				Actions: map[string]Handle{"save": func(context.Context, Request) (Result, error) {
+					return Result{Service: saveReq, ClearDraft: tc.clear, Saved: tc.saved}, nil
+				}},
+				Services: map[string]ServiceRespond{"save-photo": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.Dispatch(ctx, "/", "save", nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Dispatch error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// 2. Service continuation attempting to start SavePhoto is refused with invalid_request.
+	t.Run("service continuation refused", func(t *testing.T) {
+		app, err := New("/", Route{
+			Path: "/",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Photo", Text: "Chain check", Actions: []Action{{ID: "check", Label: "Check"}}}, nil
+			},
+			Actions: map[string]Handle{
+				"check": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "net", Network: &network.Request{Operation: network.Status}}}, nil
+				},
+			},
+			Services: map[string]ServiceRespond{
+				"net": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{Service: saveReq}, nil
+				},
+				"save-photo": func(context.Context, Request, ServiceResult) (Result, error) {
+					t.Error("continuation-initiated SavePhoto must not run")
+					return Result{}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+				CapabilityNetwork: SupportAvailable, CapabilityPhotos: SupportAvailable,
+			},
+			Operations: map[Capability][]string{CapabilityPhotos: {photos.Save}},
+		}})
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+		start := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "net-act", Action: "check", Revision: 1}
+		serviceCommand(t, ctx, runtime, start)
+		start.Kind = "complete"
+		netAdmitted := serviceCommand(t, ctx, runtime, start)
+		if netAdmitted.Error != nil || netAdmitted.ServiceID == "" {
+			t.Fatalf("network service not admitted: %+v", netAdmitted)
+		}
+		settle := Command{
+			Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+			RequestID: "net-settle", ServiceID: netAdmitted.ServiceID, Revision: 1,
+			ServiceResult: &ServiceResult{Status: EffectCompleted, Network: &network.Result{Connected: true, Transport: "wifi", Validated: true}},
+		}
+		first := serviceCommand(t, ctx, runtime, settle)
+		if first.Error != nil || (first.Response != nil && first.Response.Service != nil) {
+			t.Fatalf("service-result leaked SavePhoto before complete: %+v", first)
+		}
+		settle.Kind = "complete"
+		completed := serviceCommand(t, ctx, runtime, settle)
+		if completed.Error == nil || completed.Error.Code != "invalid_request" || completed.ServiceID != "" ||
+			(completed.Response != nil && completed.Response.Service != nil) {
+			t.Fatalf("service continuation SavePhoto was not refused with invalid_request: %+v", completed)
+		}
+	})
+
+	// 3. SavePhoto continuation cannot mutate the draft or open another task.
+	t.Run("continuation cannot change draft or open task", func(t *testing.T) {
+		app, err := New("/", Route{
+			Path: "/",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Photo", Text: "Save photo", Actions: []Action{{ID: "save", Label: "Save"}}}, nil
+			},
+			Actions: map[string]Handle{
+				"save": func(context.Context, Request) (Result, error) { return Result{Service: saveReq}, nil },
+			},
+			Services: map[string]ServiceRespond{
+				"save-photo": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{ClearDraft: true}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityPhotos: SupportAvailable,
+			},
+			Operations: map[Capability][]string{CapabilityPhotos: {photos.Save}},
+		}})
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+		cmd := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "save-act", Action: "save", Revision: 1}
+		serviceCommand(t, ctx, runtime, cmd)
+		cmd.Kind = "complete"
+		admitted := serviceCommand(t, ctx, runtime, cmd)
+		settle := Command{
+			Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+			RequestID: "save-settle", ServiceID: admitted.ServiceID, Revision: 1,
+			ServiceResult: &ServiceResult{Status: EffectCompleted, SavePhoto: &photos.SaveResult{Saved: true}},
+		}
+		if reply := serviceCommand(t, ctx, runtime, settle); reply.Error == nil {
+			t.Fatalf("SavePhoto continuation was allowed to clear draft: %+v", reply)
+		}
+	})
 }

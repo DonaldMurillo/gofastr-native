@@ -11,6 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
@@ -41,6 +42,20 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if definition.Print != nil && session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
+	}
+	if definition.SavePhoto != nil {
+		// Never retain raw image bytes on the action record after admission or refusal.
+		defer func() {
+			record.response.Service = nil
+		}()
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Saving a photo requires an explicit screen action.")
+			return
+		}
+		if session.contract.OperationSupport(CapabilityPhotos, photos.Save) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Saving photos to the photo library is unavailable in this renderer.")
+			return
+		}
 	}
 	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
@@ -165,8 +180,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil {
-		// The active task owns the PDF until it settles.
+	if definition.Print != nil || definition.SavePhoto != nil {
+		// The active task owns the binary payload until it settles.
 		record.response.Service = nil
 	}
 }
@@ -215,7 +230,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			reply.Error = commandFailure("pending", "This service result is already running.")
 		} else {
 			response := previous.response
-			response.Service = cloneService(response.Service)
+			response.Service = actionService(response.Service, session.contract.Renderer)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -289,6 +304,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			if err == nil && definition.Print != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
 				err = errors.New("nativeui: print results cannot change the draft or open another task")
 			}
+			if err == nil && definition.SavePhoto != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
+				err = errors.New("nativeui: photo save results cannot change the draft or open another task")
+			}
 			if err == nil && definition.Orientation != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
 				err = errors.New("nativeui: orientation results cannot change the draft or open another task")
 			}
@@ -328,7 +346,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		return reply
 	}
 	result := record.response
-	result.Service = cloneService(result.Service)
+	result.Service = actionService(result.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &result, record.failure, runtime.editorState(session)
 	return reply
 }

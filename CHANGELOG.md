@@ -12,6 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android 10+ (API 29+) screens can save one bounded JPEG or PNG image
+  (at most 1 MiB and 2048 pixels per edge) into the device photo library
+  through `photos/v1` operation `save` (`device/photos.SaveRequest` and
+  `nativeui.ServiceRequest.SavePhoto`), using scoped `MediaStore` with
+  `IS_PENDING` and no broad storage permission. See
+  [saving to the photo library](docs/photos-services.md#saving-to-the-photo-library)
+  and [Android photo-library save](docs/android.md#saving-to-the-photo-library).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned
