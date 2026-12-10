@@ -47,6 +47,11 @@ This repository holds two Go modules, tagged separately:
   independent schedule status and cancellation. Jobs can require a network
   connection, an unmetered connection, or charging. See
   [named background jobs](docs/background-refresh.md#named-jobs-on-android).
+- Native Android apps built with `--bluetooth-le` can use
+  `device/bluetoothle` and `bluetooth-le/v1` to scan on Android 12 or later.
+  With Nearby devices permission, a foreground scan filters up to eight service
+  UUIDs and returns up to 32 opaque device IDs in at most 15 seconds.
+  See [Bluetooth LE discovery](docs/android.md#bluetooth-le-discovery).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
