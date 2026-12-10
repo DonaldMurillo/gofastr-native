@@ -84,6 +84,7 @@ type pane struct {
 	hotRow                                                           int
 	form                                                             *formControls
 	media                                                            *mediaPanel
+	grid                                                             *gridPanel
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
 	cue    string
@@ -333,6 +334,7 @@ func (w *window) createControls() error {
 		p.header = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		keep(w.createListControls(p))
 		p.list = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsOwnerData|lvsNoColumnHeader, ""))
+		keep(w.createGrid(p))
 		p.loadMore = w.newButton(kindLoad, 0, "Load more", i, "")
 		p.empty = keep(w.create("STATIC", ssNoPrefix|ssCenter, ""))
 		p.footer = keep(w.create("STATIC", ssNoPrefix, ""))
@@ -467,6 +469,9 @@ func (w *window) setFonts() {
 		send(p.heading, wmSetFont, w.headingFont(p.view), 1)
 		w.formFonts(p)
 		w.mediaFonts(p)
+		for hwnd := range p.grid.controls {
+			send(hwnd, wmSetFont, w.fonts.body, 1)
+		}
 	}
 	send(w.placeholder, wmSetFont, w.fonts.body, 1)
 	send(w.status, wmSetFont, w.fonts.caption, 1)
@@ -523,6 +528,7 @@ func (w *window) applyTheme() {
 			}
 		}
 		w.themeMedia(p)
+		w.themeGrid(p)
 	}
 	redrawWindow.Call(w.hwnd, 0, 0, 0x1|0x4|0x80|0x100) // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
 }
@@ -637,6 +643,11 @@ func (w *window) update() {
 // show draws frame in this window.
 func (w *window) show(frame nativeframe.Frame) {
 	previousFocus := focused()
+	previousGrid, previousTile := w.gridControl(previousFocus)
+	previousGridKey := 0
+	if previousTile != nil {
+		previousGridKey = previousGrid.grid.key
+	}
 	oldLast := w.frame.Panes
 	w.reconciling = true
 	defer func() { w.reconciling = false }()
@@ -676,6 +687,14 @@ func (w *window) show(frame nativeframe.Frame) {
 	last := frame.Panes[len(frame.Panes)-1]
 	changed := len(oldLast) == 0 || oldLast[len(oldLast)-1].Key != last.Key
 	lost := previousFocus == 0 || !hasVisibleStyle(previousFocus)
+	if previousTile != nil && previousGrid.grid.key == previousGridKey && previousGrid.shown && isVisible(previousGrid.grid.hwnd) {
+		if p, tile := w.gridControl(previousFocus); p != nil && tile.row.GridFocusable() && !lost {
+			return // focus stayed on the same native control
+		}
+		if w.focusGrid(previousGrid) {
+			return
+		}
+	}
 	inMaster := len(frame.Panes) == 2 && previousFocus == w.panes[0].list
 	// A search's results replace the list's screen; typing goes on.
 	inSearch := false
@@ -709,6 +728,11 @@ func shape(frame nativeframe.Frame) string {
 				copied.Search = &search
 			}
 			copied.Chosen, copied.Loading = nil, false
+			if copied.Grid != nil {
+				grid := *copied.Grid
+				grid.Focused = ""
+				copied.Grid = &grid
+			}
 			frame.Panes[i].List = &copied
 		}
 		if form := frame.Panes[i].Form; form != nil {
@@ -742,7 +766,7 @@ func setIfChanged(hwnd uintptr, text string) {
 }
 
 func (w *window) focusPane(p *pane) {
-	if w.focusForm(p) {
+	if w.focusForm(p) || w.focusGrid(p) {
 		return
 	}
 	for _, hwnd := range []uintptr{p.list, p.text} {
@@ -818,6 +842,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	visible(p.more.hwnd, len(view.More) > 0)
 
 	list := view.List
+	w.updateGrid(p)
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
 	w.updateListControls(p, list)
@@ -831,8 +856,10 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 		setIfChanged(p.header, list.Header)
 		setIfChanged(p.footer, list.Footer)
 		setIfChanged(p.empty, list.Empty)
-		visible(p.list, len(list.Rows) > 0)
+		visible(p.list, list.Grid == nil && len(list.Rows) > 0)
 		visible(p.empty, len(list.Rows) == 0)
+	}
+	if list != nil && list.Grid == nil {
 		flags := uintptr(0)
 		if !reset {
 			flags = 0x2 // LVSICF_NOSCROLL
@@ -912,6 +939,7 @@ func (w *window) hidePane(p *pane) {
 	w.removeForm(p)
 	w.removeMedia(p)
 	p.view = nativeframe.PaneView{}
+	w.updateGrid(p)
 }
 
 func (w *window) layout() {
@@ -1016,9 +1044,13 @@ func (w *window) layoutPane(p *pane, b rect) {
 			w.placeText(p, left, y, width, height)
 			y += height + g
 		}
-		// The list spans the pane; rows draw their own 12 px inset.
-		move(p.list, int(b.Left), y, b.width(), bottom-y)
-		send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
+		if list.Grid != nil {
+			w.layoutGrid(p, left, y, width, bottom-y)
+		} else {
+			// The list spans the pane; rows draw their own 12 px inset.
+			move(p.list, int(b.Left), y, b.width(), bottom-y)
+			send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
+		}
 		height := w.textHeight(p.empty, w.fonts.body, width)
 		move(p.empty, left, y+(bottom-y-height)/2, width, height)
 	} else if view.Form != nil {
@@ -1406,7 +1438,7 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 	case wmKeyDown:
-		if w.mediaKey(msg) {
+		if w.mediaKey(msg) || w.gridKey(msg) {
 			return true
 		}
 		switch msg.WParam {
@@ -1567,6 +1599,10 @@ func (w *window) destroy() {
 		if p != nil {
 			w.removeForm(p)
 			w.removeMedia(p)
+			w.clearGrid(p.grid)
+			if p.grid != nil {
+				w.access.clear(p.grid.hwnd)
+			}
 		}
 	}
 	if w.nav != 0 {

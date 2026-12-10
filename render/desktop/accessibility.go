@@ -158,6 +158,7 @@ func (s *scene) accSnapshotWithMenu(openMenu string) accSnapshot {
 			b := item.node.value.(Button)
 			add(accElement{
 				Key: item.node.key, Role: accButtonRole, Name: b.Label,
+				Help:      item.gridHelp(),
 				Enabled:   b.Press != nil && !b.Disabled,
 				Focusable: item.focusable(), Box: item.controlBox(), Parent: -1,
 			})

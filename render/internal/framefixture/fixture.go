@@ -82,7 +82,9 @@ func New(t testing.TB) *Fixture {
 		}
 		return screen
 	}
+	grid := gridRoute(f)
 	app, err := nativeui.New("/",
+		grid,
 		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			rows := []nativeui.Row{}
 			for _, id := range f.Order {
@@ -341,6 +343,51 @@ func New(t testing.TB) *Fixture {
 	}
 	f.app = app
 	return f
+}
+
+func gridRoute(f *Fixture) nativeui.Route {
+	var mu sync.Mutex
+	reversed := false
+	return nativeui.Route{Path: "/grid/{mode}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		rows := []nativeui.Row{
+			{ID: "alpha", Title: "Alpha & Sons", Subtitle: "First tile", Destination: "/row/r1"},
+			{ID: "locked", Title: "Locked tile", Disabled: true},
+			{ID: "beta", Title: "Beta", Destination: "/row/r1"},
+			{ID: "gamma", Title: "Gamma", Destination: "/row/r2"},
+			{ID: "delta", Title: "Delta"},
+			{ID: "epsilon", Title: "Epsilon"},
+		}
+		columns := 4
+		mu.Lock()
+		if reversed {
+			slices.Reverse(rows)
+			columns = 3
+		}
+		mu.Unlock()
+		list := &nativeui.List{Grid: &nativeui.GridLayout{Columns: columns}, Rows: rows}
+		if request.Params["mode"] == "pick" {
+			list.Selection = &nativeui.Selection{Key: "picked", Maximum: 2}
+		} else {
+			for i := range rows {
+				rows[i].Disabled = rows[i].Disabled || rows[i].Destination == ""
+			}
+		}
+		return nativeui.Screen{Title: "Grid fixture", List: list, Actions: []nativeui.Action{
+			{ID: "reflow", Label: "Reflow", Primary: true},
+			{ID: "gridCount", Label: "Count"},
+		}}, nil
+	}, Actions: map[string]nativeui.Handle{
+		"reflow": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			mu.Lock()
+			reversed = !reversed
+			mu.Unlock()
+			return nativeui.Result{}, nil
+		},
+		"gridCount": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+			f.Counted = request.Values["picked"]
+			return nativeui.Result{}, nil
+		},
+	}}
 }
 
 // Start opens the runtime with drafts kept under dataDir, as the Notes

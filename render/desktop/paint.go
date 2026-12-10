@@ -117,6 +117,10 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		w.drawMediaCard(p, box, *node.card, focus)
 		return
 	}
+	if item.grid != nil && !item.grid.open {
+		w.drawGridTile(p, item, focus)
+		return
+	}
 	switch node.kind {
 	case textNode:
 		p.label(box, node.value.(string), w.paintTheme.body, textColor, 2)
@@ -130,6 +134,9 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		p.label(box, status, w.paintTheme.body, muted, 2)
 	case buttonNode:
 		button := node.value.(Button)
+		if item.grid != nil {
+			button.Label = "Open"
+		}
 		if shape, ok := iconShapeFor(button.Icon); ok {
 			w.drawIconControl(p, item.controlBox(), shape, !item.focusable(), focus)
 		} else {
@@ -255,6 +262,43 @@ func (w *gpuWindow) drawControl(p gpuPainter, box image.Rectangle, title string,
 	p.fill(box, outline)
 	p.fill(box.Inset(1), control)
 	p.label(box.Inset(1), title, w.paintTheme.body, ink, 10)
+}
+
+func (w *gpuWindow) drawGridTile(p gpuPainter, item placedNode, focused bool) {
+	tile, box := item.grid, item.box
+	row := tile.grid.list.Rows[tile.index]
+	outline, background, ink := border, control, textColor
+	if !item.focusable() {
+		ink = disabled
+	} else if focused {
+		outline = accent
+	}
+	toggle, selectable := item.node.value.(Toggle)
+	if toggle.Checked || item.gridHelp() != "" {
+		background = selected
+	}
+	p.fill(box, outline)
+	p.fill(box.Inset(1), background)
+	label := box.Inset(8)
+	if selectable {
+		top := label.Min.Y + (label.Dy()-16)/2
+		check := image.Rect(label.Min.X, top, label.Min.X+16, top+16)
+		p.fill(check, border)
+		p.fill(check.Inset(1), control)
+		if toggle.Checked {
+			p.fill(check.Inset(4), accent)
+		}
+		label.Min.X += 24
+	}
+	if row.Detail == "" {
+		p.label(label, row.Title, w.paintTheme.heading, ink, 0)
+		return
+	}
+	middle := label.Min.Y + label.Dy()/2
+	title, detail := label, label
+	title.Max.Y, detail.Min.Y = middle, middle
+	p.label(title, row.Title, w.paintTheme.heading, ink, 0)
+	p.label(detail, row.Detail, w.paintTheme.small, muted, 0)
 }
 
 func (w *gpuWindow) drawTable(p gpuPainter, item placedNode, focused bool) {

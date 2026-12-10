@@ -98,6 +98,9 @@ func fieldValueError(field Field, value string, required bool) string {
 }
 
 func validateList(list List, actions map[string]Handle) error {
+	if list.Grid != nil && (list.Grid.Columns < 1 || list.Grid.Columns > 6 || len(list.Rows) > 128) {
+		return errors.New("nativeui: a grid needs 1 to 6 columns and at most 128 items")
+	}
 	keys := make(map[string]bool)
 	if list.SearchKey != "" {
 		if !behavior.SafeToken(list.SearchKey) || list.SearchKey == "row" {
@@ -110,8 +113,11 @@ func validateList(list List, actions map[string]Handle) error {
 	}
 	available := make(map[string]bool)
 	for _, row := range list.Rows {
+		if list.Grid != nil && len(row.LeadingActions)+len(row.TrailingActions) > 0 {
+			return errors.New("nativeui: grid rows do not support swipe actions")
+		}
 		rowActions := append(append([]RowAction(nil), row.LeadingActions...), row.TrailingActions...)
-		if row.ID != "" || list.Selection != nil || len(rowActions) != 0 {
+		if row.ID != "" || list.Grid != nil || list.Selection != nil || len(rowActions) != 0 {
 			if !behavior.SafeToken(row.ID) {
 				return errors.New("nativeui: invalid row ID")
 			}

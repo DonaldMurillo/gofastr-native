@@ -85,16 +85,25 @@ const (
 
 // List uses platform list, search and refresh controls.
 type List struct {
-	Header            string     `json:"header,omitempty"`
-	Footer            string     `json:"footer,omitempty"`
-	Empty             string     `json:"empty,omitempty"`
-	SearchKey         string     `json:"searchKey,omitempty"`
-	SearchPlaceholder string     `json:"searchPlaceholder,omitempty"`
-	Refreshable       bool       `json:"refreshable,omitempty"`
-	Filters           []Field    `json:"filters,omitempty"`
-	Selection         *Selection `json:"selection,omitempty"`
-	Paging            *Paging    `json:"paging,omitempty"`
-	Rows              []Row      `json:"rows"`
+	// Grid opts into a responsive tile layout. A grid requires grid/v1.
+	Grid              *GridLayout `json:"grid,omitempty"`
+	Header            string      `json:"header,omitempty"`
+	Footer            string      `json:"footer,omitempty"`
+	Empty             string      `json:"empty,omitempty"`
+	SearchKey         string      `json:"searchKey,omitempty"`
+	SearchPlaceholder string      `json:"searchPlaceholder,omitempty"`
+	Refreshable       bool        `json:"refreshable,omitempty"`
+	Filters           []Field     `json:"filters,omitempty"`
+	Selection         *Selection  `json:"selection,omitempty"`
+	Paging            *Paging     `json:"paging,omitempty"`
+	Rows              []Row       `json:"rows"`
+}
+
+// GridLayout presents up to 128 rows as tiles in row-major order. Columns
+// is the maximum number of columns (1–6). Narrow panes use fewer columns.
+// Each row needs a stable ID. Swipe actions are available on ordinary lists.
+type GridLayout struct {
+	Columns int `json:"columns"`
 }
 
 type Paging struct {
@@ -103,7 +112,7 @@ type Paging struct {
 	Label string `json:"label"`
 }
 
-// Row is an accessible, full-width navigation destination.
+// Row is an accessible list item or grid tile.
 type Row struct {
 	ID              string      `json:"id"`
 	Title           string      `json:"title"`
