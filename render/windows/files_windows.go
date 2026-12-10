@@ -20,6 +20,7 @@ var (
 
 var (
 	isFileWindow         = user32.NewProc("IsWindow")
+	getActiveFileWindow  = user32.NewProc("GetActiveWindow")
 	removeStreamSubclass = comctl32.NewProc("RemoveWindowSubclass")
 	streamsByOwner       = map[uintptr]*streamTask{} // window thread only
 )
@@ -76,19 +77,38 @@ func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui
 	streamsByOwner[owner] = task
 
 	status := nativeui.EffectCompleted
-	if path == "" {
-		path, status = w.pickFile(owner, request)
-	}
-	dialogInterrupted := false
-	if status == nativeui.EffectCompleted && ctx.Err() == nil && filebridge.Check(id) == nil {
-		title := "Exporting file"
+	var copyFile func() nativeui.EffectStatus
+	var focus uintptr
+	title := "Exporting file"
+	if pick := request.MultiPick; pick != nil {
+		focus = focused()
+		choose := w.chooseFiles
+		if choose == nil {
+			choose = hostfiles.ChooseMultiple
+		}
+		var paths []string
+		paths, status = choose(owner, request)
+		title = "Importing files"
+		copyFile = func() nativeui.EffectStatus {
+			return hostfiles.TransferMultiImport(id, paths, w.dataDir, *pick)
+		}
+	} else {
+		if path == "" {
+			path, status = w.pickFile(owner, request)
+		}
 		if request.StreamPick != nil {
 			title = "Importing file"
 		}
+		copyFile = func() nativeui.EffectStatus {
+			return hostfiles.TransferStream(id, path, w.dataDir, request.StreamPick, task.replace)
+		}
+	}
+	dialogInterrupted := false
+	if status == nativeui.EffectCompleted && ctx.Err() == nil && filebridge.Check(id) == nil {
 		task.start = func() {
 			go func() {
 				defer close(task.done)
-				task.status = hostfiles.TransferStream(id, path, w.dataDir, request.StreamPick, task.replace)
+				task.status = copyFile()
 			}()
 		}
 		task.show(owner, w.app.Name, title)
@@ -102,12 +122,22 @@ func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui
 			status = task.status
 		}
 	}
+	ownerReleased := streamsByOwner[owner] != task
 	status = (hostfiles.StreamCompletion{
-		Committed: task.committed, OwnerReleased: streamsByOwner[owner] != task,
+		Committed: task.committed, OwnerReleased: ownerReleased,
 		Interrupted: dialogInterrupted, Cancelled: filebridge.Check(id) != nil,
 	}).Status(status)
-	if status != nativeui.EffectCompleted && streamsByOwner[owner] == task {
-		releaseStreamFile(owner)
+	if !ownerReleased {
+		if focus != 0 && owner == w.dialogOwner() && focused() != focus {
+			active, _, _ := getActiveFileWindow.Call()
+			child, _, _ := isChild.Call(owner, focus)
+			if active == owner && (child != 0 || focus == owner) && isVisible(focus) && isWindowEnabled(focus) {
+				setFocus.Call(focus)
+			}
+		}
+		if status != nativeui.EffectCompleted {
+			releaseStreamFile(owner)
+		}
 	}
 	if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
 		answer(nativeui.FileResult{Status: status})

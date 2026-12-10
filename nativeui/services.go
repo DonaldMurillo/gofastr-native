@@ -10,6 +10,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
@@ -17,10 +19,12 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/jobs"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -37,7 +41,9 @@ import (
 type ServiceRequest struct {
 	Network        *network.Request        `json:"network,omitempty"`
 	DeviceInfo     *deviceinfo.Request     `json:"deviceInfo,omitempty"`
+	Brightness     *brightness.Request     `json:"brightness,omitempty"`
 	Push           *push.Request           `json:"push,omitempty"`
+	BluetoothLE    *bluetoothle.Request    `json:"bluetoothLE,omitempty"`
 	Browser        *browser.Request        `json:"browser,omitempty"`
 	Contacts       *contacts.Request       `json:"contacts,omitempty"`
 	ID             string                  `json:"id"`
@@ -46,6 +52,7 @@ type ServiceRequest struct {
 	Print          *PrintRequest           `json:"print,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
+	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
 	IncomingShare  *sharein.Request        `json:"incomingShare,omitempty"`
@@ -54,6 +61,7 @@ type ServiceRequest struct {
 	Location       *location.Request       `json:"location,omitempty"`
 	Widget         *widgets.Request        `json:"widget,omitempty"`
 	Scan           *scanner.Request        `json:"scan,omitempty"`
+	OCR            *ocr.Request            `json:"ocr,omitempty"`
 	AR             *ar.Request             `json:"ar,omitempty"`
 	Authentication *authentication.Request `json:"authentication,omitempty"`
 	Refresh        *refresh.Request        `json:"refresh,omitempty"`
@@ -70,6 +78,7 @@ type ServiceResult struct {
 	Network        *network.Result        `json:"network,omitempty"`
 	DeviceInfo     *deviceinfo.Result     `json:"deviceInfo,omitempty"`
 	Push           *push.State            `json:"push,omitempty"`
+	BluetoothLE    *bluetoothle.Result    `json:"bluetoothLE,omitempty"`
 	Contacts       *contacts.Selection    `json:"contacts,omitempty"`
 	Status         EffectStatus           `json:"status"`
 	Message        string                 `json:"message,omitempty"`
@@ -84,6 +93,7 @@ type ServiceResult struct {
 	Location       *location.Result       `json:"location,omitempty"`
 	Widget         *widgets.State         `json:"widget,omitempty"`
 	Scan           *scanner.Result        `json:"scan,omitempty"`
+	OCR            *ocr.Result            `json:"ocr,omitempty"`
 	AR             *ar.Result             `json:"ar,omitempty"`
 	Authentication *authentication.Result `json:"authentication,omitempty"`
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
@@ -106,7 +116,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -119,12 +129,21 @@ func (request ServiceRequest) Validate() error {
 		return request.Network.Validate()
 	case request.DeviceInfo != nil:
 		return request.DeviceInfo.Validate()
+	case request.Brightness != nil:
+		if request.Commit {
+			return errors.New("nativeui: window brightness cannot commit editor state")
+		}
+		return request.Brightness.Validate()
+	case request.BluetoothLE != nil:
+		return request.BluetoothLE.Validate()
 	case request.Browser != nil:
 		return request.Browser.Validate()
 	case request.Contacts != nil:
 		return request.Contacts.Validate()
 	case request.Scan != nil:
 		return request.Scan.Validate()
+	case request.OCR != nil:
+		return request.OCR.Validate()
 	case request.AR != nil:
 		return request.AR.Validate()
 	case request.Push != nil:
@@ -142,6 +161,8 @@ func (request ServiceRequest) Validate() error {
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
 		return request.OpenURL.Validate()
+	case request.KeepAwake != nil:
+		return nil
 	case request.IncomingShare != nil:
 		return request.IncomingShare.Validate()
 	case request.SecureStorage != nil:
@@ -178,17 +199,26 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityNetwork
 	case request.DeviceInfo != nil:
 		return CapabilityDeviceInfo
+	case request.Brightness != nil:
+		return CapabilityWindowBrightness
+	case request.BluetoothLE != nil:
+		return CapabilityBluetoothLE
 	case request.Browser != nil:
 		return CapabilityBrowser
 	case request.Contacts != nil:
 		return CapabilityContacts
 	case request.Scan != nil:
 		return CapabilityScanner
+	case request.OCR != nil:
+		return CapabilityOCR
 	case request.AR != nil:
 		return CapabilityAR
 	case request.Push != nil:
 		return CapabilityPush
 	case request.Notification != nil:
+		if request.Notification.Repeat != "" {
+			return CapabilityRepeatingNotifications
+		}
 		return CapabilityNotifications
 	case request.Share != nil:
 		return CapabilitySharing
@@ -198,6 +228,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityClipboard
 	case request.OpenURL != nil:
 		return CapabilityOpenURL
+	case request.KeepAwake != nil:
+		return CapabilityKeepAwake
 	case request.IncomingShare != nil:
 		return CapabilityIncomingShares
 	case request.SecureStorage != nil:
@@ -232,6 +264,9 @@ func (request ServiceRequest) capability() Capability {
 }
 
 func (request ServiceRequest) accept(outcome ServiceResult) error {
+	if request.Brightness != nil && outcome.Permission != "" {
+		return errors.New("nativeui: window brightness has no permission result")
+	}
 	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected background job content")
 	}
@@ -262,6 +297,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if outcome.Scan != nil && (request.Scan == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected scanner content")
+	}
+	if outcome.BluetoothLE != nil && (request.BluetoothLE == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected Bluetooth LE content")
+	}
+	if outcome.OCR != nil && (request.OCR == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected recognized text")
 	}
 	if outcome.AR != nil && (request.AR == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected AR content")
@@ -333,6 +374,22 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: scanner result is required")
 			}
 			if err := request.Scan.Accept(*outcome.Scan); err != nil {
+				return err
+			}
+		}
+		if request.BluetoothLE != nil {
+			if outcome.BluetoothLE == nil {
+				return errors.New("nativeui: Bluetooth LE result is required")
+			}
+			if err := request.BluetoothLE.Accept(*outcome.BluetoothLE); err != nil {
+				return err
+			}
+		}
+		if request.OCR != nil {
+			if outcome.OCR == nil {
+				return errors.New("nativeui: a completed OCR request requires a text result")
+			}
+			if err := outcome.OCR.Validate(); err != nil {
 				return err
 			}
 		}

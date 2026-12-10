@@ -706,6 +706,10 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	if !ok {
 		return
 	}
+	if item.node.listRow && (ev.up || ev.down || ev.home || ev.end) {
+		w.scene.moveListRow(item, ev)
+		return
+	}
 	// Page Up and Page Down scroll the area holding the focus, unless the
 	// focused control pages through rows of its own.
 	if (ev.pageUp || ev.pageDown) && item.scroll != "" && item.node.kind != tableNode && item.node.kind != areaNode {

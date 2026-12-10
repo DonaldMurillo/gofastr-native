@@ -114,6 +114,13 @@ buffer and retains the editor and its selection for an outcome-only
 continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
 first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
 
+An AppKit action can share text through `nativeui.ServiceRequest.Share`
+and `sharing/v1` operation `text`. Go admission precedes the system chooser,
+which belongs to the originating pane in the foreground window or app sheet.
+The typed result reports provider handoff, cancellation or failure. Outcome-only
+responses preserve the editor, selection and focus. See
+[AppKit text sharing](device-services.md#appkit-text-sharing).
+
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
 card activates its registered event. Opening a card checkpoints a dirty
