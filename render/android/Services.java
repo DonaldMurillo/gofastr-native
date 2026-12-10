@@ -26,6 +26,7 @@ public final class Services {
     private final GofastrActivity host;
     private final SecureStorage secureStorage;
     private final DeviceLocation location;
+    private final BluetoothLE bluetoothLE;
     private final CalendarEvents calendar;
     private final Speech speech;
     private final Browser browser;
@@ -51,7 +52,7 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     List<String> iapOperations() { return iap == null ? Collections.emptyList() : iap.operations(); }
     public boolean busy(){return result!=null;}
@@ -192,6 +193,9 @@ public final class Services {
     public void releaseCapture(){if(cameraFile!=null){host.revokeUriPermission(TransferProvider.uri(host,cameraFile),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);TransferProvider.remove(cameraFile);cameraFile=null;}}
     public void shareText(String text,Consumer<JSONObject> callback){run(JSON.object("share",JSON.object("text",text)),callback);}
     public void run(JSONObject request,Consumer<JSONObject> callback) {
+        run(request,null,callback);
+    }
+    void run(JSONObject request,Object owner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
@@ -221,6 +225,7 @@ public final class Services {
                 if(!host.locationEnabled()){finish(outcome("unsupported","Location is disabled."));return;}
                 location.perform(request.getJSONObject("location"),this::finish);
             }
+            else if(request.has("bluetoothLE")) bluetoothLE.perform(request.getJSONObject("bluetoothLE"),owner,taskCallback(this::finish));
             else if(request.has("secureStorage")) {
                 if(!host.secureStorageEnabled()){finish(outcome("unsupported","Secure storage is disabled."));return;}
                 JSONObject secure=request.getJSONObject("secureStorage");
@@ -378,12 +383,13 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void stopped(){browser.stopped();}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    void resume(){foreground=true;bluetoothLE.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void pause(){foreground=false;bluetoothLE.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    void stopped(){bluetoothLE.cancel();browser.stopped();}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);}
     void save(Bundle state){browser.save(state);}
-    void dispose(){disposed=true;calendar.dispose();contacts.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;bluetoothLE.dispose();calendar.dispose();contacts.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
@@ -402,6 +408,7 @@ public final class Services {
         callback.accept(uri);
     }
     void permissionsResult(int code,int[] grants) {
+        bluetoothLE.permissionsResult(code,grants);
         if(code==CalendarEvents.PERMISSION_REQUEST){calendar.permissionsResult(grants);return;}
         if(code==DeviceLocation.PERMISSION_REQUEST){if(result!=null)location.permissionsResult(grants);return;}
         if((code!=CAMERA && code!=MICROPHONE && code!=NOTIFICATION) || result==null)return;

@@ -10,6 +10,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
@@ -37,6 +38,7 @@ type ServiceRequest struct {
 	Network        *network.Request        `json:"network,omitempty"`
 	DeviceInfo     *deviceinfo.Request     `json:"deviceInfo,omitempty"`
 	Push           *push.Request           `json:"push,omitempty"`
+	BluetoothLE    *bluetoothle.Request    `json:"bluetoothLE,omitempty"`
 	Browser        *browser.Request        `json:"browser,omitempty"`
 	Contacts       *contacts.Request       `json:"contacts,omitempty"`
 	ID             string                  `json:"id"`
@@ -67,6 +69,7 @@ type ServiceResult struct {
 	Network        *network.Result        `json:"network,omitempty"`
 	DeviceInfo     *deviceinfo.Result     `json:"deviceInfo,omitempty"`
 	Push           *push.State            `json:"push,omitempty"`
+	BluetoothLE    *bluetoothle.Result    `json:"bluetoothLE,omitempty"`
 	Contacts       *contacts.Selection    `json:"contacts,omitempty"`
 	Status         EffectStatus           `json:"status"`
 	Message        string                 `json:"message,omitempty"`
@@ -102,7 +105,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -115,6 +118,8 @@ func (request ServiceRequest) Validate() error {
 		return request.Network.Validate()
 	case request.DeviceInfo != nil:
 		return request.DeviceInfo.Validate()
+	case request.BluetoothLE != nil:
+		return request.BluetoothLE.Validate()
 	case request.Browser != nil:
 		return request.Browser.Validate()
 	case request.Contacts != nil:
@@ -167,6 +172,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityNetwork
 	case request.DeviceInfo != nil:
 		return CapabilityDeviceInfo
+	case request.BluetoothLE != nil:
+		return CapabilityBluetoothLE
 	case request.Browser != nil:
 		return CapabilityBrowser
 	case request.Contacts != nil:
@@ -245,6 +252,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.Scan != nil && (request.Scan == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected scanner content")
 	}
+	if outcome.BluetoothLE != nil && (request.BluetoothLE == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected Bluetooth LE content")
+	}
 	if outcome.AR != nil && (request.AR == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected AR content")
 	}
@@ -315,6 +325,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: scanner result is required")
 			}
 			if err := request.Scan.Accept(*outcome.Scan); err != nil {
+				return err
+			}
+		}
+		if request.BluetoothLE != nil {
+			if outcome.BluetoothLE == nil {
+				return errors.New("nativeui: Bluetooth LE result is required")
+			}
+			if err := request.BluetoothLE.Accept(*outcome.BluetoothLE); err != nil {
 				return err
 			}
 		}

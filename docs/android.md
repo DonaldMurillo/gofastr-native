@@ -70,6 +70,8 @@ WorkManager, AndroidX, or Gradle dependency is added.
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
   subscription.
+- [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
+  for a foreground scan of advertised service UUIDs on Android 12+.
 - Clipboard writes and rich sharing require an admitted Go action. Sharing uses
   private, randomly named content URIs with temporary grants. Transfer storage is
   capped and old transfers expire after 24 hours. Closing the share sheet does not
@@ -135,6 +137,48 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Bluetooth LE discovery
+
+Build with `--renderer native --bluetooth-le`. Check
+`contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
+before showing the scan action. Android advertises `bluetooth-le/v1` and its
+`scan` operation when the build opts in and the device has BLE hardware on
+API 31 or later. Discovery of support does not request permission or check
+whether the radio is on.
+
+Return a `nativeui.ServiceRequest` from an explicit action and register the
+matching ID in the route's `Services` map:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "find-heart-rate-monitor",
+    BluetoothLE: &bluetoothle.Request{
+        Operation: bluetoothle.Scan,
+        ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"},
+        DurationMillis: 5000,
+        MaxResults: 8,
+    },
+}}, nil
+```
+
+Supply 1 to 8 unique full lowercase service UUIDs, a duration from 1 to 15,000
+milliseconds, and a limit from 1 to 32 devices. A device qualifies when its
+advertisement lists any requested service UUID. The scan ends at the time or
+device limit. A `completed` result contains a device list, which can be empty.
+Each entry includes an opaque ID, matching service UUIDs and signal strength in
+dBm from the most recent matching observation. IDs are scoped to the app
+process and can change when an accessory rotates its advertised address.
+
+The action can request the system Nearby devices permission. The build
+declares `BLUETOOTH_SCAN` with `neverForLocation`. Use this feature only for
+accessory discovery. Android can filter some beacons under this permission.
+`unsupported` means discovery is unavailable on the build or device.
+`failed` with a radio message means Bluetooth is off or unavailable.
+`denied` means the scan permission was denied or lost. Back, Cancel scan,
+backgrounding and loss of the owning screen release an active scan. A
+`cancelled` outcome carries no observations.
+[Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
 
 ## Speech
 
