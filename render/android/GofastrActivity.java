@@ -117,13 +117,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("oauth-web-login/v1", "unavailable");
                 caps.put("iap/v1", "unavailable");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
-                caps.put("contacts/v1", Contacts.available(this) ? "available" : "unavailable");
+                List<String> contactModes = Contacts.modes(this);
+                caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add")
                     : Collections.singletonList("edit"));
