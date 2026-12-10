@@ -1128,6 +1128,25 @@ also checked the legacy POST refusal.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
 
+### List reordering
+
+Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
+list sends adjacent moves through a registered Go action. It keeps the
+moved row selected by ID and restores focus to that row. An open detail
+keeps its draft. While an action or presentation runs, a leave question
+is open, a sheet covers the list or the screen is blocked, the list offers
+no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+
+Both Windows CLI builds succeeded. Portable tests covered boundary,
+disabled, stale and unavailable moves, moves while other work is pending
+and the move announcement, and verified that the original detail session
+kept its edits. Win32 tests checked button text, disabled state, Enter
+activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
+checked the button and row semantics, and verified stable row identity
+and focus return after a move. Manual keyboard and pointer
+checks, external UI Automation clients and screen-reader speech are
+**NOT RUN**.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the

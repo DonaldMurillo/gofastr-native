@@ -12,6 +12,7 @@ type accPending struct {
 	verb  string // one of the cases in accActions.run
 	key   string
 	row   int
+	rowID string
 	end   int // edittext: replace runes [row, end) with text
 	text  string
 	value float64
@@ -27,6 +28,7 @@ type accActions struct {
 	SetText   func(key, value string)
 	EditText  func(key string, start, end int, insert string)
 	Select    func(key string, row int)
+	SelectID  func(key, id string, focus bool)
 	SetFocus  func(key string)
 	SetRange  func(key string, value float64)
 }
@@ -63,11 +65,15 @@ func (a accActions) run(it accPending) {
 			a.EditText(it.key, it.row, it.end, it.text)
 		}
 	case "select":
-		if a.Select != nil {
+		if it.rowID != "" && a.SelectID != nil {
+			a.SelectID(it.key, it.rowID, false)
+		} else if a.Select != nil {
 			a.Select(it.key, it.row)
 		}
 	case "focus":
-		if a.SetFocus != nil {
+		if it.rowID != "" && a.SelectID != nil {
+			a.SelectID(it.key, it.rowID, true)
+		} else if a.SetFocus != nil {
 			a.SetFocus(it.key)
 		}
 	case "setrange":
@@ -192,6 +198,23 @@ func (w *gpuWindow) accDefaultActions() accActions {
 					w.selectTab(item, row)
 				} else if item.node.kind == tableNode {
 					w.selectRow(item, row)
+				}
+			}
+		},
+		SelectID: func(key, id string, focus bool) {
+			w.confirmInput()
+			item, ok := w.accessibleControl(key)
+			if !ok || item.node.rowID == nil {
+				return
+			}
+			for row := range item.node.value.(Table).Count {
+				if item.node.rowID(row) == id {
+					w.openChoice, w.openMenu = "", ""
+					if focus {
+						w.scene.focus = key
+					}
+					w.selectRow(item, row)
+					return
 				}
 			}
 		},

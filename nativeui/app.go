@@ -186,6 +186,9 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 	if err != nil {
 		return Response{}, err
 	}
+	if screen.isReorderAction(action) && result != (Result{Announcement: result.Announcement}) {
+		return Response{}, errors.New("nativeui: list reorder can only return an announcement")
+	}
 	if result.Saved != nil && screen.Form != nil {
 		saved := *result.Saved
 		saved.Values = map[string]string(editorValues(screen, request.Values))
@@ -229,6 +232,9 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	screen, err := app.Render(ctx, destination, query)
 	if err != nil {
 		return Screen{}, Request{}, err
+	}
+	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
+		return Screen{}, Request{}, unavailableAction(action)
 	}
 	request.Values, _, err = submittedComponents(screen, action, request.Values, submitSecure)
 	if previous != nil && errors.Is(err, ErrUnknownAction) {
@@ -407,7 +413,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	}
 	if screen.List != nil {
 		for _, row := range screen.List.OrderedRows() {
-			if row.Destination == "" && (row.Disabled || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
+			if row.Destination == "" && (row.Disabled || screen.List.ReorderAction != "" || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
 				continue
 			}
 			if _, err := app.Resolve(row.Destination); err != nil {
@@ -567,6 +573,13 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if err := validateList(*screen.List, actions); err != nil {
 			return definitionPart("list", err)
 		}
+		if screen.List.ReorderAction != "" {
+			for _, key := range []string{"row", "moveBefore", "moveAfter"} {
+				if _, exists := screen.Values[key]; exists {
+					return definitionPart("list", errors.New("nativeui: reserved list reorder value"))
+				}
+			}
+		}
 	}
 	if screen.Form != nil {
 		content++
@@ -606,6 +619,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	for _, action := range screen.Actions {
 		if !behavior.SafeToken(action.ID) || action.Label == "" || actions[action.ID] == nil || seen[action.ID] {
 			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
+		}
+		if screen.List != nil && action.ID == screen.List.ReorderAction {
+			return definitionPart("actions", errors.New("nativeui: list reorder action cannot be a screen action"))
 		}
 		if action.Icon != "" && knownIcon(action.Icon) == "" {
 			return definitionPart("actions", errors.New("nativeui: unsupported action icon"))

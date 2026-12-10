@@ -78,7 +78,10 @@ type session struct {
 	// destination is the route of that row. Rows can move when the list
 	// is read again, so row is found again from it.
 	destination string
-	rowID       string // stable key when the parent is sectioned
+	// rowID identifies the row that opened this detail when the parent list
+	// is sectioned or reorderable.
+	// selectedID is this list's selection when it supports reordering.
+	rowID, selectedID string
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -428,6 +431,13 @@ func (c *Controller) pane(level, selected int) PaneView {
 		}
 		list.Selected = selected
 		list.Loading = s.loading
+		if list.Reorder {
+			list.Selected = rowIndex(s.screen.List, s.selectedID)
+			if c.reorderList(level) == s {
+				list.MoveUp = s.moveTarget(level, -1)
+				list.MoveDown = s.moveTarget(level, 1)
+			}
+		}
 		// The query being typed shows instead of the opened one.
 		if list.Search != nil {
 			if value, ok := s.pending[list.Search.Key]; ok {
@@ -520,7 +530,7 @@ func (c *Controller) OpenRow(level, index int) {
 		return
 	}
 	var rowID string
-	if len(s.screen.List.Sections) != 0 {
+	if len(s.screen.List.Sections) != 0 || c.renderer.reorders(s.screen.List) {
 		rowID = row.ID
 	}
 	if c.busy {
@@ -765,17 +775,23 @@ func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 	}) {
 		return
 	}
+	var extra map[string]string
+	if rowID != "" {
+		extra = map[string]string{"row": rowID}
+	}
+	c.runAction(s, id, extra, drop)
+}
+
+func (c *Controller) runAction(s *session, id string, extra map[string]string, drop fileStream) {
 	s.stopCheckpoint()
 	request := requestID()
 	values := maps.Clone(s.values)
+	if values == nil && len(extra) != 0 {
+		values = make(map[string]string)
+	}
+	maps.Copy(values, extra)
 	if s.screen.List != nil && s.screen.List.Selection != nil {
 		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
-	}
-	if rowID != "" {
-		if values == nil {
-			values = make(map[string]string)
-		}
-		values["row"] = rowID
 	}
 	var secure map[string]secureInput
 	if drop == nil {
@@ -894,6 +910,12 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			s.editor = reply.Editor
 		}
 		if reply.Error != nil {
+			if s.screen.List != nil && s.screen.List.ReorderAction != "" && (values["moveBefore"] != "" || values["moveAfter"] != "") &&
+				(reply.Error.Code == "conflict" || reply.Error.Code == "forbidden" || reply.Error.Code == "not_found") {
+				c.status = reply.Error.Message
+				c.reload(nil)
+				return
+			}
 			if settlingService && reply.Error.Code == "pending" {
 				c.report(s, &nativeui.ActionError{Code: "unknown", Message: serviceUnconfirmed})
 				return
@@ -1332,6 +1354,9 @@ func (c *Controller) requery(s *session) {
 // rows, finds its row again.
 func (c *Controller) adopt(old, fresh *session) {
 	fresh.row, fresh.destination, fresh.rowID, fresh.listKey = old.row, old.destination, old.rowID, old.listKey
+	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
+		fresh.selectedID = old.selectedID
+	}
 	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
 		fresh.picked = nil
 		for _, row := range list.OrderedRows() {
