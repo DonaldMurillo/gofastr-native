@@ -53,6 +53,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean biometricsEnabled() { return false; }
     protected boolean widgetsEnabled() { return false; }
     protected boolean backgroundRefreshEnabled() { return false; }
+    protected Map<String, Integer> backgroundJobIDs() { return java.util.Collections.emptyMap(); }
     protected IAP createIAP(BooleanSupplier foreground) { return null; }
     private static final ExecutorService lifecycle = Executors.newSingleThreadExecutor();
     final ExecutorService workers = Executors.newFixedThreadPool(4);
@@ -123,6 +124,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("scanner/v1", "unavailable");
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
+                caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
