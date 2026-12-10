@@ -122,6 +122,7 @@ draws its frames; the GPU renderer draws the same frames.
 | Window and navigation | Top-level window; a Back button, Alt+Left, Browser Back and the mouse back button |
 | `Title`, `Prompt` | Window caption and a heading in the pane |
 | `Actions` | Icon buttons (Segoe Fluent Icons, Segoe MDL2 Assets on Windows 10) with the label as tooltip and accessible name; a More options menu for actions without an icon; an accent button for a primary action without one |
+| `AppMenu` | A native menu bar for the top screen, which is the detail when a list and detail are both open. Menu entries invoke existing screen actions with current editor values. The menu is disabled while a sheet, leave prompt, or pending command owns the window. |
 | `Tabs` | An owner-drawn list box as a left navigation pane |
 | `List` | List view in report mode, virtual (`LVS_OWNERDATA`), drawn two lines a row; beside the open row's screen when the window is wide enough, otherwise push |
 | `Form` fields | Edit (multiline for `multiline`), check box, drop-down combo box, date and time pickers (`DTS_SHOWNONE` for optional values); labels in a column; a document's details in a collapsible group |

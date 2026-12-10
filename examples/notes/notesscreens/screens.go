@@ -95,6 +95,10 @@ func editor(service *notes.Service, store *files.Store) nativeui.Render {
 			return nativeui.Screen{}, err
 		}
 		return nativeui.Screen{Title: title, Actions: actions, Components: components,
+			AppMenu: []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{
+				{ActionID: "save", Label: "Save note"},
+				{ActionID: "export", Label: "Export"},
+			}}},
 			Form: &nativeui.Form{Style: "document", DetailsTitle: "Note details", Status: status, Fields: []nativeui.Field{
 				{Key: "title", Label: "Title", Placeholder: "Title", Value: note.Title, Kind: "text", Style: "title", Required: true},
 				{Key: "body", Label: "Note", Placeholder: "Start writing…", Value: note.Body, Kind: "multiline"},
