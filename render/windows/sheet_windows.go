@@ -43,7 +43,7 @@ func (w *window) updateSheet(view *nativeframe.SheetView) {
 	instance, err := moduleHandle()
 	var s *window
 	if err == nil {
-		s, err = newTopLevel(w.app, w, instance)
+		s, err = newTopLevel(w.app, w, instance, 0)
 	}
 	if err != nil {
 		w.Alert("This screen could not open: " + err.Error())

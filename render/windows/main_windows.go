@@ -1,14 +1,13 @@
 package windows
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"unsafe"
-
-	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 // Main runs app in a window until the window closes and returns the
@@ -24,8 +23,8 @@ func Main(app App) int {
 	return 0
 }
 
-// Run opens the window, starts the app with its data in DataDir(app.ID)
-// and returns when the window closes, after the app's Stop.
+// Run starts the app with its data in DataDir(app.ID) and returns after
+// the primary window closes and the app stops.
 func Run(app App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("windows: %w", err)
@@ -43,15 +42,20 @@ func Run(app App) error {
 	if err != nil {
 		return err
 	}
-	w.controller = nativeframe.NewController(renderer, app, &fileWindow{window: w, dataDir: dir}, w.runner)
-	w.update()
+	w.start(dir)
 	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
-	w.controller.Start(dir)
 	if app.NotificationAreaIcon {
 		w.startNotificationIcon()
-		defer w.removeNotificationIcon()
 	}
-	return w.loop()
+	err = w.loop()
+	if !w.closing {
+		w.close()
+		// The loop already ended. Consume WM_QUIT from destroying the
+		// primary window so a later Run on this thread can start.
+		var msg message
+		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
+	}
+	return errors.Join(err, w.closeErr, w.appWindows.secondaryErr)
 }
 
 // DataDir is the app's private data directory, %LOCALAPPDATA%\<id>,

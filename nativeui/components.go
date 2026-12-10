@@ -356,7 +356,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 		return Action{}, invalidComponents(map[string]string{"row": "Choose an enabled row exposing this action."})
 	}
 	for _, definition := range screen.Actions {
-		if definition.ID == action {
+		if definition.ID == action && definition.WindowRoute == "" {
 			return definition, nil
 		}
 	}

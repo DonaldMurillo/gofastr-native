@@ -131,7 +131,7 @@ func inspectProfiles() []inspectProfile {
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "win32" {
-			setSupport(caps, "available", "files")
+			setSupport(caps, "available", "files", "secondary-windows")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
 			setSupport(caps, "available", "clipboard", "open-url", "sharing")
