@@ -106,6 +106,13 @@ func serviceFixture(t *testing.T, definition *ServiceRequest, handler ServiceRes
 
 func serviceFixtureForRenderer(t *testing.T, definition *ServiceRequest, handler ServiceRespond, disabled *atomic.Bool, renderer string, clipboardOperations ...string) (*Runtime, Command) {
 	t.Helper()
+	return serviceFixtureWithConnection(t, definition, handler, disabled, func(runtime *Runtime) string {
+		return serviceConnectionForRenderer(t, runtime, renderer, clipboardOperations...)
+	})
+}
+
+func serviceFixtureWithConnection(t *testing.T, definition *ServiceRequest, handler ServiceRespond, disabled *atomic.Bool, connect func(*Runtime) string) (*Runtime, Command) {
+	t.Helper()
 	app, err := New("/device", Route{Path: "/device", Screen: func(context.Context, Request) (Screen, error) {
 		actions := []Action{{ID: "start", Label: "Start"}}
 		if disabled != nil && disabled.Load() {
@@ -120,7 +127,7 @@ func serviceFixtureForRenderer(t *testing.T, definition *ServiceRequest, handler
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection := serviceConnectionForRenderer(t, runtime, renderer, clipboardOperations...)
+	connection := connect(runtime)
 	opened := serviceCommand(t, context.Background(), runtime, Command{Kind: "open", Connection: connection, Route: "/device"})
 	if opened.Error != nil {
 		t.Fatal(opened.Error)

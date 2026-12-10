@@ -137,6 +137,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));
+                caps.put(WindowBrightness.CAPABILITY, "available");
+                operations.put(WindowBrightness.CAPABILITY, Arrays.asList(WindowBrightness.SET, WindowBrightness.RESET));
                 if (!motionSensors.isEmpty()) {
                     caps.put(MotionSensors.CAPABILITY, "available");
                     operations.put(MotionSensors.CAPABILITY, motionSensors);
@@ -203,7 +205,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(frame.deferredResponse!=null){
                 JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
                 frame.deferredResponse=null;frame.deferredReply=null;
-                apply(frame,response,reply);
+                apply(frame,response,reply,WindowBrightness.INELIGIBLE,false);
             }
             if(current!=null)current.resumeComponents();
             if(!frame.busy)watch(frame);
@@ -219,11 +221,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (!focused && services != null) services.brightness.invalidate();
         if (events != null) events.motionVisibility(foreground && focused);
     }
 
     @Override protected void onPause() {
         foreground=false;
+        services.brightness.invalidate();
         if (events != null) events.motionVisibility(false);
         stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
@@ -343,32 +347,39 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", new JSONObject(capabilities));
         hello.put("operations", new JSONObject(operations));
         try {
-            JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
-            JSONObject error = result.optJSONObject("error");
-            if (error != null && "nativeui: invalid capability \"motion/v1\"".equals(error.optString("message"))) {
-                omitMotion(hello);
-                result = command(JSON.object("kind", "hello", "hello", hello));
-                error = result.optJSONObject("error");
+            while (true) {
+                JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
+                JSONObject error = result.optJSONObject("error");
+                if (error == null) return result;
+                String message = error.optString("message");
+                if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message) ||
+                        omitUnknownCapability(hello, MotionSensors.CAPABILITY, message)) continue;
+                if (!"nativeui: invalid capability \"lifecycle/v1\"".equals(message)) return result;
+                // A binding built against an older Go runtime can still render.
+                omitCapabilitiesBeforeLifecycle(hello);
+                if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
+                return command(JSON.object("kind", "hello", "hello", hello));
             }
-            if (error == null || !"nativeui: invalid capability \"lifecycle/v1\"".equals(error.optString("message"))) return result;
-            // A binding built against an older Go runtime can still render.
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            omitMotion(hello);
-            if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
-            hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
-            return command(JSON.object("kind", "hello", "hello", hello));
         } catch (Exception e) {
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
-            hello.getJSONObject("capabilities").remove("lifecycle/v1");
-            omitMotion(hello);
+            omitCapabilitiesBeforeLifecycle(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
     }
-    private static void omitMotion(JSONObject hello) throws Exception {
-        hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
-        hello.getJSONObject("operations").remove(MotionSensors.CAPABILITY);
+    private static boolean omitUnknownCapability(JSONObject hello, String capability, String message) throws Exception {
+        if (!message.equals("nativeui: invalid capability \"" + capability + "\"")) return false;
+        hello.getJSONObject("operations").remove(capability);
+        return hello.getJSONObject("capabilities").remove(capability) != null;
+    }
+    private static void omitCapabilitiesBeforeLifecycle(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove("lifecycle/v1");
+        for (String capability : new String[]{MotionSensors.CAPABILITY, WindowBrightness.CAPABILITY}) {
+            hello.getJSONObject("capabilities").remove(capability);
+            hello.getJSONObject("operations").remove(capability);
+        }
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));
@@ -432,7 +443,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(frame.screen.has("protection"))getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         stopWatch();
-        if(current!=null && current!=frame) { current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend();((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0); }
+        if(current!=null && current!=frame) {
+            services.brightness.invalidate();
+            current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend();
+            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
+        }
         current=frame;
         for(ArrayList<Frame> stack:stacks.values())for(Frame retained:stack)if(retained!=frame && retained.routeDialog!=null)retained.routeDialog.hide();
         if(frame.modal){
@@ -600,7 +615,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         mutate(f,"action",extras,extra,null,null);
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
+        mutate(f,kind,extras,extra,accepted,rejected,null);
+    }
+    private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt) {
         if(f.busy || f.retired || destroyed)return;
+        // Keep the originating focus period through Go admission and result settlement.
+        long generation = brightnessReceipt == null ? eligibleBrightnessGeneration(f) : brightnessReceipt;
         f.busy=true; stopWatch(); toolbar(); main.removeCallbacks(f.checkpointTask);
         String id=UUID.randomUUID().toString(); JSONObject req=request(f,kind); put(req,"requestId",id);
         if(extra!=null) { JSONObject values=req.optJSONObject("values"); for(Map.Entry<String,String> e:extra.entrySet())put(values,e.getKey(),e.getValue()); }
@@ -615,12 +635,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     JSONObject unknown=result.optJSONObject("error");
                     if(unknown!=null && unknown.optString("code").equals("validation") && (kind.equals("service-result") || kind.equals("file-result"))){
                         String key=kind.equals("service-result")?"serviceResult":"fileResult";JSONObject value=extras.optJSONObject(key);
-                        if(value!=null && value.optString("status").equals("completed")){f.busy=false;JSONObject failure=JSON.copy(extras);put(failure,key,JSON.object("status","failed"));mutate(f,kind,failure,null,null,null);return;}
+                        if(value!=null && value.optString("status").equals("completed")){f.busy=false;JSONObject failure=JSON.copy(extras);put(failure,key,JSON.object("status","failed"));mutate(f,kind,failure,null,null,null,brightnessReceipt);return;}
                     }
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);apply(f,response,settled,generation,brightnessReceipt!=null);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -636,7 +656,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision);
-                    if(response!=null) apply(f,response,settled);
+                    if(response!=null) apply(f,response,settled,generation,brightnessReceipt!=null);
                     if(f.checkpointDeferred) { f.checkpointDeferred=false; checkpoint(f,null); }
                     if(f==current && !f.busy && presentation==null && !services.busy())watch(f);
                 });
@@ -649,8 +669,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(response!=null && response.has("navigation")){response.remove("navigation");Map<String,String> ids=JSON.values(reply.optJSONObject("effectIds"));ack(f,ids.get("navigation"),"navigation/v1","cancelled");f.status("Your latest changes are still a draft.");}
         f.checkpointDeferred=true;
     }
-    private void apply(Frame f,JSONObject response,JSONObject reply) {
+    private long eligibleBrightnessGeneration(Frame frame) {
+        return frame == current && !frame.modal && foreground && hasWindowFocus() && !navigationPending && !isFinishing()
+                ? services.brightness.generation() : WindowBrightness.INELIGIBLE;
+    }
+    private void apply(Frame f,JSONObject response,JSONObject reply,long generation,boolean brightnessResult) {
         if(f.retired)return;
+        if (brightnessResult && response.has("announcement") &&
+                (generation == WindowBrightness.INELIGIBLE || generation != eligibleBrightnessGeneration(f))) {
+            // The service receipt still settles in Go after the window override ends.
+            response.remove("announcement");
+            String id = JSON.values(reply.optJSONObject("effectIds")).get("announcement");
+            ack(f,id,"announcement/v1","cancelled");
+        }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
@@ -674,7 +705,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String id=reply.optString("fileId");
             services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
-        if(response.has("service")) services.run(response.optJSONObject("service"),result -> mutate(f,"service-result",JSON.object("serviceId",reply.optString("serviceId"),"serviceResult",result),null,null,null));
+        if (response.has("service")) {
+            JSONObject service = response.optJSONObject("service");
+            JSONObject brightness = service.optJSONObject("brightness");
+            String id = reply.optString("serviceId");
+            if (brightness == null) {
+                services.run(service, result -> mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result),null,null,null));
+            } else if (!id.isEmpty()) {
+                long admitted = generation == eligibleBrightnessGeneration(f) ? generation : WindowBrightness.INELIGIBLE;
+                services.runBrightness(brightness, admitted, result ->
+                        mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result),null,null,null,admitted));
+            }
+        }
         if(nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void ack(Frame f,String id,String capability,String status) {

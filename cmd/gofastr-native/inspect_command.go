@@ -25,6 +25,7 @@ import (
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
@@ -100,7 +101,7 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "window-brightness")
 	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
@@ -115,8 +116,9 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
-			string(nativeui.CapabilityCalendar):   {string(calendar.Edit)},
-			string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
+			string(nativeui.CapabilityCalendar):         {string(calendar.Edit)},
+			string(nativeui.CapabilityDeviceInfo):       {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
+			string(nativeui.CapabilityWindowBrightness): {string(brightness.Set), string(brightness.Reset)},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},

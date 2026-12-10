@@ -169,7 +169,8 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
-		nativeui.CapabilityFiles: {nativeui.FileStreamOperation},
+		nativeui.CapabilityFiles:            {nativeui.FileStreamOperation},
+		nativeui.CapabilityWindowBrightness: {"set", "reset"},
 	})
 	dispatched := map[string]bool{}
 	for _, destination := range reachable(t, app) {

@@ -60,6 +60,7 @@ const (
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
 	CapabilitySpeechRecognition Capability = "speech-recognition/v1"
+	CapabilityWindowBrightness  Capability = "window-brightness/v1"
 )
 
 // Support distinguishes a service from an explicitly disclosed fallback.
@@ -220,6 +221,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilityWindowBrightness: true,
 }
 
 // EffectStatus describes an observed platform outcome, including user cancellation.

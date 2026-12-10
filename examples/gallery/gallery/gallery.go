@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -128,6 +129,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			{ID: "calendar", Title: "Add to calendar", Destination: "/device/calendar"},
 			{ID: "contacts", Title: "Contacts", Subtitle: "Choose one phone number", Destination: "/device/contacts"},
 			{ID: "clipboard", Title: "Clipboard", Destination: "/device/clipboard"},
+			{ID: "brightness", Title: "Window brightness", Destination: "/device/brightness"},
 			{ID: "share-text", Title: "System share", Destination: "/device/share-text"},
 			{ID: "protected", Title: "Protected screen", Destination: "/device/protected"},
 			{ID: "more", Title: "More device features", Destination: "/device/more"},
@@ -137,6 +139,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Capability matrix", Text: Matrix(ctx)}, nil
 		}},
 		filesRoute(called),
+		brightnessRoute(),
 		serviceRoute("/device/calendar", "Add to calendar", "Opens an editable one-hour event. Closing the editor does not confirm a save.", "calendar", "Add to calendar", nativeui.CapabilityCalendar, nativeui.ServiceRequest{ID: "calendar", Calendar: &calendar.Request{Operation: calendar.Edit}}, called),
 		contactsRoute(demo),
 		serviceRoute("/device/clipboard", "Clipboard", "Copies a fixed sentence to the clipboard. The result shows the status the OS reported.", "copy", "Copy text",
@@ -159,6 +162,36 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	}
 	routes = append(routes, navigationRoutes(called)...)
 	return platformApp(routes)
+}
+
+func brightnessRoute() nativeui.Route {
+	return nativeui.Route{
+		Path: "/device/brightness",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title:    "Window brightness",
+				Text:     "Set this window to 40% brightness. Reset restores the previous brightness. Leaving this screen also resets it.",
+				Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityWindowBrightness}},
+				Actions: []nativeui.Action{
+					{ID: "reset-brightness", Label: "Reset", Leading: true},
+					{ID: "set-brightness", Label: "Set to 40%", Primary: true},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"set-brightness": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "brightness", Brightness: &brightness.Request{Operation: brightness.Set, Percent: new(40)}}}, nil
+			},
+			"reset-brightness": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "brightness", Brightness: &brightness.Request{Operation: brightness.Reset}}}, nil
+			},
+		},
+		Services: map[string]nativeui.ServiceRespond{
+			"brightness": func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+				return nativeui.Result{Announcement: result.Message}, nil
+			},
+		},
+	}
 }
 
 func contactsRoute(demo *state) nativeui.Route {
@@ -729,7 +762,7 @@ var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nat
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
-	nativeui.CapabilityCalendar, nativeui.CapabilityAR}
+	nativeui.CapabilityCalendar, nativeui.CapabilityAR, nativeui.CapabilityWindowBrightness}
 
 func demoImages() ([]nativeui.Image, error) {
 	draw := func(pixel func(x, y int) color.Color) ([]byte, error) {
