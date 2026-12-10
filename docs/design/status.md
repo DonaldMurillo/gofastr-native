@@ -1573,6 +1573,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - On Windows, `nativeui.Action.Shortcut` invokes screen actions from
   the focused pane or active sheet. See the [contract and Windows test
   coverage](#windows-native-renderer).
+- On Windows, `nativeui.Screen.AppMenu` shows the top screen's native menu
+  bar, including when the top screen is beside its list. A sheet, prompt
+  or pending command disables the bar. Selecting an item uses the screen's
+  current editor values. Notes offers Save note and Export in its File menu.
+  A Windows fixture selected menu items through the system menu loop on a
+  private desktop. It checked draft submission, modal ownership and release
+  of replaced menu handles. An opt-in DirectX fixture at 150% display
+  scaling kept the client and framebuffer sizes and editor focus through
+  menu attachment, selection and removal. Interactive GPU menu use, GPU
+  hardware and assistive technology acceptance: NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
