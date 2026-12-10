@@ -90,20 +90,29 @@ func arRoute() nativeui.Route {
 	return nativeui.Route{
 		Path: Root(),
 		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
-			if contract, ok := nativeui.RendererContract(ctx); !ok || contract.Capabilities[nativeui.CapabilityAR] != nativeui.SupportAvailable {
+			contract, ok := nativeui.RendererContract(ctx)
+			if !ok || contract.Capabilities[nativeui.CapabilityAR] != nativeui.SupportAvailable {
 				return nativeui.Screen{
 					Title: "Augmented reality",
-					Text:  "Native AR is unavailable in this build. Enable ARCore in a native Android build to check support and place anchors.",
+					Text:  "Native AR is unavailable in this build. Use the UIKit renderer on iOS or enable ARCore in a native Android build.",
 				}, nil
+			}
+			actions := []nativeui.Action{{ID: "check", Label: "Check availability"}}
+			text := "Check availability without opening the camera."
+			if contract.OperationSupport(nativeui.CapabilityAR, string(ar.Place)) == nativeui.SupportAvailable || contract.Renderer == "android" {
+				actions = append(actions, nativeui.Action{ID: "place", Label: "Place an anchor", Primary: true})
+				text += " Place one anchor on a real surface. Camera frames stay on this device and are discarded."
+			} else {
+				text += " Placement needs a device with ARKit world tracking and camera purpose text in the app."
+			}
+			if contract.Renderer == "android" {
+				text += " ARCore is provided by Google. Its use is subject to the Google Terms of Service and Google Privacy Policy."
 			}
 			return nativeui.Screen{
 				Title:    "Augmented reality",
-				Text:     "Check availability without opening the camera, or place one anchor on a real surface. Camera frames are not saved or sent to Go. ARCore is provided by Google. Its use is subject to the Google Terms of Service and Google Privacy Policy.",
+				Text:     text,
 				Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityAR}},
-				Actions: []nativeui.Action{
-					{ID: "check", Label: "Check availability"},
-					{ID: "place", Label: "Place an anchor", Primary: true},
-				},
+				Actions:  actions,
 			}, nil
 		},
 		Actions:  map[string]nativeui.Handle{"check": action(ar.Check), "place": action(ar.Place)},

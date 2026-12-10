@@ -196,7 +196,7 @@ The profiles are assumptions taken from renderer source, not device measurements
 
 | Profile | Renderer | Assumed capabilities |
 |---|---|---|
-| `uikit` | uikit | Core UIKit screens and built-in services such as device and network snapshots, text-to-speech, contacts, notifications, and purchases. Assumes iOS 16+ without opt-ins, camera or extensions. |
+| `uikit` | uikit | Core UIKit screens and built-in services such as device and network snapshots, AR availability, text-to-speech, contacts, notifications, and purchases. Assumes iOS 16+ without opt-ins, camera or extensions. |
 | `android` | android | Core Android screens and built-in services such as device info, clipboard, notifications and calendar `edit`. Assumes no opt-ins, optional providers or extensions. |
 | `webview` | webview | Navigation, editor, drafts, announcement, presentation and live reads. Sheets, share and files as fallback. Assumes the bundled file adapter, with no services host or optional browser APIs. |
 | `minimal` | webview | navigation and editor only. |

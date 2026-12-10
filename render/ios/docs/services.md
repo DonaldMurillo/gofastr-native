@@ -10,6 +10,17 @@ stops and UIKit dismisses it. A permission sheet can temporarily make the scene
 inactive. Wait for it to become active before continuing authorization or
 starting audio. Cancel on backgrounding and ignore retired provider callbacks.
 
+## Local augmented reality
+
+The [UIKit AR service](../../../docs/ios-ar.md) advertises a camera-free
+`check` and gates `place` on hardware and camera purpose text. Each placement
+uses the shared foreground slot. Start world tracking after authorization on
+the active scene. Retain the pending request through transient permission
+inactivity. On background, interruption or dismissal, end the placement
+without restarting the session. The controller fences callbacks by session and
+anchor identity, pauses and detaches the AR view, then lets the shared runner
+dismiss and report the result.
+
 ## Barcode scanner
 
 `GofastrScanner.swift` offers `image` through PHPicker and Vision, and `live`
