@@ -1,19 +1,24 @@
 package windows
 
 import (
+	"slices"
 	"strconv"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 )
 
 const (
-	wmNotificationIcon = 0x8002 // WM_APP + 2
-	nimAdd             = 0
-	nimDelete          = 2
-	nimSetFocus        = 3
-	nimSetVersion      = 4
-	notifyIconVersion4 = 4
+	wmNotificationIcon        = 0x8002 // WM_APP + 2
+	nimAdd                    = 0
+	nimDelete                 = 2
+	nimSetFocus               = 3
+	nimSetVersion             = 4
+	notifyIconVersion4        = 4
+	notificationMenuSeparator = 0x0800 // MF_SEPARATOR
 )
 
 var (
@@ -57,7 +62,7 @@ type notificationIcon struct {
 	taskbarCreated uint32
 	notify         func(uint32, *notifyIconData) bool
 	added          bool
-	menuOpen       bool
+	menu           *notificationMenu
 	generation     uint64
 }
 
@@ -145,45 +150,123 @@ func (w *window) notificationIconMessage(msg uint32, lparam uintptr) bool {
 	if msg != wmNotificationIcon {
 		return false
 	}
-	switch notificationEvent(lparam, icon.added, icon.menuOpen) {
+	switch notificationEvent(lparam, icon.added, icon.menu != nil) {
 	case openNotificationWindow:
 		w.notificationIconCommand(notificationOpen)
 	case showNotificationMenu:
-		w.notificationIconMenu()
+		w.notificationIconMenu(trackNotificationMenu)
 	}
 	return true
 }
 
-func (w *window) notificationIconMenu() {
+func (w *window) notificationIconMenu(track func(menu, owner, iconWindow uintptr) uintptr) {
 	owner := w.dialogOwner()
 	if !isWindowEnabled(owner) {
 		w.activate()
 		return
 	}
-	menu, _, _ := createPopupMenu.Call()
+	icon := w.notificationIcon
+	p := winmenu.Pane(w.frame)
+	popup := &notificationMenu{owner: owner, key: p.Key, level: p.Level}
+	if owner == w.hwnd && w.menuState().CanDispatch() {
+		popup.entries = slices.Clone(p.NotificationAreaMenu)
+	}
+	menu := makeNotificationPopup(popup.entries)
 	if menu == 0 {
 		return
 	}
-	appendMenu.Call(menu, 0, notificationOpen, uintptr(unsafe.Pointer(wide("&Open"))))
-	appendMenu.Call(menu, 0, notificationClose, uintptr(unsafe.Pointer(wide("&Close"))))
-	anchor := notificationIconAnchor(w.hwnd)
-	icon := w.notificationIcon
 	generation := icon.generation
-	icon.menuOpen = true
+	icon.menu = popup
+	defer func() { icon.menu = nil }()
+	choice := track(menu, owner, w.hwnd)
+	destroyMenu.Call(menu)
+	selection := func() notificationAction {
+		return notificationMenuAction(choice, w.notificationIcon == icon, icon.added, icon.generation, generation)
+	}
+	switch selection() {
+	case focusNotificationIcon:
+		data := newNotifyIconData(w.hwnd)
+		icon.notify(nimSetFocus, &data)
+	case openNotificationWindow, closeNotificationWindow:
+		w.notificationIconCommand(choice)
+	case selectNotificationScreenAction:
+		currentAction := func() string {
+			if selection() != selectNotificationScreenAction {
+				return ""
+			}
+			return popup.action(choice, winmenu.Pane(w.frame), w.dialogOwner(), w.menuState())
+		}
+		if currentAction() == "" {
+			return
+		}
+		// Restoring can change the pane layout. Read the controls before it does.
+		controller := w.acting()
+		if currentAction() == "" {
+			return
+		}
+		w.activate()
+		if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 || !isVisible(w.hwnd) {
+			return
+		}
+		if id := currentAction(); id != "" {
+			controller.Action(popup.level, id)
+		}
+	}
+}
+
+func makeNotificationPopup(entries []nativeui.MenuEntry) uintptr {
+	menu, _, _ := createPopupMenu.Call()
+	if menu == 0 {
+		return 0
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			destroyMenu.Call(menu)
+		}
+	}()
+	if !winmenu.AppendText(menu, 0, notificationOpen, "&Open") {
+		return 0
+	}
+	if len(entries) > 0 {
+		if ok, _, _ := appendMenu.Call(menu, notificationMenuSeparator, 0, 0); ok == 0 {
+			return 0
+		}
+		for i, entry := range entries {
+			if !winmenu.AppendLabel(menu, 0, uintptr(notificationFirstAction+i), entry.Label) {
+				return 0
+			}
+		}
+		if ok, _, _ := appendMenu.Call(menu, notificationMenuSeparator, 0, 0); ok == 0 {
+			return 0
+		}
+	}
+	complete = winmenu.AppendText(menu, 0, notificationClose, "&Close")
+	if !complete {
+		return 0
+	}
+	return menu
+}
+
+func trackNotificationMenu(menu, owner, iconWindow uintptr) uintptr {
+	anchor := notificationIconAnchor(iconWindow)
 	// TrackPopupMenu requires a foreground owner and a posted message
 	// afterward so it dismisses on outside clicks and can reopen.
 	setForegroundWindow.Call(owner)
 	choice, _, _ := trackPopupMenu.Call(menu, 0x100|0x80|0x20|0x02, // RETURNCMD | NONOTIFY | BOTTOMALIGN | RIGHTBUTTON
 		uintptr(anchor.X), uintptr(anchor.Y), 0, owner, 0)
 	postMessage.Call(owner, 0, 0, 0) // WM_NULL
-	destroyMenu.Call(menu)
-	icon.menuOpen = false
-	switch notificationMenuAction(choice, w.notificationIcon == icon, icon.added, icon.generation, generation) {
-	case focusNotificationIcon:
-		data := newNotifyIconData(w.hwnd)
-		icon.notify(nimSetFocus, &data)
-	case openNotificationWindow, closeNotificationWindow:
-		w.notificationIconCommand(choice)
+	return choice
+}
+
+// The popup runs a nested message loop. Once an action loses its screen or
+// owner, the old popup cannot dispatch it even if that state returns.
+func (w *window) invalidateNotificationMenu() {
+	if icon := w.notificationIcon; icon != nil && icon.menu != nil && len(icon.menu.entries) > 0 {
+		m := icon.menu
+		if !m.matches(winmenu.Pane(w.frame), w.dialogOwner(), w.menuState()) {
+			m.stale = true
+		}
 	}
 }
 
