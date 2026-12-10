@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"golang.org/x/sys/windows"
 )
 
@@ -73,15 +74,7 @@ var (
 	setCapture       = user32.NewProc("SetCapture")
 	releaseCapture   = user32.NewProc("ReleaseCapture")
 	getKeyState      = user32.NewProc("GetKeyState")
-	openClipboard    = user32.NewProc("OpenClipboard")
-	closeClipboard   = user32.NewProc("CloseClipboard")
-	emptyClipboard   = user32.NewProc("EmptyClipboard")
-	setClipboardData = user32.NewProc("SetClipboardData")
 	getModule        = kernel32.NewProc("GetModuleHandleW")
-	globalAlloc      = kernel32.NewProc("GlobalAlloc")
-	globalLock       = kernel32.NewProc("GlobalLock")
-	globalUnlock     = kernel32.NewProc("GlobalUnlock")
-	globalFree       = kernel32.NewProc("GlobalFree")
 	stockObject      = gdi32.NewProc("GetStockObject")
 	initControls     = windows.NewLazySystemDLL("comctl32.dll").NewProc("InitCommonControlsEx")
 	setDPIAwareness  = user32.NewProc("SetProcessDpiAwarenessContext")
@@ -559,7 +552,7 @@ func (w *nativeWindow) copyMessage() {
 	if text == "" {
 		return
 	}
-	if writeClipboard(w.hwnd, text) {
+	if winhost.WriteClipboard(w.hwnd, text) {
 		setText(w.status, "Message copied")
 	} else {
 		setText(w.status, "Could not copy the message")
