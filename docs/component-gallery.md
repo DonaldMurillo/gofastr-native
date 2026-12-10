@@ -41,6 +41,10 @@ In the Windows GPU window, drop the exported file from Explorer onto the
 Files pane to run the same import and check the digest again. The pane
 accepts one file up to 64 MiB.
 
+On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
+Progress indicator**. Focus **Advance** and press it to step from zero to
+four files copied. The next press resets the bar. Focus stays on the button.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -55,6 +59,7 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | All field kinds and styles; Validate and Save | editor |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -76,7 +81,11 @@ The root has four tabs.
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
 
-A screen whose requirement the renderer lacks is refused before any handler runs. Under the `webview` profile of `gofastr-native inspect`, `/device/protected`, `/device/clipboard` and `/device/share-text` are refused for privacy, clipboard and sharing. `TestInspectGalleryUnderSyntheticProfiles` checks this.
+A screen whose requirement the renderer lacks is refused before any handler
+runs. Under the `webview` profile of `gofastr-native inspect`,
+`/device/protected`, `/device/clipboard`, `/device/share-text` and
+`/gallery/progress` are refused for privacy, clipboard, sharing and progress.
+`TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests
 

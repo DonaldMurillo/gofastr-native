@@ -42,10 +42,11 @@ const MatrixFooter = "Advertised by this renderer build. Not proof of device sup
 func New() (*nativeui.App, error) { return newApp(nil) }
 
 type state struct {
-	mu      sync.Mutex
-	saved   map[string]string
-	version int
-	changed chan struct{}
+	mu       sync.Mutex
+	saved    map[string]string
+	version  int
+	progress int32
+	changed  chan struct{}
 }
 
 // newApp registers every route. onCall, when set, observes each application
@@ -66,10 +67,12 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
 			nativeui.Row{ID: "document", Title: "Document form", Subtitle: "Document style with a details section", Icon: nativeui.IconFile, Destination: "/gallery/document"},
+			nativeui.Row{ID: "progress", Title: "Progress indicator", Destination: "/gallery/progress"},
 			nativeui.Row{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
 			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
 		), called),
 		fieldsRoute(demo, called),
+		progressRoute(demo, called),
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
@@ -303,6 +306,25 @@ func unknownRoute(called func(string)) nativeui.Route {
 const browseRows, pageSize = 60, 20
 
 func rowTitle(number int) string { return fmt.Sprintf("Row %02d", number) }
+
+func progressRoute(demo *state, called func(string)) nativeui.Route {
+	const total = 4
+	return nativeui.Route{Path: "/gallery/progress", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called("/gallery/progress screen")
+		demo.mu.Lock()
+		value := demo.progress
+		demo.mu.Unlock()
+		return nativeui.Screen{Title: "Progress indicator", Prompt: "Advance through a simulated file copy.",
+			Progress: &nativeui.Progress{Label: "Files copied", Value: value, Max: total},
+			Actions:  []nativeui.Action{{ID: "advance", Label: "Advance", Primary: true}}}, nil
+	}, Actions: map[string]nativeui.Handle{"advance": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		called("/gallery/progress advance")
+		demo.mu.Lock()
+		demo.progress = (demo.progress + 1) % (total + 1)
+		demo.mu.Unlock()
+		return nativeui.Result{}, nil
+	}}}
+}
 
 func browseRoute(called func(string)) nativeui.Route {
 	return nativeui.Route{Path: "/lists/browse", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
@@ -700,7 +722,7 @@ func Matrix(ctx context.Context) string {
 var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
-	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
+	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
 	nativeui.CapabilityCalendar, nativeui.CapabilityAR}
 
 func demoImages() ([]nativeui.Image, error) {

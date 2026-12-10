@@ -112,6 +112,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		declarations[renderer] = facts
 	}
 	declarations["windows-gpu"] = maps.Clone(declarations["gpu"])
+	declarations["windows-gpu"][constants["CapabilityProgress"]] = "available"
 	for capability := range windowsOperations {
 		declarations["win32"][capability] = "available"
 		declarations["windows-gpu"][capability] = "available"

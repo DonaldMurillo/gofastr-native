@@ -19,6 +19,7 @@ type Screen struct {
 	List        *List                 `json:"list,omitempty"`
 	Form        *Form                 `json:"form,omitempty"`
 	Text        string                `json:"text,omitempty"`
+	Progress    *Progress             `json:"progress,omitempty"`
 	FilePreview *FilePreview          `json:"filePreview,omitempty"`
 	Images      []Image               `json:"images,omitempty"`
 	Attachments []Attachment          `json:"attachments,omitempty"`
@@ -34,6 +35,15 @@ type Screen struct {
 	// a StreamPick. Commit imported content in the file continuation. The
 	// action's button still opens the file picker.
 	FileDropAction string `json:"fileDropAction,omitempty"`
+}
+
+// Progress is a read-only, determinate indicator. Label names the task.
+// Value counts completed units from zero through Max, which must be positive.
+// A screen can show progress alone or above its other content.
+type Progress struct {
+	Label string `json:"label"`
+	Value int32  `json:"value"`
+	Max   int32  `json:"max"`
 }
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app
