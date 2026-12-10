@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 )
@@ -26,11 +27,18 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 		if field.Kind != "number" && field.Number != nil {
 			return errors.New("nativeui: only number fields accept numeric bounds")
 		}
+		if field.ReadOnly && field.Kind != FieldSecureText {
+			return errors.New("nativeui: only secure text fields accept read-only mode")
+		}
 		if field.Kind != "slider" && field.Slider != nil {
 			return errors.New("nativeui: only slider fields accept a slider range")
 		}
 		switch field.Kind {
 		case "text", "multiline", "toggle", "date", "time":
+		case FieldSecureText:
+			if !form || field.Value != "" {
+				return errors.New("nativeui: secure text fields require a form and an empty initial value")
+			}
 		case "number":
 			if !form || field.Number == nil {
 				return errors.New("nativeui: number fields require a form and numeric bounds")
@@ -85,6 +93,10 @@ func fieldValueError(field Field, value string, required bool) string {
 		return "Required."
 	}
 	switch field.Kind {
+	case FieldSecureText:
+		if !utf8.ValidString(value) || strings.ContainsAny(value, "\x00\r\n") {
+			return "Enter text on one line."
+		}
 	case "number":
 		if _, _, err := field.Number.Parse(value); err != nil {
 			return err.Error()
@@ -114,6 +126,14 @@ func fieldValueError(field Field, value string, required bool) string {
 }
 
 func validateList(list List, actions map[string]Handle) error {
+	if list.ReorderAction != "" {
+		if !behavior.SafeToken(list.ReorderAction) || actions[list.ReorderAction] == nil {
+			return errors.New("nativeui: invalid or undeclared list reorder action")
+		}
+		if list.Paging != nil || list.Selection != nil || list.SearchKey != "" || len(list.Filters) != 0 || len(list.Sections) != 0 {
+			return errors.New("nativeui: reordering requires a list without paging, multi-selection, search, filters or sections")
+		}
+	}
 	keys := make(map[string]bool)
 	if list.SearchKey != "" {
 		if !behavior.SafeToken(list.SearchKey) || list.SearchKey == "row" {
@@ -124,10 +144,20 @@ func validateList(list List, actions map[string]Handle) error {
 	if err := validateFields(list.Filters, keys, false); err != nil {
 		return err
 	}
+	if len(list.Sections) != 0 && len(list.Rows) != 0 {
+		return errors.New("nativeui: a list cannot have both rows and sections")
+	}
+	sections := make(map[string]bool)
+	for _, section := range list.Sections {
+		if !behavior.SafeToken(section.ID) || sections[section.ID] || strings.TrimSpace(section.Header) == "" || strings.ContainsAny(section.Header, "\x00\r\n") {
+			return errors.New("nativeui: invalid or duplicate list section")
+		}
+		sections[section.ID] = true
+	}
 	available := make(map[string]bool)
-	for _, row := range list.Rows {
+	for _, row := range list.OrderedRows() {
 		rowActions := append(append([]RowAction(nil), row.LeadingActions...), row.TrailingActions...)
-		if row.ID != "" || list.Selection != nil || len(rowActions) != 0 {
+		if row.ID != "" || list.ReorderAction != "" || len(list.Sections) != 0 || list.Selection != nil || len(rowActions) != 0 {
 			if !behavior.SafeToken(row.ID) {
 				return errors.New("nativeui: invalid row ID")
 			}
@@ -159,7 +189,7 @@ func validateList(list List, actions map[string]Handle) error {
 		}
 		seen := make(map[string]bool)
 		for _, action := range rowActions {
-			if !behavior.SafeToken(action.ID) || actions[action.ID] == nil || seen[action.ID] || strings.TrimSpace(action.Label) == "" || action.Role != "" && action.Role != "destructive" || action.Role == "destructive" && action.FullSwipe {
+			if !behavior.SafeToken(action.ID) || action.ID == list.ReorderAction || actions[action.ID] == nil || seen[action.ID] || strings.TrimSpace(action.Label) == "" || action.Role != "" && action.Role != "destructive" || action.Role == "destructive" && action.FullSwipe {
 				return errors.New("nativeui: invalid, undeclared, or duplicate row action")
 			}
 			seen[action.ID] = true
@@ -196,6 +226,9 @@ func componentValues(screen *Screen) error {
 	}
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText {
+				continue
+			}
 			if value, exists := values[field.Key]; !exists {
 				values[field.Key] = field.Value
 			} else if field.Disabled && value != field.Value {
@@ -211,7 +244,7 @@ func componentValues(screen *Screen) error {
 		list := *screen.List
 		for _, field := range list.Filters {
 			if value, exists := values[field.Key]; exists {
-				if failure := validateFieldSubmission([]Field{field}, map[string]string{field.Key: value}, false); len(failure) != 0 {
+				if failure := validateFieldSubmission([]Field{field}, map[string]string{field.Key: value}, false, false); len(failure) != 0 {
 					return invalidComponents(failure)
 				}
 			}
@@ -255,9 +288,12 @@ func componentValues(screen *Screen) error {
 	return nil
 }
 
-func validateFieldSubmission(fields []Field, values map[string]string, required bool) map[string]string {
+func validateFieldSubmission(fields []Field, values map[string]string, required, submitSecure bool) map[string]string {
 	failures := make(map[string]string)
 	for _, field := range fields {
+		if field.Kind == FieldSecureText && !submitSecure {
+			continue
+		}
 		value, exists := values[field.Key]
 		if !exists {
 			value = field.Value
@@ -265,6 +301,10 @@ func validateFieldSubmission(fields []Field, values map[string]string, required 
 		if field.Disabled {
 			if value != field.Value {
 				failures[field.Key] = "This control is disabled."
+			}
+		} else if field.ReadOnly {
+			if value != field.Value {
+				failures[field.Key] = "This control is read-only."
 			}
 		} else if message := fieldValueError(field, value, required); message != "" {
 			failures[field.Key] = message
@@ -278,8 +318,9 @@ func invalidComponents(fields map[string]string) *ActionError {
 }
 
 func listRows(list List) map[string]bool {
-	available := make(map[string]bool, len(list.Rows))
-	for _, row := range list.Rows {
+	rows := list.OrderedRows()
+	available := make(map[string]bool, len(rows))
+	for _, row := range rows {
 		available[row.ID] = !row.Disabled
 	}
 	return available
@@ -306,7 +347,17 @@ func authorizedQuery(screen Screen) map[string]string {
 	return values
 }
 
-func submittedComponents(screen Screen, action string, submitted map[string]string) (map[string]string, Action, error) {
+func omitSecureValues(screen Screen, values map[string]string) {
+	if screen.Form != nil {
+		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText {
+				delete(values, field.Key)
+			}
+		}
+	}
+}
+
+func submittedComponents(screen Screen, action string, submitted map[string]string, submitSecure bool) (map[string]string, Action, error) {
 	values := maps.Clone(screen.Values)
 	if values == nil {
 		values = make(map[string]string)
@@ -315,15 +366,19 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 	failures := make(map[string]string)
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText && !submitSecure {
+				delete(values, field.Key)
+				continue
+			}
 			if _, exists := submitted[field.Key]; !exists {
 				values[field.Key] = field.Value
 			}
 		}
-		maps.Copy(failures, validateFieldSubmission(screen.Form.Fields, values, true))
+		maps.Copy(failures, validateFieldSubmission(screen.Form.Fields, values, true, submitSecure))
 	}
 	if screen.List != nil {
 		list := screen.List
-		maps.Copy(failures, validateFieldSubmission(list.Filters, values, true))
+		maps.Copy(failures, validateFieldSubmission(list.Filters, values, true, false))
 		query := collectionQuery(screen)
 		nextQuery := maps.Clone(query)
 		for key := range nextQuery {
@@ -358,7 +413,7 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 	definition, err := availableAction(screen, action, values)
 	if err != nil {
 		var failure *ActionError
-		if errors.As(err, &failure) {
+		if errors.As(err, &failure) && len(failure.Fields) != 0 {
 			maps.Copy(failures, failure.Fields)
 		} else {
 			return nil, Action{}, err
@@ -371,10 +426,13 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 }
 
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {
+	if screen.isReorderAction(action) {
+		return screen.List.moveAction(values)
+	}
 	identifier, rowSubmitted := values["row"]
 	if rowSubmitted {
 		if screen.List != nil {
-			for _, row := range screen.List.Rows {
+			for _, row := range screen.List.OrderedRows() {
 				if row.ID != identifier || row.Disabled {
 					continue
 				}
@@ -395,7 +453,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 		}
 	}
 	if screen.List != nil {
-		for _, row := range screen.List.Rows {
+		for _, row := range screen.List.OrderedRows() {
 			for _, candidates := range [][]RowAction{row.LeadingActions, row.TrailingActions} {
 				for _, candidate := range candidates {
 					if candidate.ID == action {

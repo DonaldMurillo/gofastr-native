@@ -5,6 +5,7 @@ const (
 	mediaImage
 	mediaLabel
 	mediaText
+	mediaPDFButton
 )
 
 // previewEscape lets a read-only multiline preview dismiss its sheet even

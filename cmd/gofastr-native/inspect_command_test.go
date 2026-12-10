@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var slider inspectScreen
+		var slider, reorder inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -773,16 +773,27 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/gallery/slider" {
 				slider = screen
 			}
+			if screen.Pattern == "/lists/reorder" {
+				reorder = screen
+			}
 		}
 		if result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
 				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
 			}
+			if reorder.Status != "ok" || reorder.Outline == nil {
+				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
+			}
 		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
 			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
 	}
-	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1"} {
+	for pattern, capability := range map[string]string{
+		"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
+		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1",
+		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1",
+		"/gallery/rich-text": "rich-text/v1",
+	} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
 		}
@@ -796,7 +807,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 }
 
 func TestInspectWindowsFormFieldProfiles(t *testing.T) {
-	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1"} {
+	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1", "secure-text": "secure-text-field/v1"} {
 		if !slices.Contains(inspectFieldKinds, kind) {
 			t.Errorf("%s fields are missing from inspect output", kind)
 		}
@@ -806,6 +817,27 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInspectRichTextProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			t.Errorf("%s: unexpected rich text support", profile.Name)
+		}
+	}
+}
+
+func TestInspectAppKitSharingProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "appkit" {
+			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text"}) ||
+				profile.Caps["share/v1"] == "available" {
+				t.Fatalf("AppKit should advertise only the typed text share: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AppKit profile")
 }
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {

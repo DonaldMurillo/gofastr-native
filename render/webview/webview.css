@@ -119,6 +119,7 @@
 [data-gfw-file] .gfw-file-hint { color: var(--color-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 [data-gfw-file] label { display: block; margin-block: 1rem .5rem; }
 [data-gfw-file-input], [data-gfw-scan-input] { display: block; max-width: 100%; min-height: var(--gfm-target, 44px); font: inherit; color: var(--color-text); }
+[data-gfw-scan-preview] { display: block; width: 100%; max-height: 50dvh; object-fit: contain; }
 [data-gfw-file] .gfw-file-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-block-start: 1rem; }
 [data-gfw-file-cancel] { color: var(--color-text-muted); }
 .gfw-attachments { min-width: 0; margin-block: 1rem; }
@@ -148,6 +149,22 @@
 .gfw-collection-tools { flex-wrap: wrap; }
 [data-gfw-screen][data-gfw-selecting="true"] .gfm-fab { display: none; }
 [data-gfw-screen] .gfw-row[data-gfw-disabled="true"] .gfm-row { opacity: 1; }
+[data-gfw-map] { max-width: 768px; margin-block: 1rem; }
+[data-gfw-map] [hidden] { display: none !important; }
+[data-gfw-map-viewport] { position: relative; height: 360px; overflow: hidden; border-radius: var(--gfm-radius); background: var(--color-surface-soft); }
+[data-gfw-map-viewport] img { position: absolute; width: 256px; height: 256px; max-width: none; pointer-events: none; }
+[data-gfw-map-pin] { position: absolute; transform: translate(-50%, -50%); width: 44px; height: 44px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+[data-gfw-map-pin]::before { content: ""; display: block; width: 18px; height: 18px; margin: auto; border: 3px solid white; border-radius: 50%; background: #194faa; box-shadow: 0 0 0 1px #142540; }
+[data-gfw-map-pin][aria-pressed="true"] { z-index: 1; }
+[data-gfw-map-pin][aria-pressed="true"]::before { width: 24px; height: 24px; background: #9e3026; }
+[data-gfw-map-attribution], [data-gfw-map-status] { margin: .375rem 0; color: var(--color-text-muted); font-size: .875rem; overflow-wrap: anywhere; }
+[data-gfw-map-status]:empty { margin: 0; }
+[data-gfw-map] label { display: grid; gap: .25rem; margin-top: .75rem; }
+[data-gfw-map] select, [data-gfw-map-open] { max-width: 100%; min-height: var(--gfm-target, 44px); padding: .5rem; border: 1px solid var(--color-border); border-radius: .5rem; font: inherit; color: var(--color-text); background: var(--color-surface); }
+[data-gfw-map-callout] { margin-top: .75rem; padding: .75rem; border-radius: .5rem; background: var(--color-surface-soft); overflow-wrap: anywhere; }
+[data-gfw-map-callout] p { margin: .25rem 0; }
+[data-gfw-map-open] { display: block; margin-top: .5rem; color: var(--color-primary); }
+[data-gfw-map] :focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
 /* The Mac: tabs as a sidebar beside the content, Mac-sized controls. */
 [data-gfw-screen]:has([data-gfm-platform="macos"] .gfw-tabs) { padding-bottom: 0; }
 [data-gfm-platform="macos"]:has(.gfw-tabs) { padding-inline-start: 13.5rem; }

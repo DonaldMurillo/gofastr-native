@@ -12,6 +12,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
@@ -107,6 +108,13 @@ func serviceFixture(t *testing.T, definition *ServiceRequest, handler ServiceRes
 
 func serviceFixtureForRenderer(t *testing.T, definition *ServiceRequest, handler ServiceRespond, disabled *atomic.Bool, renderer string, clipboardOperations ...string) (*Runtime, Command) {
 	t.Helper()
+	return serviceFixtureWithConnection(t, definition, handler, disabled, func(runtime *Runtime) string {
+		return serviceConnectionForRenderer(t, runtime, renderer, clipboardOperations...)
+	})
+}
+
+func serviceFixtureWithConnection(t *testing.T, definition *ServiceRequest, handler ServiceRespond, disabled *atomic.Bool, connect func(*Runtime) string) (*Runtime, Command) {
+	t.Helper()
 	app, err := New("/device", Route{Path: "/device", Screen: func(context.Context, Request) (Screen, error) {
 		actions := []Action{{ID: "start", Label: "Start"}}
 		if disabled != nil && disabled.Load() {
@@ -121,7 +129,7 @@ func serviceFixtureForRenderer(t *testing.T, definition *ServiceRequest, handler
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection := serviceConnectionForRenderer(t, runtime, renderer, clipboardOperations...)
+	connection := connect(runtime)
 	opened := serviceCommand(t, context.Background(), runtime, Command{Kind: "open", Connection: connection, Route: "/device"})
 	if opened.Error != nil {
 		t.Fatal(opened.Error)
@@ -144,7 +152,9 @@ func admitService(t *testing.T, runtime *Runtime, command Command) Reply {
 }
 
 func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
+	clipboardText := strings.Repeat("😃", sharing.MaxTextBytes/4)
 	definitions := map[string]ServiceRequest{
+		"bluetooth": {ID: "device", BluetoothLE: &bluetoothle.Request{Operation: bluetoothle.Scan, ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"}, DurationMillis: 500, MaxResults: 1}},
 		"network":   {ID: "device", Network: &network.Request{Operation: network.Status}},
 		"calendar":  {ID: "device", Calendar: &calendar.Request{Operation: calendar.Edit, Event: &calendar.Event{Title: "Event", Start: time.Unix(1000, 0), End: time.Unix(2000, 0)}}},
 		"schedule":  {ID: "device", Notification: &notifications.Request{Operation: "schedule", Identifier: "notes:1", Title: "Remember", Route: "/device", Date: "2028-02-29", Time: "10:00"}},
@@ -164,11 +174,11 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 	for name, definition := range definitions {
 		renderer := "webview"
 		var clipboardOperations []string
-		if definition.Speech != nil || definition.Authentication != nil {
+		if definition.Speech != nil || definition.BluetoothLE != nil || definition.Authentication != nil {
 			renderer = "android"
 		}
 		if name == "read" {
-			renderer, clipboardOperations = "win32", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
+			renderer, clipboardOperations = "android", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
 		}
 		for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
 			t.Run(name+"/"+string(status), func(t *testing.T) {
@@ -181,8 +191,11 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					if name == "recognize" && status == EffectCompleted && outcome.Transcript != "Recognized speech" {
 						t.Error("continuation lost the transcript")
 					}
-					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != "Clipboard sample") {
+					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != clipboardText) {
 						t.Error("continuation lost the clipboard text")
+					}
+					if name == "bluetooth" && status == EffectCompleted && (outcome.BluetoothLE == nil || outcome.BluetoothLE.Devices == nil) {
+						t.Error("continuation lost the completed scan")
 					}
 					if name == "oauth" && status == EffectCompleted && (outcome.Authentication == nil ||
 						outcome.Authentication.AuthorizationCode != "fixture-code" || outcome.Authentication.State != "fixture-state") {
@@ -209,7 +222,10 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					command.ServiceResult.Transcript = "Recognized speech"
 				}
 				if name == "read" && status == EffectCompleted {
-					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: "Clipboard sample"}
+					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: clipboardText}
+				}
+				if name == "bluetooth" && status == EffectCompleted {
+					command.ServiceResult.BluetoothLE = &bluetoothle.Result{Devices: []bluetoothle.Device{}}
 				}
 				if name == "oauth" && status == EffectCompleted {
 					command.ServiceResult.Authentication = &authentication.Result{AuthorizationCode: "fixture-code", State: "late-state"}

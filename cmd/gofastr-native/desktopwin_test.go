@@ -107,8 +107,12 @@ func TestWindowsNotificationAreaIconFlag(t *testing.T) {
 		{"build", "windows", "native", 0},
 		{"run", "windows", "native", 0},
 		{"build", "windows", "webview", 2},
-		{"build", "windows", "gpu", 2},
+		{"build", "windows", "gpu", 0},
+		{"run", "windows", "gpu", 0},
 		{"build", "linux", "native", 2},
+		{"build", "linux", "gpu", 2},
+		{"build", "macos", "gpu", 2},
+		{"build", "android-emu", "native", 2},
 		{"doctor", "windows", "native", 2},
 	} {
 		t.Run(tc.sub+"/"+tc.platform+"/"+tc.renderer, func(t *testing.T) {
@@ -137,6 +141,13 @@ func TestWindowsNotificationAreaIconFlag(t *testing.T) {
 		source, err := windowsMainSource(a)
 		if err != nil || bytes.Contains(source, []byte("NotificationAreaIcon: true,")) != enabled {
 			t.Fatalf("generated host notification-area icon must be %t: %v\n%s", enabled, err, source)
+		}
+		for _, platform := range []string{"windows", "linux", "macos"} {
+			want := enabled && platform == "windows"
+			source, err := gpuMainSource(a, platform)
+			if err != nil || bytes.Contains(source, []byte("NotificationAreaIcon: true,")) != want {
+				t.Fatalf("generated %s GPU host notification-area icon must be %t: %v\n%s", platform, want, err, source)
+			}
 		}
 	}
 }

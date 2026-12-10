@@ -1,6 +1,9 @@
 package windows
 
 import (
+	"context"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -9,7 +12,7 @@ import (
 func (w *window) DesktopServices() nativeframe.DesktopServices { return w.services }
 
 func (w *window) platformServices() nativeframe.DesktopServices {
-	return winhost.Services(func(use func(uintptr)) {
+	services := winhost.Services(func(use func(uintptr)) {
 		// The message loop already runs on the window thread.
 		if w.closing {
 			use(0)
@@ -17,4 +20,32 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 		}
 		use(w.dialogOwner())
 	}, w.post)
+	if winhost.PrintAvailable() {
+		ctx, cancel := context.WithCancel(context.Background())
+		w.cancelPrint = cancel
+		services.PrintPDF = w.pdfPrinter(ctx, winhost.ChoosePDFPrinter)
+	}
+	return services
+}
+
+func (w *window) pdfPrinter(ctx context.Context, choose func(uintptr, uint32) (winhost.SubmitPDF, nativeui.EffectStatus)) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
+	return func(request nativeui.PrintRequest, answer func(nativeui.EffectStatus)) {
+		owner := w.dialogOwner()
+		target := windowsByHandle[owner]
+		print := winhost.PDFPrinter(ctx, w.runner, &w.printWorkers, func(count uint32) (winhost.SubmitPDF, nativeui.EffectStatus) {
+			if !printOwnerCurrent(owner, w.dialogOwner(), target, windowsByHandle[owner], w.closing, target != nil && target.closing) {
+				return nil, nativeui.EffectCancelled
+			}
+			focus := focused()
+			submit, status := choose(owner, count)
+			// Windows can return focus to the top-level owner after the dialog.
+			if active, _, _ := getActiveWindow.Call(); active == owner && isWindowEnabled(owner) && isVisible(focus) && isWindowEnabled(focus) {
+				if child, _, _ := isChild.Call(owner, focus); child != 0 {
+					setFocus.Call(focus)
+				}
+			}
+			return submit, status
+		})
+		print(request, answer)
+	}
 }

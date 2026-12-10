@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android Bluetooth LE discovery
+
+Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
+for advertised service UUIDs on Android 12 and later. Capability discovery
+does not request permission. Each scan has a duration and result limit, and
+device IDs are opaque and scoped to the app process.
+
+Go checks cover capability negotiation, request and result validation, and
+one-shot outcomes. The controlled JVM provider checks filtered discovery,
+permission failure, cancellation, owner loss, and late callbacks. The renderer
+compiled against the Android SDK and generated Go bindings. Android emulator
+runtime and service smoke, real BLE accessory discovery, physical-device
+acceptance, and TalkBack checks are **NOT RUN**.
+
 ## Android repeating reminders
 
 Native Android advertises `repeating-notifications/v1`. A local reminder can
@@ -607,6 +621,30 @@ draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
 
+### Sectioned lists
+
+Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
+list-view groups. Windows GPU exposes read-only heading nodes and scrolls
+the keyed row controls with their headers. Both keep selection and focus on
+the same row when sections reorder. Win32 offers row actions in a context
+menu. Windows GPU offers them next to the row. See the
+[sectioned list contract](component-contracts.md#sectioned-lists) and the
+Gallery's **Sectioned list**.
+
+The hidden Win32 fixture read the native group names and tested keyboard
+navigation and row menus. Portable GPU tests check heading roles, row actions,
+keyboard boundaries, and selection and focus after a reorder. Windows GPU
+reports the selected row through UI Automation's ItemStatus property. A
+provider test checks that the status clears when the row is deselected.
+Controller tests cover pending opens, duplicate destinations, modal guards,
+and an unsaved detail that stays open when a row action moves its row.
+The all-profile inspection opened the Gallery demo under Win32 and Windows
+GPU and refused it under the other seven profiles. The WebView Gallery
+confirmed the refusal in both phone shapes.
+
+Interactive Gallery runs, end-to-end UI Automation, and screen readers are
+**NOT RUN** for sectioned lists.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the
@@ -727,14 +765,16 @@ acknowledgement was lost. Live clipboard and cross-application round trips,
 hardware acceptance, screen-reader checks and other-platform runtime
 acceptance for clipboard images: NOT RUN.
 
-On supported Windows systems, Win32 and GPU advertise `text` for
-`sharing/v1`. An explicit action hands bounded text and its optional title
-to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
-sheet is open. GPU sheets and panes use the GPU window's HWND. Requests
-with attachments receive an unsupported result.
+On supported Windows systems, Win32 and GPU advertise `text` and `files`
+for `sharing/v1`. An explicit action can hand off bounded text or up to
+four app-owned documents with at most 1 MiB of combined decoded bytes.
+The file operation also accepts text and a title. Win32 uses the sheet's
+HWND when a modal sheet is open. GPU sheets and panes use the GPU window's
+HWND. See [the Windows file sharing contract](device-services.md#sharing-files-on-windows).
 
 Windows can report cancellation through the share package. A completed
-result confirms that the chooser received the text. Delivery is unconfirmed.
+result confirms that Windows received the package for its chooser.
+Delivery is unconfirmed.
 If the chooser gave no ending event, the window settles the handoff when
 focus returns or after a wait of up to 30 seconds. The open editor keeps
 its draft through settlement.
@@ -753,6 +793,17 @@ cancellation and failure, owner loss, invalid input, repeated invocation
 and release of the WinRT delegate. Chooser dismissal, actual recipient
 delivery, modal sheet sharing and hardware and accessibility checks for
 sharing: NOT RUN.
+
+On Windows 10 22H2, a CLI-built file-sharing fixture opened Windows Share
+from both Win32 and GPU. Each chooser showed the first fixture filename,
+one additional item, and the expected total of 29 bytes. The first Win32
+attempt showed the system's "Try that again" message. A repeat opened the
+file summary and target list. The Windows package fixture read back the
+exact filenames and bytes, including case-equivalent names and an empty
+file. Controller and host fixtures covered draft preservation, cancellation
+cleanup, and owner destruction. Chooser Copy could not be activated through
+the test controls. Recipient, live cancellation, and modal sheet checks for
+file sharing: NOT RUN.
 
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
@@ -1035,6 +1086,50 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Read-only rich text
+
+Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
+optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
+reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+
+The Windows CLI built both Gallery executables. The Win32 fixture checked
+wrapping, bold ranges after a line break and a supplementary character,
+focus and selection during a refresh, and text read by a UI Automation
+client. A portable GPU test enables the capability itself, so it is not
+limited to Windows, and passed on Linux. It checks bold measurement, the caret after a bold run,
+wrapping at two widths, filling the pane, rewrapping after a style-only
+change, and focus, selection and the read-only accessible element across
+a refresh. A portable controller test checks that the pane key survives
+the refresh. A Windows-only GPU test checks the read-only value and the
+refused write in the UI Automation provider; that test is **NOT RUN** in
+its current form. No test checks which face paints a bold run.
+Windows GPU exposes the text as a read-only value rather than a text
+pattern, so screen-reader navigation by word or line can differ from Win32.
+Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
+**NOT RUN**.
+
+### Secure text fields
+
+Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
+and block copy, cut and reveal. The field starts empty on each open, and a
+successful action clears the submitted value. Drafts recover ordinary
+fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
+and the Gallery's **Secure text field**.
+
+Both regular Windows Gallery builds passed. The private-desktop Win32 test
+checked the password style and native UI Automation value protection. Only
+that Windows-only test covers the read-only style and the message filter
+that blocks copy, cut, the context menu and reveal. The portable GPU tests
+cover masking, copy and cut protection, the accessibility snapshot and
+refusal to start a composition session. They also run the keyboard loop
+with a stand-in keyboard and input method: typed characters and editing keys
+reach a focused secure field without a composer update, both on a fresh
+window and after an ordinary field left its composer behind. A Windows-only
+provider test checks UI Automation password properties. Portable controller and runtime tests cover action admission,
+clearing, draft recovery, checkpoints, file drops, and file and service
+continuations. Manual clipboard, keyboard, input-method and screen-reader
+checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
+
 ### Sliders
 
 Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
@@ -1054,6 +1149,25 @@ Gallery refused the page in both phone layouts. The in-process Gallery test
 also checked the legacy POST refusal.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
+
+### List reordering
+
+Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
+list sends adjacent moves through a registered Go action. It keeps the
+moved row selected by ID and restores focus to that row. An open detail
+keeps its draft. While an action or presentation runs, a leave question
+is open, a sheet covers the list or the screen is blocked, the list offers
+no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+
+Both Windows CLI builds succeeded. Portable tests covered boundary,
+disabled, stale and unavailable moves, moves while other work is pending
+and the move announcement, and verified that the original detail session
+kept its edits. Win32 tests checked button text, disabled state, Enter
+activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
+checked the button and row semantics, and verified stable row identity
+and focus return after a move. Manual keyboard and pointer
+checks, external UI Automation clients and screen-reader speech are
+**NOT RUN**.
 
 ### Live updates
 
@@ -1085,6 +1199,20 @@ source. Files without a supported preview show the name, type, size and
 an unavailable message. A linked card exposes a named button with UI
 Automation Invoke. A passive image exposes its alternative text and the
 image role. The preview text exposes its name and read-only value.
+
+Win32 advertises `pdf-preview/v1` when the Windows PDF APIs are available.
+The same sheet offers **Preview PDF**, **Previous page** and **Next page**
+for app-provided PDF bytes. Win32 and Windows GPU share the in-memory
+decoder and [its source and raster limits](../files-services.md#pdf-previews-on-windows).
+Closing the sheet or replacing its document cancels the render and drops
+its result.
+
+On Windows 10, a private-desktop fixture rendered both pages of a PDF and
+checked the pixels, page buttons, editor draft, selection and focus after
+closing the sheet. It also checked cancellation after closing the sheet or
+owner window and verified that a late page did not reach a reopened sheet.
+Interactive and assistive technology checks for Win32 PDF previews were
+NOT RUN.
 
 On Windows 10, `TestWindowAttachmentPreviews` drove an app fixture with
 preloaded attachments through real Win32 controls. It checked thumbnail
@@ -1169,6 +1297,13 @@ The typed result reports the observed OS outcome. An outcome-only
 continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
+AppKit advertises `text` under `sharing/v1`. A Go-admitted action opens the
+system chooser in its foreground window or app sheet. The provider can
+receive up to 64 KiB of plain text and an optional subject. AppKit reports
+provider handoff, cancellation or failure through the typed continuation.
+Outcome-only responses leave the draft, selection and focus in place.
+See [AppKit text sharing](device-services.md#appkit-text-sharing).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1178,7 +1313,7 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard, system sharing,
+Quick Look and playback remain unavailable. Image clipboard, attachment sharing,
 drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
@@ -1295,6 +1430,17 @@ acknowledgement, and retention of the live draft and first responder. The
 normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
 interactive general-pasteboard and browser handoff, macOS pasteboard permission
 prompts, keyboard and accessibility verification, and other hardware or OS versions.
+
+The text sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
+27.2 SDK exercised admission, pane and sheet ownership, provider callbacks,
+chooser dismissal, timeout and owner loss. They checked a byte-identical
+result retry after acknowledgement loss, one Go continuation, and retention
+of the live draft, text selection and first responder. A separate AppKit
+probe opened the system chooser from an app sheet after an asynchronous
+callback. The native CLI built and ad-hoc signed Gallery, and strict
+signature verification passed.
+NOT RUN for sharing: manual chooser and provider interaction, recipient
+delivery, keyboard-only use, VoiceOver, Intel and other macOS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -1689,6 +1835,19 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   scaling kept the client and framebuffer sizes and editor focus through
   menu attachment, selection and removal. Interactive GPU menu use, GPU
   hardware and assistive technology acceptance: NOT RUN.
+- Windows GPU apps can use `nativeframe.App.NotificationAreaIcon` or
+  `--notification-area-icon` to show the same [notification-area menu as
+  Win32](#windows-native-renderer). Open restores the window or focuses its
+  native dialog. Close uses the GPU window's draft guard.
+  `Screen.NotificationAreaMenu` uses the active main-window pane and its live
+  field values. A modal sheet, prompt or pending command blocks authored
+  actions. The renderer drops stale choices if the pane, menu, owner or icon
+  registration changes before dispatch. Private Windows desktop tests checked
+  restore, live draft submission, guarded close, stale selections, and icon
+  cleanup after a synthetic `TaskbarCreated` message and window destruction.
+  Notes built through the normal GPU CLI with the flag enabled. Interactive
+  tray clicks and keyboard use, an actual Explorer restart, GPU hardware,
+  UI Automation, screen readers and other platform runs were NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
@@ -1745,17 +1904,30 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   checked the retained editor and draft. The native decoder test exercised a
   corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
   picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
-- Windows GPU advertises `print/v1` for a bounded PDF when its local print
-  and PDF APIs are available. Notes exposes **More → Print PDF** on the
-  attachment detail. An explicit action opens the window-owned Windows print
-  dialog. The adapter keeps one rasterized page in memory at a time and
-  reports submission only after Windows accepts the job via `EndDoc`.
+- Win32 and Windows GPU advertise `print/v1` for a bounded PDF when their
+  local print and PDF APIs are available. Notes exposes **More → Print PDF**
+  on the attachment detail and a **Print PDF** button on Win32 attachment
+  sheets. The action opens the Windows print dialog for its window or sheet.
+  The shared adapter rasterizes one page at a time and reports submission
+  after `EndDoc` succeeds.
   [Print a PDF on Windows](../files-services.md#print-a-pdf-on-windows)
   documents the result statuses and limits. Windows tests used a controlled
   chooser and submission to check validation, cancellation, unavailable
-  providers, and confirmation. The Notes fixture checked that printing kept
-  the preview, control focus and draft. Native print dialog UI, live spooler
-  submission, physical printing, and screen-reader verification: NOT RUN.
+  providers, and confirmation. The private-desktop Win32 Notes fixture checked
+  window and sheet ownership, focus, and the retained editor draft across
+  cancellation, failure and simulated job acceptance. The GPU Notes fixture
+  checked the open preview, focus and draft. Native print dialog UI, live
+  spooler submission, physical printing, and print accessibility: NOT RUN.
+- Windows GPU advertises `ocr/v1` with `recognize` after activating the
+  Windows OCR engine for a profile language. An explicit action supplies one
+  private PNG or JPEG. Worker cancellation and owner closure revoke the
+  image handoff. Go tests checked operation negotiation, byte and dimension
+  limits, continuation settlement, late results, draft retention and focus
+  restoration. The local recognizer on Windows 10 build 19045 with `en-US`
+  read `SAMPLE TEXT` from the Gallery image. The Windows GPU CLI built
+  Gallery. Manual OCR window, other Windows versions and languages, and
+  screen-reader testing: NOT RUN. See
+  [local text recognition](../files-services.md#local-text-recognition-on-windows).
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
   form, sheet or dialog is open. The controller watches its data through
@@ -2360,6 +2532,15 @@ ignores the optional line. Go tests cover bounds and negotiation. JVM tests
 cover updates, removal, and projection. The Android adapter compiled against
 SDK 36 with generated Go bindings. Overlay runtime and accessibility are NOT RUN.
 
+The WebView adapter uses the same Go map block and pin events. A configured
+HTTPS XYZ provider supplies tiles through the app origin. The default host
+omits the adapter and tile endpoint. WebView frames the region or pin extent
+and supports pin details, including when tile requests fail. WebView location,
+route overlays, geocoding, and offline tiles are unavailable.
+Headless Chromium passed Gallery tests for iOS and Android styles using a
+controlled provider. Real provider tiles, WKWebView, Android WebView, WebView2,
+and accessibility acceptance are NOT RUN.
+
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
 surfaces, and route-only object navigation. Go validation, Foundation decoding
@@ -2405,15 +2586,18 @@ selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
 hardware runs are **NOT RUN**.
 
-WebView advertises `scanner/v1` with the `image` operation when the browser
-reports compatible formats and the document has the picker and bitmap APIs.
-The image stays on the device. The Go continuation receives the code and
-format, cancellation, or an explicit failure for a code-free image. The
-Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
-and a controlled barcode detector. Both browsers reported native detection
-unavailable and returned `unsupported`. Native barcode decoding, WebView2,
-WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
-are **NOT RUN**.
+WebView advertises `scanner/v1` with the operations its secure document and
+browser detector support. `image` uses the local picker and bitmap APIs. `live`
+requires camera APIs and opens the camera only after **Start camera** in the
+Go-admitted dialog. The renderer stops the video tracks on settlement or loss
+of foreground ownership. Images and frames stay on the device. A completed Go
+continuation receives the value and symbology.
+
+Headless Chromium checks on Windows used a controlled detector with real PNG
+decoding and a synthetic camera stream. They covered negotiation, explicit
+start, cancellation, camera denial, track cleanup and typed Go results. Native
+barcode decoding, WebView2, WKWebView, WebKitGTK, Android WebView, physical
+cameras and accessibility are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2442,6 +2626,18 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
+
+Native Android advertises clipboard text reads and writes separately. Gallery's
+**Device → Clipboard** offers **Read clipboard** on supported renderers.
+The Android host accepts one bounded plain-text item after an explicit action
+on the current, resumed and focused screen. Controlled JVM tests cover
+discovery, focus loss, unsupported content, UTF-8 bounds and write/clear
+compatibility. Go tests cover admission and settlement with an edited draft.
+The renderer compiled against the Android SDK and generated Go bindings. The
+Android 14 emulator exited before boot on two attempts. Android service smoke,
+physical-device clipboard behavior, TalkBack and hardware IME are NOT RUN.
+See [Android clipboard access](../android.md#clipboard).
+
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
 closure with the save outcome unknown. Native Android builds with `--calendar`
@@ -2601,6 +2797,30 @@ backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
 
+[Locale and time zone](../deviceinfo.md#observe-locale-and-time-zone-changes-on-android)
+snapshots are available on native Android through `deviceinfo.ReadLocale`.
+`AppEvents.SubscribeLocale` receives snapshots when a visible activity has Go
+subscribers. Go and JVM tests cover change delivery, unknown values, duplicate
+suppression and teardown. The renderer compiles against the Android SDK and
+generated Go bindings. The Android 14 emulator exited before boot. Emulator
+services smoke, physical-device and accessibility checks are **NOT RUN**.
+
+Native Android advertises [keep-awake](../android.md#keep-awake) through
+`keep-awake/v1`. An explicit service action sets the foreground screen's window
+flag. Releasing the request, replacing the screen, pausing, or destroying the
+activity clears the renderer's flag. Go admission tests, JVM window flag
+checks, and SDK compilation cover the operation. Emulator, physical-device,
+and accessibility acceptance are **NOT RUN**.
+
+[Thermal status](../deviceinfo.md#thermal-status-on-android) is available on
+native Android API 29 and later through `deviceinfo.ReadThermal` and
+`AppEvents.SubscribeThermal`. The listener runs while a visible activity has
+Go subscribers. Controlled Go and JVM tests cover discovery, distinct changes,
+and teardown. The renderer compiles with the Android SDK and generated Go
+bindings. Emulator service smoke, physical thermal behavior, and accessibility
+acceptance are **NOT RUN**. The emulator could not start because its installed
+version rejected a launch option.
+
 [Foreground motion sensors](../motion.md) provide typed accelerometer and
 gyroscope samples on native Android. Hardware discovery is independent for
 each sensor. Go and executable JVM checks with a fake sensor provider cover
@@ -2608,6 +2828,37 @@ independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
 loss and late callbacks. The renderer compiles against the Android SDK and generated Go
 bindings. The Android 14 emulator exited before boot. Emulator services smoke,
 physical-device sensor and accessibility checks are **NOT RUN**.
+
+[App orientation](../android.md#app-orientation) is available through a
+foreground screen action on native Android. Go and JVM tests cover discovery,
+admission, continuation limits, activity eligibility, release on pause, screen
+change, loss of top-resumed state and destroy, restoring the previous
+preference, and rejecting stale replies.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator rotation, editor focus
+and services smoke, physical-device and accessibility checks are **NOT RUN**.
+
+[App window brightness](../android.md#app-window-brightness) supports typed set
+and reset on native Android. Go and JVM tests cover operation admission,
+draft preservation, restoration and stale requests. The renderer compiles
+against the Android SDK and generated Go bindings. The Android 14 emulator
+exited before boot. Emulator services smoke, physical-device brightness and
+accessibility acceptance are **NOT RUN**.
+
+[Status-bar appearance](../android.md#status-bar-appearance) lets a native
+Android screen set light or dark icons from an explicit action, or reset them
+to the current app theme. The override ends on screen departure, backgrounding
+or Activity teardown. Go and JVM checks cover service admission, the
+explicit non-committing action rule, draft preservation, stale action
+rejection and masked icon updates. A JVM fixture runs the activity's
+admission and lifecycle code: actions count only from the current screen of
+a foreground activity that is top-resumed on API 29 and later, and pause,
+screen change, loss of top-resumed state and destroy restore the app theme
+and reject earlier actions. The renderer
+compiles against the Android SDK and generated Go bindings. Android emulator
+acceptance and the services smoke test are **NOT RUN**. The local emulator
+exited before boot because it did not support the launcher's `-no-metrics`
+argument. Physical-device and accessibility acceptance are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both
@@ -2947,3 +3198,20 @@ verified the original phone picker, Back cancellation and reopening.
 Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
 exited before coming online, and no Android 17 system image was installed.
 Physical device and accessibility acceptance are NOT RUN.
+
+## Android WebView reminders
+
+The trusted Android WebView advertises `status`, `schedule` and `cancel`
+individually under `notifications/v1`. Go supplies each one-shot request.
+The host checks the current main document before performing it and again after
+any notification permission prompt. A stopped activity or replaced document
+retires pending work. Both Android renderers use the same inexact alarm store.
+Only WebView scheduling limits it to 64 pending reminders per app.
+
+Go, JVM and WebView tests cover admission, discovery, denial, cancellation,
+stale callbacks, interrupted permission prompts and one-shot settlement. A Go
+test checks that the rendered shell routes permission results and `onStop` to
+the WebView services. Manifest and SDK compilation checks
+cover the Android WebView shell with generated Go bindings. Emulator acceptance,
+notification delivery, restart and tap behavior on Android, physical device
+and accessibility acceptance are **NOT RUN**.

@@ -157,7 +157,12 @@ func TestOpenMediaCheckpointsDirtyEditorBeforeShowingSheet(t *testing.T) {
 				}
 			}
 			c.Edit(0, "body", "First edit")
-			c.OpenMedia(0, fmt.Sprint(s.serial), "screen/file/note")
+			if name == "stored draft" {
+				// A read-only refresh keeps the displayed key when the session changes.
+				c.serial++
+				s.serial = c.serial
+			}
+			c.OpenMedia(0, c.Frame(false).Panes[0].Key, "screen/file/note")
 			if len(q.work) != 1 || c.Depth() != 1 {
 				t.Fatalf("expected one checkpoint with no sheet, got %d calls and depth %d", len(q.work), c.Depth())
 			}

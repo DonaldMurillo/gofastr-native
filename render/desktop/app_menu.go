@@ -17,11 +17,15 @@ func (w *screens) screenAppMenu(frame nativeframe.Frame) screenAppMenu {
 		return screenAppMenu{}
 	}
 	return screenAppMenu{
-		pane: pane,
-		state: winmenu.State{
-			HasController: true, Busy: frame.Busy, Sheet: frame.Sheet != nil,
-			Prompt: w.asking != nil || w.presenting != nil || len(w.alerts) != 0,
-		},
+		pane:   pane,
+		state:  w.screenMenuState(frame),
 		action: w.controller.Action,
+	}
+}
+
+func (w *screens) screenMenuState(frame nativeframe.Frame) winmenu.State {
+	return winmenu.State{
+		HasController: true, Busy: frame.Busy, Sheet: frame.Sheet != nil,
+		Prompt: w.asking != nil || w.presenting != nil || len(w.alerts) != 0,
 	}
 }
