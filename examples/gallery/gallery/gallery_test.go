@@ -11,6 +11,8 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -168,11 +170,17 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
-		nativeui.CapabilityFiles: {nativeui.FileStreamOperation},
+	android := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite},
+		nativeui.CapabilityFiles:     {nativeui.FileStreamOperation},
 	})
+	gpu := connectOperations(t, app, "gpu", everything(), map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}})
 	dispatched := map[string]bool{}
 	for _, destination := range reachable(t, app) {
+		s := android
+		if destination == "/device/ocr" {
+			s = gpu
+		}
 		opened := s.send(nativeui.Command{Kind: "open", Route: destination})
 		if opened.Error != nil {
 			t.Fatalf("open %s: %+v", destination, opened.Error)
@@ -380,6 +388,39 @@ func TestFileImportReportsOnlyTypeAndSize(t *testing.T) {
 	if strings.Contains(string(encoded), "secret-name") || strings.Contains(string(encoded), "private body") || strings.Contains(string(encoded), "<script>") ||
 		!strings.Contains(string(encoded), "12 bytes of text/plain") {
 		t.Fatalf("import reply: %s", encoded)
+	}
+}
+
+func TestClipboardReadActionFollowsNegotiatedSupport(t *testing.T) {
+	const path = "/device/clipboard"
+	app, _ := New()
+	writeOnly := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityClipboard: {sharing.ClipboardWrite},
+	})
+	if opened := writeOnly.send(nativeui.Command{Kind: "open", Route: path}); opened.Error != nil ||
+		len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "copy" {
+		t.Fatal("a write-only renderer must expose only Copy text")
+	}
+	reader := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite},
+	})
+	opened := reader.send(nativeui.Command{Kind: "open", Route: path})
+	if opened.Error != nil || !slices.ContainsFunc(opened.Screen.Actions, func(action nativeui.Action) bool { return action.ID == "read" }) {
+		t.Fatal("Read clipboard is missing")
+	}
+	command := nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "read", Action: "read"}
+	if reply := reader.send(command); reply.Error != nil || reply.ServiceID != "" {
+		t.Fatal("read action failed or bypassed admission")
+	}
+	command.Kind = "complete"
+	task := reader.send(command)
+	if task.Error != nil || task.ServiceID == "" || task.Response.Service.Clipboard.Operation != sharing.ClipboardRead {
+		t.Fatal("expected an admitted clipboard read")
+	}
+	result := reader.send(nativeui.Command{Kind: "service-result", Instance: opened.Instance, Revision: 1, RequestID: "observed", ServiceID: task.ServiceID,
+		ServiceResult: &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "café"}}})
+	if result.Error != nil || result.Response.Announcement != "Read 5 bytes of clipboard text." || result.Response.Saved != nil {
+		t.Fatal("gallery must report only the byte count and leave storage alone")
 	}
 }
 
