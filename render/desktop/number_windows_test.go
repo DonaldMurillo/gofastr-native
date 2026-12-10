@@ -14,7 +14,7 @@ func TestGPUScreensNumberFieldEditSaveAndRestore(t *testing.T) {
 		Root: gallerynative.Root, Command: gallerynative.Command}
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
-	screens := newScreens(app, t.TempDir(), inline, noTimers, nil)
+	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	if err != nil {

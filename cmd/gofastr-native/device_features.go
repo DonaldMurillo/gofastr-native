@@ -8,14 +8,20 @@ import (
 )
 
 func validateDeviceFeatures(a app, platform string) error {
+	if (a.PlayBillingConfig == "") != (a.PlayBillingLibs == "") {
+		return errors.New("--play-billing-config and --play-billing-libraries are used together")
+	}
+	if a.PlayBillingConfig != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("Play Billing requires Android and --renderer native")
+	}
 	if a.AndroidMapConfig != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--android-map-config requires Android and --renderer native")
 	}
 	if a.ARCoreAAR != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--arcore-aar requires Android and --renderer native")
 	}
-	if a.NetworkStatus && (a.Renderer != "native" || platform != "android-emu") {
-		return errors.New("--network-status requires Android and --renderer native")
+	if a.NetworkStatus && platform != "android-emu" {
+		return errors.New("--network-status requires Android")
 	}
 	if a.Location || a.LocationUsage != "" {
 		if a.Renderer != "native" {

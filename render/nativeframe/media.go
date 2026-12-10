@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -33,6 +34,7 @@ type MediaImageView struct {
 type MediaPreviewView struct {
 	File                         MediaFileView
 	Caption, Title, Text, Notice string
+	PDF                          *files.Document
 }
 
 type screenMedia struct {
@@ -47,8 +49,9 @@ func (r Renderer) mapMedia(screen nativeui.Screen) screenMedia {
 		result.omitted = len(screen.Components)+len(screen.Images)+len(screen.Attachments) != 0 || screen.FilePreview != nil
 		return result
 	}
+	pdfPreview := r.Capabilities[nativeui.CapabilityPDFPreview] == nativeui.SupportAvailable
 	if len(screen.Images)+len(screen.Attachments) != 0 || screen.FilePreview != nil {
-		result.add(screen.Route, "screen", nativeui.Media{Images: screen.Images, Attachments: screen.Attachments, Preview: screen.FilePreview}, nil)
+		result.add(screen.Route, "screen", nativeui.Media{Images: screen.Images, Attachments: screen.Attachments, Preview: screen.FilePreview}, nil, pdfPreview)
 	}
 	for _, component := range screen.Components {
 		var content nativeui.Media
@@ -56,12 +59,12 @@ func (r Renderer) mapMedia(screen nativeui.Screen) screenMedia {
 			result.omitted = true
 			continue
 		}
-		result.add(screen.Route, "component/"+component.ID, content, component.Destinations)
+		result.add(screen.Route, "component/"+component.ID, content, component.Destinations, pdfPreview)
 	}
 	return result
 }
 
-func (m *screenMedia) add(route, group string, content nativeui.Media, events map[string]string) {
+func (m *screenMedia) add(route, group string, content nativeui.Media, events map[string]string, pdfPreview bool) {
 	view := MediaView{Key: group}
 	link := func(key, event, destination string) bool {
 		if group != "screen" {
@@ -96,7 +99,9 @@ func (m *screenMedia) add(route, group string, content nativeui.Media, events ma
 			File:    mediaFile(key, preview.File, link(key, "preview", preview.File.Destination)),
 			Caption: preview.Caption, Title: firstNonEmpty(preview.PreviewTitle, "Text preview"), Text: preview.Text,
 		}
-		if strings.HasPrefix(preview.File.MediaType, "audio/") {
+		if pdfPreview && preview.PDF != nil {
+			view.Preview.PDF = preview.PDF
+		} else if strings.HasPrefix(preview.File.MediaType, "audio/") {
 			view.Preview.Notice = "Audio playback is unavailable in this window."
 		} else if preview.Text == "" && len(view.Images) == 0 {
 			view.Preview.Notice = "No preview is available for this file."
