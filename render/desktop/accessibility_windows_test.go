@@ -639,3 +639,18 @@ func TestAccUIAClientEndToEnd(t *testing.T) {
 		pump()
 	}
 }
+
+func TestSectionedButtonItemStatus(t *testing.T) {
+	p := accNewTestProvider(accActions{})
+	row := accElement{Key: "row", Row: -1, Role: accButtonRole, Selected: true}
+	snap := accSnapshot{Elements: []accElement{row}, Focus: -1}
+	for _, want := range []string{"Selected", ""} {
+		snap.hash()
+		p.Publish(snap)
+		obj := p.objs[accID("row", -1)]
+		if got := accPropString(t, obj, accPropItemStatus); got != want {
+			t.Fatalf("item status = %q, want %q", got, want)
+		}
+		snap.Elements[0].Selected = false
+	}
+}
