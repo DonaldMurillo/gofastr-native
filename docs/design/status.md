@@ -667,6 +667,17 @@ sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
 
+Win32 and Windows GPU also advertise `read-image` and `write-image` for
+`clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
+read or copy the registered Windows `PNG` format, up to 1 MiB and 2048 pixels
+per side. Other clipboard formats are outside the image operation's support.
+Windows fixtures checked PNG transfer with local memory, missing formats,
+invalid data, busy access, foreground denial and owner loss. The controller
+test kept the current draft and settled an image read once after an
+acknowledgement was lost. Live clipboard and cross-application round trips,
+hardware acceptance, screen-reader checks and other-platform runtime
+acceptance for clipboard images: NOT RUN.
+
 On supported Windows systems, Win32 and GPU advertise `text` for
 `sharing/v1`. An explicit action hands bounded text and its optional title
 to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
@@ -1556,7 +1567,7 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window advertises clipboard reading and writing
+- On Windows, the GPU window advertises text and PNG clipboard reading and writing
   and external HTTP(S) handoff, plus text sharing when the chooser is available.
   It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
   service protocol as Win32. GPU screen tests with simulated handlers
