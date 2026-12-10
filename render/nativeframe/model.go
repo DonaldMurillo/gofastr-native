@@ -58,6 +58,8 @@ type Renderer struct {
 	MediaComponent string
 	// FileDrop enables single-file drops when streamed files are available.
 	FileDrop bool
+	// MultiFilePick enables multi-file import on the stream surface.
+	MultiFilePick bool
 }
 
 // Frame is everything the window draws at one moment.
@@ -123,6 +125,7 @@ type PaneView struct {
 	List                 *ListView
 	Form                 *FormView
 	Text                 string
+	Progress             *nativeui.Progress
 	Media                []MediaView
 	// FileDrop identifies the screen and editor revision displayed in this pane.
 	FileDrop *FileDropTarget
@@ -218,13 +221,14 @@ type FormView struct {
 type FieldView struct {
 	Key         string
 	Label       string
-	Kind        string // text, multiline, toggle, select, date, time or number
+	Kind        string
 	Placeholder string
 	Value       string
 	Error       string
 	Options     []OptionView
 	Required    bool
 	Disabled    bool
+	Slider      nativeui.SliderRange
 	// Title marks a document's title field, drawn in a larger font.
 	Title bool
 	// Detail puts the field in a document's details group.
@@ -302,6 +306,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		pane.List = mapped
 	}
 	pane.Text = screen.Text
+	pane.Progress = screen.Progress
 	if screen.Form != nil {
 		pane.Form = mapForm(*screen.Form)
 	}
@@ -338,6 +343,10 @@ func mapForm(form nativeui.Form) *FormView {
 			Title: view.Document && field.Style == "title", Detail: view.Document && field.Style == "detail"}
 		switch mapped.Kind {
 		case "text", "multiline", "toggle", "select", "date", "time", "number":
+		case "slider":
+			if field.Slider != nil {
+				mapped.Slider = *field.Slider
+			}
 		default:
 			mapped.Kind = "text"
 		}

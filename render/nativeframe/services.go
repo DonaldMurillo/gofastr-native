@@ -27,6 +27,8 @@ type DesktopServices struct {
 	// PrintPDF answers on the controller's thread. Completed means the OS
 	// accepted submission of the job.
 	PrintPDF func(nativeui.PrintRequest, func(nativeui.EffectStatus))
+	// ShareFiles handles requests that include documents, with the same answer contract.
+	ShareFiles func(request sharing.Request, answer func(nativeui.EffectStatus))
 }
 
 func (services DesktopServices) advertise(hello *nativeui.Hello) {
@@ -58,6 +60,9 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.ShareText != nil {
 		add(nativeui.CapabilitySharing, sharing.ShareText)
 	}
+	if services.ShareFiles != nil {
+		add(nativeui.CapabilitySharing, sharing.ShareFiles)
+	}
 	if services.PrintPDF != nil {
 		add(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)
 	}
@@ -79,13 +84,17 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		answer(services.clipboard(*request.Clipboard))
 	case request.Share != nil:
 		share := request.Share
+		withFiles := len(share.Files) != 0
+		settle := func(status nativeui.EffectStatus) { answer(shareResult(status, withFiles)) }
 		switch {
-		case len(share.Files) != 0:
+		case withFiles && services.ShareFiles != nil:
+			services.ShareFiles(*share, settle)
+		case withFiles:
 			answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "This window cannot share attachments."})
 		case services.ShareText == nil:
-			answer(shareResult(nativeui.EffectUnsupported))
+			settle(nativeui.EffectUnsupported)
 		default:
-			services.ShareText(share.Title, share.Text, func(status nativeui.EffectStatus) { answer(shareResult(status)) })
+			services.ShareText(share.Title, share.Text, settle)
 		}
 	case request.OpenURL != nil && services.OpenURL != nil:
 		if !services.OpenURL(request.OpenURL.URL) {
@@ -151,15 +160,21 @@ func clipboardReadResult(request sharing.Clipboard, outcome nativeui.ServiceResu
 	return outcome
 }
 
-func shareResult(status nativeui.EffectStatus) nativeui.ServiceResult {
+func shareResult(status nativeui.EffectStatus, withFiles bool) nativeui.ServiceResult {
 	switch status {
 	case nativeui.EffectCompleted:
+		if withFiles {
+			return nativeui.ServiceResult{Status: status, Message: "Files handed to the share chooser. Delivery is unconfirmed."}
+		}
 		return nativeui.ServiceResult{Status: status, Message: "Text handed to the share chooser. Delivery is unconfirmed."}
 	case nativeui.EffectCancelled:
 		return nativeui.ServiceResult{Status: status, Message: "Sharing cancelled."}
 	case nativeui.EffectUnsupported:
 		return nativeui.ServiceResult{Status: status, Message: "The share chooser is unavailable."}
 	default:
+		if withFiles {
+			return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand files to the share chooser."}
+		}
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand text to the share chooser."}
 	}
 }

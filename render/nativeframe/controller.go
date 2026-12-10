@@ -248,6 +248,9 @@ func (c *Controller) hello(root string) {
 		if c.renderer.FileDrop {
 			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileDropOperation)
 		}
+		if c.renderer.MultiFilePick {
+			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileMultiImportOperation)
+		}
 	}
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
@@ -602,6 +605,11 @@ func (c *Controller) Edit(level int, key string, value string) {
 		c.changed()
 		return
 	}
+	if field := fields[i]; field.Kind == "slider" {
+		if _, err := field.Slider.Parse(value); err != nil {
+			return
+		}
+	}
 	if old, ok := s.values[key]; !ok || old == value {
 		return
 	}
@@ -829,7 +837,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 					drop(reply.FileID, *file, answer)
 				})
 				return
-			case file.StreamPick != nil || file.StreamExport != nil:
+			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
 						surface.StreamFile(reply.FileID, *file, answer)
@@ -1306,18 +1314,17 @@ func (c *Controller) closeBeside(level int, s *session, previous []string) {
 
 // reload reads the screens on view again, since an action or a closed
 // screen may have changed their data. Forms keep their buffers and refresh
-// media when supported. Other screens open again with their values. then,
-// when set, runs afterwards, even when a read fails, and must end the
-// request with finish.
+// presentation data when supported. Other screens open again with their
+// values. When set, then runs even when a read fails and must call finish.
 func (c *Controller) reload(then func()) {
 	var stale []*session
 	n := c.mainLen()
 	for _, s := range c.stack[max(0, n-2):n] {
-		if !s.isForm() || c.renderer.MediaComponent != "" {
+		if !s.isForm() || c.renderer.MediaComponent != "" || s.screen.Progress != nil {
 			stale = append(stale, s)
 		}
 	}
-	if top := c.stack[len(c.stack)-1]; c.sheetAt >= 0 && (!top.isForm() || c.renderer.MediaComponent != "") {
+	if top := c.stack[len(c.stack)-1]; c.sheetAt >= 0 && (!top.isForm() || c.renderer.MediaComponent != "" || top.screen.Progress != nil) {
 		stale = append(stale, top)
 	}
 	status := c.status
@@ -1345,6 +1352,9 @@ func (c *Controller) reload(then func()) {
 		c.open(old.screen.Route, values, func(fresh *session) {
 			if at := slices.Index(c.stack, old); at >= 0 {
 				c.adopt(old, fresh)
+				if old.screen.Progress != nil && fresh.screen.Progress != nil {
+					fresh.serial = old.serial
+				}
 				fresh.pending = old.pending
 				c.stack[at] = fresh
 				c.closeSession(old)

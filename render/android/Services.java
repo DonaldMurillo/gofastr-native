@@ -17,8 +17,8 @@ import android.util.Log;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
-import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** One foreground device operation, settled once through the Go-owned task ID. */
@@ -33,6 +33,7 @@ public final class Services {
     private final OAuthLogin oauth;
     private final IAP iap;
     private final Contacts contacts;
+    private final ClipboardAccess clipboard;
     private final StreamFiles.Bridge fileBridge;
     private StreamFiles stream;
     private AlertDialog streamDialog;
@@ -53,12 +54,13 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsOAuth() { return oauth.available(host); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
     void cancelOAuth() { oauth.cancel(); }
     List<String> iapOperations() { return iap == null ? Collections.emptyList() : iap.operations(); }
+    List<String> clipboardOperations() { return clipboard.operations(); }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
     private void finish(JSONObject outcome) {
@@ -197,16 +199,14 @@ public final class Services {
     public void releaseCapture(){if(cameraFile!=null){host.revokeUriPermission(TransferProvider.uri(host,cameraFile),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);TransferProvider.remove(cameraFile);cameraFile=null;}}
     public void shareText(String text,Consumer<JSONObject> callback){run(JSON.object("share",JSON.object("text",text)),callback);}
     public void run(JSONObject request,Consumer<JSONObject> callback) {
-        run(request, false, null, callback);
+        run(request, false, null, null, callback);
     }
-    void run(JSONObject request,boolean admittedAction,Object owner,Consumer<JSONObject> callback) {
+    void run(JSONObject request,boolean admittedAction,Object owner,BooleanSupplier clipboardOwner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
-            else if(request.has("clipboard")) {
-                ClipboardManager clipboard=(ClipboardManager)host.getSystemService(Context.CLIPBOARD_SERVICE);
-                clipboard.setPrimaryClip(ClipData.newPlainText("",request.getJSONObject("clipboard").optString("text")));finish(outcome("completed","Copied to clipboard."));
-            }else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("clipboard")) finish(clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner));
+            else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));
@@ -216,7 +216,12 @@ public final class Services {
                 if(authentication==null) finish(outcome("failed", "The sign-in request is invalid."));
                 else oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));
             }
-            else if(request.has("deviceInfo")) finish(DeviceInfo.snapshot(host,request.getJSONObject("deviceInfo")));
+            else if(request.has("deviceInfo")) {
+                JSONObject snapshot = request.getJSONObject("deviceInfo");
+                finish("thermal".equals(snapshot.optString("operation"))
+                        ? ThermalStatus.snapshot(host, snapshot)
+                        : DeviceInfo.snapshot(host, snapshot));
+            }
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));
@@ -334,12 +339,10 @@ public final class Services {
             String message=ReminderReceiver.exists(host,id)?"Reminder is scheduled.":"No reminder is scheduled.";
             finish(JSON.object("status","completed","permission",permission,"identifier",id,"message",message));return;
         }
+        if(!operation.equals("schedule"))throw new IllegalArgumentException("Unsupported reminder operation");
+        long when=ReminderReceiver.firstTime(request,System.currentTimeMillis());
         if(Build.VERSION.SDK_INT>=33 && host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGranted=()->{try{notification(request);}catch(Exception e){failed(e);}};host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);return;}
         if(!manager.areNotificationsEnabled()){finish(JSON.object("status","denied","permission","denied","identifier",id,"message","Notifications are disabled for this app."));return;}
-        SimpleDateFormat format=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.ROOT);format.setLenient(false);
-        String local=request.getString("date")+" "+request.getString("time");
-        Date time=format.parse(local);if(time==null || !format.format(time).equals(local))throw new IllegalArgumentException("This local time does not exist");
-        long when=time.getTime();if(when<=System.currentTimeMillis())throw new IllegalArgumentException("Choose a future reminder time");
         ReminderReceiver.schedule(host,request,when);
         finish(JSON.object("status","completed","identifier",id,"permission","authorized","message","Reminder scheduled. Android may delay delivery to save battery."));
     }

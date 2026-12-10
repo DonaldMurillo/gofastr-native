@@ -145,6 +145,7 @@ func admitService(t *testing.T, runtime *Runtime, command Command) Reply {
 }
 
 func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
+	clipboardText := strings.Repeat("😃", sharing.MaxTextBytes/4)
 	definitions := map[string]ServiceRequest{
 		"bluetooth": {ID: "device", BluetoothLE: &bluetoothle.Request{Operation: bluetoothle.Scan, ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"}, DurationMillis: 500, MaxResults: 1}},
 		"network":   {ID: "device", Network: &network.Request{Operation: network.Status}},
@@ -170,7 +171,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 			renderer = "android"
 		}
 		if name == "read" {
-			renderer, clipboardOperations = "win32", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
+			renderer, clipboardOperations = "android", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
 		}
 		for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
 			t.Run(name+"/"+string(status), func(t *testing.T) {
@@ -183,7 +184,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					if name == "recognize" && status == EffectCompleted && outcome.Transcript != "Recognized speech" {
 						t.Error("continuation lost the transcript")
 					}
-					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != "Clipboard sample") {
+					if name == "read" && status == EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Text != clipboardText) {
 						t.Error("continuation lost the clipboard text")
 					}
 					if name == "bluetooth" && status == EffectCompleted && (outcome.BluetoothLE == nil || outcome.BluetoothLE.Devices == nil) {
@@ -214,7 +215,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 					command.ServiceResult.Transcript = "Recognized speech"
 				}
 				if name == "read" && status == EffectCompleted {
-					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: "Clipboard sample"}
+					command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: clipboardText}
 				}
 				if name == "bluetooth" && status == EffectCompleted {
 					command.ServiceResult.BluetoothLE = &bluetoothle.Result{Devices: []bluetoothle.Device{}}
@@ -246,6 +247,86 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRepeatingReminderRequiresAdvertisedSupportAndRegisteredRoute(t *testing.T) {
+	for _, test := range []struct {
+		name, renderer, route string
+		support               Support
+		repeat                notifications.Repeat
+	}{
+		{"one-shot on an older host", "uikit", "/device", "", ""},
+		{"repeat on Android", "android", "/device", SupportAvailable, notifications.RepeatEvery7Days},
+		{"repeat without support", "uikit", "/device", "", notifications.RepeatEvery24Hours},
+		{"repeat with fallback only", "android", "/device", SupportFallback, notifications.RepeatEvery24Hours},
+		{"repeat to unregistered route", "android", "/missing", SupportAvailable, notifications.RepeatEvery24Hours},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			definition := ServiceRequest{ID: "device", Notification: &notifications.Request{
+				Operation: notifications.Schedule, Identifier: "notes:1", Title: "Reminder",
+				Route: test.route, Date: "2028-02-29", Time: "09:00", Repeat: test.repeat,
+			}}
+			app, err := New("/device", Route{Path: "/device",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Device", Text: "Reminders", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
+				},
+				Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) {
+					return Result{Service: &definition}, nil
+				}},
+				Services: map[string]ServiceRespond{"device": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			capabilities := map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityNotifications: SupportAvailable,
+			}
+			if test.support != "" {
+				capabilities[CapabilityRepeatingNotifications] = test.support
+			}
+			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: capabilities,
+			}})
+			if connected.Error != nil {
+				t.Fatal(connected.Error)
+			}
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/device"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			command := Command{Kind: "action", Action: "start", RequestID: "start", Connection: connected.Connection, Instance: opened.Instance, Revision: opened.Revision}
+			acted := serviceCommand(t, ctx, runtime, command)
+			if test.route == "/missing" {
+				if acted.Error == nil || acted.Response != nil && acted.Response.Service != nil {
+					t.Fatalf("unregistered route accepted: %+v", acted)
+				}
+				return
+			}
+			if acted.Error != nil {
+				t.Fatal(acted.Error)
+			}
+			command.Kind = "complete"
+			reply := serviceCommand(t, ctx, runtime, command)
+			if test.repeat != "" && test.support != SupportAvailable {
+				if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" ||
+					reply.Response != nil && reply.Response.Service != nil {
+					t.Fatalf("unsupported repeat was admitted: %+v", reply)
+				}
+				return
+			}
+			if reply.Error != nil || reply.ServiceID == "" || reply.Response == nil || reply.Response.Service == nil ||
+				reply.Response.Service.Notification == nil || *reply.Response.Service.Notification != *definition.Notification {
+				t.Fatalf("schedule was not admitted: %+v", reply)
+			}
+		})
 	}
 }
 
