@@ -236,7 +236,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
 					return operation == deviceinfo.ObserveBattery || operation == deviceinfo.ObserveThermal ||
-						(!android && operation == string(deviceinfo.ReadThermal))
+						operation == deviceinfo.ObserveLocale ||
+						(!android && (operation == string(deviceinfo.ReadThermal) || operation == string(deviceinfo.ReadLocale)))
 				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityDeviceInfo)
@@ -265,7 +266,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
-		"thermal-interest", "thermal-change", "events-close":
+		"thermal-interest", "thermal-change", "locale-interest", "locale-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)

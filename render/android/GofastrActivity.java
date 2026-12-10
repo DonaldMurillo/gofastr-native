@@ -63,8 +63,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
-    // Network, battery and thermal status each hold an independent long poll.
-    private final ExecutorService eventWaits = Executors.newFixedThreadPool(3);
+    // Network, battery, thermal status and locale each hold an independent long poll.
+    private final ExecutorService eventWaits = Executors.newFixedThreadPool(4);
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
@@ -72,6 +72,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean eventSource;
     private boolean appVisible;
     private AppEventRelay events;
+    private final DeviceLocale deviceLocale = new DeviceLocale(this);
     private String connection = "", activeTab = "", pendingRoute = "";
     private final Map<String,ArrayList<Frame>> stacks = new LinkedHashMap<>();
     private LinearLayout shell, bar, tabs;
@@ -155,8 +156,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 operations.put("deviceinfo/v1", ThermalStatus.available(this)
-                        ? Arrays.asList("info", "battery", "observe-battery", "thermal", "observe-thermal")
-                        : Arrays.asList("info", "battery", "observe-battery"));
+                        ? Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale", "thermal", "observe-thermal")
+                        : Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale"));
                 operations.put("keep-awake/v1", Collections.singletonList("set"));
                 caps.put(WindowBrightness.CAPABILITY, "available");
                 operations.put(WindowBrightness.CAPABILITY, Arrays.asList(WindowBrightness.SET, WindowBrightness.RESET));
@@ -176,6 +177,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
                 boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
                 boolean canObserveThermal = eventSource && reply.optBoolean("thermalEvents") && hasOperation(deviceInfo, "observe-thermal");
+                boolean canObserveLocale = eventSource && hasOperation(deviceInfo, "observe-locale");
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
@@ -190,7 +192,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
                                 canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null,
-                                canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null, motionEvents);
+                                canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null,
+                                canObserveLocale ? deviceLocale::observe : null, motionEvents);
                         events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
                     }
@@ -231,7 +234,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(!frame.busy)watch(frame);
         }
     }
-    @Override public void onConfigurationChanged(Configuration configuration){super.onConfigurationChanged(configuration);setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);shell.setBackgroundColor(background());appearance.refresh();systemBars();for(ArrayList<Frame> stack:stacks.values())for(Frame frame:stack)frame.update();toolbar();}
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        deviceLocale.configurationChanged();
+        setTheme(dark() ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+        shell.setBackgroundColor(background());
+        appearance.refresh();
+        systemBars();
+        for (ArrayList<Frame> stack : stacks.values()) for (Frame frame : stack) frame.update();
+        toolbar();
+    }
     private void systemBars() {
         getWindow().setStatusBarColor(background());
         getWindow().setNavigationBarColor(background());

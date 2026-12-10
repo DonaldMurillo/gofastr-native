@@ -7,12 +7,12 @@ import (
 )
 
 func TestRequestPolicy(t *testing.T) {
-	for _, operation := range []Operation{ReadInfo, ReadBattery, ReadThermal} {
+	for _, operation := range []Operation{ReadInfo, ReadBattery, ReadThermal, ReadLocale} {
 		if err := (Request{Operation: operation}).Validate(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, operation := range []Operation{"", "status", "subscribe", ObserveBattery, ObserveThermal} {
+	for _, operation := range []Operation{"", "status", "subscribe", ObserveBattery, ObserveThermal, ObserveLocale} {
 		if (Request{Operation: operation}).Validate() == nil {
 			t.Fatalf("accepted %q", operation)
 		}
@@ -116,5 +116,45 @@ func TestWirePreservesZeroAndFalse(t *testing.T) {
 	encoded, _ = json.Marshal(Info{Platform: "ios", Locale: "en"})
 	if !strings.Contains(string(encoded), `"apiLevel":0`) || !strings.Contains(string(encoded), `"appVersion":""`) {
 		t.Fatal(string(encoded))
+	}
+}
+
+func TestLocaleSnapshot(t *testing.T) {
+	request := Request{Operation: ReadLocale}
+	for _, snapshot := range []Locale{
+		{LanguageTag: "zh-Hant-TW", TimeZone: "America/Argentina/Buenos_Aires"},
+		{LanguageTag: "en-US-u-ca-gregory", TimeZone: "Etc/GMT+5"},
+		{LanguageTag: "x-private", TimeZone: "GMT+05:30"},
+		{LanguageTag: "und", TimeZone: "UTC"},
+		{LanguageTag: "fr-CA"},
+		{LanguageTag: "und"},
+	} {
+		if err := request.Accept(Result{Locale: &snapshot}); err != nil {
+			t.Errorf("rejected %+v: %v", snapshot, err)
+		}
+	}
+	for _, snapshot := range []Locale{
+		{}, {LanguageTag: "en_US", TimeZone: "UTC"}, {LanguageTag: "en-"}, {LanguageTag: "x"},
+		{LanguageTag: "en" + strings.Repeat("-abcd", 26)},
+		{LanguageTag: "en", TimeZone: "Etc/Unknown"}, {LanguageTag: "en", TimeZone: "../UTC"},
+		{LanguageTag: "en", TimeZone: "America//New_York"}, {LanguageTag: "en", TimeZone: "UTC\n"},
+		{LanguageTag: "en", TimeZone: "GMT+24:00"}, {LanguageTag: "en", TimeZone: strings.Repeat("a", 129)},
+	} {
+		if request.Accept(Result{Locale: &snapshot}) == nil {
+			t.Errorf("accepted %+v", snapshot)
+		}
+	}
+	unknown := Locale{LanguageTag: "und"}
+	for _, result := range []Result{{}, {Info: &Info{}}, {Locale: &unknown, Battery: &Battery{}}} {
+		if request.Accept(result) == nil {
+			t.Errorf("accepted mismatched result %+v", result)
+		}
+	}
+	if (Request{Operation: ReadInfo}).Accept(Result{Locale: &unknown}) == nil {
+		t.Fatal("accepted locale snapshot as device info")
+	}
+	encoded, err := json.Marshal(Result{Locale: &unknown})
+	if err != nil || string(encoded) != `{"locale":{"languageTag":"und","timeZone":""}}` {
+		t.Fatalf("unknown locale snapshot = %s, %v", encoded, err)
 	}
 }
