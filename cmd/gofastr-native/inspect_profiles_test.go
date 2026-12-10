@@ -73,7 +73,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
 		providerOps = append(providerOps, match[1])
 	}
-	if want := []string{"edit", "status", "read", "calendars", "add"}; !slices.Equal(providerOps, want) {
+	if want := []string{"edit", "status", "read", "calendars", "add", "update", "delete"}; !slices.Equal(providerOps, want) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
 
@@ -93,14 +93,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
 		constants[match[1]] = match[2]
 	}
-	win32Operations := make(map[string][]string)
+	windowsOperations := make(map[string][]string)
 	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
 	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read("device/" + match[2] + "/" + match[2] + ".go"))
 		if len(operation) != 2 || constants[match[1]] == "" {
 			t.Fatalf("could not resolve %s", match[0])
 		}
-		win32Operations[constants[match[1]]] = []string{operation[1]}
+		capability := constants[match[1]]
+		windowsOperations[capability] = append(windowsOperations[capability], operation[1])
 	}
 	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
 		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
@@ -110,8 +111,10 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		}
 		declarations[renderer] = facts
 	}
-	for capability := range win32Operations {
+	declarations["windows-gpu"] = maps.Clone(declarations["gpu"])
+	for capability := range windowsOperations {
 		declarations["win32"][capability] = "available"
+		declarations["windows-gpu"][capability] = "available"
 	}
 
 	for _, profile := range inspectProfiles() {
@@ -151,8 +154,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 					}
 				}
 			}
-			if profile.Name == "win32" && !maps.EqualFunc(profile.Operations, win32Operations, slices.Equal[[]string]) {
-				t.Errorf("Win32 operations are %v in the profile and %v in the renderer", profile.Operations, win32Operations)
+			if (profile.Name == "win32" || profile.Name == "windows-gpu") && !maps.EqualFunc(profile.Operations, windowsOperations, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, windowsOperations)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {

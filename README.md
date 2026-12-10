@@ -176,3 +176,6 @@ Go Bold, and Go Mono from `golang.org/x/image/font/gofont` under the
 Its icons in `render/desktop/icons` are from Lucide under the
 [ISC license](render/desktop/icons/LICENSE); the Back, Info, Share and
 Device icons come from Feather, under the MIT license in the same file.
+
+Opt-in Android [Play Billing](docs/iap.md) builds retain dependency notices
+in `assets/play-billing/` inside the packaged app.
