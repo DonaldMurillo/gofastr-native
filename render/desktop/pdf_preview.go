@@ -5,15 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-var errPDFUnavailable = errors.New("desktop: Windows PDF support is unavailable")
-
-type pdfDecoder func(context.Context, *files.Document, uint32) (image.Image, uint32, error)
+type pdfDecoder = winhost.PDFDecode
 
 type pdfPage struct {
 	bitmap       image.Image
@@ -28,28 +26,6 @@ type pdfPreview struct {
 	err      error
 }
 
-func pdfOwner(frame nativeframe.Frame) nativeframe.PaneView {
-	if frame.Sheet != nil {
-		return frame.Sheet.Pane
-	}
-	if len(frame.Panes) > 0 {
-		return frame.Panes[len(frame.Panes)-1]
-	}
-	return nativeframe.PaneView{}
-}
-
-func ownsPDF(frame nativeframe.Frame, pane string, document *files.Document) bool {
-	owner := pdfOwner(frame)
-	if pane == owner.Key {
-		for _, group := range owner.Media {
-			if group.Preview != nil && group.Preview.PDF == document {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (w *screens) clearPDF() {
 	if w.pdf != nil && w.pdf.cancel != nil {
 		w.pdf.cancel()
@@ -59,24 +35,20 @@ func (w *screens) clearPDF() {
 
 func (w *screens) openPDF(pane string, document *files.Document, index uint32) {
 	frame := w.controller.Frame(w.wide)
-	if w.pdfWorking || frame.Busy || w.decodePDF == nil || !ownsPDF(frame, pane, document) {
+	if w.pdfWorking || frame.Busy || w.decodePDF == nil || !winhost.OwnsPDF(frame, pane, document) {
 		return
 	}
 	if w.pdf == nil || w.pdf.document != document || w.pdf.pane != pane {
 		w.pdf = &pdfPreview{pane: pane, document: document}
 	}
-	preview, decode := w.pdf, w.decodePDF
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	preview := w.pdf
+	cancel, decode := winhost.StartPDFPage(w.decodePDF, document, index)
 	preview.cancel, preview.err, w.pdfWorking = cancel, nil, true
 	w.run(func() func() {
-		defer cancel()
-		bitmap, total, err := decode(ctx, document, index)
-		if err == nil {
-			err = ctx.Err()
-		}
+		bitmap, total, err := decode()
 		return func() {
 			w.pdfWorking = false
-			if w.pdf != preview || !ownsPDF(w.controller.Frame(w.wide), pane, document) {
+			if w.pdf != preview || !winhost.OwnsPDF(w.controller.Frame(w.wide), pane, document) {
 				return
 			}
 			preview.cancel = nil
@@ -107,7 +79,7 @@ func (w *screens) pdfNodes(p nativeframe.PaneView, file *nativeframe.MediaPrevie
 	switch {
 	case preview.cancel != nil:
 		nodes = append(nodes, Text("Loading PDF page…"))
-	case errors.Is(preview.err, errPDFUnavailable):
+	case errors.Is(preview.err, winhost.ErrPDFUnavailable):
 		nodes = append(nodes, Paragraph("PDF preview is unavailable on this Windows installation.").Height(44))
 	case preview.err != nil:
 		nodes = append(nodes, Paragraph("Could not preview this PDF page.").Height(44))

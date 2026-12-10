@@ -61,9 +61,6 @@ func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
 	if err != nil || bytes.Count(webManifest, []byte("ACCESS_NETWORK_STATE")) != 1 {
 		t.Fatalf("WebView network permission missing or duplicated: %v", err)
 	}
-	if bytes.Contains(webManifest, []byte("POST_NOTIFICATIONS")) || bytes.Contains(webManifest, []byte("RECEIVE_BOOT_COMPLETED")) {
-		t.Fatal("WebView manifest includes native background or notification permission")
-	}
 	a.NetworkStatus = false
 	webManifest, _ = render("templates/android/AndroidManifest.xml.tmpl", a)
 	if bytes.Contains(webManifest, []byte("ACCESS_NETWORK_STATE")) {

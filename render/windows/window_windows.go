@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -57,6 +58,10 @@ const (
 	kindLoad    // Load More
 	kindDismiss // a sheet's Cancel or Close
 	kindMedia   // a linked attachment or image preview
+	kindOpenRow
+	kindMoveUp
+	kindMoveDown
+	kindPDFPage // a PDF preview or page button
 )
 
 // button is one owner-drawn push button.
@@ -75,6 +80,11 @@ type button struct {
 type pane struct {
 	index                                                            int
 	back, anchor, heading, prompt, header, list, empty, footer, text uintptr
+	richText                                                         uintptr
+	flatList, groupedList                                            uintptr
+	groupIDs                                                         map[string]int32
+	nextGroupID                                                      int32
+	headerPress                                                      bool
 	primary, more                                                    *button
 	commands                                                         []*button
 	images                                                           uintptr
@@ -84,13 +94,16 @@ type pane struct {
 	hotRow                                                           int
 	form                                                             *formControls
 	media                                                            *mediaPanel
+	progressLabel, progressBar                                       uintptr
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
 	cue    string
 	// searchRoute is the screen whose search the box holds.
 	searchRoute string
 	// filter opens the Filter menu; loadMore reads the next page.
-	filter, loadMore *button
+	filter, loadMore          *button
+	openRow, moveUp, moveDown *button
+	moveTitle                 string
 	// selecting is set while a selection change waits to be read.
 	selecting bool
 	// clicked is when a click last opened a row. The list view follows
@@ -105,14 +118,19 @@ type window struct {
 	hwnd           uintptr
 	controller     *nativeframe.Controller
 	services       nativeframe.DesktopServices
+	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
 	// ask, when set, answers leave prompts instead of a task dialog.
 	ask func(nativeframe.LeavePrompt) string
 	// present, when set, answers presentations instead of a dialog.
 	present func(nativeframe.PresentView) (string, []string)
+	// rowMenu, when set, answers the list context menu without showing it.
+	rowMenu func([]nativeui.RowAction) int
 	// chooseFile, when set, selects a path instead of opening the system dialog.
-	chooseFile                   func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFile  func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFiles func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+
 	dpi                          int
 	fonts                        fonts
 	colors                       palette
@@ -139,7 +157,7 @@ type window struct {
 	divider                      int
 	navWidth                     int
 	closing                      bool
-	notificationIcon             *notificationIcon
+	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
 	// the window a sheet belongs to. sheetButtons are a sheet's bottom
@@ -178,7 +196,7 @@ var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 	if setDPIAwareness.Find() == nil {
 		setDPIAwareness.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 	}
-	settings := [2]uint32{8, 0x1 | 0x4 | 0x100} // ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES (tooltips) | ICC_DATE_CLASSES
+	settings := [2]uint32{8, 0x1 | 0x4 | 0x20 | 0x100} // ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_DATE_CLASSES
 	if ok, _, err := initCommonControls.Call(uintptr(unsafe.Pointer(&settings))); ok == 0 {
 		return 0, fmt.Errorf("initialize common controls: %w", err)
 	}
@@ -202,7 +220,16 @@ var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 })
 
 var subclassProc = windows.NewCallback(func(hwnd, msg, wparam, lparam, id, data uintptr) uintptr {
-	if w := windowOf(hwnd); w != nil {
+	w := windowOf(hwnd)
+	if w != nil {
+		if w.sectionListMessage(hwnd, msg, lparam) {
+			return 0
+		}
+		if msg == wmKeyDown {
+			if result, handled := w.sectionListKey(hwnd, wparam, lparam); handled {
+				return result
+			}
+		}
 		w.subclassed(hwnd, uint32(msg), lparam)
 	}
 	result, _, _ := defSubclassProc.Call(hwnd, msg, wparam, lparam)
@@ -314,6 +341,7 @@ func (w *window) createControls() error {
 	}
 	w.nav = keep(w.create("LISTBOX", wsTabStop|wsVScroll|lbsNotify|lbsOwnerDrawFixed|lbsHasStrings|lbsNoIntegralHeight, ""))
 	w.onBase[w.nav] = true
+	hasRichEdit := richEdit.Load() == nil
 	for i := range w.panes {
 		p := &pane{index: i, hotRow: -1}
 		if i == 0 {
@@ -329,24 +357,30 @@ func (w *window) createControls() error {
 		p.heading = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.text = keep(w.create("EDIT", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
 		send(p.text, 0x00d3, 0x3, 0) // EM_SETMARGINS: no left or right margin
+		if hasRichEdit {
+			p.richText = keep(w.create("RICHEDIT50W", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
+		}
+		p.progressLabel = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
+		p.progressBar = keep(w.create("msctls_progress32", 0, ""))
 		p.prompt = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.header = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		keep(w.createListControls(p))
-		p.list = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsOwnerData|lvsNoColumnHeader, ""))
+		p.flatList = keep(w.newList(lvsOwnerData))
+		p.groupedList = keep(w.newList(0))
+		p.list = p.flatList
+		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")
+		p.moveUp = w.newButton(kindMoveUp, 0, "Move up", i, "")
+		p.moveDown = w.newButton(kindMoveDown, 0, "Move down", i, "")
+		for _, b := range []*button{p.openRow, p.moveUp, p.moveDown} {
+			keep(b.hwnd)
+		}
 		p.loadMore = w.newButton(kindLoad, 0, "Load more", i, "")
 		p.empty = keep(w.create("STATIC", ssNoPrefix|ssCenter, ""))
 		p.footer = keep(w.create("STATIC", ssNoPrefix, ""))
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.empty, p.footer} {
 			w.secondary[hwnd] = true
 		}
-		if p.list != 0 {
-			send(p.list, 0x2005, 1, 0) // CCM_SETUNICODEFORMAT
-			send(p.list, lvmSetExtendedStyle, lvsExFullRowSelect|lvsExDoubleBuffer, lvsExFullRowSelect|lvsExDoubleBuffer)
-			column := listColumn{Mask: 0x2, Width: int32(w.px(300))} // LVCF_WIDTH
-			sendPtr(p.list, lvmInsertColumn, 0, unsafe.Pointer(&column))
-			setWindowSubclass.Call(p.list, subclassProc, 1, 0)
-			w.rowImages(p)
-		}
+		w.rowImages(p)
 		w.panes[i] = p
 	}
 	w.placeholder = keep(w.create("STATIC", ssNoPrefix|ssCenter, ""))
@@ -445,11 +479,14 @@ func (w *window) relabel(b *button, label string) {
 // rowImages sets the list's row height through a blank image list, which
 // a list view honors without owner-draw measuring.
 func (w *window) rowImages(p *pane) {
-	if p.images != 0 {
-		imageListDestroy.Call(p.images)
-	}
+	old := p.images
 	p.images, _, _ = imageListCreate.Call(1, uintptr(w.rowHeight()), 0x20, 1, 0) // ILC_COLOR32
-	send(p.list, lvmSetImageList, 1, p.images)                                   // LVSIL_SMALL
+	for _, list := range []uintptr{p.flatList, p.groupedList} {
+		send(list, lvmSetImageList, 1, p.images) // LVSIL_SMALL
+	}
+	if old != 0 {
+		imageListDestroy.Call(old)
+	}
 }
 
 func (w *window) rowHeight() int {
@@ -458,9 +495,16 @@ func (w *window) rowHeight() int {
 
 func (w *window) setFonts() {
 	for _, p := range w.panes {
-		for _, hwnd := range []uintptr{p.list, p.text, p.empty} {
+		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.text, p.empty} {
 			send(hwnd, wmSetFont, w.fonts.body, 1)
 		}
+		if p.richText != 0 {
+			send(p.richText, wmSetFont, w.fonts.body, 1)
+			if p.view.RichText != nil {
+				w.setRichText(p.richText, p.view.RichText, false, false)
+			}
+		}
+		send(p.progressLabel, wmSetFont, w.fonts.body, 1)
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.footer} {
 			send(hwnd, wmSetFont, w.fonts.caption, 1)
 		}
@@ -506,8 +550,16 @@ func (w *window) applyTheme() {
 	applyFrame(w.hwnd, w.colors)
 	themeControl(w.nav, w.colors)
 	for _, p := range w.panes {
-		themeControl(p.list, w.colors)
+		for _, list := range []uintptr{p.flatList, p.groupedList} {
+			themeControl(list, w.colors)
+			send(list, lvmSetBkColor, 0, uintptr(w.colors.layer))
+			send(list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
+		}
 		themeControl(p.text, w.colors)
+		if p.richText != 0 {
+			themeControl(p.richText, w.colors)
+			setRichColor(p.richText, w.colors)
+		}
 		if setWindowTheme.Find() == nil && p.search != 0 {
 			name := "Explorer"
 			if w.colors.dark {
@@ -515,8 +567,6 @@ func (w *window) applyTheme() {
 			}
 			setWindowTheme.Call(p.search, uintptr(unsafe.Pointer(wide(name))), 0)
 		}
-		send(p.list, lvmSetBkColor, 0, uintptr(w.colors.layer))
-		send(p.list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
 		if p.form != nil {
 			for _, c := range p.form.fields {
 				w.themeField(c)
@@ -627,6 +677,7 @@ func (w *window) update() {
 	if w.wideNow {
 		frame = w.controller.Frame(true)
 	}
+	w.pdf.reconcile(frame)
 	w.show(frame)
 	w.invalidateNotificationMenu()
 	w.syncFileDrops()
@@ -676,6 +727,9 @@ func (w *window) show(frame nativeframe.Frame) {
 	last := frame.Panes[len(frame.Panes)-1]
 	changed := len(oldLast) == 0 || oldLast[len(oldLast)-1].Key != last.Key
 	lost := previousFocus == 0 || !hasVisibleStyle(previousFocus)
+	if b := w.byHandle[previousFocus]; b != nil && b.kind == kindPDFPage {
+		lost = lost || !isWindowEnabled(previousFocus)
+	}
 	inMaster := len(frame.Panes) == 2 && previousFocus == w.panes[0].list
 	// A search's results replace the list's screen; typing goes on.
 	inSearch := false
@@ -699,6 +753,9 @@ func shape(frame nativeframe.Frame) string {
 		frame.Panes[i].FileDrop = nil // changes drop admission only
 		// Media reconciles its own snapshots, which can contain image bytes.
 		frame.Panes[i].Media = nil
+		if frame.Panes[i].Progress != nil {
+			frame.Panes[i].Progress = &nativeui.Progress{} // only its presence affects layout
+		}
 		// Typing a search, selecting rows and loading a page move
 		// nothing either.
 		if list := frame.Panes[i].List; list != nil {
@@ -745,7 +802,7 @@ func (w *window) focusPane(p *pane) {
 	if w.focusForm(p) {
 		return
 	}
-	for _, hwnd := range []uintptr{p.list, p.text} {
+	for _, hwnd := range []uintptr{p.list, p.text, p.richText} {
 		if isVisible(hwnd) {
 			setFocus.Call(hwnd)
 			return
@@ -820,6 +877,15 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	list := view.List
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
+	activeList := p.flatList
+	if list != nil && list.Key != "" {
+		activeList = p.groupedList
+	}
+	if p.list != activeList {
+		visible(p.list, false)
+		p.list = activeList
+		reset = true
+	}
 	w.updateListControls(p, list)
 	if list == nil {
 		visible(p.list, false)
@@ -833,25 +899,31 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 		setIfChanged(p.empty, list.Empty)
 		visible(p.list, len(list.Rows) > 0)
 		visible(p.empty, len(list.Rows) == 0)
-		flags := uintptr(0)
-		if !reset {
-			flags = 0x2 // LVSICF_NOSCROLL
-		}
-		send(p.list, lvmSetItemCount, uintptr(len(list.Rows)), flags)
-		if reset {
-			p.hotRow = -1
-			send(p.list, lvmEnsureVisible, 0, 0)
-		}
-		if list.Multiple {
-			w.chooseRows(p, list.Chosen)
+		if p.list == p.groupedList {
+			w.updateGroupedList(p, old.List, list)
 		} else {
-			w.selectRow(p, list.Selected, reset)
+			flags := uintptr(0)
+			if !reset {
+				flags = 0x2 // LVSICF_NOSCROLL
+			}
+			send(p.list, lvmSetItemCount, uintptr(len(list.Rows)), flags)
+			if reset {
+				p.hotRow = -1
+				send(p.list, lvmEnsureVisible, 0, 0)
+			}
+			if list.Multiple {
+				w.chooseRows(p, list.Chosen)
+			} else {
+				w.selectRow(p, list.Selected, reset)
+			}
 		}
 		invalidateRect.Call(p.list, 0, 1)
 	}
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
+	w.updateRichText(p, old)
 	w.updateForm(p, view.Form)
+	w.updateProgress(p, old.Progress, view.Progress)
 	return w.updateMedia(p, old)
 }
 
@@ -900,7 +972,7 @@ func (w *window) updateCommands(p *pane, view nativeframe.PaneView) {
 
 func (w *window) hidePane(p *pane) {
 	p.shown = false
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd} {
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -911,6 +983,7 @@ func (w *window) hidePane(p *pane) {
 	p.commands = nil
 	w.removeForm(p)
 	w.removeMedia(p)
+	w.updateProgress(p, p.view.Progress, nil)
 	p.view = nativeframe.PaneView{}
 }
 
@@ -991,6 +1064,7 @@ func (w *window) layoutPane(p *pane, b rect) {
 	y += g
 	bottom := int(b.Bottom) - m
 	width := right - left
+	y = w.layoutProgress(p, left, y, width)
 	y = w.layoutMedia(p, left, y, width, bottom)
 	if list := view.List; list != nil {
 		caption := w.lineHeight(w.fonts.caption)
@@ -1009,6 +1083,17 @@ func (w *window) layoutPane(p *pane, b rect) {
 			height := w.px(buttonEP)
 			bottom -= height
 			move(p.loadMore.hwnd, left, bottom, max(w.px(120), w.textWidth(list.More, w.fonts.body)+w.px(32)), height)
+			bottom -= w.px(tightEP)
+		}
+		if list.Reorder && len(list.Rows) > 0 {
+			height := w.px(buttonEP)
+			bottom -= height
+			x := left
+			for _, b := range []*button{p.openRow, p.moveUp, p.moveDown} {
+				width := w.textWidth(b.label, w.fonts.body) + w.px(28)
+				move(b.hwnd, x, bottom, width, height)
+				x += width + w.px(tightEP)
+			}
 			bottom -= w.px(tightEP)
 		}
 		if view.Text != "" {
@@ -1030,6 +1115,8 @@ func (w *window) layoutPane(p *pane, b rect) {
 		w.layoutForm(p, left, y, width, bottom)
 	} else if view.Text != "" {
 		w.placeText(p, left, y, width, bottom-y)
+	} else if view.RichText != nil {
+		move(p.richText, left, y, width, bottom-y)
 	}
 }
 
@@ -1102,6 +1189,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		w.requestClose()
 		return 0
 	case wmDestroy:
+		w.pdf.clear()
 		w.removeNotificationIcon()
 		if w.owner == nil {
 			postQuitMessage.Call(0)
@@ -1155,6 +1243,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmCommand:
 		w.command(int(uint16(wparam)), uint16(wparam>>16), lparam)
 		return 0
+	case wmHScroll:
+		if lparam != 0 && w.sliderScroll(lparam) {
+			return 0
+		}
 	case winmenu.WMMenuCommand:
 		w.menuCommand(lparam, wparam)
 		return 0
@@ -1274,6 +1366,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 		w.act().CloseSheet()
 	case kindLoad:
 		w.act().LoadMore(p.view.Level)
+	case kindOpenRow, kindMoveUp, kindMoveDown:
+		if control == b.hwnd && !w.reconciling && w.sheet == nil {
+			w.reorderCommand(p, b.kind)
+		}
 	case kindMedia:
 		if b.hwnd == control && w.sheet == nil && !w.reconciling && !w.controller.Busy() {
 			setFocus.Call(b.hwnd)
@@ -1285,6 +1381,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 			if !controller.Busy() && w.sheet == nil {
 				w.sheetFocus = 0
 			}
+		}
+	case kindPDFPage:
+		if b.hwnd == control && !w.reconciling && isWindowEnabled(control) {
+			w.openPDF(p, b.media)
 		}
 	default:
 		w.acting().Action(p.view.Level, b.action)
@@ -1337,12 +1437,9 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		// The rows are drawn by hand; this text is what screen readers and
 		// type-to-find read.
 		item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
-		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil && int(item.Index) < len(rows) {
+		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil && item.Index >= 0 && int(item.Index) < len(rows) {
 			row := rows[item.Index]
-			text := row.Title
-			if row.Detail != "" {
-				text += ", " + row.Detail
-			}
+			text := listRowText(row)
 			buffer := unsafe.Slice(item.Text, int(item.TextLimit))
 			end := copy(buffer[:len(buffer)-1], utf16.Encode([]rune(text)))
 			if end > 0 && buffer[end-1] >= 0xd800 && buffer[end-1] <= 0xdbff {
@@ -1356,18 +1453,29 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		case cddsPrePaint:
 			return cdrfNotifyItemDraw
 		case cddsItemPrePaint:
+			if p.list == p.groupedList && (*(**listCustomDraw)(unsafe.Pointer(&lparam))).ItemType != 0 {
+				return 0 // The common control draws native group headers.
+			}
 			w.drawRow(p, draw.DC, int(draw.ItemSpec))
 			return cdrfSkipDefault
 		}
 	case lvnODStateChanged:
 		if p.view.List.Multiple {
 			w.selectionChanged(p)
+		} else if p.view.List.Reorder {
+			w.reorderSelectionChanged(p)
 		}
 	case lvnItemChanged:
 		change := *(**listChange)(unsafe.Pointer(&lparam))
 		if p.view.List.Multiple {
 			if change.Changed&lvifState != 0 && (change.NewState^change.OldState)&lvisSelected != 0 {
 				w.selectionChanged(p)
+			}
+			break
+		}
+		if p.view.List.Reorder {
+			if change.Changed&lvifState != 0 && (change.NewState^change.OldState)&lvisSelected != 0 {
+				w.reorderSelectionChanged(p)
 			}
 			break
 		}
@@ -1378,6 +1486,16 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 	case nmClick, lvnItemActivate:
 		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
 		if activate.Item < 0 {
+			break
+		}
+		if p.view.List.Reorder {
+			if n.Code == lvnItemActivate && int(activate.Item) < len(rows) {
+				controller := w.act()
+				id := rows[activate.Item].ID
+				if controller.PickReorderRow(p.view.Level, p.view.Key, id) {
+					controller.OpenReorderRow(p.view.Level, p.view.Key, id)
+				}
+			}
 			break
 		}
 		if n.Code == nmClick {
@@ -1426,7 +1544,7 @@ func (w *window) translate(msg *message) bool {
 			if repeat && w.owner != nil {
 				return true // Held Enter may arrive after focus moves into a sheet.
 			}
-			if b := w.byHandle[msg.Window]; b != nil && b.kind == kindMedia {
+			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage) {
 				if !repeat {
 					send(b.hwnd, bmClick, 0, 0)
 				}
@@ -1434,7 +1552,12 @@ func (w *window) translate(msg *message) bool {
 			}
 			if p := w.paneOfList(msg.Window); p != nil {
 				if row := int(int32(send(p.list, lvmGetNextItem, ^uintptr(0), lvisFocused))); row >= 0 {
-					w.act().OpenRow(p.view.Level, row)
+					if list := p.view.List; list != nil && list.Reorder && row < len(list.Rows) {
+						w.act().PickReorderRow(p.view.Level, p.view.Key, list.Rows[row].ID)
+						w.act().OpenReorderRow(p.view.Level, p.view.Key, list.Rows[row].ID)
+					} else {
+						w.act().OpenRow(p.view.Level, row)
+					}
 				}
 				return true
 			}
@@ -1554,6 +1677,7 @@ func (w *window) close() {
 		return
 	}
 	w.closing = true
+	w.pdf.clear()
 	w.removeNotificationIcon()
 	showWindow.Call(w.hwnd, 0)
 	if w.controller != nil {
@@ -1563,18 +1687,21 @@ func (w *window) close() {
 }
 
 func (w *window) destroy() {
+	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {
 			w.removeForm(p)
 			w.removeMedia(p)
+			w.access.clear(p.progressBar)
 		}
 	}
 	if w.nav != 0 {
 		w.access.clear(w.nav)
 	}
 	for _, p := range w.panes {
-		if p != nil && p.search != 0 {
+		if p != nil {
 			w.access.clear(p.search)
+			w.access.clear(p.richText)
 		}
 	}
 	if w.sheet != nil {
@@ -1595,7 +1722,13 @@ func (w *window) destroy() {
 			deleteObject.Call(brush)
 		}
 	}
-	// Each list view destroys its own image list (no LVS_SHAREIMAGELISTS).
+	// The pane owns the image list shared by its two list controls.
+	for _, p := range w.panes {
+		if p != nil && p.images != 0 {
+			imageListDestroy.Call(p.images)
+			p.images = 0
+		}
+	}
 	if active == w {
 		active = nil
 	}

@@ -1,6 +1,7 @@
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 class AndroidHandoffFixture {
@@ -70,39 +71,39 @@ class AndroidHandoffFixture {
         JSONObject action = JSON.object("kind", "action", "instance", frame.instance, "revision", 1L);
         JSONObject response = JSON.object("service", JSON.object("handoff", request("dial", "number", "123")));
         JSONObject first = JSON.object("serviceId", "first");
-        host.applyMutation(frame, response, first, action, 0);
-        host.applyMutation(frame, response, first, action, 0);
+        host.applyMutation(frame, response, first, action, 0, 0, false, null, null, 0, false);
+        host.applyMutation(frame, response, first, action, 0, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.isEmpty(), "a repeated reply started a second handoff");
 
         host.foreground = false;
         host.foregroundGeneration++;
         JSONObject second = JSON.object("serviceId", "second");
-        host.applyMutation(frame, response, second, action, 0);
+        host.applyMutation(frame, response, second, action, 0, 0, false, null, null, 0, false);
         host.foreground = true;
-        host.applyMutation(frame, response, second, action, 0);
+        host.applyMutation(frame, response, second, action, 0, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.equals(List.of("second")), "background reply was deferred or repeated");
 
-        host.applyMutation(frame, response, JSON.object("serviceId", "paused"), action, 0);
+        host.applyMutation(frame, response, JSON.object("serviceId", "paused"), action, 0, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.contains("paused"), "pause and resume allowed a stale action");
 
         frame.revision++;
-        host.applyMutation(frame, response, JSON.object("serviceId", "edited"), action, 1);
+        host.applyMutation(frame, response, JSON.object("serviceId", "edited"), action, 1, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.contains("edited"), "an edited draft allowed a stale action");
         frame.revision--;
         host.current = new HandoffHostFixture.Frame();
-        host.applyMutation(frame, response, JSON.object("serviceId", "departed"), action, 1);
+        host.applyMutation(frame, response, JSON.object("serviceId", "departed"), action, 1, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.contains("departed"), "a departed screen allowed a launch");
         host.current = frame;
         host.navigationPending = true;
-        host.applyMutation(frame, response, JSON.object("serviceId", "navigating"), action, 1);
+        host.applyMutation(frame, response, JSON.object("serviceId", "navigating"), action, 1, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.contains("navigating"), "a pending navigation allowed a launch");
         host.navigationPending = false;
         host.windowFocused = false;
-        host.applyMutation(frame, response, JSON.object("serviceId", "unfocused"), action, 1);
+        host.applyMutation(frame, response, JSON.object("serviceId", "unfocused"), action, 1, 0, false, null, null, 0, false);
         check(host.applied == 1 && host.failed.contains("unfocused"), "unfocused screen allowed a launch");
 
         frame.instance = "new-instance";
-        host.applyMutation(frame, response, JSON.object("serviceId", "replaced"), action, 1);
+        host.applyMutation(frame, response, JSON.object("serviceId", "replaced"), action, 1, 0, false, null, null, 0, false);
         check(host.applied == 1 && !host.failed.contains("replaced"), "a replaced instance received an old result");
     }
 
@@ -165,6 +166,10 @@ class JSON {
 }
 
 final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
+final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
+final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+final class KeepAwake { static final class Scope {} }
 
 class HandoffHostFixture {
     static class Frame {
@@ -180,7 +185,8 @@ class HandoffHostFixture {
 
     boolean hasWindowFocus() { return windowFocused; }
     boolean isFinishing() { return false; }
-    void apply(Frame frame, JSONObject response, JSONObject reply, long actionGeneration) { applied++; }
+    void apply(Frame frame, JSONObject response, JSONObject reply, long actionGeneration, long generation, boolean brightnessResult,
+            KeepAwake.Scope scope, BooleanSupplier clipboardOwner, long orientationLease, boolean orientationReceipt) { applied++; }
     void settleService(Frame frame, String id, JSONObject outcome) {
         if (!outcome.optString("status").equals("failed")) throw new AssertionError("stale action reported a launch");
         failed.add(id);

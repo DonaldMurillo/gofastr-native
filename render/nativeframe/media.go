@@ -1,7 +1,6 @@
 package nativeframe
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -120,7 +119,7 @@ func mediaFile(key string, file nativeui.Attachment, linked bool) MediaFileView 
 func (c *Controller) OpenMedia(level int, pane, key string) {
 	s := c.at(level)
 	if s == nil || c.busy || c.asking || c.sheetAt >= 0 && level < c.sheetAt ||
-		pane != fmt.Sprint(s.serial) || c.renderer.blocked(s.screen) != "" {
+		pane != strconv.Itoa(s.paneSerial) || c.renderer.blocked(s.screen) != "" {
 		return
 	}
 	destination := s.media.targets[key]
@@ -167,6 +166,7 @@ func (c *Controller) refreshMedia(s *session, done func()) {
 	c.command(nativeui.Command{Kind: "render-media", Instance: s.instance}, func(reply nativeui.Reply, err error) {
 		if err == nil && reply.Error == nil && reply.Screen != nil && reply.Screen.Route == s.screen.Route && !s.closed {
 			s.media = c.renderer.mapMedia(*reply.Screen)
+			s.screen.Progress = reply.Screen.Progress
 		}
 		done()
 	})

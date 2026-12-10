@@ -49,6 +49,10 @@ replace form/query controls. Same-route refresh retaining the root and form
 transfers its keyed host to the fresh Go screen generation; route/form retirement
 disposes it. Active IME stays guarded until the original `compositionend`.
 
+For components with host configuration, the mount context includes `config`.
+The [map adapter](../../../docs/maps.md#webview-provider-setup) receives the
+maximum zoom and visible attribution there. The provider URL stays in Go.
+
 Adapters call only `open(key)`. The host checks own-property membership in the
 latest snapshot's destination map, ignores disposed/stale callbacks, and uses
 existing leave/checkpoint, composition, pending/unknown, foreground-modal,
