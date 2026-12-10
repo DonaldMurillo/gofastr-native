@@ -50,8 +50,9 @@ Only the observed `complete` supplies the opaque `serviceId`; the declared Go
 continuation key is never used as that identity. The service-result command gets
 a fresh request ID and the latest form values/revision. The renderer executes a
 device operation once and never offers a second perform for an issued service.
-Cancellation, denial, unsupported and failure results all reach Go; only accepted
-successful audio carries a file and duration. IME/caret and newer editor buffers
+Cancellation, denial, unsupported and failure results all reach Go. Accepted
+audio carries a file and duration, and a completed scan carries a value and
+symbology. IME/caret and newer editor buffers
 are not replaced by older completion data.
 
 After an uncertain result write/receipt, **Check completion** only repeats
@@ -64,6 +65,10 @@ implicitly when sharing is unavailable.
 
 ## Plain-browser behavior
 
+- [Barcode scanning](../../../docs/scanner.md#webview-selected-images) uses a
+  local image picker and the browser's supported barcode formats. The renderer
+  hello advertises `scanner/v1` with operation `image` when the document has the
+  required browser APIs.
 - Reminders are unavailable. Continue settles `unsupported`; no page timer or
   Notification API pretends to schedule a system reminder.
 - Rich sharing uses Web Share only from **Share…**, including files only when
@@ -138,7 +143,7 @@ the current query; after failed paging, Load more remains available explicitly.
 
 | Selector | Meaning |
 | --- | --- |
-| `[data-gfw-service="notification\|share\|clipboard\|audio"]` | Singleton service dialog; choose one literal kind, not the pipe string. |
+| `[data-gfw-service="notification\|share\|clipboard\|audio\|scan"]` | Singleton service dialog. Use one literal kind. |
 | `[data-gfw-service-id]` | Runtime-issued opaque identity. |
 | `[data-gfw-service-status]` | Accessible polite/assertive feedback. |
 | `[data-gfw-service-perform]` | Explicit native perform, browser share/copy, or unsupported Continue/Finish downloads. |
@@ -147,6 +152,7 @@ the current query; after failed paging, Load more remains available explicitly.
 | `[data-gfw-service-text]` | Readonly clipboard fallback text. |
 | `[data-gfw-service-download]` | Explicit per-file/text download. |
 | `[data-gfw-service-download-link]` | Ephemeral Blob download anchor, exempt from app navigation. |
+| `[data-gfw-scan-input]` | Single-image input for barcode scanning. |
 | `[data-gfw-audio-record]`, `[data-gfw-audio-pause]`, `[data-gfw-audio-resume]`, `[data-gfw-audio-stop]`, `[data-gfw-audio-accept]` | Browser recorder actions. |
 | `[data-gfw-audio-preview]` | Uncommitted native audio preview controls. |
 | `[data-gfw-audio-playback="attachment-id"]` | Saved attachment native controls. |

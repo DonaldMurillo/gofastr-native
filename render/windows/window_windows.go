@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -100,10 +101,12 @@ type pane struct {
 
 // window is the app's top-level window.
 type window struct {
-	app        App
-	hwnd       uintptr
-	controller *nativeframe.Controller
-	services   nativeframe.DesktopServices
+	app            App
+	hwnd           uintptr
+	controller     *nativeframe.Controller
+	services       nativeframe.DesktopServices
+	files          *fileWindow
+	acceptingDrops bool
 	// ask, when set, answers leave prompts instead of a task dialog.
 	ask func(nativeframe.LeavePrompt) string
 	// present, when set, answers presentations instead of a dialog.
@@ -261,6 +264,7 @@ func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
 	w.fonts = newFonts(w.dpi)
 	if owner != nil {
 		w.access, w.forceDark = owner.access, owner.forceDark
+		w.files = owner.files
 	} else {
 		w.access = newAccessProps()
 	}
@@ -601,6 +605,10 @@ func (w *window) drain() {
 // wide reports whether the window has room for master-detail, given how
 // wide the navigation pane is.
 func (w *window) wide(tabs bool) bool {
+	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 {
+		// Keep the current panes and their live controls until the window is restored.
+		return w.wideNow
+	}
 	width := clientRect(w.hwnd).width()
 	if tabs {
 		width -= w.px(navWidthEP)
@@ -620,6 +628,8 @@ func (w *window) update() {
 		frame = w.controller.Frame(true)
 	}
 	w.show(frame)
+	w.invalidateNotificationMenu()
+	w.syncFileDrops()
 	w.syncAppMenu()
 	w.updateSheet(frame.Sheet)
 }
@@ -685,6 +695,8 @@ func shape(frame nativeframe.Frame) string {
 	frame.Sheet = nil // the sheet's own window lays it out
 	frame.Panes = slices.Clone(frame.Panes)
 	for i := range frame.Panes {
+		frame.Panes[i].NotificationAreaMenu = nil
+		frame.Panes[i].FileDrop = nil // changes drop admission only
 		// Media reconciles its own snapshots, which can contain image bytes.
 		frame.Panes[i].Media = nil
 		// Typing a search, selecting rows and loading a page move
@@ -1070,6 +1082,10 @@ func (w *window) textHeight(control, font uintptr, width int) int {
 
 func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	w := windowsByHandle[hwnd]
+	if msg == winhost.DropFilesMessage {
+		w.receiveFileDrop(winhost.ShellDrop(wparam))
+		return 0
+	}
 	if w == nil {
 		result, _, _ := defWindowProc.Call(hwnd, uintptr(msg), wparam, lparam)
 		return result
@@ -1091,6 +1107,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			postQuitMessage.Call(0)
 		}
 		return 0
+	case wmEnable:
+		if wparam == 0 {
+			w.invalidateNotificationMenu()
+		}
 	case wmSize:
 		if w.owner != nil {
 			w.layout()
