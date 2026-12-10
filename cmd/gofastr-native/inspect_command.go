@@ -25,13 +25,18 @@ import (
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
+	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -101,8 +106,10 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "app-settings")
-	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings")
+	setSupport(android, "available", "screen-orientation")
+	android[string(nativeui.CapabilityStatusBar)] = "available"
+	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
@@ -116,9 +123,14 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
-			string(nativeui.CapabilityAppSettings): {settings.OpenApp},
-			string(nativeui.CapabilityCalendar):    {string(calendar.Edit)},
-			string(nativeui.CapabilityDeviceInfo):  {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), deviceinfo.ObserveBattery},
+			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
+			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite},
+			string(nativeui.CapabilityDeviceInfo):        {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), deviceinfo.ObserveBattery, deviceinfo.ObserveLocale},
+			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
+			string(nativeui.CapabilityKeepAwake):         {keepawake.Set},
+			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
+			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
+			string(nativeui.CapabilityAppSettings):       {settings.OpenApp},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
@@ -130,28 +142,36 @@ func inspectProfiles() []inspectProfile {
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
 		if renderer == "appkit" {
-			setSupport(caps, "available", "files")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
 		} else {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "appkit" {
-			profile.Operations = map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText},
+			}
 		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field")
+			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilitySharing):   {sharing.ShareText},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		}
 		if name == "windows-gpu" {
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+			// Assume a Windows OCR recognizer is installed for this profile.
+			setSupport(caps, "available", "ocr")
+			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}
 		}
 		profiles = append(profiles, profile)
 	}
@@ -172,7 +192,7 @@ var (
 	}()
 	inspectCodes = []string{"protocol", "busy", "expired", "unsupported", "pending", "superseded", "stale", "invalid_request", "internal", "unknown",
 		"conflict", "validation", "not_found", "forbidden", "draft", "cancelled", "unsaved_changes", "save_pending", "save_unknown", "stale_completion", "invalid_outcome"}
-	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number"}
+	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number", "slider", nativeui.FieldSecureText}
 	inspectPhases     = []string{"start", "inspect-app", "root", "hello", "open", "close", "stop", "harness", "result"}
 )
 
@@ -214,6 +234,7 @@ type inspectOutline struct {
 	ComponentNames []inspectComponent   `json:"componentNames,omitempty"`
 	Images         int                  `json:"images,omitempty"`
 	Attachments    int                  `json:"attachments,omitempty"`
+	Progress       bool                 `json:"progress,omitempty"`
 	Destinations   []string             `json:"destinations,omitempty"`
 	Links          []string             `json:"links,omitempty"`
 	LinksOmitted   int                  `json:"linksOmitted,omitempty"`
@@ -756,7 +777,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 			if outline == nil {
 				continue
 			}
-			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "components", "none"}) ||
+			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "none"}) ||
 				!tokens(outline.ActionIDs, inspectToken.MatchString) || !tokens(outline.RowActionIDs, inspectToken.MatchString) ||
 				!tokens(outline.Destinations, inspectPattern) || len(outline.ComponentNames) != 0 && !registry {
 				return false
@@ -904,6 +925,7 @@ func (outline *inspectOutline) summary() string {
 	count("components", outline.Components)
 	count("images", outline.Images)
 	count("attachments", outline.Attachments)
+	flag("progress", outline.Progress && outline.Content != "progress")
 	flag("protected", outline.Protected)
 	flag("live", outline.Live)
 	flag("draft", outline.Draft)

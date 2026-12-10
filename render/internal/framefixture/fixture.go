@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -41,6 +42,10 @@ type Fixture struct {
 	// NoArchived leaves the disabled Archived row out of the notes list,
 	// so a list without notes has no rows.
 	NoArchived bool
+	// Sections groups the Notes rows and enables a row action that reverses
+	// their order.
+	Sections   bool
+	RowApplied string
 	// OldTag adds Old to a note's tags. RetiredOldTag disables it, so a
 	// draft kept with Old reopens on an option that can no longer be
 	// chosen.
@@ -59,6 +64,7 @@ type Fixture struct {
 	liveVersion string
 	liveWatch   func(ctx context.Context, version string) (string, error)
 	watches     []string
+	progress    atomic.Int32
 }
 
 var fixtureTabs = []nativeui.Tab{
@@ -95,6 +101,18 @@ func New(t testing.TB) *Fixture {
 			if !f.NoArchived {
 				rows = append(rows, nativeui.Row{ID: "x", Title: "Archived", Disabled: true, Destination: "/notes/x"})
 			}
+			list := &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}
+			if f.Sections {
+				for i := range rows {
+					rows[i].TrailingActions = []nativeui.RowAction{{ID: "reverse", Label: "Reverse"}}
+				}
+				first := min(1, len(rows))
+				list.Rows = nil
+				list.Sections = []nativeui.ListSection{
+					{ID: "first", Header: "First", Rows: rows[:first]},
+					{ID: "rest", Header: "Rest", Rows: rows[first:]},
+				}
+			}
 			return tabbed("notes", nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true,
 				Actions: []nativeui.Action{
 					{ID: "new", Label: "New note", Icon: nativeui.IconCompose, Shortcut: "Ctrl+N"},
@@ -102,8 +120,13 @@ func New(t testing.TB) *Fixture {
 					{ID: "share", Label: "Share list", Shortcut: "Ctrl+S"},
 					{ID: "broken", Label: "Fail"},
 				},
-				List: &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}}), nil
+				List: list}), nil
 		}, Actions: map[string]nativeui.Handle{
+			"reverse": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				f.RowApplied = request.Values["row"]
+				slices.Reverse(f.Order)
+				return nativeui.Result{}, nil
+			},
 			"new": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/notes/new"}}, nil
 			},
@@ -297,6 +320,20 @@ func New(t testing.TB) *Fixture {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "dismiss"}}, nil
 			},
 		}},
+		nativeui.Route{Path: "/progress", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+			value := f.progress.Load()
+			screen := nativeui.Screen{Title: "Copy files", Progress: &nativeui.Progress{Label: "Files copied", Value: value, Max: 8},
+				Live: &nativeui.Live{Version: strconv.Itoa(int(value))}, Actions: []nativeui.Action{{ID: "advance", Label: "Advance", Primary: true}}}
+			if request.Values["form"] == "yes" {
+				screen.Form = &nativeui.Form{Fields: []nativeui.Field{{Key: "folder", Kind: "text", Label: "Folder"}}}
+			}
+			return screen, nil
+		}, Watch: func(context.Context, nativeui.Request, string) (string, error) {
+			return strconv.Itoa(int(f.progress.Load())), nil
+		}, Actions: map[string]nativeui.Handle{"advance": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			f.progress.Add(1)
+			return nativeui.Result{}, nil
+		}}},
 		// /live is a list that declares Live: a search, rows that open
 		// /row/{id}, an action that opens a sheet and one that pushes a
 		// form. SetLive changes its rows and data version; Watch decides
@@ -373,6 +410,9 @@ func (f *Fixture) SetLive(version string, rows ...string) {
 	defer f.live.Unlock()
 	f.liveVersion, f.liveRows = version, rows
 }
+
+// SetProgress changes what the /progress screen's next watch reads.
+func (f *Fixture) SetProgress(value int32) { f.progress.Store(value) }
 
 // Watch makes /live's watches call watch with the version the window
 // has; nil answers at once with the current version.

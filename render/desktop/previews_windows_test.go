@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
+
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
@@ -19,7 +21,7 @@ func testDirectXPreviews() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	app, err := previewFixture(true, pdfFixture(500, 250))
+	app, err := previewFixture(true, fixtures.TwoPagePDF(500, 250))
 	if err != nil {
 		return err
 	}

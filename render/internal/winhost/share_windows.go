@@ -5,7 +5,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"golang.org/x/sys/windows"
 )
@@ -23,11 +25,9 @@ var (
 )
 
 const (
-	wmTimer            = 0x0113
-	wmNCDestroy        = 0x0082
-	sharePoll          = 100 * time.Millisecond
-	shareFallbackTitle = "Shared text"
-	shareFailedDisplay = "Could not prepare text for sharing."
+	wmTimer     = 0x0113
+	wmNCDestroy = 0x0082
+	sharePoll   = 100 * time.Millisecond
 )
 
 // A share belongs to one top-level HWND. Only the owner thread manages the
@@ -38,6 +38,7 @@ type windowShare struct {
 	timer     uintptr
 	answer    func(nativeui.EffectStatus)
 	requested shareSubscription
+	preparing *fileSharePreparation
 	showing   bool
 	ownerLost bool
 
@@ -46,6 +47,8 @@ type windowShare struct {
 	closed      bool
 	canceled    shareSubscription
 	completed   shareSubscription
+	offer       *shareFileOffer
+	offeredDir  string
 }
 
 var (
@@ -53,9 +56,9 @@ var (
 	shareTimerID atomic.Uint32
 )
 
-// showTextShare starts one share from a foreground action on the HWND's thread.
+// showShare starts one share from a foreground action on the HWND's thread.
 // It returns an immediate status on refusal, or answers later on that thread.
-func showTextShare(owner uintptr, title, text string, answer func(nativeui.EffectStatus)) nativeui.EffectStatus {
+func showShare(owner uintptr, request sharing.Request, answer func(nativeui.EffectStatus)) nativeui.EffectStatus {
 	foreground, _, _ := shareForeground.Call()
 	thread, _, _ := shareWindowThread.Call(owner, 0)
 	if owner == 0 || owner != foreground || uint32(thread) != windows.GetCurrentThreadId() {
@@ -67,21 +70,42 @@ func showTextShare(owner uintptr, title, text string, answer func(nativeui.Effec
 	}
 	share := &windowShare{
 		shareSettlement: shareSettlement{owner: owner, started: time.Now()},
-		title:           title, text: text, answer: answer,
+		title:           request.Title, text: request.Text, answer: answer,
 	}
 	if _, busy := windowShares.LoadOrStore(owner, share); busy {
 		roUninitialize.Call()
 		return nativeui.EffectFailed
 	}
-	if status := share.show(); status != "" {
+	status := share.start(request)
+	if status != "" {
+		if !share.ownerLost {
+			share.observe(status)
+		}
 		share.close()
-		return status
 	}
-	return ""
+	return status
+}
+
+func (s *windowShare) start(request sharing.Request) nativeui.EffectStatus {
+	if !s.watchOwner() {
+		return nativeui.EffectFailed
+	}
+	// COM calls can dispatch messages while the owner is preparing a share.
+	s.showing = true
+	defer func() { s.showing = false }()
+	if len(request.Files) == 0 {
+		return s.show()
+	}
+	var status nativeui.EffectStatus
+	s.preparing, status = prepareShareFiles(request.Files)
+	if s.ownerLost {
+		return nativeui.EffectFailed
+	}
+	return status
 }
 
 func (s *windowShare) show() nativeui.EffectStatus {
-	interop := shareFactory(&iidShareInterop)
+	interop := shareFactory(shareManagerClass, &iidShareInterop)
 	if interop == nil {
 		return nativeui.EffectUnsupported
 	}
@@ -98,13 +122,14 @@ func (s *windowShare) show() nativeui.EffectStatus {
 	if s.requested.source == nil {
 		return nativeui.EffectFailed
 	}
-	if !s.watchOwner() {
-		return nativeui.EffectFailed
+	foreground, _, _ := shareForeground.Call()
+	if s.ownerLost || foreground != s.owner {
+		return nativeui.EffectCancelled
 	}
-	// COM may dispatch window messages during this call.
-	s.showing = true
+	s.mu.Lock()
+	s.started = time.Now()
+	s.mu.Unlock()
 	hr = interop.call(interopShowForWindow, s.owner)
-	s.showing = false
 	if s.ownerLost {
 		return nativeui.EffectFailed
 	}
@@ -112,6 +137,31 @@ func (s *windowShare) show() nativeui.EffectStatus {
 		return shareLaunchFailure(hr)
 	}
 	return ""
+}
+
+func (s *windowShare) advanceFiles(now time.Time) {
+	s.showing = true
+	offer, status := s.preparing.poll()
+	if offer == nil && status == "" && now.Sub(s.started) >= shareDataDeadline {
+		status = nativeui.EffectFailed
+	}
+	if offer != nil {
+		s.preparing.close()
+		s.preparing = nil
+		s.mu.Lock()
+		s.offer = offer
+		s.mu.Unlock()
+		if !s.ownerLost {
+			status = s.show()
+		}
+	}
+	s.showing = false
+	if s.ownerLost {
+		s.finish(nativeui.EffectFailed)
+	} else if status != "" {
+		s.observe(status)
+		s.finish(status)
+	}
 }
 
 func (s *windowShare) watchOwner() bool {
@@ -156,6 +206,10 @@ func shareWindowMessage(hwnd, message, wparam, lparam, id, _ uintptr) uintptr {
 			}
 		case message == wmTimer && wparam == id:
 			if !s.showing {
+				if s.preparing != nil {
+					s.advanceFiles(time.Now())
+					return 0
+				}
 				foreground, _, _ := shareForeground.Call()
 				s.mu.Lock()
 				status := s.poll(time.Now(), foreground)
@@ -187,6 +241,9 @@ func (s *windowShare) close() bool {
 	s.closed = true
 	s.title, s.text = "", ""
 	s.answer = nil
+	offer, offeredDir := s.offer, s.offeredDir
+	keepOfferedFiles := s.result == "" || s.result == nativeui.EffectCompleted
+	s.offer, s.offeredDir = nil, ""
 	canceled, completed := s.canceled, s.completed
 	s.canceled, s.completed = shareSubscription{}, shareSubscription{}
 	s.mu.Unlock()
@@ -200,20 +257,39 @@ func (s *windowShare) close() bool {
 	s.requested = shareSubscription{}
 	canceled.close()
 	completed.close()
+	if s.preparing != nil {
+		s.preparing.close()
+		s.preparing = nil
+	}
+	if offer != nil {
+		offer.items.release()
+		retireStagedShare(offer.dir, false)
+	}
+	retireStagedShare(offeredDir, keepOfferedFiles)
 	roUninitialize.Call()
 	return true
 }
 
 func (s *windowShare) provide(args *shareCOM) {
 	s.mu.Lock()
-	title, text := s.title, s.text
+	title, text, offer := s.title, s.text, s.offer
 	s.title, s.text = "", ""
+	s.offer = nil
 	s.mu.Unlock()
-	if text == "" {
-		return // One DataRequested callback can consume this action's text.
+	if text == "" && offer == nil {
+		return // One DataRequested callback can consume this action's payload.
 	}
 	if title == "" {
-		title = shareFallbackTitle
+		title = "Shared text"
+		if offer != nil {
+			title = "Shared files"
+		}
+	}
+	if offer != nil {
+		defer func() {
+			offer.items.release()
+			retireStagedShare(offer.dir, false)
+		}()
 	}
 	if args == nil {
 		s.observe(nativeui.EffectFailed)
@@ -227,13 +303,13 @@ func (s *windowShare) provide(args *shareCOM) {
 	defer request.release()
 	data := request.read(requestGetData)
 	if data == nil {
-		s.failRequest(request)
+		s.failRequest(request, offer != nil)
 		return
 	}
 	defer data.release()
 	thread, _, _ := shareWindowThread.Call(s.owner, 0)
-	if thread == 0 || !setShareText(data, title, text) {
-		s.failRequest(request)
+	if thread == 0 || !setSharePackage(data, title, text, offer) {
+		s.failRequest(request, offer != nil)
 		return
 	}
 	canceled := s.watch(data, &iidPackageCancel, packageAddShareCanceled, iidShareCanceled, nativeui.EffectCancelled)
@@ -243,30 +319,48 @@ func (s *windowShare) provide(args *shareCOM) {
 		s.mu.Unlock()
 		canceled.close()
 		completed.close()
+		if offer != nil {
+			retireStagedShare(offer.dir, true)
+			offer.dir = ""
+		}
 		return
 	}
 	s.canceled, s.completed = canceled, completed
 	s.handedOff, s.hasCancelEvent = true, canceled.source != nil
+	if offer != nil {
+		s.offeredDir, offer.dir = offer.dir, ""
+	}
 	s.mu.Unlock()
 }
 
-func setShareText(data *shareCOM, title, text string) bool {
+func setSharePackage(data *shareCOM, title, text string, offer *shareFileOffer) bool {
 	properties := data.read(packageGetProperties)
 	if properties == nil {
 		return false
 	}
 	defer properties.release()
-	caption, body := newHString(title), newHString(text)
+	caption := newHString(title)
 	defer windowsDeleteString.Call(caption)
-	defer windowsDeleteString.Call(body)
-	return caption != 0 && body != 0 &&
-		int32(properties.call(propertiesSetTitle, caption)) >= 0 &&
-		int32(data.call(packageSetOperation, dataPackageOperationCopy)) >= 0 &&
-		int32(data.call(packageSetText, body)) >= 0
+	if caption == 0 || int32(properties.call(propertiesSetTitle, caption)) < 0 ||
+		int32(data.call(packageSetOperation, dataPackageOperationCopy)) < 0 {
+		return false
+	}
+	if text != "" {
+		body := newHString(text)
+		defer windowsDeleteString.Call(body)
+		if body == 0 || int32(data.call(packageSetText, body)) < 0 {
+			return false
+		}
+	}
+	return offer == nil || int32(data.call(packageSetStorageItems, uintptr(unsafe.Pointer(offer.items)), 1)) >= 0
 }
 
-func (s *windowShare) failRequest(request *shareCOM) {
-	if message := newHString(shareFailedDisplay); message != 0 {
+func (s *windowShare) failRequest(request *shareCOM, files bool) {
+	display := "Could not prepare text for sharing."
+	if files {
+		display = "Could not prepare files for sharing."
+	}
+	if message := newHString(display); message != 0 {
 		request.call(requestFailWithText, message)
 		windowsDeleteString.Call(message)
 	}

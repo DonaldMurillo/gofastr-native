@@ -71,6 +71,7 @@ type ScreenOutline struct {
 	Components   []OutlineComponent `json:"components,omitempty"`
 	Images       int                `json:"images,omitempty"`
 	Attachments  int                `json:"attachments,omitempty"`
+	Progress     bool               `json:"progress,omitempty"`
 	Destinations []string           `json:"destinations,omitempty"`
 	Live         bool               `json:"live"`
 	Draft        bool               `json:"draft"`
@@ -144,11 +145,16 @@ func Outline(app *App, screen Screen) ScreenOutline {
 		outline.Content = "file-preview"
 	case screen.Text != "":
 		outline.Content = "text"
+	case screen.RichText != nil:
+		outline.Content = "rich-text"
 	case len(screen.Components) != 0:
 		outline.Content = "components"
+	case screen.Progress != nil:
+		outline.Content = "progress"
 	default:
 		outline.Content = "none"
 	}
+	outline.Progress = screen.Progress != nil
 	for _, requirement := range screen.Requires {
 		if app.declaredCapability(requirement.Capability) {
 			outline.Requires = append(outline.Requires, requirement)
@@ -174,13 +180,14 @@ func Outline(app *App, screen Screen) ScreenOutline {
 		outline.Fields = outlineFields(screen.Form.Fields)
 	}
 	if screen.List != nil {
-		list := &OutlineList{Rows: len(screen.List.Rows), SearchKey: screen.List.SearchKey, Filters: outlineFields(screen.List.Filters),
+		rows := screen.List.OrderedRows()
+		list := &OutlineList{Rows: len(rows), SearchKey: screen.List.SearchKey, Filters: outlineFields(screen.List.Filters),
 			Paging: screen.List.Paging != nil, Refreshable: screen.List.Refreshable, Empty: screen.List.Empty != ""}
 		if screen.List.Selection != nil {
 			list.Selection, list.Maximum = screen.List.Selection.Key, screen.List.Selection.Maximum
 		}
 		rowActions := map[string]bool{}
-		for _, row := range screen.List.Rows {
+		for _, row := range rows {
 			if row.Disabled {
 				list.DisabledRows++
 			}

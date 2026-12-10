@@ -65,12 +65,82 @@ func (w *window) updateListControls(p *pane, list *nativeframe.ListView) {
 	}
 	visible(p.loadMore.hwnd, more)
 	enableWindow.Call(p.loadMore.hwnd, boolArg(more && !list.Loading))
+	w.updateReorderControls(p, list)
 	multiple := list != nil && list.Multiple
 	style, _, _ := getWindowLongPtr.Call(p.list, gwlStyle)
 	if single := style&lvsSingleSel != 0; single == multiple {
 		style ^= lvsSingleSel
 		setWindowLongPtr.Call(p.list, gwlStyle, style)
 	}
+}
+
+func (w *window) updateReorderControls(p *pane, list *nativeframe.ListView) {
+	show := list != nil && list.Reorder && len(list.Rows) > 0
+	for _, b := range []*button{p.openRow, p.moveUp, p.moveDown} {
+		visible(b.hwnd, show)
+	}
+	if !show {
+		return
+	}
+	title, open := "", false
+	if list.Selected >= 0 {
+		row := list.Rows[list.Selected]
+		title, open = row.Title, row.Enabled
+	}
+	if title != p.moveTitle {
+		p.moveTitle = title
+		for _, b := range []*button{p.openRow, p.moveUp, p.moveDown} {
+			w.access.setDescription(b.hwnd, title)
+		}
+	}
+	enableWindow.Call(p.openRow.hwnd, boolArg(open && !w.controller.Busy()))
+	enableWindow.Call(p.moveUp.hwnd, boolArg(list.MoveUp != nil))
+	enableWindow.Call(p.moveDown.hwnd, boolArg(list.MoveDown != nil))
+}
+
+func (w *window) reorderCommand(p *pane, kind int) {
+	list := p.view.List
+	if list == nil || !list.Reorder || list.Selected < 0 {
+		return
+	}
+	if int(int32(send(p.list, lvmGetNextItem, ^uintptr(0), lvisSelected))) != list.Selected {
+		return
+	}
+	controller := w.act()
+	if kind == kindOpenRow {
+		controller.OpenReorderRow(p.view.Level, p.view.Key, list.Rows[list.Selected].ID)
+		return
+	}
+	target := list.MoveUp
+	if kind == kindMoveDown {
+		target = list.MoveDown
+	}
+	if target != nil && controller.MoveRow(*target) && hasVisibleStyle(p.list) {
+		setFocus.Call(p.list)
+	}
+}
+
+func (w *window) reorderSelectionChanged(p *pane) {
+	if p.selecting || w.reconciling {
+		return
+	}
+	key := p.view.Key
+	p.selecting = true
+	w.post(func() {
+		p.selecting = false
+		list := p.view.List
+		if !p.shown || p.view.Key != key || list == nil || !list.Reorder {
+			return
+		}
+		id := ""
+		row := int(int32(send(p.list, lvmGetNextItem, ^uintptr(0), lvisSelected)))
+		if row >= 0 && row < len(list.Rows) {
+			id = list.Rows[row].ID
+		}
+		if !w.act().PickReorderRow(p.view.Level, key, id) {
+			w.Changed()
+		}
+	})
 }
 
 // layoutQuery places the search box and the Filter button at y and
