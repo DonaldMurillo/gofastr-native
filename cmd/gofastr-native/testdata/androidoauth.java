@@ -76,7 +76,9 @@ class AndroidOAuthFixture {
     }
 
     private void validatedCallback() {
-        oauth.open(request("first+state"), true, results::add);
+        JSONObject request = request("first+state");
+        request.values.put("authorizationURL", AUTHORIZE.replace("https", "HTTPS"));
+        oauth.open(request, true, results::add);
         int code = host.code;
         check(host.launches == 1 && host.intent.pkg.equals("tabs") && host.intent.uri.value.equals(AUTHORIZE), "OAuth uses the admitted Custom Tab");
         OAuthLogin secondWindow = new OAuthLogin(new Browser(new Activity(), null), REDIRECT);

@@ -191,7 +191,10 @@ class Uri {
     final String value;
     Uri(String value) { this.value = value; }
     static Uri parse(String value) { return new Uri(value); }
-    Uri normalizeScheme() { return this; }
+    Uri normalizeScheme() {
+        String scheme = getScheme();
+        return new Uri(scheme.toLowerCase(Locale.ROOT) + value.substring(scheme.length()));
+    }
     String getScheme() { return URI.create(value).getScheme(); }
     @Override public String toString() { return value; }
 }
