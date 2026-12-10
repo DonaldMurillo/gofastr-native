@@ -13,11 +13,12 @@ type ServiceSurface interface {
 	DesktopServices() DesktopServices
 }
 
-// DesktopServices performs explicit clipboard writes and hands web URLs to
+// DesktopServices performs explicit clipboard operations and hands web URLs to
 // the system. A nil handler means the window cannot perform that operation.
 // The controller calls a handler on the window thread after validating the
-// admitted request. The handler returns whether the system accepted it.
+// admitted request. Clipboard reads return the observed outcome.
 type DesktopServices struct {
+	ReadClipboard  func() nativeui.ServiceResult
 	WriteClipboard func(text string) bool
 	OpenURL        func(url string) bool
 }
@@ -31,7 +32,10 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 			hello.Capabilities = make(map[nativeui.Capability]nativeui.Support)
 		}
 		hello.Capabilities[capability] = nativeui.SupportAvailable
-		hello.Operations[capability] = []string{operation}
+		hello.Operations[capability] = append(hello.Operations[capability], operation)
+	}
+	if services.ReadClipboard != nil {
+		add(nativeui.CapabilityClipboard, sharing.ClipboardRead)
 	}
 	if services.WriteClipboard != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWrite)
@@ -46,6 +50,17 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest) nativeu
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."}
 	}
 	switch {
+	case request.Clipboard != nil && request.Clipboard.Operation == sharing.ClipboardRead:
+		if services.ReadClipboard != nil {
+			outcome := services.ReadClipboard()
+			if outcome.Status == nativeui.EffectCompleted && (outcome.Clipboard == nil || outcome.Clipboard.Validate() != nil) {
+				return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard returned invalid text."}
+			}
+			if outcome.Status != nativeui.EffectCompleted {
+				outcome.Clipboard = nil
+			}
+			return outcome
+		}
 	case request.Clipboard != nil && services.WriteClipboard != nil:
 		text := request.Clipboard.Text
 		if !services.WriteClipboard(text) {

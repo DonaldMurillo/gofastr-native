@@ -4,6 +4,8 @@ import (
 	"syscall"
 
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"golang.org/x/sys/windows"
 )
@@ -12,6 +14,23 @@ import (
 // synchronously supplies that window's HWND, or zero if it is unavailable.
 func Services(withOwner func(func(uintptr))) nativeframe.DesktopServices {
 	return nativeframe.DesktopServices{
+		ReadClipboard: func() nativeui.ServiceResult {
+			var text string
+			err := errClipboardOwner
+			withOwner(func(hwnd uintptr) { text, err = readClipboardText(hwnd) })
+			if err != nil {
+				status := nativeui.EffectFailed
+				if err == errClipboardOwner {
+					status = nativeui.EffectUnsupported
+				}
+				return nativeui.ServiceResult{Status: status, Message: err.Error()}
+			}
+			message := "Read text from the clipboard."
+			if text == "" {
+				message = "The clipboard text is empty."
+			}
+			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message, Clipboard: &sharing.ClipboardResult{Text: text}}
+		},
 		WriteClipboard: func(text string) (ok bool) {
 			withOwner(func(hwnd uintptr) { ok = WriteClipboard(hwnd, text) })
 			return ok
