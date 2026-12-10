@@ -117,11 +117,27 @@ func TestScreensOCRSettlesAndRestoresFocus(t *testing.T) {
 		t.Fatalf("OCR changed the editor: %+v", current)
 	}
 	h.press("pane0-do-recognize")
+	closeAnswer := answer
+	closed := 0
+	h.w.controller.Close(func() { closed++ })
+	h.refresh()
+	if worker.Err() != context.Canceled || len(outcomes) != 4 || outcomes[3].Status != nativeui.EffectCancelled {
+		t.Fatalf("window close did not cancel OCR: worker %v, outcomes %+v", worker.Err(), outcomes)
+	}
+	if closed != 0 || !h.has("ask-keep") {
+		t.Fatal("window close did not wait for the draft decision after cancelling OCR")
+	}
+	h.press("ask-keep")
+	closeAnswer(ocr.Result{Text: "late after close"}, nil)
+	if closed != 1 || len(outcomes) != 4 {
+		t.Fatalf("expected one close and no late OCR outcome: %d closes, outcomes %+v", closed, outcomes)
+	}
+	h.press("pane0-do-recognize")
 	if err := h.w.controller.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	answer(ocr.Result{Text: "owner closed"}, nil)
-	if worker.Err() == nil || h.w.controller.Busy() || len(outcomes) != 3 {
+	if worker.Err() == nil || h.w.controller.Busy() || len(outcomes) != 4 {
 		t.Fatal("closing the owner did not revoke OCR and discard its result")
 	}
 }
