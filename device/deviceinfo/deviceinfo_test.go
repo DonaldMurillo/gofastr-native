@@ -12,7 +12,7 @@ func TestRequestPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, operation := range []Operation{"", "status", "subscribe"} {
+	for _, operation := range []Operation{"", "status", "subscribe", ObserveBattery} {
 		if (Request{Operation: operation}).Validate() == nil {
 			t.Fatalf("accepted %q", operation)
 		}
