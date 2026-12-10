@@ -26,6 +26,7 @@ type AppEvents struct {
 	lifecycle latestEvent[LifecycleState]
 	network   latestEvent[network.Result]
 	battery   latestEvent[deviceinfo.Battery]
+	thermal   latestEvent[deviceinfo.Thermal]
 	motion    motionEvents
 }
 
@@ -79,6 +80,24 @@ func (events *AppEvents) SubscribeBattery() (<-chan deviceinfo.Battery, func()) 
 	}
 }
 
+// SubscribeThermal receives an initial thermal snapshot and distinct changes
+// while a supporting native Android renderer is in the foreground. A slow
+// reader receives the newest pending snapshot. Observation restarts with a
+// fresh snapshot after backgrounding. Cancel discards pending snapshots and
+// closes the channel. Cancel is safe to call twice.
+func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.thermal.subscribe(events.closed)
+	events.updateDemand(nil)
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.thermal.cancel(ch)
+		events.updateDemand(nil)
+	}
+}
+
 // Close cancels all subscriptions and releases the attached native event
 // sources. It is safe to call twice. A new startup uses a new AppEvents.
 func (events *AppEvents) Close() {
@@ -93,6 +112,9 @@ func (events *AppEvents) Close() {
 	}
 	for ch := range events.battery.subscribers {
 		events.battery.cancel(ch)
+	}
+	for ch := range events.thermal.subscribers {
+		events.thermal.cancel(ch)
 	}
 	events.motion.close()
 	for _, source := range events.sources {
@@ -155,10 +177,24 @@ func discardPending[T any](ch chan T) {
 	}
 }
 
+func (event *latestEvent[T]) clearPending() {
+	if !event.known {
+		return
+	}
+	event.known = false
+	for ch := range event.subscribers {
+		select {
+		case <-ch:
+		default:
+		}
+	}
+}
+
 type appEventSource struct {
 	phase   LifecycleState
 	network *appEventWatch
 	battery *appEventWatch
+	thermal *appEventWatch
 	motion  *motionSource
 }
 
@@ -178,6 +214,9 @@ func (source *appEventSource) close() {
 	}
 	if source.battery != nil {
 		close(source.battery.changed)
+	}
+	if source.thermal != nil {
+		close(source.thermal.changed)
 	}
 }
 
@@ -201,6 +240,9 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveBattery) == SupportAvailable {
 			source.battery = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable {
+			source.thermal = newAppEventWatch()
 		}
 	}
 	events.sources[id] = source
@@ -240,23 +282,21 @@ func (events *AppEvents) updateLifecycle() {
 }
 
 func (events *AppEvents) updateDemand(transition *appEventSource) {
-	var observingNetwork, observingBattery bool
+	var observingNetwork, observingBattery, observingThermal bool
 	for _, source := range events.sources {
 		visible := source.phase == Foreground
 		observingNetwork = source.network.update(visible && len(events.network.subscribers) > 0, source == transition) || observingNetwork
 		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
+		observingThermal = source.thermal.update(visible && len(events.thermal.subscribers) > 0, source == transition) || observingThermal
 	}
 	if !observingNetwork {
 		events.network.known = false
 	}
-	if !observingBattery && events.battery.known {
-		events.battery.known = false
-		for ch := range events.battery.subscribers {
-			select {
-			case <-ch:
-			default:
-			}
-		}
+	if !observingBattery {
+		events.battery.clearPending()
+	}
+	if !observingThermal {
+		events.thermal.clearPending()
 	}
 }
 
@@ -277,7 +317,8 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 		reply.Error = commandFailure("unsupported", "App events are unavailable.")
 		return reply
 	}
-	if command.Kind == "network-interest" || command.Kind == "battery-interest" {
+	switch command.Kind {
+	case "network-interest", "battery-interest", "thermal-interest":
 		return events.interest(ctx, command, reply)
 	}
 	events.mu.Lock()
@@ -322,6 +363,17 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		events.battery.publish(*command.BatteryChange)
+	case "thermal-change":
+		if !source.thermal.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This thermal observation has ended.")
+			return reply
+		}
+		request := deviceinfo.Request{Operation: deviceinfo.ReadThermal}
+		if request.Accept(deviceinfo.Result{Thermal: command.ThermalChange}) != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid thermal snapshot.")
+			return reply
+		}
+		events.thermal.publish(*command.ThermalChange)
 	case "events-close":
 		events.removeSource(command.Connection)
 	}
@@ -340,13 +392,15 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 		reply.Error = commandFailure("expired", "This app event source is closed.")
 		return reply
 	}
-	battery := command.Kind == "battery-interest"
-	observation, name, unsupported := source.network, "network", "Network changes are unavailable."
-	if battery {
-		observation, name, unsupported = source.battery, "battery", "Battery changes are unavailable."
+	observation, name, unavailable := source.network, "network", "Network changes are unavailable."
+	switch command.Kind {
+	case "battery-interest":
+		observation, name, unavailable = source.battery, "battery", "Battery changes are unavailable."
+	case "thermal-interest":
+		observation, name, unavailable = source.thermal, "thermal", "Thermal changes are unavailable."
 	}
 	if observation == nil {
-		reply.Error = commandFailure("unsupported", unsupported)
+		reply.Error = commandFailure("unsupported", unavailable)
 		return reply
 	}
 	if command.EventGeneration == observation.watch.Generation {
@@ -370,10 +424,14 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 			return reply
 		}
 	}
-	if battery {
+	switch command.Kind {
+	case "battery-interest":
 		watch := BatteryWatch(observation.watch)
 		reply.BatteryWatch = &watch
-	} else {
+	case "thermal-interest":
+		watch := ThermalWatch(observation.watch)
+		reply.ThermalWatch = &watch
+	default:
 		watch := observation.watch
 		reply.NetworkWatch = &watch
 	}

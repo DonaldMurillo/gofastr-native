@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
@@ -53,6 +54,11 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 			return
 		}
 	}
+	if definition.MultiPick != nil && session.contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportAvailable {
+		reply.Response.Files = nil
+		reply.Error = commandFailure("unsupported", "This renderer can’t import multiple files at once.")
+		return
+	}
 	if support != SupportAvailable && support != SupportFallback {
 		reply.Response.Files = nil
 		message := "File access is unavailable in this renderer."
@@ -76,6 +82,8 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	session.files = &runtimeFiles{id: identifier, definition: *definition, action: record.sourceAction, values: maps.Clone(record.inputValues), dropRevision: record.dropRevision}
 	if pick := definition.StreamPick; pick != nil {
 		session.files.transfer = filebridge.ClaimImport(identifier, pick.MaxBytes, pick.Accept)
+	} else if pick := definition.MultiPick; pick != nil {
+		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
 	} else if export := definition.StreamExport; export != nil {
 		session.files.transfer = filebridge.ClaimExport(identifier, export.Open)
 	}
@@ -100,7 +108,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		return reply
 	}
 	outcome := *command.FileResult
-	if outcome.Handle != nil {
+	if outcome.Handle != nil || outcome.Handles != nil {
 		reply.Error = commandFailure("invalid_request", "A renderer cannot supply a file handle.")
 		return reply
 	}
@@ -190,8 +198,15 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				return reply
 			}
 		}
+		if pending.definition.MultiPick != nil {
+			outcome.Handles = pending.transfer.BorrowMultiImport()
+			if len(outcome.Handles) == 0 {
+				reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")
+				return reply
+			}
+		}
 	}
-	if pending.transfer != nil {
+	if pending.transfer != nil && outcome.Handles == nil {
 		filebridge.Release(pending.id)
 	}
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
@@ -201,25 +216,31 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	session.mu.Unlock()
 	result := Response{Version: 1}
 	var err error
+	ownerLost := false
 	if outcome.Status == EffectCompleted && definition.acquires() {
 		if definition.Commit {
 			runtime.mutations.Lock()
 		}
 		var route Route
 		var request Request
-		route, _, err = runtime.app.resolve(routeName, values)
-		if err == nil {
+		ownerLost = outcome.Handles != nil && filebridge.Check(pending.id) != nil
+		if !ownerLost {
+			route, _, err = runtime.app.resolve(routeName, values)
+		}
+		if !ownerLost && err == nil {
 			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen)
 		}
-		if err == nil {
+		if !ownerLost && err == nil {
 			continuation := route.Files[definition.ID]
 			if continuation == nil {
 				err = errors.New("nativeui: file continuation is no longer registered")
 			} else {
 				var effects Result
-				effects, err = continuation(ctx, request, outcome)
+				response := outcome
+				response.Handles = slices.Clone(outcome.Handles)
+				effects, err = continuation(ctx, request, response)
 				if err == nil {
-					result, err = runtime.app.result(ctx, route, effects, false)
+					result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
 				}
 			}
 		}
@@ -238,12 +259,24 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		}
 	}
 	session.mu.Lock()
+	if outcome.Handles != nil {
+		if err != nil || session.privacyRevoked {
+			filebridge.Release(pending.id)
+		} else if !pending.transfer.SettleMultiImport(pending.id) {
+			filebridge.Release(pending.id)
+			ownerLost = true
+		}
+	}
+	if ownerLost {
+		result = Response{Version: 1}
+		record.failure = commandFailure("expired", "The window closed before the file import finished.")
+	}
 	session.active, record.finished, record.response = false, true, result
 	if runtime.finishRevoked(session, &reply) {
 		outcome.Handle.Close()
 		return reply
 	}
-	if err != nil {
+	if err != nil && !ownerLost {
 		record.failure = runtime.fail(ctx, err)
 		if definition.Commit && record.failure.Code == "internal" {
 			session.uncertain, record.unknown = true, true

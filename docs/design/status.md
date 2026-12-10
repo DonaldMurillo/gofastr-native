@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android repeating reminders
+
+Native Android advertises `repeating-notifications/v1`. A local reminder can
+repeat every 24 hours or 7 days through the existing inexact alarm provider.
+The device resolves the first local date and time. Repeats stay on that fixed
+interval until the app cancels or replaces the identifier. See
+[local reminders](../android.md#local-reminders).
+
+Go checks cover request validation, capability admission and route registration.
+The controlled Java checks cover permission denial, replacement, cancellation,
+obsolete delivery and restore logic. The native renderer compiles against the
+Android SDK and generated Go bindings. Emulator service smoke, device
+scheduling and notification taps, reboot, and accessibility are **NOT RUN**.
+
 ## Android augmented reality
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
@@ -684,6 +698,16 @@ sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
 
+Win32 advertises the `multi-import` operation under `files/v1`. A
+`FileRequest.MultiPick` sets selection, per-file and combined byte limits.
+The host copies the selection into private snapshots and gives the Go
+continuation ordered handles after every copy succeeds. The importing
+window or sheet owns both dialogs. The Windows tests used controlled
+picker results on a private desktop. They checked the import order and
+bytes, copy cancellation, owner destruction, cleanup after a later file
+failed, and retention of the sheet draft and focus. Manual multi-file
+Open, hardware and accessibility checks were NOT RUN.
+
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
 clipboard text, clear the clipboard with empty text, or hand a validated
@@ -703,14 +727,16 @@ acknowledgement was lost. Live clipboard and cross-application round trips,
 hardware acceptance, screen-reader checks and other-platform runtime
 acceptance for clipboard images: NOT RUN.
 
-On supported Windows systems, Win32 and GPU advertise `text` for
-`sharing/v1`. An explicit action hands bounded text and its optional title
-to the Windows Share chooser. Win32 uses the sheet's HWND when a modal
-sheet is open. GPU sheets and panes use the GPU window's HWND. Requests
-with attachments receive an unsupported result.
+On supported Windows systems, Win32 and GPU advertise `text` and `files`
+for `sharing/v1`. An explicit action can hand off bounded text or up to
+four app-owned documents with at most 1 MiB of combined decoded bytes.
+The file operation also accepts text and a title. Win32 uses the sheet's
+HWND when a modal sheet is open. GPU sheets and panes use the GPU window's
+HWND. See [the Windows file sharing contract](device-services.md#sharing-files-on-windows).
 
 Windows can report cancellation through the share package. A completed
-result confirms that the chooser received the text. Delivery is unconfirmed.
+result confirms that Windows received the package for its chooser.
+Delivery is unconfirmed.
 If the chooser gave no ending event, the window settles the handoff when
 focus returns or after a wait of up to 30 seconds. The open editor keeps
 its draft through settlement.
@@ -729,6 +755,17 @@ cancellation and failure, owner loss, invalid input, repeated invocation
 and release of the WinRT delegate. Chooser dismissal, actual recipient
 delivery, modal sheet sharing and hardware and accessibility checks for
 sharing: NOT RUN.
+
+On Windows 10 22H2, a CLI-built file-sharing fixture opened Windows Share
+from both Win32 and GPU. Each chooser showed the first fixture filename,
+one additional item, and the expected total of 29 bytes. The first Win32
+attempt showed the system's "Try that again" message. A repeat opened the
+file summary and target list. The Windows package fixture read back the
+exact filenames and bytes, including case-equivalent names and an empty
+file. Controller and host fixtures covered draft preservation, cancellation
+cleanup, and owner destruction. Chooser Copy could not be activated through
+the test controls. Recipient, live cancellation, and modal sheet checks for
+file sharing: NOT RUN.
 
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
@@ -1011,6 +1048,26 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Sliders
+
+Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+The Gallery has a gain slider and a disabled reference. Win32 uses a native
+trackbar with a UI Automation provider that reports the range in app units.
+Windows GPU uses its existing slider and exposes the same value and step
+through RangeValue.
+
+The two Windows CLI builds succeeded. The hidden Win32 Gallery fixture sent
+keyboard messages and used a UI Automation client to read the label, bounds,
+step, and value and to set the gain. The GPU fixture exercised keyboard input
+and the RangeValue provider without opening a window. Both restored a draft
+and saved the current value through the Gallery action. Shared tests checked
+validation and refusal of fallback support. The two Windows synthetic
+profiles opened the slider. Other profiles refused it. Headless WebView
+Gallery refused the page in both phone layouts. The in-process Gallery test
+also checked the legacy POST refusal.
+Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
+and screen-reader speech are **NOT RUN**.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the
@@ -1117,6 +1174,14 @@ and replaces the destination after the streamed copy closes successfully.
 The owning window or app sheet holds the cancellable copy sheet. See
 [typed file services](../files-services.md).
 
+AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
+and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
+the active window or app sheet can read up to 64 KiB of UTF-8 text, write
+text, clear with an empty write, or hand a validated link to macOS.
+The typed result reports the observed OS outcome. An outcome-only
+continuation leaves the live editor and focus in place. See
+[AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1126,8 +1191,8 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Clipboard, URL and sharing
-actions, drag and drop, application-defined menus and key equivalents,
+Quick Look and playback remain unavailable. Image clipboard, system sharing,
+drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
@@ -1136,8 +1201,7 @@ the list in the content column, not for a list in the detail column or a
 sheet. A search or filter change keeps the selected rows that are still
 listed (iOS clears the selection). An option list is not scrolled, so a
 presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Service and share results, and `protection`, are
-not handled yet.
+cannot be cleared. Legacy share effects and `protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1235,6 +1299,15 @@ Go import continuation.
 NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+The clipboard and link executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
+a controlled URL handler. It checked text bounds, clear and read outcomes,
+handoff acceptance and rejection, window and sheet ownership, lost result
+acknowledgement, and retention of the live draft and first responder. The
+normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
+interactive general-pasteboard and browser handoff, macOS pasteboard permission
+prompts, keyboard and accessibility verification, and other hardware or OS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -2294,6 +2367,13 @@ updates, location grant and denial, and cleanup. The Android 14 emulator exited
 before boot. Android emulator runtime acceptance, live tiles, physical-device
 location, TalkBack and hardware performance are NOT RUN.
 
+The shared map contract accepts one optional keyed polyline of up to 2,048
+points. Configured Android builds advertise the `route-overlay` operation and
+draw the line with the tile projection. iOS displays the map and pins and
+ignores the optional line. Go tests cover bounds and negotiation. JVM tests
+cover updates, removal, and projection. The Android adapter compiled against
+SDK 36 with generated Go bindings. Overlay runtime and accessibility are NOT RUN.
+
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped
 surfaces, and route-only object navigation. Go validation, Foundation decoding
@@ -2376,6 +2456,18 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
+
+Native Android advertises clipboard text reads and writes separately. Gallery's
+**Device → Clipboard** offers **Read clipboard** on supported renderers.
+The Android host accepts one bounded plain-text item after an explicit action
+on the current, resumed and focused screen. Controlled JVM tests cover
+discovery, focus loss, unsupported content, UTF-8 bounds and write/clear
+compatibility. Go tests cover admission and settlement with an edited draft.
+The renderer compiled against the Android SDK and generated Go bindings. The
+Android 14 emulator exited before boot on two attempts. Android service smoke,
+physical-device clipboard behavior, TalkBack and hardware IME are NOT RUN.
+See [Android clipboard access](../android.md#clipboard).
+
 Notes opens the system calendar event editor on Android and in iOS builds
 with `--calendar`. EventKitUI can confirm a save. Android reports editor
 closure with the save outcome unknown. Native Android builds with `--calendar`
@@ -2534,6 +2626,15 @@ distinct changes in the foreground. Its receiver is released on last unsubscribe
 backgrounding, activity destruction or host loss. Go and JVM tests cover
 discovery, ordering and teardown. Emulator, physical battery and accessibility
 acceptance for battery observation are **NOT RUN**.
+
+[Thermal status](../deviceinfo.md#thermal-status-on-android) is available on
+native Android API 29 and later through `deviceinfo.ReadThermal` and
+`AppEvents.SubscribeThermal`. The listener runs while a visible activity has
+Go subscribers. Controlled Go and JVM tests cover discovery, distinct changes,
+and teardown. The renderer compiles with the Android SDK and generated Go
+bindings. Emulator service smoke, physical thermal behavior, and accessibility
+acceptance are **NOT RUN**. The emulator could not start because its installed
+version rejected a launch option.
 
 [Foreground motion sensors](../motion.md) provide typed accelerometer and
 gyroscope samples on native Android. Hardware discovery is independent for

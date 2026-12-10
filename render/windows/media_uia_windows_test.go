@@ -83,7 +83,7 @@ func (object *uiaObject) pattern(id uintptr) (*uiaObject, error) {
 
 // A native UI Automation client runs in a separate apartment while the
 // window pumps messages. The client binds to the real Win32 providers.
-func checkMediaUIA(t *testing.T, w *window, hwnd uintptr, check func(*uiaObject) error) {
+func checkControlUIA(t *testing.T, w *window, hwnd uintptr, check func(*uiaObject) error) {
 	t.Helper()
 	result := make(chan error, 1)
 	go func() {
@@ -128,12 +128,12 @@ func checkMediaUIA(t *testing.T, w *window, hwnd uintptr, check func(*uiaObject)
 
 func assertPassivePhotoUIA(t *testing.T, w *window, hwnd uintptr) {
 	t.Helper()
-	checkMediaUIA(t, w, hwnd, func(el *uiaObject) error { return el.check("A green park", uiaImage, 0) })
+	checkControlUIA(t, w, hwnd, func(el *uiaObject) error { return el.check("A green park", uiaImage, 0) })
 }
 
 func assertReadOnlyMediaUIA(t *testing.T, w *window, hwnd uintptr) {
 	t.Helper()
-	checkMediaUIA(t, w, hwnd, func(el *uiaObject) error {
+	checkControlUIA(t, w, hwnd, func(el *uiaObject) error {
 		if err := el.check("Markdown source", uiaEdit, 1); err != nil {
 			return err
 		}
@@ -159,7 +159,7 @@ func assertReadOnlyMediaUIA(t *testing.T, w *window, hwnd uintptr) {
 
 func assertAndInvokeMediaUIA(t *testing.T, w *window, hwnd uintptr, name string) {
 	t.Helper()
-	checkMediaUIA(t, w, hwnd, func(el *uiaObject) error {
+	checkControlUIA(t, w, hwnd, func(el *uiaObject) error {
 		if err := el.check(name, uiaButton, 1); err != nil {
 			return err
 		}

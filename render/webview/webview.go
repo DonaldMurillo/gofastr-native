@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -195,20 +194,27 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
 			mobileui.Empty("Could not open this screen", failure.Message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
-	if needsNumberField(*screen.definition) {
+	if reason := unavailableField(*screen.definition); reason != "" {
 		appui.SetStatus(ctx, http.StatusNotImplemented)
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
-			mobileui.Empty("Could not open this screen", numberFieldUnavailable, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
+			mobileui.Empty("Could not open this screen", reason, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
 }
 
 const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
+const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
 
-func needsNumberField(screen nativeui.Screen) bool {
-	return slices.ContainsFunc(screen.Requires, func(requirement nativeui.Requirement) bool {
-		return requirement.Capability == nativeui.CapabilityNumberField
-	})
+func unavailableField(screen nativeui.Screen) string {
+	for _, requirement := range screen.Requires {
+		switch requirement.Capability {
+		case nativeui.CapabilityNumberField:
+			return numberFieldUnavailable
+		case nativeui.CapabilitySlider:
+			return sliderUnavailable
+		}
+	}
+	return ""
 }
 
 type clientConfig struct {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
@@ -55,6 +56,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if definition.OCR != nil && session.contract.Renderer != "gpu" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
 		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")
+		return
+	}
+	if definition.DeviceInfo != nil && definition.DeviceInfo.Operation == deviceinfo.ReadThermal &&
+		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
+		return
+	}
+	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
+		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
@@ -234,7 +245,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, false)
+				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
 		}
 	}
