@@ -96,7 +96,7 @@ func TestScreenNetworkStatus(t *testing.T) {
 
 	h.press("pane0-do-network")
 	if len(pending) != 3 {
-		t.Fatalf("expected third pending snapshot, got %d", len(pending))
+		t.Fatalf("expected third pending snapshot, got %d (busy=%v status=%q)", len(pending), h.w.controller.Busy(), h.status())
 	}
 	h.w.post(func() { pending[2](network.Result{}, errors.New("nlm unavailable")) })
 	h.refresh()
