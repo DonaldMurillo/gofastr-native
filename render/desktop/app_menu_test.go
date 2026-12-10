@@ -102,4 +102,13 @@ func TestScreenAppMenuDisablesWhileWindowIsOwned(t *testing.T) {
 	if !h.view.appMenu.state.Allowed() || h.view.appMenu.pane.Level != 1 || h.node("pane1-field-body").value.(Field).Value != "unfinished" {
 		t.Fatal("keeping the draft did not restore the editor menu and draft")
 	}
+	c.Action(0, "broken")
+	h.refresh()
+	if state := h.view.appMenu.state; !h.has("alert-confirm") || !state.Prompt || state.Allowed() {
+		t.Fatalf("alert menu state = %+v", state)
+	}
+	h.press("alert-confirm")
+	if state := h.view.appMenu.state; state.Prompt || !state.Allowed() {
+		t.Fatalf("dismissing the alert did not restore the menu: %+v", state)
+	}
 }
