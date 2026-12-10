@@ -7,6 +7,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -69,7 +70,7 @@ func TestNotificationScreenActionRequiresCurrentMenu(t *testing.T) {
 			entries := []nativeui.MenuEntry{{ActionID: "save", Label: "Save"}, {ActionID: "copy", Label: "Copy"}}
 			p := nativeframe.PaneView{Key: "editor", Level: 1, NotificationAreaMenu: slices.Clone(entries)}
 			m := notificationMenu{owner: 1, key: p.Key, level: p.Level, entries: entries}
-			state := menuState{hasController: true, windowEnabled: true}
+			state := winmenu.State{HasController: true, WindowEnabled: true}
 			choice, owner := uintptr(notificationFirstAction), m.owner
 			want := ""
 			switch name {
@@ -98,21 +99,21 @@ func TestNotificationScreenActionRequiresCurrentMenu(t *testing.T) {
 			case "stale":
 				m.stale = true
 			case "owned window":
-				state.owned = true
+				state.Owned = true
 			case "no controller":
-				state.hasController = false
+				state.HasController = false
 			case "closing":
-				state.closing = true
+				state.Closing = true
 			case "leave prompt":
-				state.prompt = true
+				state.Prompt = true
 			case "sheet":
-				state.sheet = true
+				state.Sheet = true
 			case "busy":
-				state.busy = true
+				state.Busy = true
 			case "reconciling":
-				state.reconciling = true
+				state.Reconciling = true
 			case "disabled window":
-				state.windowEnabled = false
+				state.WindowEnabled = false
 			}
 			if id := m.action(choice, p, owner, state); id != want {
 				t.Fatalf("action = %q, want %q", id, want)

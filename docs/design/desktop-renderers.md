@@ -93,15 +93,17 @@ selected item beside the list rather than pushed over it.
 | `Text` | Read-only `NSTextView` |
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
-| File actions | A screen action can request a single file through `NSOpenPanel` or export the submitted buffer through `NSSavePanel`. The panel attaches to the window or the active app sheet that owns the action. |
+| File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
 
-AppKit advertises `files/v1` for bounded picks and exports up to 1 MiB.
+The generated AppKit host advertises `files/v1` for bounded picks and
+exports up to 1 MiB and `stream` for single-file imports and exports.
 The user opens the panel through a Go-defined action. The renderer uses
 the opaque admission from `complete`, performs coordinated file I/O on
 a worker, submits one accepted `file-result`, and observes settlement
-with `complete`. A pick carries a filename, media type and bytes, and
-Save As carries only its outcome. Export leaves the editor and draft
-open. See [typed file services](../files-services.md#renderer-and-runtime-boundary).
+with `complete`. A small pick carries a filename, media type and bytes.
+A streamed pick yields an owned Go handle, and Save As reports its
+outcome. Export leaves the editor and draft open. See
+[typed file services](../files-services.md#stream-a-file).
 
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
@@ -113,8 +115,8 @@ screen instance and updates the media section in place.
 
 Image previews use bounded JPEG data, and file previews use metadata
 and up to 16 KiB of plain text. AppKit renders these from the screen
-snapshot. Quick Look integration, audio playback, and streamed file
-transfer remain outside the AppKit preview support.
+snapshot. Quick Look integration and audio playback remain outside the
+AppKit preview support.
 
 ## Windows: Win32 controls
 
