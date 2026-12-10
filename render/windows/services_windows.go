@@ -16,5 +16,5 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 			return
 		}
 		use(w.dialogOwner())
-	})
+	}, w.post)
 }

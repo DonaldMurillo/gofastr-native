@@ -608,6 +608,10 @@ func filesRoute(called func(string)) nativeui.Route {
 			screen.Actions = append(screen.Actions,
 				nativeui.Action{ID: "stream-export", Label: "Export 2 MiB sample"},
 				nativeui.Action{ID: "stream-import", Label: "Import large file"})
+			if contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable {
+				screen.FileDropAction = "stream-import"
+				screen.Prompt = "Drop one file up to 64 MiB onto this pane."
+			}
 		}
 		return screen, nil
 	}, Actions: map[string]nativeui.Handle{
@@ -689,6 +693,9 @@ func serviceRoute(path, title, text, action, label string, capability nativeui.C
 		return nativeui.Result{Service: &copied}, nil
 	}}, Services: map[string]nativeui.ServiceRespond{request.ID: func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
 		called(path + " " + request.ID + "-result")
+		if request.Share != nil && result.Message != "" {
+			return nativeui.Result{Announcement: result.Message}, nil
+		}
 		return nativeui.Result{Announcement: title + ": " + string(result.Status) + "."}, nil
 	}}}
 }

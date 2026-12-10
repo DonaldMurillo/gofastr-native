@@ -17,7 +17,7 @@ type ServiceCall struct {
 	Outcome nativeui.ServiceResult
 }
 
-// Services is a draft-backed editor with Copy and Open Link actions.
+// Services is a draft-backed editor with explicit desktop service actions.
 type Services struct {
 	app     *nativeui.App
 	runtime *nativeui.Runtime
@@ -37,6 +37,7 @@ func NewServices(t testing.TB) *Services {
 			return nativeui.Screen{Title: "Editor", Actions: []nativeui.Action{
 				{ID: "copy", Label: "Copy text", Primary: true},
 				{ID: "open", Label: "Open link", Icon: nativeui.IconInfo},
+				{ID: "share", Label: "Share text", Icon: nativeui.IconShare},
 			}, Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "body", Kind: "multiline", Label: "Text", Value: "saved text"},
 				{Key: "url", Kind: "text", Label: "URL", Value: "https://example.org/help", Required: true},
@@ -49,8 +50,13 @@ func NewServices(t testing.TB) *Services {
 			"open": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "open", OpenURL: &links.Open{URL: request.Values["url"]}}}, nil
 			},
+			"share": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{
+					Title: "Editor text", Text: request.Values["body"],
+				}}}, nil
+			},
 		},
-		Services: map[string]nativeui.ServiceRespond{"copy": settle, "open": settle},
+		Services: map[string]nativeui.ServiceRespond{"copy": settle, "open": settle, "share": settle},
 	})
 	if err != nil {
 		t.Fatal(err)
