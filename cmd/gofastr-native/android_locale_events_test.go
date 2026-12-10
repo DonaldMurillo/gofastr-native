@@ -1,6 +1,30 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
+
+func TestAndroidLocaleConfigurationManifest(t *testing.T) {
+	const common = "orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+	for _, tc := range []struct{ renderer, changes string }{
+		{"native", common + "|locale|layoutDirection"},
+		{"webview", common},
+	} {
+		t.Run(tc.renderer, func(t *testing.T) {
+			a := nativeApp(t).forAndroid(34)
+			a.Renderer = tc.renderer
+			manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wellFormed(t, "Android manifest", manifest)
+			if !bytes.Contains(manifest, []byte(`android:configChanges="`+tc.changes+`"`)) {
+				t.Fatalf("manifest did not declare configChanges=%q", tc.changes)
+			}
+		})
+	}
+}
 
 func TestAndroidAppEventRelayWithFakeLocaleChanges(t *testing.T) {
 	sources := androidDeviceEventStubs()
@@ -93,6 +117,24 @@ public class LocaleEventChecks {
         poll();
     }
 
+    void failedFirstPublish() {
+        IllegalStateException expected = new IllegalStateException("publish unavailable");
+        try {
+            locale.observe(value -> { throw expected; });
+            throw new AssertionError("the first publish did not propagate its failure");
+        } catch (IllegalStateException actual) {
+            check(actual == expected, "observe changed the publish error");
+        }
+        check(context.timeZoneReceiver == null && context.timeZoneRegistrations == 1 && context.timeZoneRemovals == 1,
+                "failed first publish retained the receiver");
+        configure("de-DE");
+        Runnable cancel = locale.observe(changes::add);
+        check(context.timeZoneReceiver != null && changes.size() == 1
+                && "de-DE".equals(changes.get(0).optString("languageTag")), "retry did not publish the current locale");
+        cancel.run();
+        check(context.timeZoneReceiver == null && context.timeZoneRemovals == 2, "retry did not release the receiver");
+    }
+
     void run() throws Exception {
         TimeZone.setDefault(new SimpleTimeZone(0, "Etc/Unknown"));
         read("und", "");
@@ -165,5 +207,8 @@ public class LocaleEventChecks {
                 "teardown drops queued changes and pending demand");
     }
 
-    public static void main(String[] args) throws Exception { new LocaleEventChecks().run(); }
+    public static void main(String[] args) throws Exception {
+        new LocaleEventChecks().failedFirstPublish();
+        new LocaleEventChecks().run();
+    }
 }`

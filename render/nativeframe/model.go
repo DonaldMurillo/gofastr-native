@@ -58,6 +58,8 @@ type Renderer struct {
 	MediaComponent string
 	// FileDrop enables single-file drops when streamed files are available.
 	FileDrop bool
+	// MultiFilePick enables multi-file import on the stream surface.
+	MultiFilePick bool
 }
 
 // Frame is everything the window draws at one moment.
@@ -123,6 +125,7 @@ type PaneView struct {
 	List                 *ListView
 	Form                 *FormView
 	Text                 string
+	Progress             *nativeui.Progress
 	Media                []MediaView
 	// FileDrop identifies the screen and editor revision displayed in this pane.
 	FileDrop *FileDropTarget
@@ -302,6 +305,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 		pane.List = mapped
 	}
 	pane.Text = screen.Text
+	pane.Progress = screen.Progress
 	if screen.Form != nil {
 		pane.Form = mapForm(*screen.Form)
 	}
