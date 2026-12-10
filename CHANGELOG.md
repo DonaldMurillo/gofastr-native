@@ -91,6 +91,10 @@ This repository holds two Go modules, tagged separately:
   selection, whose row IDs go to the list's actions. `sheet` navigation
   opens a window sheet, and presentations (confirmations and option
   dialogs) open as alert sheets.
+- AppKit supports Open and Save As for `files/v1` documents up to 1 MiB.
+  A panel belongs to the initiating window or sheet. Save As exports the
+  submitted bytes and keeps the editor draft open. See
+  [typed file services](docs/files-services.md).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
