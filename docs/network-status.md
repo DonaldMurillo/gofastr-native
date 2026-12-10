@@ -1,11 +1,12 @@
 # Network status
 
-UIKit and native Android support one-shot observations of the active network.
+UIKit, trusted [iOS WKWebView hosts](webview-hosting.md#ios-native-services),
+and native Android support one-shot observations of the active network.
 The generated [Android WebView host](webview-hosting.md#android-native-snapshots)
 also supports snapshots when its engine supports the AndroidX listener.
 Enable the Android snapshot with `--network-status`. The flag adds
 `android.permission.ACCESS_NETWORK_STATE` to the generated manifest, which
-Android grants at install. UIKit needs no flag or permission.
+Android grants at install. iOS needs no flag or permission.
 Network change subscriptions require the native Android renderer.
 
 ## One-shot snapshot
