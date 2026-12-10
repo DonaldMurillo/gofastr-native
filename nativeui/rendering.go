@@ -33,17 +33,21 @@ func (app *App) validateRenderingComponents(screen *Screen) error {
 				return fmt.Errorf("nativeui: invalid component destination: %w", err)
 			}
 		}
-		capability := Capability(component.Name)
-		found := false
-		for index := range screen.Requires {
-			if screen.Requires[index].Capability == capability {
-				screen.Requires[index].AllowFallback = false
-				found = true
-			}
-		}
-		if !found {
-			screen.Requires = append(screen.Requires, Requirement{Capability: capability})
-		}
+		screen.requireAvailable(Capability(component.Name))
 	}
 	return nil
+}
+
+// requireAvailable adds a strict requirement to the screen's owned slice.
+func (screen *Screen) requireAvailable(capability Capability) {
+	found := false
+	for index := range screen.Requires {
+		if screen.Requires[index].Capability == capability {
+			screen.Requires[index].AllowFallback = false
+			found = true
+		}
+	}
+	if !found {
+		screen.Requires = append(screen.Requires, Requirement{Capability: capability})
+	}
 }

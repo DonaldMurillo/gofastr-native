@@ -11,7 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 )
 
-func validateFields(fields []Field, keys map[string]bool) error {
+func validateFields(fields []Field, keys map[string]bool, form bool) error {
 	if len(fields) > 128 {
 		return errors.New("nativeui: too many fields")
 	}
@@ -20,10 +20,20 @@ func validateFields(fields []Field, keys map[string]bool) error {
 			return errors.New("nativeui: invalid or duplicate field")
 		}
 		keys[field.Key] = true
+		if field.Kind != "select" && len(field.Options) != 0 {
+			return errors.New("nativeui: only select fields accept options")
+		}
+		if field.Kind != "number" && field.Number != nil {
+			return errors.New("nativeui: only number fields accept numeric bounds")
+		}
 		switch field.Kind {
 		case "text", "multiline", "toggle", "date", "time":
-			if len(field.Options) != 0 {
-				return errors.New("nativeui: only select fields accept options")
+		case "number":
+			if !form || field.Number == nil {
+				return errors.New("nativeui: number fields require a form and numeric bounds")
+			}
+			if err := field.Number.validate(); err != nil {
+				return fmt.Errorf("nativeui: invalid field %q: %w", field.Key, err)
 			}
 		case "select":
 			if len(field.Options) == 0 || len(field.Options) > 256 {
@@ -59,6 +69,10 @@ func fieldValueError(field Field, value string, required bool) string {
 		return "Required."
 	}
 	switch field.Kind {
+	case "number":
+		if _, _, err := field.Number.Parse(value); err != nil {
+			return err.Error()
+		}
 	case "toggle":
 		if value != "true" && value != "false" {
 			return "Choose true or false."
@@ -91,7 +105,7 @@ func validateList(list List, actions map[string]Handle) error {
 		}
 		keys[list.SearchKey] = true
 	}
-	if err := validateFields(list.Filters, keys); err != nil {
+	if err := validateFields(list.Filters, keys, false); err != nil {
 		return err
 	}
 	available := make(map[string]bool)

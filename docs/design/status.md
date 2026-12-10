@@ -717,13 +717,16 @@ has its own runtime connection, screen stack, and dialog owner. Closing
 the secondary window ends its connection and leaves the primary
 window open. A draft key can have only one window owner at a time.
 
-A private Windows desktop fixture opened Gallery's secondary window,
-retried the action, and checked the owner handle passed to each file chooser. It
-also checked a failed open, Keep Editing, Keep Draft, draft restoration,
-and app shutdown with a secondary window open. Physical keyboard and
-mouse input, UI Automation, and screen-reader checks were NOT RUN.
+A private Windows desktop fixture is the only test for these Win32 window
+decisions. It checks that the app opens at most one secondary window, refuses
+a different route while that window is open, and restores the existing window
+when asked for the same route. It checks that closing the primary window prompts
+the secondary editor first, and that Keep Editing cancels the close.
+The fixture also checks file chooser ownership, failed opens, draft recovery,
+and app shutdown. Physical keyboard and mouse input, UI Automation, and
+screen-reader checks for secondary windows were NOT RUN.
 
-Forms use native controls: an edit for `text`, a multiline edit for
+Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
 date and time pickers for `date` and `time` (with a check box when the
 value is optional). Labels sit in a column. A `document` form shows its
@@ -954,6 +957,25 @@ fail without the fix:
   so a second row could not be added.
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
+
+### Numeric form fields
+
+Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
+edit and let Go validate on submit. The editor keeps the entered text as
+the person types, including partial decimals. Win32 associates the error
+with the edit's accessible description. Windows GPU exposes it through the
+edit's UI Automation HelpText. See the [numeric field contract](component-contracts.md#numeric-form-fields)
+and the Gallery's **Number field**.
+
+Both Windows CLI builds succeeded. The Win32 window test sent character
+messages without foreground input. The GPU test drove accessibility actions
+through the Gallery screen. Both tests refused a partial decimal, restored
+it from a draft, and saved a negative decimal, zero, and an empty value.
+On an isolated Windows desktop, a UI Automation client read the Win32
+labels, disabled zero, and validation description. It set values and
+invoked Save for the negative decimal, zero, and empty value.
+Windows GPU end-to-end UI Automation, screen-reader speech and interactive
+checks on other renderers are **NOT RUN**.
 
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
@@ -1584,15 +1606,25 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   Escape closes it and returns focus to the card. A dirty editor checkpoints
   before opening the sheet. Media refreshes after an action without replacing
   the open editor or its text controls. The window draws bounded JPEG previews
-  and displays supplied text as plain text, including Markdown source. For
-  PDF, audio and other attachments without an inline preview, it shows the
-  file metadata and an unavailable message. The GPU decodes images as they
-  come into view and keeps at most 16 preview textures.
-  A Windows DirectX fixture checked painted pixels in a photo thumbnail and
-  detail, activation and focus restoration. Windows Go tests checked text
-  previews, PDF fallback, accessibility semantics, removal, and the retained
-  draft and list selection. OS picker use, screen-reader listening, and macOS
-  and Linux runs of this feature: NOT RUN.
+  and displays supplied text as plain text, including Markdown source. It
+  decodes images as they come into view and keeps at most 16 preview textures.
+  Files without a supported preview show their metadata and a fallback message.
+  Windows Go tests checked text previews, PDF fallback, accessibility semantics,
+  removal, and the retained draft and list selection. OS picker use, screen-reader
+  listening, and macOS and Linux window runs of the attachment cards: NOT RUN.
+- Windows GPU can render an authorized PDF from `FilePreview.PDF`. **Preview
+  PDF** starts a Windows.Data.Pdf worker. The window displays one bounded
+  raster page at a time and discards results after the preview closes or
+  changes. The file actions remain available if a page fails to render or the
+  Windows PDF runtime is unavailable. See [file previews](../files-services.md#pdf-previews-on-windows)
+  for source and raster limits.
+  On Windows 10, the DirectX fixture checked pixels in the photo thumbnail,
+  photo detail and both pages of a PDF. It also checked focus restoration and
+  release of the page texture. The Notes fixture selected a PDF through a
+  controlled picker, navigated pages, closed the sheet during decoding, and
+  checked the retained editor and draft. The native decoder test exercised a
+  corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
+  picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
   form, sheet or dialog is open. The controller watches its data through
@@ -2372,9 +2404,17 @@ subscriptions and consumable purchases remain open in
 [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
-are available in UIKit and native Android. UIKit reports unknown internet
-validation on connected paths and unknown battery details when the OS cannot
-supply them. WebView is unsupported.
+are available in UIKit, native Android, and the generated Android WebView host.
+The WebView host negotiates `info`, `battery`, and opt-in `status` individually
+when the engine supports the origin-scoped AndroidX listener. It checks the
+foreground main document and Go's issued service ID before reading. Controlled
+Java, Go, and Node checks cover discovery, admission, cancellation, and
+settlement. The CLI built a debug WebView APK with both ABIs and the generated
+Go bindings. Emulator, physical device, and accessibility acceptance for the
+snapshot bridge are **NOT RUN**. See [WebView hosting](../webview-hosting.md#android-native-snapshots).
+
+UIKit reports unknown internet validation on connected paths and unknown
+battery details when the OS cannot supply them.
 
 [App lifecycle subscriptions](../mobile-lifecycle.md#foreground-and-background-events)
 use UIKit and native Android foreground and background events. The Android
