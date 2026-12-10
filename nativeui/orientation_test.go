@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 )
 
@@ -153,6 +155,90 @@ func TestOrientationRequiresAnExplicitNonCommittingAction(t *testing.T) {
 			}
 			if _, err := app.result(t.Context(), route, Result{Service: request}, nil, false); err == nil {
 				t.Fatal("admitted an orientation request from a continuation")
+			}
+		})
+	}
+}
+
+func TestOrientationContinuationRejectsDraftChangesAndOtherTasks(t *testing.T) {
+	request := &ServiceRequest{ID: "orientation", Orientation: &orientation.Request{Operation: orientation.Landscape}}
+	export := files.Document{Name: "notes.txt", MediaType: "text/plain", Data: []byte("notes")}
+	for _, test := range []struct {
+		name   string
+		result Result
+	}{
+		{"clear draft", Result{ClearDraft: true}},
+		{"navigate", Result{Navigation: &Navigation{Kind: "push", Route: "/other"}}},
+		{"request another service", Result{Service: &ServiceRequest{ID: "network", Network: &network.Request{Operation: network.Status}}}},
+		{"request files", Result{Files: &FileRequest{ID: "files", Export: &export}}},
+		{"show a presentation", Result{Presentation: &Presentation{ID: "confirm", Kind: PresentationConfirmation,
+			Title: "Continue?", Choices: []PresentationChoice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}}}},
+		{"share text", Result{Share: "A new share"}},
+		{"announce", Result{Announcement: "App orientation request accepted."}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allowed := test.result.Announcement != ""
+			continuations := 0
+			app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Orientation", Actions: []Action{{ID: "landscape", Label: "Request landscape"}},
+					Form: &Form{Fields: []Field{{Key: "body", Kind: "text", Label: "Draft"}}}}, nil
+			}, Actions: map[string]Handle{"landscape": func(context.Context, Request) (Result, error) {
+				return Result{Service: request}, nil
+			}},
+				Files: map[string]FileRespond{"files": func(context.Context, Request, FileResult) (Result, error) {
+					return Result{}, nil
+				}},
+				Presentations: map[string]Respond{"confirm": func(context.Context, Request, PresentationResult) (Result, error) {
+					return Result{}, nil
+				}},
+				Services: map[string]ServiceRespond{
+					"orientation": func(context.Context, Request, ServiceResult) (Result, error) {
+						continuations++
+						return test.result, nil
+					},
+					"network": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil },
+				}}, Route{Path: "/other", Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Other", Text: "Other screen."}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(cmd Command) Reply { return serviceCommand(t, t.Context(), runtime, cmd) }
+			hello := send(Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "android",
+				Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+					CapabilityScreenOrientation: SupportAvailable},
+				Operations: map[Capability][]string{CapabilityScreenOrientation: {string(orientation.Landscape)}}}})
+			opened := send(Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			if hello.Error != nil || opened.Error != nil {
+				t.Fatalf("hello: %+v, open: %+v", hello.Error, opened.Error)
+			}
+			action := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "landscape",
+				Action: "landscape", Revision: 1, Values: map[string]string{"body": "Unsaved text"}}
+			if got := send(action); got.Error != nil {
+				t.Fatal(got.Error)
+			}
+			action.Kind = "complete"
+			admitted := send(action)
+			if admitted.Error != nil || admitted.ServiceID == "" {
+				t.Fatalf("orientation admission failed: %+v", admitted)
+			}
+			action.Kind, action.RequestID, action.ServiceID = "service-result", "settle", admitted.ServiceID
+			action.ServiceResult = &ServiceResult{Status: EffectCompleted}
+			got := send(action)
+			if continuations != 1 || (got.Error == nil) != allowed {
+				t.Fatalf("orientation continuation result: %+v, calls=%d", got, continuations)
+			}
+			if !allowed {
+				return
+			}
+			action.Kind = "complete"
+			if settled := send(action); settled.Error != nil || settled.Response.Announcement != test.result.Announcement ||
+				settled.Editor.Values["body"] != "Unsaved text" || !settled.Editor.Dirty {
+				t.Fatalf("orientation announcement changed the draft: %+v", settled)
 			}
 		})
 	}
