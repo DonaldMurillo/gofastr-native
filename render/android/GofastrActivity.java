@@ -123,7 +123,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 operations.put("calendar/v1", calendarProviderEnabled()
-                    ? Arrays.asList("edit", "status", "read", "calendars", "add")
+                    ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));

@@ -15,6 +15,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
+- Native Android apps built with `--calendar` can update and delete eligible
+  nonrecurring events with provider confirmation. Updates keep the event's
+  current calendar. See [calendar events](docs/calendar-events.md).
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
