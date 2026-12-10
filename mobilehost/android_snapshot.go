@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -56,6 +57,9 @@ func androidSnapshotCommand(in BridgeRequest, header http.Header, body []byte, r
 			snapshot.Operation = "device-info"
 		case service.DeviceInfo != nil && service.DeviceInfo.Operation == deviceinfo.ReadBattery:
 			snapshot.Operation = "battery"
+		case service.Contacts != nil && !service.Contacts.Multiple &&
+			len(service.Contacts.Fields) == 1 && service.Contacts.Fields[0] == contacts.Phone:
+			snapshot.Operation = "contact-phone"
 		default:
 			return nil
 		}
