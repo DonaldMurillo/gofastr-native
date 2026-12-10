@@ -16,6 +16,7 @@ final class MotionSensors {
     static final String ACCELEROMETER = "accelerometer";
     static final String GYROSCOPE = "gyroscope";
     private static final int SAMPLE_PERIOD_MICROS = 50_000;
+    private static final long SAMPLE_PERIOD_NANOS = SAMPLE_PERIOD_MICROS * 1_000L;
 
     static List<String> available(Context context) {
         SensorManager manager = manager(context);
@@ -35,6 +36,7 @@ final class MotionSensors {
 
             @Override public void onSensorChanged(SensorEvent event) {
                 if (event.sensor != sensor || event.timestamp <= lastTimestamp || event.values.length < 3) return;
+                if (lastTimestamp != 0 && event.timestamp - lastTimestamp < SAMPLE_PERIOD_NANOS) return;
                 float x = event.values[0], y = event.values[1], z = event.values[2];
                 if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return;
                 lastTimestamp = event.timestamp;

@@ -45,15 +45,15 @@ func readAcceleration(ctx context.Context, contract nativeui.Contract, events *n
 }
 ```
 
-Android requests a 50 ms sampling period. The actual interval depends on the
-provider and device. At most one sample per sensor waits for the Android bridge,
+Android requests a 50 ms sampling period and drops samples arriving sooner.
+The device can deliver samples less frequently. At most one sample per sensor waits for the Android bridge,
 and at most one waits on each Go channel. A newer sample replaces a pending one.
 Each new subscriber starts with the next sample.
 
-Each visible Activity registers one listener per requested sensor. The last
+Each resumed, focused Activity registers one listener per requested sensor. The last
 unsubscribe releases that sensor's listener without affecting the other sensor.
-Backgrounding and loss of the renderer connection release both listeners and
-discard pending samples. Active subscriptions can receive fresh samples when
-a supporting Activity comes to the foreground. Call the returned cancellation
+Pausing, losing window focus, and losing the renderer connection release both
+listeners and discard pending samples. Active subscriptions can receive fresh
+samples when a supporting Activity resumes and has window focus. Call the returned cancellation
 function to close a Go channel. `AppEvents.Close` closes every subscription
 and ends all observation demand.

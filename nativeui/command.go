@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
@@ -8,28 +9,29 @@ import (
 // Command is a local renderer request. Connection and instance IDs are issued
 // by Runtime; caller revisions order buffer checkpoints, not repository writes.
 type Command struct {
-	Version         int               `json:"version"`
-	Kind            string            `json:"kind"`
-	Connection      string            `json:"connection,omitempty"`
-	Instance        string            `json:"instance,omitempty"`
-	RequestID       string            `json:"requestId,omitempty"`
-	Route           string            `json:"route,omitempty"`
-	Action          string            `json:"action,omitempty"`
-	Values          map[string]string `json:"values,omitempty"`
-	Revision        uint64            `json:"revision"`
-	Choice          string            `json:"choice,omitempty"`
-	Hello           *Hello            `json:"hello,omitempty"`
-	Receipt         *EffectReceipt    `json:"receipt,omitempty"`
-	PresentationID  string            `json:"presentationId,omitempty"`
-	Selected        []string          `json:"selected,omitempty"`
-	FileID          string            `json:"fileId,omitempty"`
-	FileResult      *FileResult       `json:"fileResult,omitempty"`
-	ServiceID       string            `json:"serviceId,omitempty"`
-	ServiceResult   *ServiceResult    `json:"serviceResult,omitempty"`
-	DataVersion     string            `json:"dataVersion,omitempty"`
-	Lifecycle       LifecycleState    `json:"lifecycle,omitempty"`
-	NetworkChange   *network.Result   `json:"networkChange,omitempty"`
-	EventGeneration uint64            `json:"eventGeneration,omitempty"`
+	Version         int                 `json:"version"`
+	Kind            string              `json:"kind"`
+	Connection      string              `json:"connection,omitempty"`
+	Instance        string              `json:"instance,omitempty"`
+	RequestID       string              `json:"requestId,omitempty"`
+	Route           string              `json:"route,omitempty"`
+	Action          string              `json:"action,omitempty"`
+	Values          map[string]string   `json:"values,omitempty"`
+	Revision        uint64              `json:"revision"`
+	Choice          string              `json:"choice,omitempty"`
+	Hello           *Hello              `json:"hello,omitempty"`
+	Receipt         *EffectReceipt      `json:"receipt,omitempty"`
+	PresentationID  string              `json:"presentationId,omitempty"`
+	Selected        []string            `json:"selected,omitempty"`
+	FileID          string              `json:"fileId,omitempty"`
+	FileResult      *FileResult         `json:"fileResult,omitempty"`
+	ServiceID       string              `json:"serviceId,omitempty"`
+	ServiceResult   *ServiceResult      `json:"serviceResult,omitempty"`
+	DataVersion     string              `json:"dataVersion,omitempty"`
+	Lifecycle       LifecycleState      `json:"lifecycle,omitempty"`
+	NetworkChange   *network.Result     `json:"networkChange,omitempty"`
+	BatteryChange   *deviceinfo.Battery `json:"batteryChange,omitempty"`
+	EventGeneration uint64              `json:"eventGeneration,omitempty"`
 
 	Acceleration    *motion.Acceleration    `json:"acceleration,omitempty"`
 	AngularVelocity *motion.AngularVelocity `json:"angularVelocity,omitempty"`
@@ -78,6 +80,7 @@ type Reply struct {
 	Changed        bool              `json:"changed"`
 	AppEvents      bool              `json:"appEvents,omitempty"`
 	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
+	BatteryWatch   *BatteryWatch     `json:"batteryWatch,omitempty"`
 	MotionWatch    *MotionWatch      `json:"motionWatch,omitempty"`
 }
 
@@ -87,6 +90,10 @@ type NetworkWatch struct {
 	Generation uint64 `json:"generation"`
 	Active     bool   `json:"active"`
 }
+
+// BatteryWatch tells the renderer whether Go wants a foreground battery
+// observation. The generation fences callbacks from a stopped observer.
+type BatteryWatch NetworkWatch
 
 // MotionWatch carries the demand cursor and the lease for each active sensor.
 // A zero lease means no listener is needed for that sensor.

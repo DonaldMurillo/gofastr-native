@@ -1,6 +1,22 @@
 package main
 
+import (
+	"maps"
+	"testing"
+)
+
+func TestAndroidMotionEventRelayWithFakeSensorManager(t *testing.T) {
+	runAndroidAppEventChecks(t, "MotionEventChecks", []string{"MotionSensors.java"}, maps.Clone(androidMotionEventStubs))
+}
+
 var androidMotionEventStubs = map[string]string{
+	"Context.java": `package android.content;
+public class Context {
+    public static final String SENSOR_SERVICE = "sensor";
+    private final Object manager;
+    public Context(Object manager) { this.manager = manager; }
+    public Object getSystemService(String name) { return manager; }
+}`,
 	"Sensor.java": `package android.hardware;
 public class Sensor {
     public static final int TYPE_ACCELEROMETER = 1, TYPE_GYROSCOPE = 4;
@@ -56,7 +72,8 @@ import org.json.JSONObject;
 
 public class MotionEventChecks {
     final Handler main = new Handler();
-    final ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>();
+    final ArrayDeque<Runnable> control = new ArrayDeque<>();
+    final ArrayDeque<Runnable> motionWaits = new ArrayDeque<>(), networkWaits = new ArrayDeque<>();
     final SensorManager manager = new SensorManager();
     final Context context = new Context(manager);
     final Sensor accelerometer = new Sensor(), gyroscope = new Sensor();
@@ -64,10 +81,14 @@ public class MotionEventChecks {
     final List<JSONObject> changes = new ArrayList<>();
     long cursor = 1, accelerationLease, rotationLease;
     boolean expired;
-    final MotionEventRelay motion = new MotionEventRelay("owner", this::call, main::post, control::add, waits::add,
+    final MotionEventRelay motion = new MotionEventRelay("owner", this::call, main::post, control::add, motionWaits::add,
             sample -> MotionSensors.observe(context, main, Sensor.TYPE_ACCELEROMETER, sample),
             sample -> MotionSensors.observe(context, main, Sensor.TYPE_GYROSCOPE, sample));
-    final AppEventRelay relay = new AppEventRelay("owner", this::call, main::post, control::add, waits::add, null, motion);
+    boolean networkRegistered;
+    final AppEventRelay relay = new AppEventRelay("owner", this::call, main::post, control::add, networkWaits::add, sample -> {
+        networkRegistered = true;
+        return () -> networkRegistered = false;
+    }, null, motion);
 
     JSONObject call(JSONObject request) {
         check("owner".equals(request.optString("connection")), "owner connection");
@@ -75,6 +96,8 @@ public class MotionEventChecks {
             case "lifecycle":
                 phases.add(request.optString("lifecycle"));
                 return JSON.object();
+            case "network-interest":
+                return JSON.object("networkWatch", JSON.object("generation", 2L, "active", true));
             case "motion-interest":
                 if (expired) return JSON.object("error", JSON.object("code", "expired"));
                 return JSON.object("motionWatch", JSON.object("generation", cursor,
@@ -94,8 +117,8 @@ public class MotionEventChecks {
         accelerationLease = acceleration;
         rotationLease = rotation;
         cursor++;
-        check(waits.size() == 1, "one motion wait across both sensors");
-        waits.remove().run();
+        check(motionWaits.size() == 1, "one motion wait across both sensors");
+        motionWaits.remove().run();
         main.drain();
     }
     void run() {
@@ -110,8 +133,9 @@ public class MotionEventChecks {
         check(MotionSensors.available(context).equals(List.of("accelerometer", "gyroscope")) &&
               manager.registrations == 0, "discovery checks hardware without registering");
 
+        relay.motionVisibility(true);
         relay.visibility(true);
-        check(waits.isEmpty(), "wait for foreground admission");
+        check(motionWaits.isEmpty(), "wait for foreground admission");
         deliver();
         main.drain();
         demand(0, 0);
@@ -129,34 +153,39 @@ public class MotionEventChecks {
         g.onSensorChanged(new SensorEvent(gyroscope, 0, 1, 2, 3));
         check(control.isEmpty(), "malformed and cross-sensor callbacks stay local");
         long nanos = 9_007_199_254_740_993L;
-        for (int i = 0; i < 100; i++) a.onSensorChanged(new SensorEvent(accelerometer, nanos + i, i, 2, 3));
+        a.onSensorChanged(new SensorEvent(accelerometer, nanos, 0, 2, 3));
+        deliver();
+        a.onSensorChanged(new SensorEvent(accelerometer, nanos + 1_000_000L, -1, 2, 3));
+        deliver();
+        check(changes.size() == 1, "delivery drops samples closer than 50 ms even with an empty queue");
+        for (int i = 1; i <= 3; i++) a.onSensorChanged(new SensorEvent(accelerometer, nanos + i * 50_000_000L, i, 2, 3));
         a.onSensorChanged(new SensorEvent(accelerometer, nanos, -1, 2, 3));
         SensorEvent rotation = new SensorEvent(gyroscope, nanos, -0.5f, 2, 3);
         g.onSensorChanged(rotation);
         rotation.values[0] = 9;
         check(control.size() == 2, "one queued delivery per sensor");
         deliver();
-        JSONObject accel = changes.get(0), gyro = changes.get(1);
-        check(changes.size() == 2 && accel.optLong("eventGeneration") == 5 &&
-              accel.optJSONObject("acceleration").optDouble("x") == 99 &&
-              accel.optJSONObject("acceleration").optLong("timestampNanos") == nanos + 99, "latest acceleration sample");
+        JSONObject accel = changes.get(1), gyro = changes.get(2);
+        check(changes.size() == 3 && accel.optLong("eventGeneration") == 5 &&
+              accel.optJSONObject("acceleration").optDouble("x") == 3 &&
+              accel.optJSONObject("acceleration").optLong("timestampNanos") == nanos + 150_000_000L, "latest acceleration sample");
         check(gyro.optLong("eventGeneration") == 6 && gyro.optJSONObject("angularVelocity").optDouble("x") == -0.5 &&
               gyro.optJSONObject("angularVelocity").optLong("timestampNanos") == nanos, "copied angular velocity sample");
 
-        a.onSensorChanged(new SensorEvent(accelerometer, nanos + 100, 1, 2, 3));
+        a.onSensorChanged(new SensorEvent(accelerometer, nanos + 200_000_000L, 1, 2, 3));
         demand(0, 6);
         a.onSensorChanged(new SensorEvent(accelerometer, nanos + 101, 1, 2, 3));
         deliver();
-        check(manager.removals == 1 && manager.listeners.get(gyroscope) == g && changes.size() == 2,
+        check(manager.removals == 1 && manager.listeners.get(gyroscope) == g && changes.size() == 3,
               "last unsubscribe discards queued and late samples for that sensor");
 
-        g.onSensorChanged(new SensorEvent(gyroscope, nanos + 100, 1, 2, 3));
+        g.onSensorChanged(new SensorEvent(gyroscope, nanos + 50_000_000L, 1, 2, 3));
         relay.visibility(false);
         check(manager.listeners.isEmpty() && manager.removals == 2, "background releases listeners immediately");
         deliver();
-        waits.remove().run();
+        motionWaits.remove().run();
         main.drain();
-        check(changes.size() == 2 && waits.isEmpty(), "background drops pending delivery and poll");
+        check(changes.size() == 3 && motionWaits.isEmpty(), "background drops pending delivery and poll");
 
         relay.visibility(true);
         deliver();
@@ -170,7 +199,7 @@ public class MotionEventChecks {
         expired = true;
         demand(0, 0);
         deliver();
-        check(waits.isEmpty() && manager.listeners.isEmpty() && manager.removals == 3 && changes.size() == 2,
+        check(motionWaits.isEmpty() && manager.listeners.isEmpty() && manager.removals == 3 && changes.size() == 3,
               "Go owner loss releases listener and discards pending sample");
 
         expired = false;
@@ -182,11 +211,48 @@ public class MotionEventChecks {
         manager.listeners.get(accelerometer).onSensorChanged(new SensorEvent(accelerometer, nanos + 103, 1, 2, 3));
         relay.close();
         deliver();
-        waits.remove().run();
+        motionWaits.remove().run();
         main.drain();
-        check(manager.listeners.isEmpty() && manager.removals == 5 && changes.size() == 2 && waits.isEmpty(),
+        check(manager.listeners.isEmpty() && manager.removals == 5 && changes.size() == 3 && motionWaits.isEmpty(),
               "activity teardown releases both listeners and drops pending work");
     }
-    public static void main(String[] args) { new MotionEventChecks().run(); }
+    void pauseAndResume() {
+        manager.sensors.put(Sensor.TYPE_ACCELEROMETER, accelerometer);
+        manager.sensors.put(Sensor.TYPE_GYROSCOPE, gyroscope);
+        relay.visibility(true);
+        deliver();
+        main.drain();
+        check(networkWaits.size() == 1 && motionWaits.isEmpty(), "visible without focus only polls network");
+        relay.motionVisibility(true);
+        demand(2, 3);
+        check(networkWaits.size() == 1 && manager.listeners.size() == 2,
+              "pending network wait cannot delay either motion observer");
+        networkWaits.remove().run();
+        main.drain();
+        check(networkRegistered, "the network observer registers independently");
+        SensorEventListener old = manager.listeners.get(accelerometer);
+        old.onSensorChanged(new SensorEvent(accelerometer, 1, 1, 2, 3));
+        relay.motionVisibility(false);
+        check(manager.listeners.isEmpty() && manager.removals == 2 && networkRegistered,
+              "pause releases both sensors without stopping network");
+        deliver();
+        check(changes.isEmpty(), "pause discards queued samples");
+
+        relay.motionVisibility(true);
+        motionWaits.remove().run();
+        main.drain();
+        demand(2, 3);
+        check(manager.listeners.size() == 2 && manager.listeners.get(accelerometer) != old,
+              "resume requests demand and installs new listeners");
+        old.onSensorChanged(new SensorEvent(accelerometer, 50_000_001, 1, 2, 3));
+        deliver();
+        check(changes.isEmpty(), "a listener from before pause cannot publish");
+        relay.close();
+        check(!networkRegistered && manager.listeners.isEmpty(), "close releases all observers");
+    }
+    public static void main(String[] args) {
+        new MotionEventChecks().run();
+        new MotionEventChecks().pauseAndResume();
+    }
 }`,
 }

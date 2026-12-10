@@ -44,6 +44,7 @@ type gpuWindow struct {
 	err        error
 	text       gpuTextInput
 	previews   previewTextures
+	appMenu    gpuAppMenu
 	drops      fileDropHost
 }
 
@@ -292,6 +293,11 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 			}
 		})
 		later = true
+		if w.current.appMenu.action != nil {
+			// A close request can open a prompt in the same turn as a native
+			// menu selection. Rebuild the view before dispatching the selection.
+			w.dirty.Store(true)
+		}
 	}
 	return w.closing
 }
@@ -299,6 +305,7 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
+			w.appMenuClose()
 			w.closeFileDrops()
 			w.accessibilityClose()
 		}
@@ -325,6 +332,7 @@ func (w *gpuWindow) Update() (err error) {
 	w.keyboard()
 	if w.err == nil && ebiten.IsWindowVisible() {
 		w.accessibilityUpdate()
+		w.appMenuUpdate()
 		w.updateFileDrops()
 	}
 	return w.err

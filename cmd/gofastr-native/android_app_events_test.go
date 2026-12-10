@@ -21,27 +21,43 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		`"deviceinfo", "lifecycle"`,
 		`if(networkStatusEnabled())caps.put("network/v1", "available");`,
 		`if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));`,
+		`operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));`,
 	} {
 		if !strings.Contains(hello, declaration) {
 			t.Errorf("missing event capability declaration %s", declaration)
 		}
 	}
-	if strings.Contains(hello, "NetworkStatus.") {
-		t.Fatal("capability discovery ran the network provider")
+	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") {
+		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
+		`eventWaits = Executors.newFixedThreadPool(2);`,
+		`motionWaits = Executors.newSingleThreadExecutor();`,
+		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
+		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
-		`canObserve = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
+		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
+		`canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");`,
 		`events.visibility(appVisible);`,
 		`events.visibility(true);`,
 		`events.visibility(false);`,
-		`canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null`,
+		`canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null`,
+		`canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null`,
 	} {
 		if !strings.Contains(activity, wiring) {
 			t.Errorf("missing lifecycle wiring %s", wiring)
 		}
 	}
+	pause := androidJavaSection(t, activity, "protected void onPause()", "protected void onSaveInstanceState")
+	resume := androidJavaSection(t, activity, "protected void onResume()", "public void onWindowFocusChanged")
+	if !strings.Contains(pause, "events.motionVisibility(false);") ||
+		!strings.Contains(resume, "events.motionVisibility(hasWindowFocus());") {
+		t.Fatal("motion observation must pause and resume with the focused activity")
+	}
 	destroy := androidJavaSection(t, activity, "protected void onDestroy()", "JSONObject command(JSONObject request)")
+	if !strings.Contains(destroy, "motionWaits.shutdown();") {
+		t.Fatal("activity destroy must shut down the motion wait executor")
+	}
 	stopLocal := strings.Index(destroy, "events.close()")
 	closeGo := strings.Index(destroy, `"events-close"`)
 	release := strings.Index(destroy, "BackendRuntime.release")
@@ -51,37 +67,10 @@ func TestAndroidAppEventWiring(t *testing.T) {
 }
 
 func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
-	runAndroidAppEventJVM(t, "AppEventChecks")
-}
-
-func TestAndroidMotionEventRelayWithFakeSensorManager(t *testing.T) {
-	runAndroidAppEventJVM(t, "MotionEventChecks")
-}
-
-func runAndroidAppEventJVM(t *testing.T, program string) {
-	t.Helper()
-	javac, err := exec.LookPath("javac")
-	if err != nil {
-		t.Skip("JDK unavailable")
-	}
-	java, err := exec.LookPath("java")
-	if err != nil {
-		t.Skip("Java runtime unavailable")
-	}
-	dir := t.TempDir()
-	sources := map[string]string{}
-	for _, name := range []string{"AppEventRelay.java", "NetworkStatus.java", "MotionEventRelay.java", "MotionSensors.java"} {
-		raw, err := renderandroid.Sources.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sources[name] = string(raw)
-	}
-	stubs := map[string]string{
+	runAndroidAppEventChecks(t, "AppEventChecks", []string{"NetworkStatus.java"}, map[string]string{
 		"Context.java": `package android.content;
 public class Context {
     public static final String CONNECTIVITY_SERVICE = "connectivity";
-    public static final String SENSOR_SERVICE = "sensor";
     private final Object manager;
     public Context(Object manager) { this.manager = manager; }
     public Object getSystemService(String name) { return manager; }
@@ -119,6 +108,29 @@ public class NetworkCapabilities {
     public boolean hasTransport(int value) { return transport == value; }
     public boolean hasCapability(int value) { return value == NET_CAPABILITY_VALIDATED && validated; }
 }`,
+		"AppEventChecks.java": androidAppEventChecks,
+	})
+}
+
+func runAndroidAppEventChecks(t *testing.T, class string, rendererSources []string, sources map[string]string) {
+	t.Helper()
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+	dir := t.TempDir()
+	for _, name := range append(rendererSources, "AppEventRelay.java", "MotionEventRelay.java") {
+		raw, err := renderandroid.Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = string(raw)
+	}
+	stubs := map[string]string{
 		"Handler.java": `package android.os;
 import java.util.ArrayDeque;
 public class Handler {
@@ -132,19 +144,21 @@ public class Log {
     public static void w(String tag, String message, Throwable error) { throw new AssertionError(message, error); }
 }`,
 		"JSONObject.java": `package org.json;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 public class JSONObject {
-    private final Map<String,Object> fields = new HashMap<>();
+    private final Map<String,Object> fields = new LinkedHashMap<>();
     public void put(String key, Object value) { fields.put(key, value); }
     public int length() { return fields.size(); }
     public boolean has(String key) { return fields.containsKey(key); }
     public JSONObject optJSONObject(String key) { return (JSONObject) fields.get(key); }
     public String optString(String key) { return (String) fields.get(key); }
+    public String getString(String key) { return optString(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
     public long optLong(String key) { return ((Number) fields.get(key)).longValue(); }
     public double optDouble(String key) { return ((Number) fields.get(key)).doubleValue(); }
     public boolean equals(Object other) { return other instanceof JSONObject && fields.equals(((JSONObject)other).fields); }
+    public String toString() { return fields.toString(); }
 }`,
 		"JSON.java": `package dev.gofastr.nativeui;
 import org.json.JSONObject;
@@ -155,12 +169,8 @@ public class JSON {
         return result;
     }
 }`,
-		"AppEventChecks.java": androidAppEventChecks,
 	}
 	for name, source := range stubs {
-		sources[name] = source
-	}
-	for name, source := range androidMotionEventStubs {
 		sources[name] = source
 	}
 	args := []string{"--release", "11", "-d", dir}
@@ -174,7 +184,7 @@ public class JSON {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android app event checks: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui."+program).CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui."+class).CombinedOutput(); err != nil {
 		t.Fatalf("Android app event checks: %v\n%s", err, output)
 	}
 }
@@ -202,7 +212,7 @@ public class AppEventChecks {
     boolean wanted;
     int interestCalls;
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
-            change -> NetworkStatus.observe(context, main, change), null);
+            change -> NetworkStatus.observe(context, main, change), null, null);
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");

@@ -62,8 +62,8 @@ final class MotionEventRelay {
                 return;
             }
             generation = demand.optLong("generation");
-            accelerometer.update(demand.optLong(MotionSensors.ACCELEROMETER));
-            gyroscope.update(demand.optLong(MotionSensors.GYROSCOPE));
+            accelerometer.update(demand.optLong("accelerometer"));
+            gyroscope.update(demand.optLong("gyroscope"));
         }
         poll();
     }
