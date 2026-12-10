@@ -130,6 +130,9 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
+		if renderer == "appkit" {
+			profile.Operations = map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
+		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files")
 		}

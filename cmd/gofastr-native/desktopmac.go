@@ -48,7 +48,11 @@ func buildMacOS(r *runner, a app, out string) (string, error) {
 	}
 	xcf := filepath.Join(work, a.Prefix+".xcframework")
 	bindArgs := append([]string{"bind", "-target=macos", "-macosversion=" + a.MacMinOS}, goLDFlags(false, false)...)
-	if err := r.run("bind the Go app as a macOS framework", filepath.Join(bin, "gomobile"), append(bindArgs, "-o", xcf, a.PkgPath)...); err != nil {
+	bindArgs = append(bindArgs, "-o", xcf, a.PkgPath)
+	if a.Renderer == "native" {
+		bindArgs = append(bindArgs, "github.com/DonaldMurillo/gofastr-native/render/macos/macfilebind")
+	}
+	if err := r.run("bind the Go app as a macOS framework", filepath.Join(bin, "gomobile"), bindArgs...); err != nil {
 		return "", err
 	}
 	slice := filepath.Join(xcf, "<macos-slice>")

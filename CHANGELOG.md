@@ -120,6 +120,9 @@ This repository holds two Go modules, tagged separately:
   A panel belongs to the initiating window or sheet. Save As exports the
   submitted bytes and keeps the editor draft open. See
   [typed file services](docs/files-services.md).
+- AppKit also supports single-file Open and Save As streams. The owning
+  window or sheet shows a cancellable copy. Imports return a private Go
+  handle, and Save As replaces the destination after the full copy succeeds.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
@@ -132,6 +135,9 @@ This repository holds two Go modules, tagged separately:
   [status](docs/design/status.md#windows-native-renderer).
 - Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
   offers Save note and Export in the editor's File menu.
+- The Windows GPU renderer also shows `Screen.AppMenu` for the top screen.
+  Notes uses the same File menu. Its commands use the current editor values
+  and are disabled while a sheet, prompt or pending command owns the window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or

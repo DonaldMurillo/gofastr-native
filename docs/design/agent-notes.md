@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-10 - AppKit streamed file ownership
+- Scope: AppKit file panels, cancellation and settlement.
+- Trigger: the picker returns before the worker closes its files, and the owning app sheet can end during the copy.
+- Approach: retain the file reservation through the copy, cancel via the opaque transfer ID, and settle before retiring a dismissed sheet's Go instance. Stage exports beside the destination so the final rename is atomic.
+- Evidence: `GOWORK=off go test ./render/macos/...` checks the owner, partial-export cleanup and an import/export round-trip. See [AppKit verification](status.md#macos-native-renderer-appkit).
+- Next time: compile the generated host with the binary bridge and use Gallery's SHA-256 report to check the Go handoff.
+- Status: active.
+
 ## 2026-12-10 - AppKit media preview ownership
 - Scope: AppKit attachments, sheets, and editor focus.
 - Trigger: a component attachment opens while its source editor owns a draft and may itself be in an app sheet.
