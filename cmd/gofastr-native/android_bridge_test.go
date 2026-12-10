@@ -18,7 +18,9 @@ func TestAndroidWebViewBridgeAfterDestroy(t *testing.T) {
 	if err != nil {
 		t.Skip("Java runtime unavailable")
 	}
-	data, err := os.ReadFile("templates/android/MainActivity.java.tmpl")
+	a := notesApp(t).forAndroid(34)
+	a.JavaClass = "Go"
+	data, err := render("templates/android/MainActivity.java.tmpl", a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +42,6 @@ func TestAndroidWebViewBridgeAfterDestroy(t *testing.T) {
 		t.Fatal("bridge lifecycle fencing missing")
 	}
 	callback := between("public void onMessage(WebMessagePort port, WebMessage message) {", "\n                }\n            });")
-	callback = strings.ReplaceAll(callback, "{{.JavaClass}}", "Go")
 	teardown := between("protected void onDestroy() {", "        if (fileChoice != null)")
 	harness := `
 import java.util.*;
@@ -48,6 +49,8 @@ import java.util.concurrent.RejectedExecutionException;
 public class BridgeTest {
     static final String TAG = "test";
     boolean destroyed;
+    static class Services { void close() {} }
+    final Services services = new Services();
     final Worker bridgeThreads = new Worker();
     final List<Runnable> ui = new ArrayList<>();
     final WebMessagePort mine = new WebMessagePort();

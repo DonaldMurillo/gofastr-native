@@ -222,7 +222,7 @@
     const names = JSON.parse(root.dataset.gfwConfig || '{}').componentExtensions || [];
     if (names.length && !rendering) throw new Error('Required component rendering support is unavailable.');
     return { ...(await services?.capabilities() || { 'live/v1': 'available' }), ...(rendering?.capabilities(names) || {}) };
-  }).then(serviceCapabilities => request(root, { kind: 'hello', hello: {
+  }).then(async serviceCapabilities => request(root, { kind: 'hello', hello: {
     minimum: 1, maximum: 1, renderer: 'webview', capabilities: {
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
@@ -232,6 +232,7 @@
       ...(files?.capabilities?.() || {}),
       ...serviceCapabilities,
     },
+    operations: await services?.operations?.(),
   } })).then(reply => {
     if (reply.error) throw new Error(reply.error.message);
     return reply;

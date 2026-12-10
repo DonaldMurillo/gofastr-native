@@ -20,6 +20,56 @@
     };
     return null;
   };
+  const snapshotChannel = window === window.top ? window.__gofastrAndroidSnapshots : null;
+  const snapshotKinds = {
+    network: { capability: 'network/v1', operations: { status: 'network-status' }, label: 'Network status' },
+    deviceInfo: { capability: 'deviceinfo/v1', operations: { info: 'device-info', battery: 'battery' }, label: 'Device snapshot' },
+  };
+  let snapshotSequence = 0;
+  let snapshotPending;
+  let snapshotDiscovery;
+  const snapshotRequest = (operation, serviceId) => {
+    if (typeof snapshotChannel?.postMessage !== 'function' || document.hidden || snapshotPending) return Promise.resolve();
+    return new Promise(resolve => {
+      const id = ++snapshotSequence;
+      const readyEvent = 'gofastr-android-snapshot-ready';
+      const pending = { id, serviceId, finish: result => {
+        if (snapshotPending !== pending) return;
+        snapshotPending = null;
+        clearTimeout(timer);
+        window.removeEventListener(readyEvent, send);
+        resolve(result);
+      } };
+      const send = () => {
+        const token = window.__gofastrAndroidSnapshotDocument;
+        if (typeof token !== 'string') return;
+        window.removeEventListener(readyEvent, send);
+        if (document.hidden) { pending.finish({ status: 'cancelled' }); return; }
+        const message = serviceId ? [token, id, operation, serviceId] : [token, id, operation];
+        try { snapshotChannel.postMessage(JSON.stringify(message)); }
+        catch (_) { pending.finish(); }
+      };
+      const timer = setTimeout(() => pending.finish(), 2000);
+      snapshotPending = pending;
+      window.addEventListener(readyEvent, send);
+      send();
+    });
+  };
+  if (snapshotChannel) snapshotChannel.onmessage = event => {
+    try {
+      const reply = JSON.parse(event.data);
+      if (snapshotPending?.id === reply.id) snapshotPending.finish(reply.result);
+    } catch (_) {}
+  };
+  const operations = () => snapshotDiscovery ||= snapshotRequest('capabilities').then(facts => {
+    const result = {};
+    for (const { capability, operations } of Object.values(snapshotKinds)) {
+      if (!Array.isArray(facts?.[capability])) continue;
+      const supported = Object.keys(operations).filter(operation => facts[capability].includes(operation));
+      if (supported.length) result[capability] = supported;
+    }
+    return result;
+  });
   const audioType = () => {
     if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== 'function' ||
         typeof window.MediaRecorder !== 'function' || typeof Blob !== 'function' ||
@@ -52,7 +102,13 @@
     }
     return facts;
   };
-  const capabilities = async () => ({ ...extensionCapabilities(), ...(await coreCapabilities()) });
+  const capabilities = async () => {
+    const [core, snapshots] = await Promise.all([coreCapabilities(), operations()]);
+    const result = { ...extensionCapabilities(), ...core };
+    for (const { capability } of Object.values(snapshotKinds)) delete result[capability];
+    for (const capability of Object.keys(snapshots)) result[capability] = 'available';
+    return result;
+  };
   const coreCapabilities = () => discovered ||= (async () => {
     const host = bridge();
     if (!host) return fallbackCapabilities();
@@ -67,9 +123,12 @@
     return result;
   })();
   const kindOf = request => {
-    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo', 'extension'].filter(key => request?.[key] != null);
+    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo', 'network', 'extension'].filter(key => request?.[key] != null);
     if (kinds.includes('extension') && (typeof request.extension.name !== 'string' || typeof request.extension.payload !== 'string')) throw new Error('Invalid service extension request.');
-    if (kinds.includes('deviceInfo') && (!['info', 'battery'].includes(request.deviceInfo.operation) || Object.keys(request.deviceInfo).some(key => key !== 'operation'))) throw new Error('Invalid device snapshot request.');
+    for (const kind of kinds) {
+      if (Object.hasOwn(snapshotKinds, kind) && (!Object.hasOwn(snapshotKinds[kind].operations, request[kind].operation) ||
+          Object.keys(request[kind]).length !== 1)) throw new Error('Invalid device snapshot request.');
+    }
     return kinds.length === 1 ? kinds[0] : '';
   };
   const bytesOf = file => {
@@ -167,6 +226,19 @@
     if (result.contacts != null) {
       if (view.kind !== 'contacts' || result.status !== 'completed') throw new Error('Unexpected contact payload.');
       outcome.contacts = result.contacts;
+    }
+    for (const kind of Object.keys(snapshotKinds)) {
+      if (result[kind] != null) {
+        if (view.kind !== kind || result.status !== 'completed') throw new Error('Unexpected snapshot payload.');
+        outcome[kind] = result[kind];
+      }
+    }
+    if (Object.hasOwn(snapshotKinds, view.kind) && result.status === 'completed') {
+      const payload = outcome[view.kind];
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+          (view.kind === 'deviceInfo' && (Object.keys(payload).length !== 1 || !payload[view.request.deviceInfo.operation]))) {
+        throw new Error('The device host returned an invalid snapshot.');
+      }
     }
     return outcome;
   };
@@ -367,7 +439,8 @@
     if (!kind || typeof serviceId !== 'string' || !serviceId || issued.has(serviceId)) throw new Error('The service has no new issued identity. It was not repeated.');
     const prefix = 'gfw-service-' + ++sequence;
     const dialog = element('dialog', '', { 'data-gfw-service': kind, 'data-gfw-service-id': serviceId, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': prefix + '-title', 'aria-describedby': prefix + '-status' });
-    const heading = element('h2', request[kind].title || { extension: 'Device service' }[kind] || { browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', deviceInfo: 'Device snapshot' }[kind], { id: prefix + '-title', tabindex: '-1' });
+    const snapshot = Object.hasOwn(snapshotKinds, kind) ? snapshotKinds[kind] : null;
+    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases' }[kind], { id: prefix + '-title', tabindex: '-1' });
     const view = { root, request: JSON.parse(JSON.stringify(request)), kind, dialog, heading, opener, respond, host: bridge(), downloadURLs: new Set(), chunks: [] };
     window.__gofastr_foreground?.claim(view);
     issued.add(serviceId);
@@ -384,9 +457,21 @@
           feedback(view, typeof adapter.prompt === 'string' ? adapter.prompt : 'Continue to use this device feature.');
           button(view, 'Continue', 'data-gfw-service-perform', () => { performExtension(view).catch(() => {}); });
         } else Promise.resolve().then(() => performExtension(view)).catch(() => {});
-      } else if (kind === 'deviceInfo') {
-        feedback(view, 'Device snapshots are unavailable on this renderer.');
-        button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'Device snapshots are unavailable on this renderer.' }));
+      } else if (snapshot) {
+        const operation = request[kind].operation;
+        const message = kind === 'deviceInfo' ? 'Device snapshots are unavailable on this renderer.' : 'Network status is unavailable on this renderer.';
+        view.host = { perform: async () => {
+          if (!(await operations())[snapshot.capability]?.includes(operation)) return { status: 'unsupported', message };
+          if (current !== view || document.hidden) return { status: 'cancelled' };
+          return snapshotRequest(snapshot.operations[operation], serviceId);
+        } };
+        const control = button(view, 'Read snapshot', 'data-gfw-service-perform', () => void performHost(view));
+        void operations().then(facts => {
+          if (!facts[snapshot.capability]?.includes(operation)) {
+            feedback(view, message);
+            control.textContent = 'Continue';
+          }
+        });
       } else if (kind === 'calendar') {
         feedback(view, 'Calendar events are unavailable in this renderer. No event was added or opened.');
         button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'Calendar events require a supported native renderer. No event was added or opened.' }));
@@ -481,6 +566,7 @@
   };
   const interrupt = () => {
     releasePlayback(null, false, true);
+    if (snapshotPending?.serviceId) snapshotPending.finish({ status: 'cancelled' });
     if (current?.kind === 'audio' && !current.host && !current.sent) cancel(current);
   };
   const resumePlayback = () => {
@@ -507,6 +593,6 @@
   window.navigation?.addEventListener('navigate', event => {
     if (current && event.cancelable && !current.downloadURLs.has(event.destination?.url)) event.preventDefault();
   });
-  window.__gofastr_services = { open, close, capabilities, attachPlayback, releasePlayback, has: root => !!current && (!root || current.root === root) };
+  window.__gofastr_services = { open, close, capabilities, operations, attachPlayback, releasePlayback, has: root => !!current && (!root || current.root === root) };
   if (window.__gofastr) (window.__gofastr.loadedModules ||= {})['gfm-webview-services'] = true;
 })();
