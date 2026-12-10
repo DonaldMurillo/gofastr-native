@@ -80,6 +80,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         window = renderer.makeWindow(scene: scene)
+{{if .Push}}        if let response = options.notificationResponse { GofastrPush.handleSceneNotificationResponse(response) }
+{{end}}
 {{if .URLScheme}}        options.urlContexts.forEach { _ = open($0.url) }
 {{end}}{{if .AppLinkHosts}}        options.userActivities.forEach { renderer.openUniversalLink($0, allowedHosts: appLinkHosts) }
 {{end}}    }

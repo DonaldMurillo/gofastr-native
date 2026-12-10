@@ -4,9 +4,9 @@ Remote push uses one Go contract, `device/push`, on both platforms: APNs on
 iOS and Firebase Cloud Messaging on Android. Both are opt-in. Local reminders
 (`ServiceRequest.Notification`) are separate and need neither.
 
-This page covers Android. iOS builds use `--push`; see
+Android builds use the Firebase setup below. iOS builds use `--push`. See
 [iOS services](../render/ios/docs/services.md#push-notifications-ios) for
-entitlements, the app-delegate callbacks and simulator checks.
+entitlements, observable APNs callbacks and verification.
 
 ## Licensing
 
@@ -62,8 +62,8 @@ is not lowercase hex, and an APNs `Environment` on an FCM state.
 | `register` | Asks for notification permission on Android 13+, then returns the FCM token. | Asks for permission, then returns the APNs token. |
 | `status` | The last token Android issued, when registered, and the notification permission. | Permission, OS registration, and the token observed in this process. |
 | `unregister` | Deletes the FCM token. | Stops remote registration. |
-| `next` | `State.Message`, the oldest unacknowledged message, or none. | Unsupported. |
-| `acknowledge` | Removes the message with that inbox identifier and its notification. | Unsupported. |
+| `next` | Returns the oldest unacknowledged message in `State.Message`, if any. | Returns the oldest unacknowledged observed message in `State.Message`, if any. |
+| `acknowledge` | Removes the message with that inbox identifier and its notification. | Removes the matching inbox entry. Notification Center manages the system alert. |
 
 Android reports permission as `authorized` or `denied` from whether the app
 may post notifications; it has no `notDetermined` state before the Android 13
@@ -71,7 +71,7 @@ prompt. Tokens rotate. Register when the app starts and send the server any
 token that changed. Go validates every token and message before a handler
 sees it.
 
-## Messages
+## FCM messages
 
 Send data messages with `title`, `body` and an optional `gofastr.route` key,
 the same route key APNs payloads use on iOS, plus up to 32 other string keys
@@ -88,7 +88,22 @@ storing it. The launcher activity is exported, so its extras cannot prove that
 FCM sent them and are not read into the inbox. Use data messages when every
 message must reach the inbox.
 
-## Validation
+## APNs messages
+
+The UIKit inbox can copy remote alerts delivered in the foreground or
+observed in a default notification tap, including a tap that launches the
+app. An alert left in Notification Center while the app is backgrounded or
+terminated may only reach the inbox when tapped. Silent/background pushes
+and custom notification actions are outside this adapter's delivery scope.
+
+`next` looks at the oldest entry without consuming it. Save by the local
+`Message.Identifier` before acknowledging. On iOS, `Message` contains the
+system-resolved title and body and an optional validated `gofastr.route`.
+`Message.Data` is omitted. The inbox keeps the newest 32 observed entries
+and discards the oldest on overflow. For payload bounds, deduplication and
+failure handling, see [iOS services](../render/ios/docs/services.md#apns-inbox).
+
+## FCM validation
 
 Go tests cover the request, state, token and message bounds for both
 providers, manifest merging, `google-services.json` parsing and multi-dex
