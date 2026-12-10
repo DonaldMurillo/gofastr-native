@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Println("DirectX attachment thumbnail and detail painted, accepted input, and restored focus")
+		fmt.Println("DirectX painted attachment thumbnails, photo detail and two PDF pages, and restored focus")
 	}
 	os.Exit(m.Run())
 }

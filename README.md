@@ -168,9 +168,14 @@ The Android barcode scanner adapter uses gozxing and its original ZXing
 implementation under [MIT and Apache-2.0 terms](extension/barcode/LICENSE-gozxing),
 zxinggo under [Apache-2.0](extension/barcode/LICENSE-zxinggo), and xerrors under
 a [BSD license](extension/barcode/LICENSE-xerrors).
+The Android WebView build downloads AndroidX WebKit and its supporting
+libraries under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0).
 The desktop renderer uses Ebitengine under Apache-2.0 and embeds Go Regular,
 Go Bold, and Go Mono from `golang.org/x/image/font/gofont` under the
 [Go fonts BSD license](render/desktop/LICENSE-go-fonts).
 Its icons in `render/desktop/icons` are from Lucide under the
 [ISC license](render/desktop/icons/LICENSE); the Back, Info, Share and
 Device icons come from Feather, under the MIT license in the same file.
+
+Opt-in Android [Play Billing](docs/iap.md) builds retain dependency notices
+in `assets/play-billing/` inside the packaged app.
