@@ -161,6 +161,7 @@ type Controller struct {
 	filePending    bool
 	fileDrop       bool
 	servicePending bool
+	ocr            *textRecognition
 	services       DesktopServices
 	status         string
 	started        bool
@@ -248,6 +249,9 @@ func (c *Controller) hello(root string) {
 		if c.renderer.FileDrop {
 			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileDropOperation)
 		}
+		if c.renderer.MultiFilePick {
+			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileMultiImportOperation)
+		}
 	}
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
@@ -286,6 +290,9 @@ func (c *Controller) Started() bool { return c.started }
 func (c *Controller) Shutdown() error {
 	if c.startDone == nil {
 		return nil
+	}
+	if c.ocr != nil {
+		c.closeSession(c.ocr.owner)
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
@@ -575,6 +582,11 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
+	if c.ocr != nil {
+		c.waiting = func() { c.Close(proceed) }
+		c.CancelTextRecognition()
+		return
+	}
 	if c.filePending || c.servicePending {
 		return
 	}
@@ -601,6 +613,11 @@ func (c *Controller) Edit(level int, key string, value string) {
 	if fields[i].Kind == "select" && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
 		c.changed()
 		return
+	}
+	if field := fields[i]; field.Kind == "slider" {
+		if _, err := field.Slider.Parse(value); err != nil {
+			return
+		}
 	}
 	if old, ok := s.values[key]; !ok || old == value {
 		return
@@ -829,7 +846,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 					drop(reply.FileID, *file, answer)
 				})
 				return
-			case file.StreamPick != nil || file.StreamExport != nil:
+			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
 						surface.StreamFile(reply.FileID, *file, answer)
@@ -1527,6 +1544,10 @@ func (c *Controller) closeSession(s *session) {
 		return
 	}
 	s.closed = true
+	if c.ocr != nil && c.ocr.owner == s {
+		c.busy, c.servicePending = false, false
+		c.stopTextRecognition()
+	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})
 }

@@ -1,11 +1,11 @@
-# Native maps
+# Maps
 
 `extension/maps` provides the `gofastr.maps/v1` capability. Register
 `maps.Definition()` with `nativeui.NewWithExtensions`. The same Go screen
-uses MapKit on iOS and an online raster map in a configured native Android
-build. Android builds without a provider, WebView and desktop renderers
-report the capability unavailable. The runtime refuses screens that
-include the map component when the capability is unavailable.
+uses MapKit on iOS. Native Android and WebView use raster tiles when the host
+configures a provider. The capability is unavailable on native desktop and in
+Android or WebView builds without a provider. The runtime requires the capability
+on screens that include the map component.
 
 ```go
 content := maps.Content{
@@ -62,7 +62,7 @@ On the wire, `route` is an optional object with `id` and `points`.
 Android builds with a map provider advertise `route-overlay` under
 `gofastr.maps/v1`. The line uses the same Web Mercator projection as tiles
 and pins. Each segment takes the shortest horizontal path around the
-world, including across the antimeridian. iOS and older map adapters display
+world, including across the antimeridian. iOS and WebView display
 the map and pins and ignore the optional route. Gallery includes an overlay
 when the operation is available.
 
@@ -147,7 +147,54 @@ fixes to Go or to the tile provider.
 Directions, geocoding and offline maps remain separate follow-up work in
 [issue #116](https://github.com/DonaldMurillo/gofastr-native/issues/116).
 
+## WebView provider setup
+
+Set `webhost.Options.MapTiles` to enable the map in a WebView host. For a host
+that mounts the renderer directly, use `webview.NewWithMapTiles` and call
+`renderer.MountMapTiles(router)` alongside the action route and UI host. The
+configuration belongs to the host. Map components keep using `maps.Block`.
+
+The Gallery simulator accepts the same configuration as a JSON file. Replace
+the example host with an HTTPS XYZ provider that serves public 256 × 256 PNG
+tiles and accepts the displayed text attribution.
+
+```json
+{
+  "tiles": "https://tiles.example.com/terrain/{z}/{x}/{y}.png",
+  "maxZoom": 18,
+  "attribution": "© Tile authors"
+}
+```
+
+```sh
+GOWORK=off go run ./examples/gallery/cmd/gallery-sim --webview-map-config /path/to/provider.json
+```
+
+Open **Controls**, then **Map**. The camera frames the supplied region or
+fits the pins, including clusters across the antimeridian. Select a marker
+or use the **Map pin** picker to show its callout. **Open pin details** appears
+for pins with a declared Go destination. Pins and attribution remain usable
+when tiles fail. WebView supports the base map capability. Location,
+geocoding, route overlays, and offline tiles are unavailable.
+
+Omit the provider to leave the tile endpoint and map module disabled. The
+browser requests XYZ coordinates at the app origin. Go expands them into the
+single configured template, which accepts no credentials, query parameters,
+or redirects. Each viewport displays up to 12 tiles and starts up to four
+loads at a time. The host allows up to eight concurrent requests, uses a
+five-second upstream timeout, and accepts up to 512 KiB per tile. It decodes
+and serves a static PNG with no persistent tile cache. Tile attempts and pin
+callbacks from replaced maps cannot update the new map or navigate from it.
+
 ## Verification
+
+Headless Chromium tests run the Gallery with iOS and Android styles against a
+controlled HTTPS provider. They cover the default startup without tile
+requests, configured tiles and attribution, pin navigation, and provider failure.
+Go tests also cover request limits and malformed responses. Node tests cover
+keyed updates, dateline framing, and cleanup after page or component replacement.
+Real provider tiles, WKWebView, Android WebView, WebView2, and accessibility
+acceptance are NOT RUN.
 
 Go tests cover bounds, empty and malformed data, event allowlists, 200 pins,
 and renderer negotiation with and without a compiled adapter. Android JVM

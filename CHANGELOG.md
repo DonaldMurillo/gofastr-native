@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android supports explicit plain-text clipboard reads up to 64 KiB
+  from a focused screen. Gallery's **Device → Clipboard** demonstrates the
+  typed result. See [Android clipboard access](docs/android.md#clipboard).
 - Android WebView screens can read `network/v1` status and
   `deviceinfo/v1` info and battery snapshots. WebView builds accept
   `--network-status` and download pinned AndroidX WebKit 1.7.0 and its seven
@@ -19,6 +22,9 @@ This repository holds two Go modules, tagged separately:
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
   Trusted Android WebView screens can also use `contacts/v1` `single-phone`
   to open the system contact picker after an explicit action.
+- Native Android advertises `repeating-notifications/v1` for local reminders
+  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
+  See [local reminders](docs/android.md#local-reminders).
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
@@ -28,6 +34,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps can subscribe to [foreground accelerometer and gyroscope
   samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
   availability under `motion/v1`.
+- Native Android apps can set and reset [app window brightness](docs/android.md#app-window-brightness).
+  The override ends when the initiating screen leaves or the app loses focus.
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
   single postal address when a provider supports it. Go apps can query
@@ -41,6 +49,11 @@ This repository holds two Go modules, tagged separately:
   independent schedule status and cancellation. Jobs can require a network
   connection, an unmetered connection, or charging. See
   [named background jobs](docs/background-refresh.md#named-jobs-on-android).
+- Native Android apps built with `--bluetooth-le` can use
+  `device/bluetoothle` and `bluetooth-le/v1` to scan on Android 12 or later.
+  With Nearby devices permission, a foreground scan filters up to eight service
+  UUIDs and returns up to 32 opaque device IDs in at most 15 seconds.
+  See [Bluetooth LE discovery](docs/android.md#bluetooth-le-discovery).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
@@ -53,6 +66,13 @@ This repository holds two Go modules, tagged separately:
 - Native Android maps advertise `route-overlay` under `gofastr.maps/v1`
   and can draw a route of up to 2,048 coordinates alongside pins.
   See [route overlays](docs/maps.md#route-overlays).
+- WebView screens can display `gofastr.maps/v1` regions and selectable pins
+  over raster tiles when the host opts in with `webhost.Options.MapTiles`, or
+  with `webview.NewWithMapTiles` and `Renderer.MountMapTiles`. The page
+  requests tiles from a same-origin endpoint, and Go fetches them from the one
+  configured HTTPS provider, which stays out of the page. Location, route
+  overlays, geocoding and offline tiles are unavailable in WebView. See
+  [WebView provider setup](docs/maps.md#webview-provider-setup).
 - Native iOS apps built with `--push` can read and acknowledge a 32-entry
   inbox of APNs notifications observed in the foreground or on a default
   tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
@@ -86,6 +106,10 @@ This repository holds two Go modules, tagged separately:
   power source and battery saver changes on foregrounded native Android apps.
   Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
   [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
+- Native Android API 29 and later expose thermal pressure through
+  `deviceinfo.ReadThermal` and `nativeui.AppEvents.SubscribeThermal`.
+  Snapshots and foreground changes need no permission or build flag. See
+  [thermal status](docs/deviceinfo.md#thermal-status-on-android).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for
@@ -175,10 +199,21 @@ This repository holds two Go modules, tagged separately:
   documents up to 1 MiB. Export leaves the current draft open for editing.
 - Win32 and Windows GPU can send text through the Windows Share chooser.
   The result confirms handoff to the chooser and leaves the editor draft open.
+- Win32 and Windows GPU can share up to four documents through the Windows
+  Share chooser via `sharing.ShareFiles`, with a combined limit of 1 MiB. Staged
+  copies can stay in the user's temporary folder for up to 15 minutes after
+  handoff.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Forms can declare a `slider` field with a bounded, whole-number
+  `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
+  WebView and other renderers without that capability refuse those forms.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
+- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+  Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
+  The continuation receives ordered opaque snapshots in `FileResult.Handles`
+  after every selected file copies successfully.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
   a named action in the focused pane or sheet on Windows Win32 and GPU.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
@@ -270,6 +305,9 @@ This repository holds two Go modules, tagged separately:
 - Windows GPU screens can preview pages of bounded PDF attachments.
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
+- Windows GPU screens can recognize text in one app-owned PNG or JPEG through
+  `ocr/v1` when Windows has a recognizer for a profile language. See
+  [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.
 - Win32 and Windows GPU screens draw read-only `nativeui.Screen.Progress`

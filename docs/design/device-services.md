@@ -1,9 +1,9 @@
 # Typed device services and bounded live reads
 
-Implemented November 5, 2026. This is the Go request/transport contract, not
-evidence of real microphone, notification-provider, share-provider or physical
-device acceptance. Native Android remains deferred. No production dependency
-was added. Existing files/photos and legacy `share/v1` remain compatible.
+The Go request and transport contract dates to November 5, 2026. Platform
+behavior and device checks are documented in the
+[implementation status](status.md). Existing files/photos and legacy
+`share/v1` remain compatible.
 
 ## Public API
 
@@ -96,9 +96,14 @@ when support is unavailable: the adapter returns `unsupported` through the
 typed result so Go can render status. `Screen.Requires` still enforces hard
 capability requirements before a screen opens.
 
+Repeating reminders require `repeating-notifications/v1`. The runtime checks
+for available support before admitting a repeat so older hosts cannot silently
+schedule a one-shot reminder. See [Android local reminders](../android.md#local-reminders).
+
 ### Reading clipboard text
 
-AppKit, Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
+AppKit, Win32, Windows GPU, and native Android advertise `read` and `write` for
+`clipboard/v1` when the clipboard service is available. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -123,12 +128,26 @@ returns a failure without a text result. Clipboard contention, unreadable
 data and text over the byte limit also return failures. A missing window
 returns `unsupported`.
 
+Native Android checks for the system clipboard service during discovery.
+Reading requires an explicit action from the current, resumed screen in a
+focused window. If the screen changes or loses focus while the action is
+pending, the host cancels the read. The Android host reads the primary clip
+once and accepts one `text/plain` item with directly supplied text. URI and
+intent items, multiple items, missing text, NUL, malformed Unicode and text
+over 64 KiB return a failure with no clipboard content. An empty string in a
+plain-text item completes successfully. Android can deny access or return no
+clip under its clipboard policy. See [Android clipboard access](../android.md#clipboard).
+
 The renderer leaves the editor and its draft in place. Clipboard text travels
 only in the typed outcome. Keep it out of logs, status messages and automatic
 saves. A lost acknowledgement can be checked with `complete` using the
 service-result request ID. The renderer reports when it cannot confirm the
 result and does not read the clipboard again during recovery. The ordinary
 editor Paste command still inserts text with the editor's existing behavior.
+
+In Gallery, open **Device → Clipboard**, choose **Copy text**, then **Read
+clipboard**. The result displays the byte count. The read action appears
+when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
@@ -160,6 +179,31 @@ a missing owner returns `unsupported`. Clipboard contention, unreadable
 memory and invalid or oversized PNGs return `failed`. Recovery uses the
 observed outcome and current draft without reopening the clipboard. Keep
 image bytes out of status messages, diagnostic logs and automatic saves.
+
+### Sharing files on Windows
+
+Use `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles)`
+with the contract from `nativeui.RendererContract(ctx)` to discover the
+Windows file-sharing operation. Return a `ServiceRequest` with a `Share`
+request containing the admitted `files.Document` values from an explicit
+action. The request can include text and a title. Register its ID in
+`Route.Services` to receive the outcome.
+
+Win32 and GPU use the originating HWND to open Windows Share. The host
+validates the request and Windows filenames, writes private temporary
+copies, and opens each copy as a `StorageFile`. It supplies just those files
+to the chooser via read-only `DataPackage.SetStorageItems`. See Microsoft's
+[desktop Share contract](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/integrate-sharesheet-send),
+[StorageFile lookup](https://learn.microsoft.com/en-us/uwp/api/windows.storage.storagefile.getfilefrompathasync),
+[storage item package API](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.datapackage.setstorageitems),
+and [filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
+
+A completed outcome means Windows received the package for its chooser.
+Delivery is unconfirmed. The host removes staged copies if it observes
+cancellation before settlement or if the provider fails. After handoff,
+the copies can stay for 15 minutes so the chooser or target can read them
+after the action settles. A later file share clears expired copies if the
+process exited before cleanup.
 
 ### AppKit clipboard and external links
 

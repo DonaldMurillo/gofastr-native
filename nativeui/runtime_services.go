@@ -8,7 +8,10 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
 
 type runtimeService struct {
@@ -48,6 +51,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if brightness := definition.Brightness; brightness != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityWindowBrightness, string(brightness.Operation)) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
+		return
+	}
 	if definition.Speech != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Speech services require the native Android renderer.")
 		return
@@ -56,8 +64,27 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
 		return
 	}
+	if definition.BluetoothLE != nil && session.contract.Renderer != "android" {
+		reply.Error = commandFailure("unsupported", "Bluetooth LE discovery requires the native Android renderer.")
+		return
+	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
+		return
+	}
+	if definition.OCR != nil && session.contract.Renderer != "gpu" {
+		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
+		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")
+		return
+	}
+	if definition.DeviceInfo != nil && definition.DeviceInfo.Operation == deviceinfo.ReadThermal &&
+		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
+		return
+	}
+	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
+		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
@@ -108,6 +135,13 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	identifier := runtimeID()
+	if source := definition.OCR; source != nil {
+		// Only the in-process GPU adapter can take this image, and only once.
+		if session.contract.OperationSupport(CapabilityOCR, source.Operation) == SupportAvailable {
+			ocrbridge.Claim(identifier, *source)
+		}
+		definition.OCR = &ocr.Request{Operation: source.Operation}
+	}
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
@@ -122,6 +156,9 @@ func (runtime *Runtime) releaseService(session *runtimeSession) {
 		return
 	}
 	runtime.releaseOwned(session, session.service.id)
+	if session.service.definition.OCR != nil {
+		ocrbridge.Release(session.service.id)
+	}
 	session.service = nil
 }
 
@@ -130,9 +167,15 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
 		return reply
 	}
-	// Validate clipboard content before encoding it for the result fingerprint.
+	// Validate the outcome before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
 	if content := command.ServiceResult.Clipboard; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.OCR; content != nil {
 		if err := content.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
 			return reply
@@ -161,6 +204,11 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	pending := session.service
 	if pending == nil || pending.id != command.ServiceID || pending.resolved || session.active || session.uncertain || len(session.actions) >= 64 {
 		reply.Error = commandFailure("invalid_request", "This service task is no longer available.")
+		return reply
+	}
+	if pending.definition.OCR != nil && command.ServiceResult.Status == EffectCompleted &&
+		session.contract.OperationSupport(CapabilityOCR, pending.definition.OCR.Operation) != SupportAvailable {
+		reply.Error = commandFailure("validation", "This window did not advertise local text recognition.")
 		return reply
 	}
 	var outcome ServiceResult
@@ -223,7 +271,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
 			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, false)
+				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
 		}
 	}
