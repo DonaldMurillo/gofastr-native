@@ -19,6 +19,7 @@ import org.json.*;
 import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** One foreground device operation, settled once through the Go-owned task ID. */
@@ -31,6 +32,7 @@ public final class Services {
     private final Browser browser;
     private final IAP iap;
     private final Contacts contacts;
+    private final ClipboardAccess clipboard;
     private final StreamFiles.Bridge fileBridge;
     private StreamFiles stream;
     private AlertDialog streamDialog;
@@ -51,9 +53,10 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     List<String> iapOperations() { return iap == null ? Collections.emptyList() : iap.operations(); }
+    List<String> clipboardOperations() { return clipboard.operations(); }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
     private void finish(JSONObject outcome) {
@@ -192,13 +195,14 @@ public final class Services {
     public void releaseCapture(){if(cameraFile!=null){host.revokeUriPermission(TransferProvider.uri(host,cameraFile),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);TransferProvider.remove(cameraFile);cameraFile=null;}}
     public void shareText(String text,Consumer<JSONObject> callback){run(JSON.object("share",JSON.object("text",text)),callback);}
     public void run(JSONObject request,Consumer<JSONObject> callback) {
+        run(request,null,callback);
+    }
+    void run(JSONObject request,BooleanSupplier clipboardOwner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
-            else if(request.has("clipboard")) {
-                ClipboardManager clipboard=(ClipboardManager)host.getSystemService(Context.CLIPBOARD_SERVICE);
-                clipboard.setPrimaryClip(ClipData.newPlainText("",request.getJSONObject("clipboard").optString("text")));finish(outcome("completed","Copied to clipboard."));
-            }else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("clipboard")) finish(clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner));
+            else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
                 else finish(outcome("cancelled", "Browsing cancelled."));
