@@ -65,6 +65,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		android[match[1]] = match[2]
 	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
+	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
+	if len(oauth) != 2 || !strings.Contains(androidHello, "caps.put(OAuthLogin.CAPABILITY,") {
+		t.Fatal("could not find the Android OAuth capability declaration")
+	}
+	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -85,9 +90,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	webview["files/v1"] = files[1]
 
+	appkit := read("render/macos/GofastrMac.swift")
+	appkitOperations := make(map[string][]string)
+	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(block(appkit, "var operations = [", "let hello:"), -1) {
+		for _, operation := range quoted.FindAllStringSubmatch(match[2], -1) {
+			appkitOperations[match[1]] = append(appkitOperations[match[1]], operation[1])
+		}
+	}
 	declarations := map[string]map[string]string{
 		"android": android, "uikit": ios, "webview": webview,
-		"appkit": dictionaryFacts(block(read("render/macos/GofastrMac.swift"), "let capabilities = [", "]")),
+		"appkit": dictionaryFacts(block(appkit, "let capabilities = [", "]")),
 	}
 	constants := make(map[string]string)
 	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
@@ -170,6 +182,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			}
 			if declared, ok := desktopOperations[profile.Name]; ok && !maps.EqualFunc(profile.Operations, declared, slices.Equal[[]string]) {
 				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, declared)
+			}
+			if profile.Name == "appkit" && !maps.EqualFunc(profile.Operations, appkitOperations, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, appkitOperations)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {

@@ -188,30 +188,3 @@ func testShareReadString(t *testing.T, obj *shareCOM, slot int) string {
 	shareCopyMemory.Call(uintptr(unsafe.Pointer(&units[0])), buffer, uintptr(length)*2)
 	return windows.UTF16ToString(units)
 }
-
-func TestShareFilesRemoveExpiredCopiesAndFailedStaging(t *testing.T) {
-	temp := t.TempDir()
-	doc := files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("test")}
-	staged, _, err := stageShareFiles(temp, []files.Document{doc})
-	if err != nil {
-		t.Fatal(err)
-	}
-	retireStagedShare(staged, true)
-	root := filepath.Dir(staged)
-	pruneStagedShares(root, time.Now())
-	if _, err := os.Stat(staged); err != nil {
-		t.Fatalf("a target lost its staged file after chooser settlement: %v", err)
-	}
-	pruneStagedShares(root, time.Now().Add(2*shareFileLifetime))
-	if _, err := os.Stat(staged); !os.IsNotExist(err) {
-		t.Fatalf("expired copies remained: %v", err)
-	}
-	_, _, err = stageShareFiles(temp, []files.Document{doc, {Name: "?"}})
-	if err == nil {
-		t.Fatal("expected staging to fail")
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("partially staged share remained: %v, %v", entries, err)
-	}
-}

@@ -167,6 +167,7 @@ func (c *Controller) refreshMedia(s *session, done func()) {
 	c.command(nativeui.Command{Kind: "render-media", Instance: s.instance}, func(reply nativeui.Reply, err error) {
 		if err == nil && reply.Error == nil && reply.Screen != nil && reply.Screen.Route == s.screen.Route && !s.closed {
 			s.media = c.renderer.mapMedia(*reply.Screen)
+			s.screen.Progress = reply.Screen.Progress
 		}
 		done()
 	})
