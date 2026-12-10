@@ -31,6 +31,7 @@ type buildFlags struct {
 	androidMapConfig                                                *string
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
+	oauthRedirect                                                   *string
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
 	notifyIcon                                                      *bool
@@ -63,6 +64,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		speechUsage:       fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
 		urlScheme:         fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
 		appLinkHosts:      fs.String("app-link-hosts", "", "comma-separated Universal Link or App Link hosts (native iOS and Android)"),
+		oauthRedirect:     fs.String("android-oauth-redirect-uri", "", "exact custom-scheme OAuth callback URI (native Android)"),
 		receiveShares:     fs.Bool("receive-shares", false, "enable the private incoming-share inbox"),
 		secureStorage:     fs.Bool("secure-storage", false, "enable secure storage and authentication"),
 		biometricUsage:    fs.String("biometric-usage", "", "Face ID purpose text"),
@@ -132,6 +134,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("app-link-hosts") {
 			fmt.Fprintln(stderr, "--app-link-hosts applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-oauth-redirect-uri") {
+			fmt.Fprintln(stderr, "--android-oauth-redirect-uri applies only to build, run, and dev")
 			return 2
 		}
 		if f.given("android-background-jobs") {
@@ -206,6 +212,14 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		return 2
 	}
 	if _, err := parseAppLinkHosts(*f.appLinkHosts); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if *f.oauthRedirect != "" && (*f.platform != "android-emu" || *f.renderer != "native") {
+		fmt.Fprintln(stderr, "--android-oauth-redirect-uri requires the native Android renderer")
+		return 2
+	}
+	if _, err := parseAndroidOAuthRedirect(*f.oauthRedirect, *f.urlScheme); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
@@ -291,6 +305,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.SpeechUsage = strings.TrimSpace(*f.speechUsage)
 	a.URLScheme = *f.urlScheme
 	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
+	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
 	a.NetworkStatus = *f.networkStatus
 	a.SignInWithApple = *f.signInWithApple

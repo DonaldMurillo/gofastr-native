@@ -72,6 +72,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		android[bluetooth[1]] = ""
 	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
+	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
+	if len(oauth) != 2 || !strings.Contains(androidHello, "caps.put(OAuthLogin.CAPABILITY,") {
+		t.Fatal("could not find the Android OAuth capability declaration")
+	}
+	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")

@@ -34,6 +34,8 @@ public final class MainActivity extends GofastrActivity {
         };
     }
     @Override protected String urlScheme() { return "{{.URLScheme}}"; }
+{{if .OAuthRedirect.URI}}    @Override protected String oauthRedirectURI() { return "{{.OAuthRedirect.URI}}"; }
+{{end -}}
 {{if .AppLinkHosts}}    @Override protected java.util.List<String> appLinkHosts() {
         return java.util.Arrays.asList({{range $i, $host := .AppLinkHosts}}{{if $i}}, {{end}}"{{$host}}"{{end}});
     }
