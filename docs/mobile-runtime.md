@@ -39,6 +39,7 @@ mapping. Authentication, CSRF and local-origin checks still apply.
 | --- | --- |
 | `hello` | Negotiate version and explicit available/fallback/unavailable capabilities; issue a connection ID |
 | `open` | Resolve a local route, check required capabilities, issue a screen-instance ID, restore a semantic draft |
+| `render-media` | Read the current instance's attachment, image, preview and component snapshots without writing editor or draft state |
 | `checkpoint` | Observe a complete local editing buffer and monotonic renderer revision; acknowledge durable storage |
 | `action` | Admit a request ID once per retained screen, run its Go action off the UI thread |
 | `respond` | Validate a presentation choice/selection, admit its Go continuation once per retained request, and settle with `complete` |
@@ -46,6 +47,10 @@ mapping. Authentication, CSRF and local-origin checks still apply.
 | `leave` | Return allow/confirm/block policy; `keep` needs a durable checkpoint; `discard` cannot bypass a pending/unknown save |
 | `ack` | Record completed/cancelled/unsupported/denied/failed presentation outcomes against issued effect IDs |
 | `close` | Release a detached screen after its action has finished |
+
+The GPU renderer lists its compiled component adapters in `hello.components`.
+The runtime advertises their capabilities when the app registered the
+corresponding component libraries.
 
 The same route can have distinct instances. Reusing a request ID with different
 input is rejected. Stale revisions and foreign connection/instance IDs are

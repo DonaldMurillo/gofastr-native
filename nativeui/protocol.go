@@ -81,6 +81,9 @@ type Hello struct {
 	// Operations lists the operations or modes implemented for each reported
 	// capability. A missing entry means the renderer gave no operation details.
 	Operations map[Capability][]string `json:"operations,omitempty"`
+	// Components names compiled rendering adapters. A runtime negotiates
+	// only the adapters whose component libraries the app registers.
+	Components []string `json:"components,omitempty"`
 }
 
 // Contract records the negotiated version and renderer services for one connection.

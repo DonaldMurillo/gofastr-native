@@ -107,6 +107,7 @@ const (
 	accCtlTab      = 50018
 	accCtlTabItem  = 50019
 	accCtlText     = 50020
+	accCtlImage    = 50006
 	accCtlThumb    = 50027
 	accCtlPane     = 50033
 
@@ -952,6 +953,8 @@ func accControlType(r accRole) int32 {
 		return accCtlThumb
 	case accSliderRole:
 		return accCtlSlider
+	case accImageRole:
+		return accCtlImage
 	}
 	return accCtlText
 }
@@ -982,6 +985,8 @@ func accLocalType(r accRole) string {
 		return "splitter"
 	case accSliderRole:
 		return "slider"
+	case accImageRole:
+		return "image"
 	}
 	return "text"
 }
@@ -1016,6 +1021,8 @@ func accAriaRole(r accRole) string {
 		return "separator"
 	case accSliderRole:
 		return "slider"
+	case accImageRole:
+		return "img"
 	}
 	return "text"
 }

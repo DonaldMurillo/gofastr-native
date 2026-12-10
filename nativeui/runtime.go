@@ -8,12 +8,14 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
 // RuntimeOptions supplies installation-owned storage and deterministic time.
@@ -192,7 +194,22 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("protocol", "A renderer advertisement is required.")
 			return reply
 		}
-		contract, err := negotiate(*command.Hello, func(capability Capability) bool {
+		hello := *command.Hello
+		if len(hello.Components) > maxHelloCapabilities {
+			reply.Error = commandFailure("protocol", "Too many renderer component adapters.")
+			return reply
+		}
+		if len(hello.Components) != 0 {
+			hello.Capabilities = make(map[Capability]Support, len(hello.Capabilities))
+			maps.Copy(hello.Capabilities, command.Hello.Capabilities)
+			for _, definition := range runtime.app.extensions.Definitions() {
+				manifest := definition.Manifest
+				if manifest.EffectiveKind() == extension.ComponentKind && slices.Contains(hello.Components, manifest.Name) {
+					hello.Capabilities[Capability(manifest.Name)] = SupportAvailable
+				}
+			}
+		}
+		contract, err := negotiate(hello, func(capability Capability) bool {
 			return knownCapability(capability) || runtime.app.extensions.Allows(string(capability))
 		})
 		if err != nil {
@@ -299,6 +316,25 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	if !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
+		return reply
+	}
+	if command.Kind == "render-media" {
+		// Read presentation data without replacing the editor instance,
+		// checkpointing its inputs, or taking ownership of its draft.
+		route, query := session.screen.Route, authorizedQuery(session.screen)
+		session.mu.Unlock()
+		screen, err := runtime.app.Render(ctx, route, query)
+		session.mu.Lock()
+		if session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
+			reply.Error = commandFailure("stale", "This screen changed while its attachments were refreshed.")
+		} else if err != nil {
+			reply.Error = runtime.fail(ctx, err)
+		} else if err := connection.contract.Check(screen.Requires); err != nil {
+			reply.Error = commandFailure("unsupported", err.Error())
+		} else {
+			reply.Screen = &Screen{Route: screen.Route, Images: screen.Images, Attachments: screen.Attachments,
+				FilePreview: screen.FilePreview, Components: screen.Components}
+		}
 		return reply
 	}
 	if command.Revision < session.revision {

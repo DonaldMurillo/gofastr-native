@@ -60,6 +60,7 @@ type Runner func(work func() func())
 type session struct {
 	instance string
 	screen   nativeui.Screen
+	media    screenMedia
 	editor   *nativeui.EditorState
 	values   map[string]string
 	// revision goes up on every edit; the runtime rejects commands older
@@ -234,6 +235,9 @@ func (c *Controller) Start(dataDir string) {
 
 func (c *Controller) hello(root string) {
 	hello := &nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: c.renderer.Name, Capabilities: maps.Clone(c.renderer.Capabilities)}
+	if c.renderer.MediaComponent != "" {
+		hello.Components = []string{c.renderer.MediaComponent}
+	}
 	if _, ok := c.surface.(StreamFileSurface); ok && hello.Capabilities[nativeui.CapabilityFiles] == nativeui.SupportAvailable {
 		hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation}}
 	}
@@ -376,7 +380,7 @@ func (c *Controller) mainLen() int {
 
 func (c *Controller) pane(level, selected int) PaneView {
 	s := c.stack[level]
-	pane := c.renderer.MapScreen(s.screen)
+	pane := c.renderer.mapScreen(s.screen, s.media)
 	pane.Level = level
 	pane.Key = fmt.Sprint(s.serial)
 	pane.CanGoBack = level > 0
@@ -926,6 +930,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 	default:
 		if response.Screen != nil && !s.isForm() {
 			s.screen = *response.Screen
+			s.media = c.renderer.mapMedia(s.screen)
 		}
 		c.reload(nil)
 	}
@@ -1178,19 +1183,19 @@ func (c *Controller) closeBeside(level int, s *session, previous []string) {
 }
 
 // reload reads the screens on view again, since an action or a closed
-// screen may have changed their data. Forms keep their buffers; other
-// screens are opened again with the values they were shown with. then,
+// screen may have changed their data. Forms keep their buffers and refresh
+// media when supported. Other screens open again with their values. then,
 // when set, runs afterwards, even when a read fails, and must end the
 // request with finish.
 func (c *Controller) reload(then func()) {
 	var stale []*session
 	n := c.mainLen()
 	for _, s := range c.stack[max(0, n-2):n] {
-		if !s.isForm() {
+		if !s.isForm() || c.renderer.MediaComponent != "" {
 			stale = append(stale, s)
 		}
 	}
-	if top := c.stack[len(c.stack)-1]; c.sheetAt >= 0 && !top.isForm() {
+	if top := c.stack[len(c.stack)-1]; c.sheetAt >= 0 && (!top.isForm() || c.renderer.MediaComponent != "") {
 		stale = append(stale, top)
 	}
 	status := c.status
@@ -1205,6 +1210,10 @@ func (c *Controller) reload(then func()) {
 			return
 		}
 		old := stale[i]
+		if old.isForm() {
+			c.refreshMedia(old, func() { next(i + 1) })
+			return
+		}
 		// A list is read again with its query and page; its selection
 		// is kept here and carried over.
 		values := old.screen.Values
@@ -1411,7 +1420,7 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 		}
 		c.serial++
 		c.opened++
-		fresh := &session{instance: reply.Instance, screen: *reply.Screen, editor: reply.Editor,
+		fresh := &session{instance: reply.Instance, screen: *reply.Screen, media: c.renderer.mapMedia(*reply.Screen), editor: reply.Editor,
 			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, row: -1, opened: c.opened}
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)

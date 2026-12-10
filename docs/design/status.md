@@ -1397,6 +1397,22 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
+- The GPU window draws `Screen.Attachments`, `Screen.Images`,
+  `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
+  Cards show the filename, file type and size. Click, Enter, Space and
+  accessibility Invoke open the app's registered destination in a sheet.
+  Escape closes it and returns focus to the card. A dirty editor checkpoints
+  before opening the sheet. Media refreshes after an action without replacing
+  the open editor or its text controls. The window draws bounded JPEG previews
+  and displays supplied text as plain text, including Markdown source. For
+  PDF, audio and other attachments without an inline preview, it shows the
+  file metadata and an unavailable message. The GPU decodes images as they
+  come into view and keeps at most 16 preview textures.
+  A Windows DirectX fixture checked painted pixels in a photo thumbnail and
+  detail, activation and focus restoration. Windows Go tests checked text
+  previews, PDF fallback, accessibility semantics, removal, and the retained
+  draft and list selection. OS picker use, screen-reader listening, and macOS
+  and Linux runs of this feature: NOT RUN.
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
   form, sheet or dialog is open. The controller watches its data through
