@@ -28,6 +28,7 @@ const (
 	CapabilityPresentation    Capability = "presentation/v1"
 	CapabilityFiles           Capability = "files/v1"
 	CapabilityPDFPreview      Capability = "pdf-preview/v1"
+	CapabilityPrint           Capability = "print/v1"
 	CapabilityPhotos          Capability = "photos/v1"
 	CapabilityCamera          Capability = "camera/v1"
 	CapabilityNotifications   Capability = "notifications/v1"
@@ -215,10 +216,10 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
 	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
-	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
+	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
-	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityGrid: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
-	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
+	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }
