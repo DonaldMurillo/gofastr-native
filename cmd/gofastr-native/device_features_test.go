@@ -151,6 +151,21 @@ func TestPushOptIn(t *testing.T) {
 		}
 		a.Push = false
 	}
+	for _, enabled := range []bool{false, true} {
+		a.Push = enabled
+		swift, err := render("templates/ios/NativeApp.swift.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hook := range []string{"didRegisterForRemoteNotificationsWithDeviceToken", "didFailToRegisterForRemoteNotificationsWithError", "options.notificationResponse", "GofastrPush.handleSceneNotificationResponse(response)"} {
+			if bytes.Contains(swift, []byte(hook)) != enabled {
+				t.Fatalf("push enabled=%t: unexpected Swift hook state for %s", enabled, hook)
+			}
+		}
+		if !bytes.Contains(swift, []byte("GofastrPush.prepare()")) {
+			t.Fatal("the notification delegate must be installed at launch, including for local reminders")
+		}
+	}
 	a.Push = true
 	var plan bytes.Buffer
 	if _, err := buildIOS(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, filepath.Join(t.TempDir(), "push")); err != nil {

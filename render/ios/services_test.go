@@ -94,7 +94,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"if !nativeServices", "GofastrDeviceSnapshot.read(deviceInfo)", "GofastrNetworkSnapshot()",
 			"public final class GofastrServiceRunner", "public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool)",
 			"public static func capabilities() -> [String: String]", "public func perform(requestJSON: String, completion: @escaping (String) -> Void)", "public func cancel()",
-			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.pending = route", "completionHandler([.banner, .sound])",
+			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.enqueue(route", "completionHandler([.banner, .sound])",
 			"request.scheduledDate()", "requestAuthorization(options: [.alert, .sound])", "getPendingNotificationRequests", "removePendingNotificationRequests",
 			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)", "UIPasteboard.general.string = clipboard.text",
 			"settlement.finish(token)", "queue.async", "DispatchQueue.main.async",
@@ -206,7 +206,7 @@ enum ServiceChecks {
         precondition(decodedPush.push?.provider == "apns" && (pushResult.wire["push"] as? [String: Any])?["provider"] as? String == "apns")
         try MobilePushRequest(operation: "next").validate()
         try MobilePushRequest(operation: "acknowledge", identifier: String(repeating: "a", count: 32)).validate()
-        rejected { try MobilePushRequest(operation: "next").accept(MobilePushState(permission: "authorized", registered: false)) }
+        try MobilePushRequest(operation: "next").accept(MobilePushState(permission: "authorized", registered: false))
         rejected { try push.accept(MobilePushState(permission: "authorized", registered: true, token: "aabb", provider: "fcm")) }
         precondition(MobilePushState.environment(profile: Data()) == nil)
         let profile = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>aps-environment</key><string>production</string></dict></dict></plist>"#.utf8)
@@ -216,9 +216,6 @@ enum ServiceChecks {
         precondition(MobilePushRoute.route(remote: false, identifier: "foreign", userInfo: ["gofastr.route": "/settings/push"]) == nil)
         precondition(MobilePushRoute.route(remote: false, identifier: "gofastr.notification.test", userInfo: ["gofastr.route": "/notes/1"]) == "/notes/1")
         precondition(MobilePushRoute.route(remote: true, identifier: "", userInfo: [:]) == nil)
-        precondition(!MobilePushRoute.shouldPresent(remote: true, identifier: "gofastr.notification.remote", userInfo: [:]))
-        precondition(MobilePushRoute.shouldPresent(remote: false, identifier: "gofastr.notification.local", userInfo: [:]))
-        precondition(MobilePushRoute.shouldPresent(remote: true, identifier: "", userInfo: ["gofastr.route": "/settings/push"]))
         for remote in [true, false] {
             let queue = MobileNotificationRouteQueue()
             var active = false
@@ -228,7 +225,9 @@ enum ServiceChecks {
                 opened.append(route)
                 return true
             }
-            queue.pending = MobilePushRoute.route(remote: remote, identifier: "gofastr.notification.test", userInfo: ["gofastr.route": "/settings/push"])
+            if let route = MobilePushRoute.route(remote: remote, identifier: "gofastr.notification.test", userInfo: ["gofastr.route": "/settings/push"]) {
+                queue.enqueue(route)
+            }
             queue.flush(nil)
             queue.flush(open)
             // The notification observer may run before the renderer resumes.

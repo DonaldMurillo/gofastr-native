@@ -4,10 +4,10 @@
 //
 // Tokens are ephemeral, not stable device identifiers, and they rotate:
 // register when the app starts and send the application's own server any
-// token that changed. On Android received messages also stay in a private
-// inbox until the application acknowledges them, like the incoming-share
-// inbox, so an uncertain save can be repeated without loss. iOS has no inbox;
-// it opens a tapped notification's route directly.
+// token that changed. Both providers use a bounded private inbox for
+// messages the host observes. A read leaves the message available for retry
+// until acknowledgement or capacity eviction. The host independently opens
+// a local route on a default notification tap.
 package push
 
 import (
@@ -22,8 +22,7 @@ const (
 	Register   = "register"
 	Unregister = "unregister"
 	Status     = "status"
-	// Next and Acknowledge read and settle the Android inbox. iOS reports
-	// them unsupported.
+	// Next and Acknowledge read and settle the device's push inbox.
 	Next        = "next"
 	Acknowledge = "acknowledge"
 
@@ -51,7 +50,7 @@ type Request struct {
 // State is the observed registration. Token is present only while
 // registered and names its Provider. Environment is the APNs environment
 // from the iOS provisioning profile. Message is the oldest unacknowledged
-// Android inbox entry, returned only by next.
+// inbox entry, returned only by next.
 type State struct {
 	Permission  string   `json:"permission"`
 	Registered  bool     `json:"registered"`
