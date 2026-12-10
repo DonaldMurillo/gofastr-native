@@ -35,6 +35,8 @@ type Options struct {
 	// "geolocation=(), microphone=(), camera=()". Loosen it for extensions
 	// whose WebView adapters use those features.
 	PermissionsPolicy string
+	// MapTiles enables same-origin raster tiles for an app using maps.Definition.
+	MapTiles *screenweb.MapTiles
 }
 
 // Build hosts app for platform in dataDir, which must be an absolute
@@ -59,6 +61,7 @@ func Build(dataDir string, app *nativeui.App, platform mobileui.Platform, runtim
 		if options[0].PermissionsPolicy != "" {
 			option.PermissionsPolicy = options[0].PermissionsPolicy
 		}
+		option.MapTiles = options[0].MapTiles
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, nil, err
@@ -70,7 +73,13 @@ func Build(dataDir string, app *nativeui.App, platform mobileui.Platform, runtim
 		}
 		runtime.Drafts = drafts
 	}
-	renderer, err := screenweb.New(app, platform, runtime)
+	var renderer *screenweb.Renderer
+	var err error
+	if option.MapTiles == nil {
+		renderer, err = screenweb.New(app, platform, runtime)
+	} else {
+		renderer, err = screenweb.NewWithMapTiles(app, platform, *option.MapTiles, runtime)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -86,6 +95,7 @@ func Build(dataDir string, app *nativeui.App, platform mobileui.Platform, runtim
 		}))
 	web.OnStop(data.Close)
 	web.Router().Post(screenweb.ActionPath, renderer.Actions())
+	renderer.MountMapTiles(web.Router())
 	web.Mount(renderer.UIHost())
 	host, err := mobilehost.New(web, mobilehost.Config{Data: data})
 	if err != nil {

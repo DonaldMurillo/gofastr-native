@@ -12,6 +12,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview"
@@ -66,6 +67,15 @@ func TestAndroidSnapshotCommandRequiresMatchingCompletion(t *testing.T) {
 		}},
 		{"extra contact field", func(e *exchange) {
 			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "pick", Contacts: &contacts.Request{Fields: []contacts.Field{contacts.Phone, contacts.Organization}}}
+		}},
+		{"repeating reminder", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "reminder", Notification: &notifications.Request{Operation: "repeat", Identifier: "note"}}
+		}},
+		{"external reminder route", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "reminder", Notification: &notifications.Request{
+				Operation: notifications.Schedule, Identifier: "note", Title: "Saved note",
+				Date: "2050-11-05", Time: "08:15", Route: "//outside.invalid",
+			}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -126,6 +136,10 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 	selection := &contacts.Selection{Contacts: []contacts.Contact{{
 		ID: "opaque", GivenName: "Ada", Phones: []contacts.Labeled{{Label: "Mobile", Value: "5550100"}},
 	}}}
+	schedule := &notifications.Request{
+		Operation: notifications.Schedule, Identifier: "note", Title: "Saved note", Body: "Read before the meeting",
+		Date: "2050-11-05", Time: "08:15", Route: "/?reminder=note",
+	}
 	for _, test := range []struct {
 		operation string
 		service   nativeui.ServiceRequest
@@ -140,6 +154,16 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Contacts: selection}},
 		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectDenied}},
 		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
+		{"reminder-schedule", nativeui.ServiceRequest{ID: "snapshot", Notification: schedule},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, Identifier: "note", Permission: "authorized"}},
+		{"reminder-schedule", nativeui.ServiceRequest{ID: "snapshot", Notification: schedule},
+			nativeui.ServiceResult{Status: nativeui.EffectDenied, Identifier: "note", Permission: "denied"}},
+		{"reminder-schedule", nativeui.ServiceRequest{ID: "snapshot", Notification: schedule},
+			nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
+		{"reminder-status", nativeui.ServiceRequest{ID: "snapshot", Notification: &notifications.Request{Operation: notifications.Status, Identifier: "note"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, Identifier: "note", Permission: "denied"}},
+		{"reminder-cancel", nativeui.ServiceRequest{ID: "snapshot", Notification: &notifications.Request{Operation: notifications.Cancel, Identifier: "note"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, Identifier: "note"}},
 	} {
 		t.Run(test.operation+"/"+string(test.result.Status), func(t *testing.T) {
 			var settled int
@@ -199,18 +223,22 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 				Capabilities: map[nativeui.Capability]nativeui.Support{
 					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
 					nativeui.CapabilityNetwork: nativeui.SupportAvailable, nativeui.CapabilityDeviceInfo: nativeui.SupportAvailable,
-					nativeui.CapabilityContacts: nativeui.SupportAvailable,
+					nativeui.CapabilityContacts:      nativeui.SupportAvailable,
+					nativeui.CapabilityNotifications: nativeui.SupportAvailable,
 				},
 				Operations: map[nativeui.Capability][]string{
 					nativeui.CapabilityNetwork: {network.Status}, nativeui.CapabilityDeviceInfo: {"info", "battery"},
-					nativeui.CapabilityContacts: {"single-phone"},
+					nativeui.CapabilityContacts:      {"single-phone"},
+					nativeui.CapabilityNotifications: {notifications.Status, notifications.Schedule, notifications.Cancel},
 				},
 			}})
 			if hello.Contract.OperationSupport(nativeui.CapabilityNetwork, network.Status) != nativeui.SupportAvailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityNetwork, network.Observe) != nativeui.SupportUnavailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, "battery") != nativeui.SupportAvailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "single-phone") != nativeui.SupportAvailable ||
-				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "session") != nativeui.SupportUnavailable {
+				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "session") != nativeui.SupportUnavailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.Schedule) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityNotifications, "repeat") != nativeui.SupportUnavailable {
 				t.Fatalf("unexpected operation contract: %+v", hello.Contract)
 			}
 			opened, _ := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/"})
@@ -228,10 +256,16 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 			if snapshot == nil || snapshot.Document != document || snapshot.ServiceID != admitted.ServiceID || snapshot.ServiceID == test.service.ID || snapshot.Operation != test.operation {
 				t.Fatalf("unexpected admission: %+v, %+v", admitted, snapshot)
 			}
+			if string(mustJSON(snapshot.Notification)) != string(mustJSON(test.service.Notification)) {
+				t.Fatalf("native request changed in transit: %+v", snapshot.Notification)
+			}
 			command.Kind, command.RequestID, command.ServiceID = "service-result", "observed", admitted.ServiceID
 			command.ServiceResult = &test.result
-			if _, retired := send(command); retired == nil || retired.ServiceID != admitted.ServiceID || retired.Operation != "" || settled != 1 {
+			if _, retired := send(command); retired == nil || retired.ServiceID != admitted.ServiceID || retired.Operation != "" || retired.Notification != nil || settled != 1 {
 				t.Fatalf("unexpected settlement: %+v, called %d times", retired, settled)
+			}
+			if _, retired := send(command); retired == nil || settled != 1 {
+				t.Fatalf("duplicate result settled again: %+v, called %d times", retired, settled)
 			}
 			command.Kind = "complete"
 			if _, snapshot := send(command); snapshot != nil || settled != 1 {

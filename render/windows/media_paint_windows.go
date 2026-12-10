@@ -3,10 +3,16 @@ package windows
 import (
 	"image"
 	"image/draw"
+	"syscall"
 	"unsafe"
 )
 
-var stretchDIBits = gdi32.NewProc("StretchDIBits")
+var (
+	createMemoryDC = gdi32.NewProc("CreateCompatibleDC")
+	createDIB      = gdi32.NewProc("CreateDIBSection")
+	deleteDC       = gdi32.NewProc("DeleteDC")
+	stretchBlt     = gdi32.NewProc("StretchBlt")
+)
 
 type bitmapInfoHeader struct {
 	size                             uint32
@@ -79,30 +85,66 @@ func (w *window) drawMediaImage(dc uintptr, area rect, item *mediaControl) bool 
 	if area.width() <= 0 || area.height() <= 0 {
 		return false
 	}
-	preview := item.spec.image.Picture
 	if !item.decoded {
-		item.decoded = true
-		if src, err := preview.Decode(); err == nil {
-			pixels := image.NewRGBA(image.Rect(0, 0, preview.Width, preview.Height))
-			draw.Draw(pixels, pixels.Bounds(), src, src.Bounds().Min, draw.Src)
-			// A 32-bit BI_RGB DIB stores its channels in BGR order.
-			for i := 0; i < len(pixels.Pix); i += 4 {
-				pixels.Pix[i], pixels.Pix[i+2] = pixels.Pix[i+2], pixels.Pix[i]
-			}
-			item.pixels = pixels.Pix
-		}
+		item.loadBitmap(dc)
 	}
-	if len(item.pixels) == 0 {
+	if item.bitmap == 0 {
 		return false
 	}
-	scale := min(float64(area.width())/float64(preview.Width), float64(area.height())/float64(preview.Height), 1)
-	width, height := max(1, int(scale*float64(preview.Width))), max(1, int(scale*float64(preview.Height)))
-	x := int(area.Left) + (area.width()-width)/2
-	y := int(area.Top) + (area.height()-height)/2
-	info := bitmapInfoHeader{width: int32(preview.Width), height: -int32(preview.Height), planes: 1, bits: 32}
+	source, _, _ := createMemoryDC.Call(dc)
+	if source == 0 {
+		return false
+	}
+	defer deleteDC.Call(source)
+	old, _, _ := selectObject.Call(source, item.bitmap)
+	if old == 0 {
+		return false
+	}
+	defer selectObject.Call(source, old)
+	width, height := item.bitmapSize.X, item.bitmapSize.Y
+	scale := min(float64(area.width())/float64(width), float64(area.height())/float64(height), 1)
+	drawWidth, drawHeight := max(1, int(scale*float64(width))), max(1, int(scale*float64(height)))
+	x := int(area.Left) + (area.width()-drawWidth)/2
+	y := int(area.Top) + (area.height()-drawHeight)/2
+	result, _, _ := stretchBlt.Call(dc, uintptr(x), uintptr(y), uintptr(drawWidth), uintptr(drawHeight),
+		source, 0, 0, uintptr(width), uintptr(height), 0x00cc0020) // SRCCOPY
+	return result != 0
+}
+
+func (item *mediaControl) loadBitmap(dc uintptr) {
+	item.decoded = true
+	var src image.Image
+	if item.spec.page != nil {
+		src = item.spec.page.bitmap
+	} else {
+		src, _ = item.spec.image.Picture.Decode()
+	}
+	if src == nil {
+		return
+	}
+	size := src.Bounds().Size()
+	info := bitmapInfoHeader{width: int32(size.X), height: -int32(size.Y), planes: 1, bits: 32}
 	info.size = uint32(unsafe.Sizeof(info))
-	result, _, _ := stretchDIBits.Call(dc, uintptr(x), uintptr(y), uintptr(width), uintptr(height),
-		0, 0, uintptr(preview.Width), uintptr(preview.Height), uintptr(unsafe.Pointer(&item.pixels[0])),
-		uintptr(unsafe.Pointer(&info)), 0, 0x00cc0020) // DIB_RGB_COLORS, SRCCOPY
-	return int32(result) > 0
+	var bits unsafe.Pointer
+	bitmap, _, _ := syscall.SyscallN(createDIB.Addr(), dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bitmap == 0 {
+		return
+	}
+	item.bitmap, item.bitmapSize = bitmap, size
+	stride := 4 * size.X
+	pixels := unsafe.Slice((*byte)(bits), stride*size.Y)
+	dib := image.RGBA{Pix: pixels, Stride: stride, Rect: image.Rectangle{Max: size}}
+	draw.Draw(&dib, dib.Bounds(), src, src.Bounds().Min, draw.Src)
+	// A 32-bit BI_RGB DIB stores its channels in BGR order.
+	for i := 0; i < len(pixels); i += 4 {
+		pixels[i], pixels[i+2] = pixels[i+2], pixels[i]
+	}
+}
+
+func (item *mediaControl) clearBitmap() {
+	if item.bitmap != 0 {
+		deleteObject.Call(item.bitmap)
+		item.bitmap = 0
+	}
+	item.decoded = false
 }

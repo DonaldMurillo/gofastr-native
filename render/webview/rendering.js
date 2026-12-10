@@ -71,11 +71,15 @@
           else {
             entry.active = true;
             const generation = entry.generation = (entry.generation || 0) + 1;
-            entry.instance = selectedAdapter.adapter.mount(entry.container, snapshot, { open: key => {
-              if (!entry.active || entry.generation !== generation || disposed || !root.isConnected || typeof key !== 'string' ||
-                  !Object.hasOwn(entry.snapshot.destinations || {}, key)) return;
-              return open?.(entry.snapshot, key);
-            } });
+            entry.instance = selectedAdapter.adapter.mount(entry.container, snapshot, {
+              config: options.config?.[snapshot.name],
+              open: key => {
+                const source = entry.snapshot;
+                const current = () => entry.active && entry.generation === generation && !disposed && root.isConnected &&
+                  entry.snapshot === source && typeof key === 'string' && Object.hasOwn(source.destinations || {}, key);
+                if (current()) return open?.(source, key, current);
+              },
+            });
             if (typeof entry.instance?.update !== 'function' || typeof entry.instance?.dispose !== 'function') {
               throw new Error('Invalid mounted rendering adapter: ' + snapshot.name);
             }
