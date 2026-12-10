@@ -127,6 +127,8 @@ This repository holds two Go modules, tagged separately:
   `Command` in place of `Render` and `Dispatch`.
 - The Win32 renderer opens Windows Open and Save As dialogs for `files/v1`
   documents up to 1 MiB. Export leaves the current draft open for editing.
+- Win32 and Windows GPU can send text through the Windows Share chooser.
+  The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to

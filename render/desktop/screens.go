@@ -62,7 +62,7 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 		return err
 	}
 	w := newScreens(app, dir, nil, nil, platformFileDialog())
-	w.services = platformServices()
+	w.services = platformServices(w.post)
 	err = Run(ctx, w.view, w.updates)
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()

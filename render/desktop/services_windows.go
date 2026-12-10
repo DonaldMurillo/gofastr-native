@@ -6,8 +6,8 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-func platformServices() nativeframe.DesktopServices {
+func platformServices(post func(func())) nativeframe.DesktopServices {
 	return winhost.Services(func(use func(uintptr)) {
 		ebiten.RunOnMainThread(func() { use(findGPUWindow()) })
-	})
+	}, post)
 }
