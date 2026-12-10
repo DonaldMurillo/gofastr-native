@@ -40,7 +40,7 @@ func TransferStream(id, path, dir string, pick *files.StreamPick, commit func(fu
 	}
 	var err error
 	if pick != nil {
-		err = importStream(id, path, dir, pick.MaxBytes)
+		err = importStream(id, path, dir, pick.MaxBytes, os.Open)
 	} else {
 		err = writeFile(path, func(file *os.File) error { return copyExport(id, file) }, func(rename func() error) error {
 			replace := func() error {
@@ -82,13 +82,21 @@ func copyExport(id string, file io.Writer) error {
 	}
 }
 
-func importStream(id, path, dir string, maxBytes int64) error {
-	input, err := os.Open(path)
+func importStream(id, path, dir string, maxBytes int64, open func(string) (*os.File, error)) error {
+	// Check the path before opening and check the file again after opening.
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return errors.New("invalid input file")
+	}
+	input, err := open(path)
 	if err != nil {
 		return err
 	}
 	defer input.Close()
-	info, err := input.Stat()
+	info, err = input.Stat()
 	if err != nil {
 		return err
 	}
@@ -107,6 +115,9 @@ func importStream(id, path, dir string, maxBytes int64) error {
 		n, err := input.Read(buf)
 		if n > 0 {
 			remaining -= int64(n)
+			if remaining < 0 {
+				return errors.New("input file changed size")
+			}
 			if writeErr := filebridge.WriteImport(id, buf[:n]); writeErr != nil {
 				return writeErr
 			}
