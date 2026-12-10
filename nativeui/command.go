@@ -1,6 +1,9 @@
 package nativeui
 
-import "github.com/DonaldMurillo/gofastr-native/device/network"
+import (
+	"github.com/DonaldMurillo/gofastr-native/device/motion"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
+)
 
 // Command is a local renderer request. Connection and instance IDs are issued
 // by Runtime; caller revisions order buffer checkpoints, not repository writes.
@@ -27,6 +30,10 @@ type Command struct {
 	Lifecycle       LifecycleState    `json:"lifecycle,omitempty"`
 	NetworkChange   *network.Result   `json:"networkChange,omitempty"`
 	EventGeneration uint64            `json:"eventGeneration,omitempty"`
+
+	Acceleration    *motion.Acceleration    `json:"acceleration,omitempty"`
+	AngularVelocity *motion.AngularVelocity `json:"angularVelocity,omitempty"`
+
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
 	FileDrop bool `json:"fileDrop,omitempty"`
@@ -71,6 +78,7 @@ type Reply struct {
 	Changed        bool              `json:"changed"`
 	AppEvents      bool              `json:"appEvents,omitempty"`
 	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
+	MotionWatch    *MotionWatch      `json:"motionWatch,omitempty"`
 }
 
 // NetworkWatch tells the renderer whether Go wants a foreground observation.
@@ -78,4 +86,12 @@ type Reply struct {
 type NetworkWatch struct {
 	Generation uint64 `json:"generation"`
 	Active     bool   `json:"active"`
+}
+
+// MotionWatch carries the demand cursor and the lease for each active sensor.
+// A zero lease means no listener is needed for that sensor.
+type MotionWatch struct {
+	Generation    uint64 `json:"generation"`
+	Accelerometer uint64 `json:"accelerometer"`
+	Gyroscope     uint64 `json:"gyroscope"`
 }

@@ -248,6 +248,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
+	case "motion-interest", "motion-sample":
+		return runtime.options.Events.handleMotion(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
 	scratch := traceFrom(runtime, ctx)
