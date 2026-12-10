@@ -349,6 +349,7 @@ type accElementObj struct {
 	toggle        accIface
 	value         accIface
 	rangeValue    winrange.Provider
+	progressRange accIface
 	selection     accIface
 	selectionItem accIface
 }
@@ -363,6 +364,8 @@ func (o *accElementObj) init(p *accProvider) {
 	o.value = accIface{vt: &accVTValue, el: o}
 	if o.role == accSliderRole {
 		o.initRange()
+	} else if o.role == accProgressRole {
+		o.progressRange = accIface{vt: &accVTProgressRange, el: o}
 	}
 	o.selection = accIface{vt: &accVTSelection, el: o}
 	o.selectionItem = accIface{vt: &accVTSelItem, el: o}
@@ -435,6 +438,8 @@ func accElementQueryInterface(o *accElementObj, riid, ppv unsafe.Pointer) uintpt
 		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.toggle)))
 	case accSameIID(riid, accIIDValue) && value:
 		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.value)))
+	case accSameIID(riid, accIIDRangeValue) && o.role == accProgressRole:
+		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.progressRange)))
 	case accSameIID(riid, winrange.IID) && o.role == accSliderRole:
 		accStorePtr(ppv, uintptr(unsafe.Pointer(&o.rangeValue)))
 	case accSameIID(riid, accIIDSelect) && selection:
@@ -657,6 +662,9 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			if old.Value != e.Value {
 				changes = append(changes, change{obj, "value", old, *e})
 			}
+			if e.Role == accProgressRole && (old.RangeValue != e.RangeValue || old.Max != e.Max || old.Name != e.Name) {
+				changes = append(changes, change{obj, "progress", old, *e})
+			}
 			if e.Selected && !old.Selected {
 				changes = append(changes, change{obj, "selected", old, *e})
 			}
@@ -703,6 +711,8 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventLiveChanged)
 		case "value":
 			c.obj.raiseValueChanged(c.old, c.ne)
+		case "progress":
+			accRaiseProgressChange(c.obj, c.old, c.ne)
 		case "selected":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventItemSelected)
 		case "removed":
@@ -766,10 +776,15 @@ func accCbSimplePattern(self unsafe.Pointer, pattern uintptr, ppv unsafe.Pointer
 		return accHRElementGone
 	}
 	if pattern == winrange.PatternID {
-		if obj.role == accSliderRole {
+		switch obj.role {
+		case accSliderRole:
 			accStorePtr(ppv, uintptr(unsafe.Pointer(&obj.rangeValue)))
-			obj.refs.add(obj)
+		case accProgressRole:
+			accStorePtr(ppv, uintptr(unsafe.Pointer(&obj.progressRange)))
+		default:
+			return accHROk
 		}
+		obj.refs.add(obj)
 		return accHROk
 	}
 	invoke, toggle, value, selection, selItem := obj.patterns()
@@ -857,7 +872,11 @@ func accCbSimpleProp(self unsafe.Pointer, prop uintptr, pvariant unsafe.Pointer)
 			*out = accVarBool(!el.Enabled || el.ReadOnly)
 		}
 	case winrange.ValueProperty, winrange.ReadOnlyProperty, winrange.MaxProperty, winrange.MinProperty, winrange.LargeProperty, winrange.SmallProperty:
-		*out = rangeProperty(el, prop)
+		if el.Role == accProgressRole {
+			*out = accProgressProperty(el, prop)
+		} else {
+			*out = rangeProperty(el, prop)
+		}
 	case accPropSelection:
 		if el.Role.selectionContainer() {
 			obj.provider.mu.Lock()
@@ -967,6 +986,8 @@ func accControlType(r accRole) int32 {
 		return accCtlThumb
 	case accSliderRole:
 		return accCtlSlider
+	case accProgressRole:
+		return accCtlProgress
 	case accImageRole:
 		return accCtlImage
 	}
@@ -999,6 +1020,8 @@ func accLocalType(r accRole) string {
 		return "splitter"
 	case accSliderRole:
 		return "slider"
+	case accProgressRole:
+		return "progress bar"
 	case accImageRole:
 		return "image"
 	}
@@ -1035,6 +1058,8 @@ func accAriaRole(r accRole) string {
 		return "separator"
 	case accSliderRole:
 		return "slider"
+	case accProgressRole:
+		return "progressbar"
 	case accImageRole:
 		return "img"
 	}
