@@ -37,6 +37,9 @@ type BridgeRequest struct {
 	// Navigate marks a native form submission: the shell shows the
 	// answer as the page's new document instead of returning it to JS.
 	Navigate bool `json:"navigate,omitempty"`
+	// AndroidSnapshotDocument is the Android shell's per-document challenge.
+	// Go echoes it only for the typed snapshot admission or retirement.
+	AndroidSnapshotDocument string `json:"androidSnapshotDocument,omitempty"`
 }
 
 // BridgeReply is Bridge's answer.
@@ -52,6 +55,10 @@ type BridgeReply struct {
 	// not be served; bridge.js rejects the fetch with a TypeError, as a
 	// browser does on a network error.
 	Error string `json:"error,omitempty"`
+	// AndroidSnapshot carries an admission or retirement from the Go
+	// command response to the Android shell. The page receives the normal
+	// response body and uses the same service ID for settlement.
+	AndroidSnapshot *bridgeSnapshot `json:"androidSnapshot,omitempty"`
 }
 
 // Bridge serves one bridge.js message and returns the reply JSON. It
@@ -94,6 +101,9 @@ func (h *Host) bridge(ctx context.Context, msg string) BridgeReply {
 		Redirected: resp.Redirected,
 		Navigate:   in.Navigate,
 		Body:       base64.StdEncoding.EncodeToString(resp.Body),
+	}
+	if h.cfg.Origin == DefaultOrigin {
+		out.AndroidSnapshot = androidSnapshotCommand(in, hdr, body, resp)
 	}
 	for _, k := range sortedKeys(resp.Header) {
 		for _, v := range resp.Header[k] {

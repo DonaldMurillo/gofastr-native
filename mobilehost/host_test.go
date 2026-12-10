@@ -18,6 +18,11 @@ import (
 
 func testHost(t *testing.T, routes func(app *framework.App)) *Host {
 	t.Helper()
+	return testHostWithOrigin(t, "", routes)
+}
+
+func testHostWithOrigin(t *testing.T, origin string, routes func(app *framework.App)) *Host {
+	t.Helper()
 	t.Cleanup(func() { owner.SetExtractor(nil) })
 	data, err := localapp.Open(t.TempDir())
 	if err != nil {
@@ -27,7 +32,7 @@ func testHost(t *testing.T, routes func(app *framework.App)) *Host {
 	app := framework.NewApp(framework.WithoutDefaultMiddleware())
 	routes(app)
 	app.Mount(uihost.New(appui.NewApp("test")))
-	h, err := New(app, Config{Data: data})
+	h, err := New(app, Config{Data: data, Origin: origin})
 	if err != nil {
 		t.Fatal(err)
 	}

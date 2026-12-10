@@ -53,6 +53,8 @@ public class Activity extends android.content.Context {
     public java.io.File getFilesDir() { return null; }
     public void startActivity(android.content.Intent intent) {}
     protected void onCreate(android.os.Bundle savedInstanceState) {}
+    protected void onResume() {}
+    protected void onPause() {}
     protected void onDestroy() {}
     public void onBackPressed() {}
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {}
@@ -104,13 +106,23 @@ public class WebViewClient {
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) { return null; }
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return false; }
     public void onPageFinished(WebView view, String url) {}
+    public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {}
+    public void onPageCommitVisible(WebView view, String url) {}
+    public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {}
 }
+--- android/graphics/Bitmap.java
+package android.graphics;
+public final class Bitmap {}
+--- android/webkit/WebResourceError.java
+package android.webkit;
+public abstract class WebResourceError {}
 --- android/webkit/WebResourceRequest.java
 package android.webkit;
 public interface WebResourceRequest {
     android.net.Uri getUrl();
     java.util.Map<String, String> getRequestHeaders();
     String getMethod();
+    boolean isForMainFrame();
 }
 --- android/webkit/WebResourceResponse.java
 package android.webkit;
@@ -141,6 +153,8 @@ public class JSONObject {
     public String optString(String name) { return null; }
     public String optString(String name, String fallback) { return null; }
     public JSONArray optJSONArray(String name) { return null; }
+    public JSONObject optJSONObject(String name) { return null; }
+    public Object remove(String name) { return null; }
     public JSONObject put(String name, boolean value) throws JSONException { return this; }
     public JSONObject put(String name, Object value) throws JSONException { return this; }
 }
@@ -158,4 +172,15 @@ public class WebChromeClient {
         public abstract android.content.Intent createIntent();
         public static android.net.Uri[] parseResult(int resultCode, android.content.Intent data) { return null; }
     }
+}
+--- dev/gofastr/nativeui/WebViewServices.java
+package dev.gofastr.nativeui;
+public final class WebViewServices {
+    public static WebViewServices attach(android.webkit.WebView view, android.content.Context context, String origin, boolean network) { return null; }
+    public void resume() {}
+    public void pause() {}
+    public void close() {}
+    public void navigationStarted() {}
+    public void navigationCommitted(String url) {}
+    public void observeGoReply(org.json.JSONObject snapshot) {}
 }
