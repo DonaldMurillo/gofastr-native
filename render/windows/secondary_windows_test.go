@@ -32,7 +32,7 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 		}
 		return
 	}
-	useNotificationTestDesktop(t)
+	usePrivateTestDesktop(t)
 	screens, err := gallery.New()
 	if err != nil {
 		t.Fatal(err)

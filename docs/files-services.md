@@ -118,9 +118,37 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-Folder and multi-file selection, restart-persistent grants and their expiration
-or revocation, outgoing shares, byte progress reporting, and recovery after
-process death remain in
+## Import multiple files on Win32
+
+Check the renderer contract for `FileMultiImportOperation` (`multi-import`)
+under `files/v1` before offering the action. Return a `MultiPick` and register
+its ID in `Route.Files`.
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "import-files",
+    MultiPick: &files.MultiPick{
+        Title: "Choose files", Extensions: []string{".txt", ".md"},
+        MaxFiles: 8, MaxBytes: 16 << 20, MaxTotalBytes: 64 << 20,
+    },
+}}, nil
+```
+
+`MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
+must be positive. The active window or sheet owns the Open and copy dialogs.
+The host keeps selected paths and rejects the whole selection if any file
+cannot be copied or the selection exceeds a limit. Cancel in either dialog
+discards all snapshots and keeps the editor's draft and focus.
+
+The continuation receives `FileResult.Handles` in the order returned by
+Windows. Each handle is a private snapshot for the current process. The
+application owns every handle after successful settlement and must close
+each one. The runtime revokes the whole set if the continuation or its
+result fails, or if the owner disappears before settlement.
+
+Folder selection, multi-file selection on other renderers, restart-persistent
+grants and their expiration or revocation, outgoing shares, byte progress
+reporting, and recovery after process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
@@ -145,9 +173,10 @@ cards. Storage alone does not add either representation to a screen.
 
 ### PDF previews on Windows
 
-The Windows GPU renderer advertises `pdf-preview/v1`. When
-`nativeui.RendererContract(ctx)` reports it as available, a detail route can
-attach an authorized `files.Document` to `nativeui.FilePreview.PDF`. Supply
+Win32 and Windows GPU support `pdf-preview/v1`. Win32 advertises the capability
+when the local Windows PDF APIs are available. When `nativeui.RendererContract(ctx)`
+reports it as available, a detail route can attach an authorized
+`files.Document` to `nativeui.FilePreview.PDF`. Supply
 `application/pdf`, 1 MiB or less of content, and the same filename, MIME type,
 and byte count as `FilePreview.File`. The source is the document's bytes. The
 renderer opens no device path or remote URL.
@@ -156,20 +185,21 @@ In Notes, add a PDF to a saved note, open its attachment card, then choose
 **Preview PDF**. **Previous page** and **Next page** show one page at a time.
 The Windows decoder uses in-memory streams. It admits page dimensions up to
 16,384 DIPs per edge, requests up to 768 DIPs per edge, and checks that the
-result fits within 2,048 pixels per edge before decoding. The window discards
-pending results when the preview closes or changes. Escape returns to the
-attachment card and retains the note's draft.
+result fits within 2,048 pixels per edge and 17 MiB of PNG data before decoding.
+Each page request has a 10-second deadline. The window cancels the request
+and discards pending results when the preview closes or changes. Escape
+returns to the attachment card and retains the note's draft.
 
-If Windows PDF support is unavailable or a page fails to render, the detail
-view shows a message and retains the file actions. Win32 and other renderers
-show file metadata and the existing fallback.
+If PDF preview is unavailable, the detail view shows file metadata and the
+existing fallback. If a page fails to render, the detail view shows a
+message and retains the file actions.
 The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfdocument.loadfromstreamasync).
 
 ### Print a PDF on Windows
 
-Windows GPU advertises `print/v1` with the `pdf` operation when the Windows
-print dialog and PDF APIs are available. The capability check opens no dialog.
-The user selects a printer in Windows when they print.
+Win32 and Windows GPU advertise `print/v1` with the `pdf` operation when the
+Windows print dialog and PDF APIs are available. The capability check opens no
+dialog. The user selects a printer in Windows when they print.
 
 Check `contract.OperationSupport(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)`
 for `nativeui.SupportAvailable` before offering **Print PDF**. In the action,
@@ -187,8 +217,8 @@ to display it on the current screen. The action and continuation preserve the
 draft. The foreground service ID prevents duplicate dispatch in the window.
 
 The request accepts up to 1 MiB with `application/pdf` and a PDF header. The
-renderer parses the snapshot in memory before showing the window-owned
-`PrintDlgExW` dialog. It accepts up to 64 pages and uses the PDF preview limits
+renderer parses the snapshot in memory before opening `PrintDlgExW` for the
+window or sheet. It accepts up to 64 pages and uses the PDF raster limits
 above for each page. Windows accepts all pages or one page range. The adapter
 renders selected pages one at a time and sends them to the print destination
 the user selected. It opens no source path, starts no external PDF viewer, and
@@ -200,10 +230,46 @@ reports completion after `EndDoc` succeeds.
 That confirms job submission to Windows. Final printer delivery is unverified.
 [Print dialog outcomes](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-printdlgexw) · [EndDoc](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enddoc)
 
-In Notes, open a PDF attachment in Windows GPU and choose **More → Print PDF**.
-The open preview, control focus, and note draft remain in place when the job
-outcome is shown. Document scanning and OCR are tracked in
+In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
+attachment sheet, use the **Print PDF** button. The attachment, control focus
+and note draft stay in place when the print result is shown. Document scanning
+and PDF OCR are tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
+
+### Local text recognition on Windows
+
+The Windows GPU renderer advertises `ocr/v1` with the `recognize` operation
+when it can create an OCR engine for an installed Windows profile language.
+The check activates the engine without loading an image or asking for permission.
+Use `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize)` to decide
+whether to offer the action. Windows may require package identity for the
+[Windows.Media.Ocr API](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr).
+
+After the user chooses the action, return a service request and register its ID
+in `Route.Services`. The application supplies bytes from one image it has
+already authorized. PNG and JPEG are accepted up to 1 MiB and 2,048 pixels on
+each edge. An image must also fit the Windows recognizer's limit.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "read-image",
+    OCR: &ocr.Request{Operation: ocr.Recognize, Image: document},
+}}, nil
+```
+
+The image stays in memory. Only the admitted operation and its opaque ID cross
+the command JSON boundary. Windows receives decoded pixels and returns plain
+text locally. The continuation receives `ServiceResult.OCR.Text` on completion,
+up to 16 KiB of UTF-8. An empty string means the engine found no text. The
+continuation also receives cancellation, provider-unavailable and failure
+statuses. Cancel or Escape closes the progress dialog and returns focus to the
+previous control. Closing an owner revokes its request and drops late results.
+The renderer preserves the open editor and its draft.
+
+In Gallery, open **Device → Text recognition** and choose **Recognize text**.
+The sample image contains `SAMPLE TEXT`. Camera document scanning, PDF OCR,
+and OCR on other renderers remain outside this operation.
 
 ## Renderer and runtime boundary
 

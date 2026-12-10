@@ -83,7 +83,7 @@ func TestWindowStreamFilesRoundTrip(t *testing.T) {
 			}
 			switch cmd.Kind {
 			case "hello":
-				if ops := cmd.Hello.Operations; !slices.Equal(ops[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation}) {
+				if ops := cmd.Hello.Operations; !slices.Equal(ops[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation}) {
 					t.Errorf("advertised operations %v", ops)
 				}
 			case "file-result":
@@ -276,7 +276,7 @@ func TestWindowStreamImportInterrupted(t *testing.T) {
 					t.Errorf("chooser owner %#x, want sheet %#x", owner, sheet.hwnd)
 				}
 				if mode == "sheet destroyed in chooser" {
-					w.updateSheet(nil)
+					w.updateSheet(nil, "")
 				}
 				return input, nativeui.EffectCompleted
 			}

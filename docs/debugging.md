@@ -197,13 +197,13 @@ The profiles are assumptions taken from renderer source, not device measurements
 | Profile | Renderer | Assumed capabilities |
 |---|---|---|
 | `uikit` | uikit | Core UIKit screens and built-in services such as device and network snapshots, AR availability, text-to-speech, contacts, notifications, and purchases. Assumes iOS 16+ without opt-ins, camera or extensions. |
-| `android` | android | Core Android screens and built-in services such as device info, clipboard, notifications and calendar `edit`. Assumes no opt-ins, optional providers or extensions. |
+| `android` | android | Core Android screens and built-in services such as device info, clipboard, repeating reminders and calendar `edit`. Assumes no opt-ins, optional providers or extensions. |
 | `webview` | webview | Navigation, editor, drafts, announcement, presentation and live reads. Sheets, share and files as fallback. Assumes the bundled file adapter, with no services host or optional browser APIs. |
 | `minimal` | webview | navigation and editor only. |
 | `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and bounded files. |
-| `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, number fields, file dialogs, clipboard `read` and `write`, external URL `open`, and text sharing. |
+| `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, number fields, sliders, file dialogs, clipboard `read` and `write`, external URL `open`, text sharing, and PDF printing with the Windows print and PDF APIs. |
 | `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
-| `windows-gpu` | gpu | The common GPU capabilities plus number fields, clipboard `read` and `write`, external URL `open`, text sharing, and PDF printing with the Windows print and PDF APIs. |
+| `windows-gpu` | gpu | The common GPU capabilities plus number fields, sliders, clipboard `read` and `write`, external URL `open`, text sharing, OCR `recognize` with an installed Windows recognizer, and PDF printing with the Windows print and PDF APIs. |
 
 `--profile all`, the default, runs every profile.
 

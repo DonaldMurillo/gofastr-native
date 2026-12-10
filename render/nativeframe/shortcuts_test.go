@@ -20,6 +20,12 @@ func TestShortcutActionUsesCurrentAvailableScreen(t *testing.T) {
 	if got := c.ShortcutAction(rows, 'S', false); got != "count" {
 		t.Fatalf("rows shortcut = %q", got)
 	}
+	// A read-only refresh advances the session serial and preserves the displayed key.
+	c.serial++
+	c.at(rows.Level).serial = c.serial
+	if got := c.ShortcutAction(rows, 'S', false); got != "count" {
+		t.Fatalf("shortcut on the refreshed pane = %q", got)
+	}
 	c.at(rows.Level).screen.Requires = []nativeui.Requirement{{Capability: nativeui.CapabilityFiles}}
 	if got := c.ShortcutAction(rows, 'S', false); got != "" {
 		t.Fatalf("shortcut invoked blocked action %q", got)
