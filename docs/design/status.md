@@ -634,11 +634,12 @@ and offers navigation, editor, drafts, announcements, presentations and
 sheets. Actions follow push, sheet, pop, dismiss and the announcement.
 Sharing and device-service requests are reported as unavailable.
 
-Win32 advertises `files/v1` for documents up to 1 MiB. An app action opens
-the system Open or Save As dialog, owned by the active window or sheet.
-The host reads or writes the selected file off the window thread and reports
-success, cancellation or failure through the runtime. Paths stay in the
-host. Streamed file requests are reported as unavailable.
+Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
+operation for one file. The active window or sheet owns the system Open
+or Save As dialog and the stream's cancellable copy dialog. The host
+copies bytes on a worker and reports the result through the runtime.
+Paths stay in the host. Save As installs the completed export after the
+source and temporary file close.
 
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
@@ -646,7 +647,11 @@ with Escape. Save As wrote the current draft, and the editor still marked it
 unsaved. After Keep Draft and a relaunch, the list showed the original saved
 note and reopening it restored the edited body. The window regression also
 checks oversized imports, destination errors, and a lost import reply.
-Screen-reader acceptance and dialogs opened from a sheet were NOT RUN.
+The stream regression uses fixture paths and native windows. It imported
+and exported 1,375,015 bytes with matching SHA-256 hashes, kept the
+sheet's draft, and checked that cancellation and owner destruction
+discard partial files. Manual use of streamed Open and Save As, and
+screen-reader acceptance, were NOT RUN.
 
 Forms use native controls: an edit for `text`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
