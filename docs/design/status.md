@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android repeating reminders
+
+Native Android advertises `repeating-notifications/v1`. A local reminder can
+repeat every 24 hours or 7 days through the existing inexact alarm provider.
+The device resolves the first local date and time. Repeats stay on that fixed
+interval until the app cancels or replaces the identifier. See
+[local reminders](../android.md#local-reminders).
+
+Go checks cover request validation, capability admission and route registration.
+The controlled Java checks cover permission denial, replacement, cancellation,
+obsolete delivery and restore logic. The native renderer compiles against the
+Android SDK and generated Go bindings. Emulator service smoke, device
+scheduling and notification taps, reboot, and accessibility are **NOT RUN**.
+
 ## Android augmented reality
 
 Native Android builds can opt into [ARCore](../android-ar.md) for a
@@ -640,6 +654,20 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
+Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+The read-only bar has a task label and an integer range from zero to `Max`.
+Action refreshes and `Live` updates keep the pane's key and the focused control.
+The desktop controller pauses live updates while a form or sheet is open.
+The Win32 private-desktop fixture checked keyboard focus and read the bar's
+name, control type, current value, range and read-only state through Windows
+UI Automation at zero, after an action and at completion. The Win32 bar skips
+Tab traversal. Its native UI Automation proxy reports it as focusable.
+The GPU fixture checked focus, element identity and the read-only range
+through the provider callbacks without opening a GPU window. Both Gallery
+CLI builds passed.
+Interactive Gallery runs, DirectX drawing, Windows UI Automation client
+queries against a running GPU window and screen reader checks are NOT RUN.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -669,6 +697,16 @@ and exported 1,375,015 bytes with matching SHA-256 hashes, kept the
 sheet's draft, and checked that cancellation and owner destruction
 discard partial files. Manual use of streamed Open and Save As, and
 screen-reader acceptance, were NOT RUN.
+
+Win32 advertises the `multi-import` operation under `files/v1`. A
+`FileRequest.MultiPick` sets selection, per-file and combined byte limits.
+The host copies the selection into private snapshots and gives the Go
+continuation ordered handles after every copy succeeds. The importing
+window or sheet owns both dialogs. The Windows tests used controlled
+picker results on a private desktop. They checked the import order and
+bytes, copy cancellation, owner destruction, cleanup after a later file
+failed, and retention of the sheet draft and focus. Manual multi-file
+Open, hardware and accessibility checks were NOT RUN.
 
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
@@ -997,6 +1035,26 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Sliders
+
+Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+The Gallery has a gain slider and a disabled reference. Win32 uses a native
+trackbar with a UI Automation provider that reports the range in app units.
+Windows GPU uses its existing slider and exposes the same value and step
+through RangeValue.
+
+The two Windows CLI builds succeeded. The hidden Win32 Gallery fixture sent
+keyboard messages and used a UI Automation client to read the label, bounds,
+step, and value and to set the gain. The GPU fixture exercised keyboard input
+and the RangeValue provider without opening a window. Both restored a draft
+and saved the current value through the Gallery action. Shared tests checked
+validation and refusal of fallback support. The two Windows synthetic
+profiles opened the slider. Other profiles refused it. Headless WebView
+Gallery refused the page in both phone layouts. The in-process Gallery test
+also checked the legacy POST refusal.
+Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
+and screen-reader speech are **NOT RUN**.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the
@@ -1103,6 +1161,14 @@ and replaces the destination after the streamed copy closes successfully.
 The owning window or app sheet holds the cancellable copy sheet. See
 [typed file services](../files-services.md).
 
+AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
+and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
+the active window or app sheet can read up to 64 KiB of UTF-8 text, write
+text, clear with an empty write, or hand a validated link to macOS.
+The typed result reports the observed OS outcome. An outcome-only
+continuation leaves the live editor and focus in place. See
+[AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1112,8 +1178,8 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Clipboard, URL and sharing
-actions, drag and drop, application-defined menus and key equivalents,
+Quick Look and playback remain unavailable. Image clipboard, system sharing,
+drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
@@ -1122,8 +1188,7 @@ the list in the content column, not for a list in the detail column or a
 sheet. A search or filter change keeps the selected rows that are still
 listed (iOS clears the selection). An option list is not scrolled, so a
 presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Service and share results, and `protection`, are
-not handled yet.
+cannot be cleared. Legacy share effects and `protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1221,6 +1286,15 @@ Go import continuation.
 NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+The clipboard and link executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
+a controlled URL handler. It checked text bounds, clear and read outcomes,
+handoff acceptance and rejection, window and sheet ownership, lost result
+acknowledgement, and retention of the live draft and first responder. The
+normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
+interactive general-pasteboard and browser handoff, macOS pasteboard permission
+prompts, keyboard and accessibility verification, and other hardware or OS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -2269,6 +2343,13 @@ Controlled JVM tests cover pin selection and activation, region and keyed pin
 updates, location grant and denial, and cleanup. The Android 14 emulator exited
 before boot. Android emulator runtime acceptance, live tiles, physical-device
 location, TalkBack and hardware performance are NOT RUN.
+
+The shared map contract accepts one optional keyed polyline of up to 2,048
+points. Configured Android builds advertise the `route-overlay` operation and
+draw the line with the tile projection. iOS displays the map and pins and
+ignores the optional line. Go tests cover bounds and negotiation. JVM tests
+cover updates, removal, and projection. The Android adapter compiled against
+SDK 36 with generated Go bindings. Overlay runtime and accessibility are NOT RUN.
 
 The iOS-only [AR component](../arkit.md) adds ARKit world tracking, plane
 detection, coaching, built-in primitives fixed in space or placed on tapped

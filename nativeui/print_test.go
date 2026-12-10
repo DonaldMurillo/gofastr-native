@@ -44,7 +44,7 @@ func TestPrintRequestValidation(t *testing.T) {
 		t.Fatal("accepted PDF bytes in the print outcome")
 	}
 	route := Route{Services: map[string]ServiceRespond{"print": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }}}
-	if _, err := new(App).result(t.Context(), route, Result{Service: request}, false); err == nil {
+	if _, err := new(App).result(t.Context(), route, Result{Service: request}, nil, false); err == nil {
 		t.Fatal("a continuation can initiate printing")
 	}
 }
