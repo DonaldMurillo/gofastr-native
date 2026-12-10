@@ -640,6 +640,20 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
+Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+The read-only bar has a task label and an integer range from zero to `Max`.
+Action refreshes and `Live` updates keep the pane's key and the focused control.
+The desktop controller pauses live updates while a form or sheet is open.
+The Win32 private-desktop fixture checked keyboard focus and read the bar's
+name, control type, current value, range and read-only state through Windows
+UI Automation at zero, after an action and at completion. The Win32 bar skips
+Tab traversal. Its native UI Automation proxy reports it as focusable.
+The GPU fixture checked focus, element identity and the read-only range
+through the provider callbacks without opening a GPU window. Both Gallery
+CLI builds passed.
+Interactive Gallery runs, DirectX drawing, Windows UI Automation client
+queries against a running GPU window and screen reader checks are NOT RUN.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
