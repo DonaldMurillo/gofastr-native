@@ -564,17 +564,21 @@ func (w *window) acting() *nativeframe.Controller {
 
 func (w *window) readFields(pickers bool) {
 	for _, p := range w.panes {
-		if p == nil || p.form == nil || !p.shown {
-			continue
-		}
-		for _, c := range p.form.fields {
-			switch c.field.Kind {
-			case "text", "multiline":
+		w.readPaneFields(p, pickers)
+	}
+}
+
+func (w *window) readPaneFields(p *pane, pickers bool) {
+	if p == nil || p.form == nil || !p.shown {
+		return
+	}
+	for _, c := range p.form.fields {
+		switch c.field.Kind {
+		case "text", "multiline":
+			w.edited(p, c)
+		case "date", "time":
+			if pickers && c.field.Required && !c.field.Disabled {
 				w.edited(p, c)
-			case "date", "time":
-				if pickers && c.field.Required && !c.field.Disabled {
-					w.edited(p, c)
-				}
 			}
 		}
 	}
