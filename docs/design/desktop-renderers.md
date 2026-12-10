@@ -266,6 +266,14 @@ Space toggles the focused tile and **Open** activates its destination.
 Resizing or reading the same collection again keeps focus and selection on
 the same IDs while those tiles remain available.
 
+UI Automation sees each tile as a separate button, or a check box when the
+list has a selection, named by its title and detail text. Neither renderer
+implements the Grid or GridItem pattern, so screen readers do not announce a
+tile's row and column, the grid's size, or the direction an arrow key moved.
+Put what a person needs to tell tiles apart in the title and detail text.
+
+A grid cannot have sections or list reordering.
+
 The screen automatically requires available `grid/v1` when it declares a
 grid. To provide a regular list on other renderers, use the same list
 definition and set Grid only when the negotiated renderer advertises support.
