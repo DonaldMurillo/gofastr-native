@@ -85,6 +85,7 @@ type pane struct {
 	hotRow                                                           int
 	form                                                             *formControls
 	media                                                            *mediaPanel
+	progressLabel, progressBar                                       uintptr
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
 	cue    string
@@ -179,7 +180,7 @@ var initWindowClass = sync.OnceValues(func() (uintptr, error) {
 	if setDPIAwareness.Find() == nil {
 		setDPIAwareness.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 	}
-	settings := [2]uint32{8, 0x1 | 0x4 | 0x100} // ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES (tooltips) | ICC_DATE_CLASSES
+	settings := [2]uint32{8, 0x1 | 0x4 | 0x20 | 0x100} // ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_DATE_CLASSES
 	if ok, _, err := initCommonControls.Call(uintptr(unsafe.Pointer(&settings))); ok == 0 {
 		return 0, fmt.Errorf("initialize common controls: %w", err)
 	}
@@ -334,6 +335,8 @@ func (w *window) createControls() error {
 		if hasRichEdit {
 			p.richText = keep(w.create("RICHEDIT50W", wsTabStop|wsVScroll|esMultiline|esReadOnly|esAutoVScroll, ""))
 		}
+		p.progressLabel = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
+		p.progressBar = keep(w.create("msctls_progress32", 0, ""))
 		p.prompt = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		p.header = keep(w.create("STATIC", ssNoPrefix|ssEndEllipsis, ""))
 		keep(w.createListControls(p))
@@ -472,6 +475,7 @@ func (w *window) setFonts() {
 				w.setRichText(p.richText, p.view.RichText, false, false)
 			}
 		}
+		send(p.progressLabel, wmSetFont, w.fonts.body, 1)
 		for _, hwnd := range []uintptr{p.prompt, p.header, p.footer} {
 			send(hwnd, wmSetFont, w.fonts.caption, 1)
 		}
@@ -714,6 +718,9 @@ func shape(frame nativeframe.Frame) string {
 		frame.Panes[i].FileDrop = nil // changes drop admission only
 		// Media reconciles its own snapshots, which can contain image bytes.
 		frame.Panes[i].Media = nil
+		if frame.Panes[i].Progress != nil {
+			frame.Panes[i].Progress = &nativeui.Progress{} // only its presence affects layout
+		}
 		// Typing a search, selecting rows and loading a page move
 		// nothing either.
 		if list := frame.Panes[i].List; list != nil {
@@ -868,6 +875,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	visible(p.text, view.Text != "")
 	w.updateRichText(p, old)
 	w.updateForm(p, view.Form)
+	w.updateProgress(p, old.Progress, view.Progress)
 	return w.updateMedia(p, old)
 }
 
@@ -927,6 +935,7 @@ func (w *window) hidePane(p *pane) {
 	p.commands = nil
 	w.removeForm(p)
 	w.removeMedia(p)
+	w.updateProgress(p, p.view.Progress, nil)
 	p.view = nativeframe.PaneView{}
 }
 
@@ -1007,6 +1016,7 @@ func (w *window) layoutPane(p *pane, b rect) {
 	y += g
 	bottom := int(b.Bottom) - m
 	width := right - left
+	y = w.layoutProgress(p, left, y, width)
 	y = w.layoutMedia(p, left, y, width, bottom)
 	if list := view.List; list != nil {
 		caption := w.lineHeight(w.fonts.caption)
@@ -1585,6 +1595,7 @@ func (w *window) destroy() {
 		if p != nil {
 			w.removeForm(p)
 			w.removeMedia(p)
+			w.access.clear(p.progressBar)
 		}
 	}
 	if w.nav != 0 {

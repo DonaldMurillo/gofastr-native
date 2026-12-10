@@ -1,7 +1,9 @@
 package dev.gofastr.nativeui;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.SystemClock;
@@ -14,15 +16,17 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** The Android WebView's foreground snapshot channel. All state belongs to the UI thread. */
+/** The Android WebView's foreground service channel. All state belongs to the UI thread. */
 public final class WebViewServices {
     private static final String TAG = "gofastr-native";
     private static final String CHANNEL = "__gofastrAndroidSnapshots";
+    private static final String CONTACT_PHONE = "contact-phone";
     private static final long CONFIRM_TIMEOUT_MILLIS = 1500;
     // The page sends a fixed tuple of unescaped ASCII strings and a
     // positive integer. Full matching rejects extras and ambiguous JSON.
@@ -32,6 +36,8 @@ public final class WebViewServices {
     private final WebView web;
     private final Uri origin;
     private final Snapshots provider;
+    private final Activity host;
+    private final Contacts contacts;
     private Document document;
     private boolean foreground;
     private boolean closed;
@@ -49,6 +55,8 @@ public final class WebViewServices {
         final long id;
         final long deadline = SystemClock.elapsedRealtime() + CONFIRM_TIMEOUT_MILLIS;
         final String serviceId, operation;
+        boolean picking;
+        JSONObject contactResult;
         Pending(long id, String serviceId, String operation) {
             this.id = id;
             this.serviceId = serviceId;
@@ -56,10 +64,10 @@ public final class WebViewServices {
         }
     }
 
-    public static WebViewServices attach(WebView web, Context context, String origin, boolean network) {
+    public static WebViewServices attach(WebView web, Activity host, Executor worker, String origin, boolean network) {
         try {
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return null;
-            WebViewServices services = new WebViewServices(web, Uri.parse(origin), new Snapshots(context, network));
+            WebViewServices services = new WebViewServices(web, Uri.parse(origin), host, worker, network);
             WebViewCompat.addWebMessageListener(web, CHANNEL, Collections.singleton(origin),
                     (view, message, source, mainFrame, reply) -> {
                         if (message.getPorts() == null || message.getPorts().length == 0)
@@ -67,15 +75,17 @@ public final class WebViewServices {
                     });
             return services;
         } catch (RuntimeException | LinkageError unavailable) {
-            Log.w(TAG, "The WebView snapshot channel is unavailable", unavailable);
+            Log.w(TAG, "The WebView service channel is unavailable", unavailable);
             return null;
         }
     }
 
-    private WebViewServices(WebView web, Uri origin, Snapshots provider) {
+    private WebViewServices(WebView web, Uri origin, Activity host, Executor worker, boolean network) {
         this.web = web;
         this.origin = origin;
-        this.provider = provider;
+        this.provider = new Snapshots(host, network);
+        this.host = host;
+        this.contacts = new Contacts(host, worker);
     }
 
     private boolean trusted(Uri url) {
@@ -92,6 +102,7 @@ public final class WebViewServices {
 
     public void navigationStarted() {
         document = null;
+        contacts.dispose();
     }
 
     public void navigationCommitted(String url) {
@@ -106,12 +117,18 @@ public final class WebViewServices {
                 JSONObject.quote(page.token) + "}); window.dispatchEvent(new Event('gofastr-android-snapshot-ready')); }", null);
     }
 
-    public void resume() { foreground = !closed; }
+    public void resume() {
+        foreground = !closed;
+        Document page = document;
+        if (current(page) && page.pending != null && page.pending.contactResult != null)
+            deliverContact(page, page.pending);
+    }
 
     public void pause() {
         foreground = false;
         Document page = document;
-        if (current(page) && page.pending != null) {
+        // The system picker itself pauses the Activity.
+        if (current(page) && page.pending != null && !page.pending.picking) {
             Pending pending = page.pending;
             page.pending = null;
             send(page.sender, pending.id, JSON.object("status", "cancelled"));
@@ -120,9 +137,9 @@ public final class WebViewServices {
 
     public void close() {
         closed = true;
-        document = null;
+        navigationStarted();
         try { WebViewCompat.removeWebMessageListener(web, CHANNEL); }
-        catch (RuntimeException unavailable) { Log.w(TAG, "Could not remove the WebView snapshot listener", unavailable); }
+        catch (RuntimeException unavailable) { Log.w(TAG, "Could not remove the WebView service listener", unavailable); }
     }
 
     /** Records the opaque identity only when Go's completion actually admits the service. */
@@ -136,6 +153,7 @@ public final class WebViewServices {
             if (page.pending != null && id.equals(page.pending.serviceId)) {
                 Pending pending = page.pending;
                 page.pending = null;
+                if (pending.picking) contacts.dispose();
                 send(page.sender, pending.id, JSON.object("status", "cancelled"));
             }
             if (id.equals(page.serviceId)) {
@@ -143,7 +161,8 @@ public final class WebViewServices {
                 page.serviceId = null;
                 page.operation = null;
             }
-        } else if (!page.consumed.contains(id) && ("network-status".equals(operation) || "device-info".equals(operation) || "battery".equals(operation))) {
+        } else if (!page.consumed.contains(id) && ("network-status".equals(operation) || "device-info".equals(operation) ||
+                "battery".equals(operation) || CONTACT_PHONE.equals(operation))) {
             page.serviceId = id;
             page.operation = operation;
         }
@@ -178,9 +197,9 @@ public final class WebViewServices {
         page.pending = pending;
         // Confirm which document the renderer can execute in now, even if a
         // navigation or visibility callback is still waiting on the UI thread.
-        String check = "window.__gofastrAndroidSnapshotDocument === " + JSONObject.quote(page.token) + " && !document.hidden";
         try {
-            web.evaluateJavascript(check, result -> complete(page, pending, "true".equals(result)));
+            web.evaluateJavascript(documentCheck(page) + " && !document.hidden",
+                    result -> complete(page, pending, "true".equals(result)));
         } catch (RuntimeException departed) {
             page.pending = null;
             send(reply, id, JSON.object("status", "cancelled"));
@@ -193,20 +212,25 @@ public final class WebViewServices {
         if (available("network-status")) network.put("status");
         if (available("device-info")) device.put("info");
         if (available("battery")) device.put("battery");
-        return JSON.object("network/v1", network, "deviceinfo/v1", device);
+        JSONArray contactModes = new JSONArray();
+        if (available(CONTACT_PHONE)) contactModes.put("single-phone");
+        return JSON.object("network/v1", network, "deviceinfo/v1", device, "contacts/v1", contactModes);
     }
 
     private boolean available(String operation) {
-        try { return provider.available(operation); }
+        try { return CONTACT_PHONE.equals(operation) ? Contacts.supportsSinglePhone(host) : provider.available(operation); }
         catch (RuntimeException unavailable) { return false; }
     }
 
     private void complete(Document page, Pending pending, boolean visibleDocument) {
-        if (!foreground || !current(page) || page.pending != pending) return;
+        if (!foreground || !current(page) || page.pending != pending || pending.picking) return;
         JSONObject result;
         try {
             if (!visibleDocument || SystemClock.elapsedRealtime() >= pending.deadline) result = JSON.object("status", "cancelled");
-            else result = provider.available(pending.operation) ? provider.read(pending.operation) : JSON.object("status", "unsupported");
+            else if (CONTACT_PHONE.equals(pending.operation)) {
+                startContact(page, pending);
+                return;
+            } else result = provider.available(pending.operation) ? provider.read(pending.operation) : JSON.object("status", "unsupported");
         } catch (SecurityException denied) {
             result = JSON.object("status", "denied");
         } catch (Exception failed) {
@@ -217,9 +241,48 @@ public final class WebViewServices {
         send(page.sender, pending.id, result);
     }
 
+    private static String documentCheck(Document page) {
+        return "window.__gofastrAndroidSnapshotDocument === " + JSONObject.quote(page.token);
+    }
+
+    private void startContact(Document page, Pending pending) {
+        // Acknowledge the launch attempt before the picker hides the WebView.
+        // Its result can take longer than the snapshot channel's reply timeout.
+        page.sender.postMessage(JSON.object("id", pending.id, "started", true).toString());
+        pending.picking = true;
+        JSONArray fields = new JSONArray();
+        fields.put("phone");
+        contacts.start(JSON.object("multiple", false, "fields", fields),
+                result -> host.runOnUiThread(() -> {
+                    if (!current(page) || page.pending != pending || pending.contactResult != null) return;
+                    pending.contactResult = result;
+                    if (foreground) deliverContact(page, pending);
+                }));
+    }
+
+    public boolean activityResult(int code, int status, Intent data) {
+        Document page = document;
+        return current(page) && page.pending != null && page.pending.picking &&
+                contacts.activityResult(code, status, data);
+    }
+
+    private void deliverContact(Document page, Pending pending) {
+        try {
+            // onActivityResult can precede onResume. The renderer may still
+            // report a hidden document during resume, so check its identity.
+            web.evaluateJavascript(documentCheck(page), result -> {
+                if (!foreground || !current(page) || page.pending != pending) return;
+                page.pending = null;
+                if ("true".equals(result)) send(page.sender, pending.id, pending.contactResult);
+            });
+        } catch (RuntimeException departed) {
+            page.pending = null;
+        }
+    }
+
     private static void send(JavaScriptReplyProxy reply, long id, JSONObject result) {
         try { reply.postMessage(JSON.object("id", id, "result", result).toString()); }
-        catch (RuntimeException departed) { Log.w(TAG, "The WebView snapshot reply could not be delivered", departed); }
+        catch (RuntimeException departed) { Log.w(TAG, "The WebView service reply could not be delivered", departed); }
     }
 
     private static final class Snapshots {
