@@ -10,6 +10,29 @@ import (
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
+func TestAndroidAppSettingsWiring(t *testing.T) {
+	for file, guards := range map[string][]string{
+		"GofastrActivity.java": {
+			`boolean appSettings = AppSettings.available(this);`,
+			`caps.put("app-settings/v1", appSettings ? "available" : "unavailable");`,
+			`if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));`,
+		},
+		"Services.java": {
+			`else if(request.has("appSettings")) finish(AppSettings.perform(host, request.getJSONObject("appSettings"), foreground));`,
+		},
+	} {
+		source, err := renderandroid.Sources.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, guard := range guards {
+			if !bytes.Contains(source, []byte(guard)) {
+				t.Errorf("%s is missing app settings wiring %q", file, guard)
+			}
+		}
+	}
+}
+
 func TestAndroidAppSettingsManifest(t *testing.T) {
 	for _, renderer := range []string{"native", "webview"} {
 		t.Run(renderer, func(t *testing.T) {

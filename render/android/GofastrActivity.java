@@ -58,7 +58,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
-    private final ExecutorService eventWaits = Executors.newSingleThreadExecutor();
+    // Network and battery each hold an independent long poll.
+    private final ExecutorService eventWaits = Executors.newFixedThreadPool(2);
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
     private boolean backendAcquired;
@@ -133,6 +134,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
+                operations.put("deviceinfo/v1", Arrays.asList("info", "battery", "observe-battery"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -141,12 +143,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONObject contract = reply.optJSONObject("contract");
                 JSONObject acceptedOperations = contract == null ? null : contract.optJSONObject("operations");
                 JSONArray network = acceptedOperations == null ? null : acceptedOperations.optJSONArray("network/v1");
-                boolean canObserve = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
+                JSONArray deviceInfo = acceptedOperations == null ? null : acceptedOperations.optJSONArray("deviceinfo/v1");
+                boolean canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");
+                boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
                 main.post(() -> {
                     if (destroyed) return;
                     if (eventSource) {
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
-                                canObserve ? changed -> NetworkStatus.observe(this, main, changed) : null);
+                                canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
+                                canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null);
                         events.visibility(appVisible);
                     }
                     started = true;
@@ -330,6 +335,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 } else if (advertised.has("lifecycle/v1") && "nativeui: invalid capability \"lifecycle/v1\"".equals(message)) {
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) advertisedOperations.put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    if (operations.containsKey("deviceinfo/v1")) advertisedOperations.put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else {
                     return result;
                 }

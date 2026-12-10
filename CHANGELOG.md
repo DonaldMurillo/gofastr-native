@@ -35,6 +35,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps built with `--calendar` can update and delete eligible
   nonrecurring events with provider confirmation. Updates keep the event's
   current calendar. See [calendar events](docs/calendar-events.md).
+- Native Android screens can open their app's system settings with
+  `settings.OpenApp` through `app-settings/v1`. See [app settings](docs/android.md#app-settings).
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
@@ -64,6 +66,10 @@ This repository holds two Go modules, tagged separately:
   `--network-status` and advertise `network.Observe`. The Android observer runs
   while the renderer is visible and Go has a subscriber. See
   [app lifecycle](docs/mobile-lifecycle.md) and [network status](docs/network-status.md).
+- `nativeui.AppEvents.SubscribeBattery` reports battery level, charge state,
+  power source and battery saver changes on foregrounded native Android apps.
+  Discover `deviceinfo.ObserveBattery` under `deviceinfo/v1`. See
+  [battery observation](docs/deviceinfo.md#observe-battery-changes-on-android).
 - The UIKit renderer speaks text through `text-to-speech/v1` and takes one
   dictated utterance through `speech-recognition/v1` while the app is in
   the foreground. Dictation needs the new `--speech-usage` flag for
@@ -120,6 +126,9 @@ This repository holds two Go modules, tagged separately:
   A panel belongs to the initiating window or sheet. Save As exports the
   submitted bytes and keeps the editor draft open. See
   [typed file services](docs/files-services.md).
+- AppKit also supports single-file Open and Save As streams. The owning
+  window or sheet shows a cancellable copy. Imports return a private Go
+  handle, and Save As replaces the destination after the full copy succeeds.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
@@ -132,6 +141,9 @@ This repository holds two Go modules, tagged separately:
   [status](docs/design/status.md#windows-native-renderer).
 - Win32 screens can declare a native app menu with `Screen.AppMenu`. Notes
   offers Save note and Export in the editor's File menu.
+- The Windows GPU renderer also shows `Screen.AppMenu` for the top screen.
+  Notes uses the same File menu. Its commands use the current editor values
+  and are disabled while a sheet, prompt or pending command owns the window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or
@@ -144,6 +156,8 @@ This repository holds two Go modules, tagged separately:
   documents up to 1 MiB. Export leaves the current draft open for editing.
 - Win32 and Windows GPU can send text through the Windows Share chooser.
   The result confirms handoff to the chooser and leaves the editor draft open.
+- Win32 and Windows GPU support numeric form fields with inclusive bounds.
+  Optional blanks stay distinct from zero, and drafts keep partial input.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
