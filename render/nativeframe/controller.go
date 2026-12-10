@@ -161,6 +161,7 @@ type Controller struct {
 	filePending    bool
 	fileDrop       bool
 	servicePending bool
+	ocr            *textRecognition
 	services       DesktopServices
 	status         string
 	started        bool
@@ -289,6 +290,9 @@ func (c *Controller) Started() bool { return c.started }
 func (c *Controller) Shutdown() error {
 	if c.startDone == nil {
 		return nil
+	}
+	if c.ocr != nil {
+		c.closeSession(c.ocr.owner)
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
@@ -578,6 +582,11 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
+	if c.ocr != nil {
+		c.waiting = func() { c.Close(proceed) }
+		c.CancelTextRecognition()
+		return
+	}
 	if c.filePending || c.servicePending {
 		return
 	}
@@ -1535,6 +1544,10 @@ func (c *Controller) closeSession(s *session) {
 		return
 	}
 	s.closed = true
+	if c.ocr != nil && c.ocr.owner == s {
+		c.busy, c.servicePending = false, false
+		c.stopTextRecognition()
+	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})
 }

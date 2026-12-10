@@ -337,6 +337,9 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	if !runtime.ownsDraft(session) {
+		if session.service != nil && session.service.definition.OCR != nil {
+			runtime.releaseService(session)
+		}
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
@@ -511,11 +514,14 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		return reply
 	}
 	runtime.sessions[reply.Instance] = session
-	for _, previous := range runtime.sessions {
+	for id, previous := range runtime.sessions {
 		if previous == session {
 			continue
 		}
 		previous.mu.Lock()
+		if id == previousOwner && previous.service != nil && previous.service.definition.OCR != nil {
+			runtime.releaseService(previous)
+		}
 		if previous.connection == command.Connection || runtime.options.Drafts != nil && session.draftKey != "" && previous.draftKey == session.draftKey {
 			runtime.cancelWatch(previous)
 			previous.watchRetired = true

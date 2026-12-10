@@ -1,9 +1,11 @@
 package nativeframe
 
 import (
+	"context"
 	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -27,6 +29,8 @@ type DesktopServices struct {
 	// PrintPDF answers on the controller's thread. Completed means the OS
 	// accepted submission of the job.
 	PrintPDF func(nativeui.PrintRequest, func(nativeui.EffectStatus))
+	// RecognizeText works off the window thread and answers on it.
+	RecognizeText func(context.Context, ocr.Request, func(ocr.Result, error))
 	// ShareFiles handles requests that include documents, with the same answer contract.
 	ShareFiles func(request sharing.Request, answer func(nativeui.EffectStatus))
 }
@@ -62,6 +66,9 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 	if services.ShareFiles != nil {
 		add(nativeui.CapabilitySharing, sharing.ShareFiles)
+	}
+	if services.RecognizeText != nil && hello.Renderer == "gpu" {
+		add(nativeui.CapabilityOCR, ocr.Recognize)
 	}
 	if services.PrintPDF != nil {
 		add(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)
@@ -194,7 +201,7 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	c.filePending, c.servicePending = false, true
 	c.busy = true
 	answered := false
-	c.services.perform(service, func(outcome nativeui.ServiceResult) {
+	answer := func(outcome nativeui.ServiceResult) {
 		if answered {
 			return
 		}
@@ -205,7 +212,12 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 			return
 		}
 		c.settleService(s, values, id, outcome, service.Print != nil)
-	})
+	}
+	if service.OCR != nil {
+		c.recognizeText(s, id, answer)
+		return
+	}
+	c.services.perform(service, answer)
 }
 
 func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult, keepScreen bool) {
