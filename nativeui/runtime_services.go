@@ -42,6 +42,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
 		return
 	}
+	if share := definition.Share; share != nil && session.contract.Renderer == "appkit" {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
+			return
+		}
+		if len(share.Files) != 0 || session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "AppKit text sharing is unavailable for this request.")
+			return
+		}
+	}
 	if brightness := definition.Brightness; brightness != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityWindowBrightness, string(brightness.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
@@ -221,11 +231,23 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		}
 	}
 	values, err := continuationValues(session, pending.action, pending.values, command.Values)
+	// The target the host submitted, before any fallback below replaces values.
+	live := values
 	if err != nil {
-		reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
-		return reply
+		var invalid *ActionError
+		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
+			!errors.As(err, &invalid) || invalid.Code != "validation" {
+			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
+			return reply
+		}
+		// The host has already observed the outcome. Settle it against the
+		// admitted action if the current form is invalid, keeping the newer draft.
+		// The live non-form target must still match the admitted one.
+		live = maps.Clone(pending.values)
+		maps.Copy(live, command.Values)
+		values = maps.Clone(pending.values)
 	}
-	if !sameServiceTarget(session.screen, pending.values, values) {
+	if !sameServiceTarget(session.screen, pending.values, live) {
 		reply.Error = commandFailure("conflict", "The admitted service target cannot change.")
 		return reply
 	}
