@@ -16,6 +16,10 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   Negotiated renderers without that capability refuse these screens.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
+- `nativeui.Screen.Table` is a read-only collection with declared columns,
+  stable row IDs and optional single-row selection binding. Go adds a strict
+  `table/v1` requirement. Win32 and Windows GPU advertise it independently of
+  form and navigation capabilities.
 - `nativeui.Selection` already served presentations. Its existing
   `Options`/`Selected`/`Multiple`/`Min`/`Max` API remains intact. Additive
   collection-only fields are `Key string` and `Maximum int`. Use only
@@ -81,6 +85,32 @@ Invalid submitted controls, selection IDs, and row targets return
 also wrap `ErrInvalidValues`. Runtime exposes safe message and field data.
 Application errors preserve their existing wrapping chain through Dispatch.
 Only declared actions can run, even if the route registers other actions.
+
+### Sortable tables
+
+A table has 1 to 8 columns and up to 512 rows. Column IDs and row IDs are
+unique safe tokens within their respective sets. Each row supplies one cell
+per column in declaration order. Labels, cells and the empty message are
+single-line UTF-8 text of at most 256 bytes each. Disabled rows remain visible
+and cannot be selected or opened. An optional row destination must resolve to a
+registered local route.
+
+Set a column's `Sort` to `TableSortText` for case-sensitive lexicographic
+ordering, or `TableSortInteger` for signed base-10 `int64` values. Integer
+cells must parse with `strconv.ParseInt(value, 10, 64)`. Omit `Sort` for a
+plain header. A zero `TableOrder` shows source order. A new sort column starts
+ascending and activating the same header reverses the direction. Equal cells
+keep their source order in either direction. The renderer sorts the loaded
+rows locally without submitting query values or calling a Go action.
+
+Rows support single selection. Set `Table.Selection.Key` to submit the
+selection to a declared screen action as a JSON array of zero or one IDs.
+`Selection.Selected` supplies an initial ID and `Selection.Maximum` may be
+omitted or set to 1. The runtime checks IDs against the open screen and again
+against the app's current rows before running the handler. A refresh keeps
+the current sort when its column is still sortable and keeps the selected
+ID while that row remains enabled. An open detail's editor and draft stay in
+place when the table is sorted or refreshed.
 
 ### Numeric form fields
 

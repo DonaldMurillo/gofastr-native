@@ -313,7 +313,12 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		if node.kind == tableNode {
 			rows, _ := item.tableBounds()
 			table := node.value.(Table)
-			item.state.viewport.update(table, rows.Dy()/table.rowHeight())
+			page := rows.Dy() / table.rowHeight()
+			if node.table != nil {
+				item.state.viewport.updateScreenTable(table, page, node.table)
+			} else {
+				item.state.viewport.update(table, page)
+			}
 		}
 		if node.kind == inputNode || node.kind == areaNode {
 			if item.state.edit == nil {
@@ -441,6 +446,9 @@ func (s *scene) placeStack(node Node, box image.Rectangle) {
 
 func (n Node) request(horizontal bool) int {
 	if horizontal {
+		if n.flexWidth {
+			return 0
+		}
 		if n.width > 0 {
 			return n.width
 		}
@@ -480,10 +488,13 @@ func (n Node) request(horizontal bool) int {
 func (p placedNode) tableBounds() (rows, scroll image.Rectangle) {
 	r := p.box
 	y := min(r.Max.Y, r.Min.Y+30)
-	right := max(r.Min.X, r.Max.X-12)
+	right := max(r.Min.X, r.Max.X-tableScrollWidth)
 	height := rowHeight
 	if t, ok := p.node.value.(Table); ok {
 		height = t.rowHeight()
+		if p.node.table != nil {
+			y = r.Min.Y // shared table headers are separate focusable controls
+		}
 	}
 	bottom := y + (r.Max.Y-y)/height*height
 	return image.Rect(r.Min.X, y, right, bottom), image.Rect(right, y, r.Max.X, r.Max.Y)

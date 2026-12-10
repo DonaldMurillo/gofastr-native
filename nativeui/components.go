@@ -151,13 +151,10 @@ func validateList(list List, actions map[string]Handle) error {
 	}
 	if list.Selection != nil {
 		selection := list.Selection
-		if !behavior.SafeToken(selection.Key) || selection.Key == "row" || keys[selection.Key] || len(selection.Options) != 0 || selection.Multiple || selection.Min != 0 || selection.Max != 0 {
-			return errors.New("nativeui: invalid collection selection")
+		if err := validateCollectionSelection(selection, available, keys, selection.Maximum); err != nil {
+			return err
 		}
 		keys[selection.Key] = true
-		if err := behavior.ValidateSelection(selection.Selected, available, selection.Maximum); err != nil {
-			return fmt.Errorf("nativeui: invalid collection selection: %w", err)
-		}
 	}
 	if list.Paging != nil {
 		paging := list.Paging
@@ -169,6 +166,16 @@ func validateList(list List, actions map[string]Handle) error {
 				return fmt.Errorf("nativeui: invalid next page: %w", err)
 			}
 		}
+	}
+	return nil
+}
+
+func validateCollectionSelection(selection *Selection, available, keys map[string]bool, maximum int) error {
+	if !behavior.SafeToken(selection.Key) || selection.Key == "row" || keys[selection.Key] || len(selection.Options) != 0 || selection.Multiple || selection.Min != 0 || selection.Max != 0 {
+		return errors.New("nativeui: invalid collection selection")
+	}
+	if err := behavior.ValidateSelection(selection.Selected, available, maximum); err != nil {
+		return fmt.Errorf("nativeui: invalid collection selection: %w", err)
 	}
 	return nil
 }
@@ -201,21 +208,12 @@ func componentValues(screen *Screen) error {
 			values[list.SearchKey] = screen.Values[list.SearchKey]
 		}
 		if list.Selection != nil {
-			selection := *list.Selection
-			selection.Maximum, _ = behavior.SelectionMaximum(selection.Maximum)
-			if encoded, exists := values[selection.Key]; exists {
-				selected, err := behavior.DecodeSelection(encoded, listRows(list), selection.Maximum)
-				if err != nil {
-					return invalidComponents(map[string]string{selection.Key: err.Error()})
-				}
-				selection.Selected = selected
+			maximum, _ := behavior.SelectionMaximum(list.Selection.Maximum)
+			selection, err := admitSelection(*list.Selection, values, listRows(list), maximum)
+			if err != nil {
+				return err
 			}
-			if selection.Selected == nil {
-				selection.Selected = []string{}
-			}
-			encoded, _ := json.Marshal(selection.Selected)
-			values[selection.Key] = string(encoded)
-			list.Selection = &selection
+			list.Selection = selection
 		}
 		if list.Paging != nil {
 			page := values[list.Paging.Key]
@@ -231,8 +229,34 @@ func componentValues(screen *Screen) error {
 		}
 		screen.List = &list
 	}
+	if screen.Table != nil && screen.Table.Selection != nil {
+		table := *screen.Table
+		selection, err := admitSelection(*table.Selection, values, tableRows(table), 1)
+		if err != nil {
+			return err
+		}
+		table.Selection = selection
+		screen.Table = &table
+	}
 	screen.Values = values
 	return nil
+}
+
+func admitSelection(selection Selection, values map[string]string, available map[string]bool, maximum int) (*Selection, error) {
+	selection.Maximum = maximum
+	if encoded, exists := values[selection.Key]; exists {
+		selected, err := behavior.DecodeSelection(encoded, available, maximum)
+		if err != nil {
+			return nil, invalidComponents(map[string]string{selection.Key: err.Error()})
+		}
+		selection.Selected = selected
+	}
+	if selection.Selected == nil {
+		selection.Selected = []string{}
+	}
+	encoded, _ := json.Marshal(selection.Selected)
+	values[selection.Key] = string(encoded)
+	return &selection, nil
 }
 
 func validateFieldSubmission(fields []Field, values map[string]string, required bool) map[string]string {
@@ -325,15 +349,11 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 			failures[list.Paging.Key] = "Reopen this list to load another page."
 		}
 		if list.Selection != nil {
-			selection := list.Selection
-			selected, err := behavior.DecodeSelection(values[selection.Key], listRows(*list), selection.Maximum)
-			if err != nil {
-				failures[selection.Key] = err.Error()
-			} else {
-				encoded, _ := json.Marshal(selected)
-				values[selection.Key] = string(encoded)
-			}
+			checkSubmittedSelection(list.Selection, listRows(*list), values, failures)
 		}
+	}
+	if table := screen.Table; table != nil && table.Selection != nil {
+		checkSubmittedSelection(table.Selection, tableRows(*table), values, failures)
 	}
 	definition, err := availableAction(screen, action, values)
 	if err != nil {
@@ -348,6 +368,16 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 		return nil, Action{}, invalidComponents(failures)
 	}
 	return values, definition, nil
+}
+
+func checkSubmittedSelection(selection *Selection, available map[string]bool, values, failures map[string]string) {
+	selected, err := behavior.DecodeSelection(values[selection.Key], available, selection.Maximum)
+	if err != nil {
+		failures[selection.Key] = err.Error()
+		return
+	}
+	encoded, _ := json.Marshal(selected)
+	values[selection.Key] = string(encoded)
 }
 
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {

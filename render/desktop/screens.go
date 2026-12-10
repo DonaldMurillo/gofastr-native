@@ -194,6 +194,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -359,6 +360,9 @@ func (w *screens) refocus(frame nativeframe.Frame, content Node) string {
 		p := frame.Panes[0]
 		key := paneKey(p)
 		keys = append(keys, key+"-rows")
+		if p.Table != nil {
+			keys = append(keys, screenTableKey(p))
+		}
 		if p.List != nil {
 			chosen := 0
 			if len(p.List.Chosen) > 0 {
@@ -527,7 +531,7 @@ func (w *screens) dropFile(pane nativeframe.PaneView) func(string) {
 // form, media without a list, or a list drawn as check boxes.
 // A list with single selection is a table, which scrolls its own rows.
 func scrolls(p nativeframe.PaneView) bool {
-	return p.Form != nil || (p.List != nil && p.List.Multiple) || (p.List == nil && len(p.Media) > 0)
+	return p.Form != nil || (p.List != nil && p.List.Multiple) || (p.List == nil && p.Table == nil && len(p.Media) > 0)
 }
 
 // actionNodes are a pane's actions as buttons, with the actions that have
@@ -601,12 +605,15 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	if p.List != nil {
 		nodes = append(nodes, w.listNodes(p, sheet, narrow)...)
 	}
+	if p.Table != nil {
+		nodes = append(nodes, w.tableNodes(p, sheet)...)
+	}
 	if p.Form != nil {
 		nodes = append(nodes, w.formNodes(p, sheet)...)
 	}
 	if media := w.mediaNodes(p); len(media) != 0 {
-		if !sheet && p.List != nil && !p.List.Multiple {
-			// Keep the list's table and viewport independent of the cards.
+		if !sheet && (p.Table != nil || p.List != nil && !p.List.Multiple) {
+			// The table and media cards scroll independently.
 			stack := VStack(8, media...)
 			media = []Node{Scroll(paneKey(p)+"-media-scroll:"+p.Key, stack).Height(min(192, scrollHeight(stack)))}
 		}
@@ -614,7 +621,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	}
 	// Without a table, a lone note field or a paragraph to fill the
 	// height, an empty node takes the rest of it.
-	fills := (p.List != nil && len(p.List.Rows) > 0 && !p.List.Multiple) ||
+	fills := p.Table != nil || (p.List != nil && len(p.List.Rows) > 0 && !p.List.Multiple) ||
 		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil)
 	if !sheet && !fills {
 		nodes = append(nodes, Node{})

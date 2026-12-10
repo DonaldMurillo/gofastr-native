@@ -18,17 +18,18 @@ type accPending struct {
 }
 
 type accActions struct {
-	Wake      func()
-	Invoke    func(key string)
-	MenuItem  func(key string, index int)
-	MenuFocus func(key string, index int)
-	SetMenu   func(key string, expanded bool)
-	Toggle    func(key string)
-	SetText   func(key, value string)
-	EditText  func(key string, start, end int, insert string)
-	Select    func(key string, row int)
-	SetFocus  func(key string)
-	SetRange  func(key string, value float64)
+	Wake           func()
+	Invoke         func(key string)
+	MenuItem       func(key string, index int)
+	MenuFocus      func(key string, index int)
+	SetMenu        func(key string, expanded bool)
+	Toggle         func(key string)
+	SetText        func(key, value string)
+	EditText       func(key string, start, end int, insert string)
+	Select         func(key string, row int)
+	SelectTableRow func(key, id string)
+	SetFocus       func(key string)
+	SetRange       func(key string, value float64)
 }
 
 // run performs one queued action. Call it on the UI thread.
@@ -65,6 +66,10 @@ func (a accActions) run(it accPending) {
 	case "select":
 		if a.Select != nil {
 			a.Select(it.key, it.row)
+		}
+	case "select-table-row":
+		if a.SelectTableRow != nil {
+			a.SelectTableRow(it.key, it.text)
 		}
 	case "focus":
 		if a.SetFocus != nil {
@@ -188,6 +193,16 @@ func (w *gpuWindow) accDefaultActions() accActions {
 					w.scene.focus = key
 					w.selectTab(item, row)
 				} else if item.node.kind == tableNode {
+					w.selectRow(item, row)
+				}
+			}
+		},
+		SelectTableRow: func(key, id string) {
+			w.confirmInput()
+			if item, ok := w.accessibleControl(key); ok && item.node.table != nil {
+				if row := item.node.table.Index(id); item.canSelectRow(row) {
+					w.openChoice, w.openMenu = "", ""
+					w.scene.focus = key
 					w.selectRow(item, row)
 				}
 			}

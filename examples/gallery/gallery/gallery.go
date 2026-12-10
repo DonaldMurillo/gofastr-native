@@ -42,11 +42,12 @@ const MatrixFooter = "Advertised by this renderer build. Not proof of device sup
 func New() (*nativeui.App, error) { return newApp(nil) }
 
 type state struct {
-	mu      sync.Mutex
-	saved   map[string]string
-	offset  string
-	version int
-	changed chan struct{}
+	mu           sync.Mutex
+	saved        map[string]string
+	offset       string
+	tableRefresh int
+	version      int
+	changed      chan struct{}
 }
 
 // newApp registers every route. onCall, when set, observes each application
@@ -66,6 +67,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 	controls := append([]nativeui.Row{
 		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
 		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
+		{ID: "table", Title: "Sortable table", Subtitle: "Sort stock counts or open a row to edit its note", Destination: "/gallery/table"},
 	}, platformControlRows()...)
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
@@ -75,6 +77,8 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		), called),
 		fieldsRoute(demo, called),
 		numberRoute(demo, called),
+		tableRoute(demo, called),
+		tableDetailRoute(called),
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
@@ -725,7 +729,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityTable, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

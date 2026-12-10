@@ -165,6 +165,9 @@ This repository holds two Go modules, tagged separately:
 - Win32 and Windows GPU can send text through the Windows Share chooser.
   The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
+- Win32 and Windows GPU support [shared sortable tables](docs/design/component-contracts.md#sortable-tables)
+  with text and integer columns. Selection follows the row ID when the table
+  is sorted or refreshed, and an open detail keeps its draft.
   Optional blanks stay distinct from zero, and drafts keep partial input.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.

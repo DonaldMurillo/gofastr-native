@@ -974,6 +974,23 @@ fail without the fix:
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
 
+### Sortable tables
+
+Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
+Win32 uses a report list view and focusable header buttons. Windows GPU uses
+the virtual table and exposes sort buttons and single-row selection through
+its UI Automation provider. The active header shows an arrow and its
+accessible name spells out the direction. Tab reaches the sortable headers
+and the row list. Enter on a selected row opens its detail when declared.
+See the [table contract](component-contracts.md#sortable-tables) and the
+Gallery's **Sortable table**.
+
+Portable tests cover definition validation, stable ordering, capability
+refusal and action admission. The Windows tests exercise Win32 control
+messages and the GPU scene and provider callbacks. Both Windows Gallery CLI
+builds succeeded. Interactive Gallery runs, external UI Automation clients
+and screen-reader checks are **NOT RUN**.
+
 ### Numeric form fields
 
 Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
