@@ -1,10 +1,11 @@
-# Device and battery snapshots
+# Device and battery information
 
-`device/deviceinfo` defines bounded, snapshot-only reads. Native Android API 24+,
+`device/deviceinfo` defines bounded snapshot reads. Native Android API 24+,
 UIKit, and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
 implement `deviceinfo/v1` without permissions or build flags. The Android WebView
 host requires engine support for the origin-scoped AndroidX listener. Both
-operations run in the foreground.
+reads run in the foreground. Native Android also supports foreground battery
+subscriptions.
 
 Return a service from an admitted Go action and register its continuation:
 
@@ -48,6 +49,37 @@ percentage. A snapshot may become stale immediately.
 The service exposes no serial number, installation ID, advertising ID, screen
 metrics or permission state. Applications decide whether to display or retain
 these observations; no telemetry is sent by the service.
+
+## Observe battery changes on Android
+
+Use the [app's event owner](mobile-lifecycle.md#foreground-and-background-events)
+to call `events.SubscribeBattery()`. It returns a `<-chan deviceinfo.Battery`
+and a cancellation function. To check availability from a screen or action,
+get `nativeui.RendererContract(ctx)` and check
+`contract.OperationSupport(nativeui.CapabilityDeviceInfo, deviceinfo.ObserveBattery)`
+for `nativeui.SupportAvailable`. The Android runtime advertises observation
+when the app supplies `RuntimeOptions.Events`. UIKit advertises the snapshot
+operations. Discovery reads the renderer contract without starting observation
+or requesting permission.
+
+Android registers one receiver per visible activity while at least one Go
+battery subscriber exists. The first event uses the sticky battery state and
+current power-save mode. Subsequent events report changes to the same fields
+as the one-shot read, including unknown fields when Android supplies no reading.
+Power-save changes can arrive independently of charge or power source changes.
+New subscribers receive the latest observed snapshot when available. A slow
+reader gets the newest pending snapshot.
+
+The receiver is released when the last subscriber cancels, the activity stops
+or is destroyed, or the host connection closes. The next foreground observation
+starts with a fresh snapshot. Cancel discards pending values and closes the
+Go channel. The one-shot `ReadBattery` still reads on demand.
+
+Go and JVM tests cover discovery, receiver registration, event ordering,
+duplicate suppression and cancellation. The renderer compiles against the
+Android SDK and generated Go bindings. The device-features example builds as
+a debug-signed APK for x86-64 and ARM64. Emulator, physical battery and
+accessibility acceptance for subscriptions are **NOT RUN**.
 
 ## Demo and checks
 
