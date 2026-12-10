@@ -84,6 +84,7 @@ Flags (build, run):
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS
+  --android-map-config  HTTPS raster tile provider JSON for the native Android map adapter
   --widgets     package a home-screen widget; requires --url-scheme
   --background-refresh  let Go schedule periodic work while the app is closed
                 (iOS BGTaskScheduler, Android JobScheduler);

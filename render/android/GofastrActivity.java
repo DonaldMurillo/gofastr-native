@@ -46,6 +46,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
+    @Override public boolean canUseLocation() { return locationEnabled(); }
     protected boolean secureStorageEnabled() { return false; }
     protected boolean networkStatusEnabled() { return false; }
     protected boolean biometricsEnabled() { return false; }
@@ -159,7 +160,23 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onStop();
     }
 
-    @Override protected void onResume() { super.onResume(); foreground=true; services.resume(); reopenLocked();if(current!=null){Frame frame=current;frame.recovered=false;if(frame.deferredResponse!=null){JSONObject response=frame.deferredResponse,reply=frame.deferredReply;frame.deferredResponse=null;frame.deferredReply=null;apply(frame,response,reply);}if(!frame.busy)watch(frame);} }
+    @Override protected void onResume() {
+        super.onResume();
+        foreground=true;
+        services.resume();
+        reopenLocked();
+        if(current!=null){
+            Frame frame=current;
+            frame.recovered=false;
+            if(frame.deferredResponse!=null){
+                JSONObject response=frame.deferredResponse,reply=frame.deferredReply;
+                frame.deferredResponse=null;frame.deferredReply=null;
+                apply(frame,response,reply);
+            }
+            if(current!=null)current.resumeComponents();
+            if(!frame.busy)watch(frame);
+        }
+    }
     @Override public void onConfigurationChanged(Configuration configuration){super.onConfigurationChanged(configuration);setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);shell.setBackgroundColor(background());appearance.refresh();systemBars();for(ArrayList<Frame> stack:stacks.values())for(Frame frame:stack)frame.update();toolbar();}
     private void systemBars() {
         getWindow().setStatusBarColor(background());
@@ -376,6 +393,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(android.os.Build.VERSION.SDK_INT>=33)dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->back());
             }
             frame.routeDialog.show();if(frame.routeDialog.getWindow()!=null){frame.routeDialog.getWindow().setGravity(Gravity.BOTTOM);frame.routeDialog.getWindow().setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*.86));}
+            if(foreground)frame.resumeComponents();
             toolbar();frame.scroll.post(()->{frame.scroll.scrollTo(0,frame.scrollY);frame.restoreFocus();});return;
         }
         // A refresh of the screen already on display keeps its views attached:
@@ -385,6 +403,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(frame.scroll.getParent()!=null) ((ViewGroup)frame.scroll.getParent()).removeView(frame.scroll);
             viewport.addView(frame.scroll);
         }
+        if(foreground)frame.resumeComponents();
         frame.scroll.post(() -> {frame.scroll.scrollTo(0,frame.scrollY);frame.restoreFocus();});
         toolbar(); if(foreground && !frame.busy) watch(frame);
     }
@@ -860,6 +879,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             reconcileComponents();
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
         }
+        private boolean componentsVisible;
         void reconcileComponents() {
             try {
                 JSONArray images=JSON.array(screen,"images"),files=JSON.array(screen,"attachments");JSONObject preview=screen.optJSONObject("filePreview");
@@ -870,23 +890,45 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             for(int i=0;i<models.length();i++) {
                 JSONObject model=models.optJSONObject(i);String id=model.optString("id"),name=model.optString("name");retained.add(id);
                 try {
-                    ComponentSlot slot=components.get(id);JSONObject routes=model.optJSONObject("destinations");
-                    Consumer<String> emit=key->{String route=routes==null?"":routes.optString(key);if(!route.isEmpty() && this==current)navigate(route);};
-                    if(slot==null || !slot.name.equals(name)) {
-                        if(slot!=null){slot.component.dispose();media.removeView(slot.component.view());}
+                    ComponentSlot previous=components.get(id);
+                    Object generation=new Object();
+                    JSONObject routes=model.optJSONObject("destinations");
+                    Consumer<String> emit=key->{
+                        ComponentSlot active=components.get(id);
+                        if(!componentsVisible || !foreground || this!=current || active==null || active.generation!=generation)return;
+                        String route=routes==null?"":routes.optString(key);
+                        if(!route.isEmpty())navigate(route);
+                    };
+                    if(previous==null || !previous.name.equals(name)) {
+                        if(previous!=null){components.remove(id);previous.component.dispose();media.removeView(previous.component.view());}
                         Extensions.Factory factory=Extensions.get(name);if(!(factory instanceof Extensions.ComponentFactory))throw new IllegalStateException("No compiled component adapter");
                         Extensions.Component component=((Extensions.ComponentFactory)factory).mount(GofastrActivity.this,new JSONObject(model.optString("payload")),emit);
-                        slot=new ComponentSlot(name,component);components.put(id,slot);media.addView(component.view());
-                    }else slot.component.update(new JSONObject(model.optString("payload")),emit);
+                        components.put(id,new ComponentSlot(name,component,generation));
+                        media.addView(component.view());
+                        if(componentsVisible)component.resume();
+                    }else {
+                        previous.generation=generation;
+                        previous.component.update(new JSONObject(model.optString("payload")),emit);
+                    }
                 } catch(Exception e) { failure("The attachment preview could not be displayed.",e); }
             }
             Iterator<Map.Entry<String,ComponentSlot>> iterator=components.entrySet().iterator();
-            while(iterator.hasNext()){Map.Entry<String,ComponentSlot> e=iterator.next();if(!retained.contains(e.getKey())){e.getValue().component.dispose();media.removeView(e.getValue().component.view());iterator.remove();}}
+            while(iterator.hasNext()){Map.Entry<String,ComponentSlot> e=iterator.next();if(!retained.contains(e.getKey())){ComponentSlot removed=e.getValue();iterator.remove();removed.component.dispose();media.removeView(removed.component.view());}}
         }
-        void suspend() { if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void resumeComponents() {
+            if(componentsVisible)return;
+            componentsVisible=true;
+            for(ComponentSlot slot:components.values())slot.component.resume();
+        }
+        void suspend() { componentsVisible=false;if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
+        void dispose() { componentsVisible=false;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
-    private static class ComponentSlot { final String name;final Extensions.Component component;ComponentSlot(String name,Extensions.Component component){this.name=name;this.component=component;} }
+    private static class ComponentSlot {
+        final String name;
+        final Extensions.Component component;
+        Object generation;
+        ComponentSlot(String name,Extensions.Component component,Object generation){this.name=name;this.component=component;this.generation=generation;}
+    }
     String optionLabel(JSONObject field,String value) { JSONArray options=JSON.array(field,"options");for(int i=0;i<options.length();i++){JSONObject o=options.optJSONObject(i);if(o.optString("value").equals(value))return o.optString("label");}return value; }
     static TextWatcher watcher(Consumer<String> changed) { return new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){} public void onTextChanged(CharSequence s,int start,int before,int count){changed.accept(s.toString());}public void afterTextChanged(Editable e){}}; }
     public int dp(int size){return Math.round(size*getResources().getDisplayMetrics().density);}
