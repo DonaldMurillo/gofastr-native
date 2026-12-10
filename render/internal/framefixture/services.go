@@ -19,14 +19,15 @@ type ServiceCall struct {
 
 // Services is a draft-backed editor with explicit desktop service actions.
 type Services struct {
-	app     *nativeui.App
-	runtime *nativeui.Runtime
-	Calls   []ServiceCall
+	app           *nativeui.App
+	runtime       *nativeui.Runtime
+	Calls         []ServiceCall
+	ReadOperation string
 }
 
 func NewServices(t testing.TB) *Services {
 	t.Helper()
-	f := &Services{}
+	f := &Services{ReadOperation: sharing.ClipboardRead}
 	settle := func(_ context.Context, request nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
 		f.Calls = append(f.Calls, ServiceCall{request, outcome})
 		return nativeui.Result{}, nil
@@ -52,7 +53,7 @@ func NewServices(t testing.TB) *Services {
 				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "open", OpenURL: &links.Open{URL: request.Values["url"]}}}, nil
 			},
 			"read": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}}}, nil
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: f.ReadOperation}}}, nil
 			},
 			"share": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{
