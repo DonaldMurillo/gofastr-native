@@ -12,6 +12,9 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native iOS apps built with `--push` can read and acknowledge a 32-entry
+  inbox of APNs notifications observed in the foreground or on a default
+  tap. See [APNs inbox delivery rules](render/ios/docs/services.md#apns-inbox).
 - UIKit implements `ar/v1` with a camera-free ARKit availability check and
   explicit local placement of one anchor on a detected surface. See
   [local augmented reality on iOS](docs/ios-ar.md).

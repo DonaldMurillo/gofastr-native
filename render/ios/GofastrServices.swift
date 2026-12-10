@@ -3,22 +3,28 @@ import Foundation
 struct MobilePushRequest: Codable {
     let operation: String
     var identifier: String? = nil
-    /// The shared push/v1 operations. next and acknowledge read Android's
-    /// inbox; iOS reports them unsupported and opens tapped routes directly.
-    static let inboxOperations = ["next", "acknowledge"]
     func validate() throws {
-        guard ["register", "unregister", "status"].contains(operation) || Self.inboxOperations.contains(operation) else { throw MobileServiceFailure.invalid }
+        switch operation {
+        case "register", "unregister", "status", "next":
+            guard (identifier ?? "").isEmpty else { throw MobileServiceFailure.invalid }
+        case "acknowledge":
+            guard MobilePushMessage.validIdentifier(identifier ?? "") else { throw MobileServiceFailure.invalid }
+        default: throw MobileServiceFailure.invalid
+        }
     }
     func accept(_ state: MobilePushState) throws {
         try validate()
-        guard !Self.inboxOperations.contains(operation),
-              state.provider == nil || state.provider == "apns",
+        guard state.provider == nil || state.provider == "apns",
               ["notDetermined", "denied", "authorized", "provisional", "ephemeral"].contains(state.permission),
               state.environment == nil || ["development", "production", ""].contains(state.environment!),
               operation != "unregister" || !state.registered,
               state.registered || (state.token ?? "").isEmpty else { throw MobileServiceFailure.invalid }
         let token = state.token ?? ""
-        guard token.isEmpty || (token.utf8.count >= 2 && token.utf8.count <= 512 && token.utf8.count % 2 == 0 && token.allSatisfy({ "0123456789abcdef".contains($0) })) else { throw MobileServiceFailure.invalid }
+        guard token.isEmpty || (["register", "status"].contains(operation) && token.utf8.count >= 2 && token.utf8.count <= 512 && token.utf8.count % 2 == 0 && token.allSatisfy({ "0123456789abcdef".contains($0) })) else { throw MobileServiceFailure.invalid }
+        if let message = state.message {
+            guard operation == "next" else { throw MobileServiceFailure.invalid }
+            try message.validate()
+        }
     }
 }
 
@@ -29,6 +35,7 @@ struct MobilePushState: Codable {
     var environment: String?
     /// The service that issued token; always APNs on iOS.
     var provider: String? = "apns"
+    var message: MobilePushMessage? = nil
 
     static func environment(profile: Data) -> String? {
         guard profile.count <= 4_194_304,
@@ -43,7 +50,18 @@ struct MobilePushState: Codable {
 }
 
 final class MobileNotificationRouteQueue {
-    var pending: String?
+    private(set) var pending: String?
+    private var recentRemoteTaps: [String] = []
+
+    func enqueue(_ route: String, remoteIdentifier: String? = nil) {
+        if let remoteIdentifier {
+            // The scene and notification-center callbacks can observe the same tap.
+            guard !recentRemoteTaps.contains(remoteIdentifier) else { return }
+            recentRemoteTaps.append(remoteIdentifier)
+            if recentRemoteTaps.count > MobilePushInbox.recentCapacity { recentRemoteTaps.removeFirst() }
+        }
+        pending = route
+    }
 
     func flush(_ openRoute: ((String) -> Bool)?) {
         guard let route = pending, openRoute?(route) == true else { return }
@@ -57,10 +75,6 @@ enum MobilePushRoute {
               let route = userInfo["gofastr.route"] as? String,
               (remote ? MobileWidgetSnapshot.localRoute(route) : MobileNotificationRequest.localRoute(route)) else { return nil }
         return route
-    }
-
-    static func shouldPresent(remote: Bool, identifier: String, userInfo: [AnyHashable: Any]) -> Bool {
-        (!remote && identifier.hasPrefix("gofastr.notification.")) || route(remote: remote, identifier: identifier, userInfo: userInfo) != nil
     }
 }
 

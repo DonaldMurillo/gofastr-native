@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-09 - UIKit push inbox observation
+- Scope: UIKit push callbacks and app-private storage.
+- Trigger: a default tap can arrive through scene connection and the notification-center delegate, including after an earlier foreground delivery.
+- Approach: share the callback projection, deduplicate by a digest of system request identity and delivery date, and serialize reads and atomic writes off the main thread.
+- Evidence: `TestPushInboxSwiftCallbacks` runs the projection, routing queue, persistent inbox and Go result validation.
+- Next time: run the [APNs verification checks](../../render/ios/docs/services.md#verification) and record simulator and provisioned-device delivery separately.
+- Status: active.
+
 ## 2026-12-09 - UIKit one-shot AR placement
 - Scope: UIKit services and ARKit.
 - Trigger: the permission alert can make the scene inactive, and ARKit can deliver callbacks after camera teardown.
