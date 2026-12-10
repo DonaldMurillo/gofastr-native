@@ -25,6 +25,7 @@ const (
 	CapabilitySectionedList   Capability = "sectioned-list/v1"
 	CapabilitySlider          Capability = "slider/v1"
 	CapabilityListReorder     Capability = "list-reorder/v1"
+	CapabilityTable           Capability = "table/v1"
 	CapabilityDrafts          Capability = "drafts/v1"
 	CapabilityShare           Capability = "share/v1"
 	CapabilityHaptics         Capability = "haptics/v1"
@@ -249,7 +250,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }
 

@@ -77,6 +77,13 @@ func reachable(t *testing.T, app *nativeui.App) []string {
 				}
 			}
 		}
+		if screen.Table != nil {
+			for _, row := range screen.Table.Rows {
+				if row.Destination != "" && !row.Disabled {
+					next = append(next, row.Destination)
+				}
+			}
+		}
 		if screen.Protection != nil {
 			next = append(next, screen.Protection.LockRoute)
 		}
