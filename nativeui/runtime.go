@@ -347,7 +347,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
 		} else {
-			reply.Screen = &Screen{Route: screen.Route, Images: screen.Images, Attachments: screen.Attachments,
+			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
 		}
 		return reply
