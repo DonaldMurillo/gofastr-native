@@ -25,6 +25,7 @@ type Screen struct {
 	Requires    []Requirement         `json:"requires,omitempty"`
 	Tabs        []Tab                 `json:"tabs,omitempty"`
 	ActiveTab   string                `json:"activeTab,omitempty"`
+	AppMenu     []MenuGroup           `json:"appMenu,omitempty"`
 	Live        *Live                 `json:"live,omitempty"`
 	Components  []extension.Component `json:"components,omitempty"`
 	Protection  *ScreenProtection     `json:"protection,omitempty"`

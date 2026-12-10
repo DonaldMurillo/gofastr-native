@@ -27,12 +27,16 @@ func TestFileDropRequiresDeclaredNonCommitAction(t *testing.T) {
 
 func TestFileDropAdmissionAndRevision(t *testing.T) {
 	var admitted, imported int
+	ordinaryResult := false
 	app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
 		return Screen{Title: "Files", Text: "Drop a file", FileDropAction: "import",
 			Actions: []Action{{ID: "import", Label: "Open"}, {ID: "other", Label: "Other"}}}, nil
 	}, Actions: map[string]Handle{
 		"import": func(context.Context, Request) (Result, error) {
 			admitted++
+			if ordinaryResult {
+				return Result{Announcement: "This is not a file import."}, nil
+			}
 			return Result{Files: &FileRequest{ID: "import", StreamPick: &files.StreamPick{Title: "Open", MaxBytes: 16}}}, nil
 		},
 		"other": func(context.Context, Request) (Result, error) {
@@ -110,5 +114,26 @@ func TestFileDropAdmissionAndRevision(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("scratch file survived cancelled drop: %v, %v", entries, err)
+	}
+
+	action := open()
+	if reply := send(action); reply.Error != nil {
+		t.Fatalf("drop admission for replay: %+v", reply)
+	}
+	admissions := admitted
+	ordinary := action
+	ordinary.FileDrop = false
+	newer := action
+	newer.Revision++
+	for _, replay := range []Command{ordinary, newer} {
+		if reply := send(replay); reply.Error == nil || reply.Error.Code != "conflict" || admitted != admissions {
+			t.Fatalf("changed drop replay returned %+v, ran %d actions", reply, admitted-admissions)
+		}
+	}
+
+	ordinaryResult = true
+	if reply := send(open()); reply.Error == nil || reply.Error.Code != "validation" ||
+		reply.Response == nil || reply.Response.Announcement != "" {
+		t.Fatalf("a drop accepted a result without a stream pick: %+v", reply)
 	}
 }
