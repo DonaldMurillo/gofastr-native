@@ -98,7 +98,8 @@ class AndroidContactsPicker {
             check(selection == null && args == null && sort == null, "picker URI already scopes the query");
             if (error != null) throw error;
             if (nullCursor) return null;
-            cursor = new Cursor(rows, badColumns ? List.of(LOOKUP_KEY) : List.of(projection));
+            cursor = new Cursor(rows, List.of(projection));
+            cursor.badColumns = badColumns;
             return cursor;
         }
         public void close() { closed = true; }
@@ -106,12 +107,16 @@ class AndroidContactsPicker {
     static class Cursor implements AutoCloseable {
         final List<Map<String, Object>> rows;
         final List<String> columns;
-        boolean closed;
+        boolean closed, badColumns;
         int index = -1;
         Cursor(List<Map<String, Object>> rows, List<String> columns) { this.rows = rows; this.columns = columns; }
         Object get(int column) { return rows.get(index).get(columns.get(column)); }
         boolean moveToNext() { return ++index < rows.size(); }
-        String[] getColumnNames() { return columns.toArray(new String[0]); }
+        String[] getColumnNames() {
+            String[] names = columns.toArray(new String[0]);
+            if (badColumns) names[0] = "renamed_lookup";
+            return names;
+        }
         String getString(int column) { return (String) get(column); }
         boolean isNull(int column) { return get(column) == null; }
         int getInt(int column) { return (int) get(column); }
@@ -346,6 +351,7 @@ class AndroidContactsPicker {
         provider(GRANTED, one).badColumns = true;
         start(request);
         selected(GRANTED);
+        check(host.resolver.provider.cursor.index == -1, "read a cursor with unexpected column names");
         expect("failed");
         start(request);
         selected(PHONE_ROW);
@@ -397,11 +403,31 @@ class AndroidContactsPicker {
         selected(GRANTED);
         expect("failed");
     }
+    void legacyFailures() {
+        host.pm.session = false;
+        JSONObject request = request(false, "phone");
+        Map<String, Object> phone = row("legacy", "Synthetic Contact", Phone.CONTENT_ITEM_TYPE, "555-0100");
+
+        provider(PHONE_ROW, List.of(phone, phone));
+        start(request);
+        check(host.intent.data == Phone.CONTENT_URI, "expected the legacy phone picker");
+        selected(PHONE_ROW);
+        expect("failed");
+
+        Uri file = new Uri("file:///synthetic/42");
+        provider(file, List.of(phone));
+        int acquired = host.resolver.acquired;
+        start(request);
+        selected(file);
+        expect("failed");
+        check(host.resolver.acquired == acquired, "opened a provider for a non-content URI");
+    }
     public static void main(String[] args) {
         AndroidContactsPicker fixture = new AndroidContactsPicker();
         fixture.negotiation();
         fixture.sessions();
         fixture.failures();
         fixture.bounds();
+        fixture.legacyFailures();
     }
 }

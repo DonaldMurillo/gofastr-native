@@ -14,7 +14,9 @@ This repository holds two Go modules, tagged separately:
 
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
-  single postal address when a provider supports it. See [contacts](docs/contacts-services.md).
+  single postal address when a provider supports it. Go apps can query
+  `contacts/v1` for the `single-phone`, `single-email`, `single-postal`,
+  and `session` operations. See [contacts](docs/contacts-services.md).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
