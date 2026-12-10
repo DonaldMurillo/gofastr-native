@@ -234,6 +234,10 @@ This repository holds two Go modules, tagged separately:
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
+- Win32 and Windows GPU support `nativeui.FieldSecureText` through
+  `secure-text-field/v1`. Other renderers refuse these forms. Secure values
+  stay out of drafts and checkpoints, and a successful action clears the input.
+  Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - Win32 supports `files/v1` multi-file import with the `multi-import` operation.
@@ -359,11 +363,11 @@ This repository holds two Go modules, tagged separately:
   images up to 1 MiB and 2048 pixels per side. Apps can discover image
   operations separately from text. See
   [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images).
-- Native Windows apps can opt into a notification-area icon with
+- Win32 and Windows GPU apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
-  close through the app's existing draft and dialog checks.
-- Win32 screens can add declared actions to the notification-area icon's
-  menu through `Screen.NotificationAreaMenu`. Notes offers Save note.
+  close through the app's existing draft and dialog checks. Screens can add
+  actions to the menu through `Screen.NotificationAreaMenu`. Notes offers
+  Save note.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
