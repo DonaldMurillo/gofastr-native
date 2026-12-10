@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -27,7 +28,21 @@ type Services struct {
 
 func NewServices(t testing.TB) *Services {
 	t.Helper()
+	return newServices(t, false)
+}
+
+func NewFileSharing(t testing.TB) *Services {
+	t.Helper()
+	return newServices(t, true)
+}
+
+func newServices(t testing.TB, shareFiles bool) *Services {
+	t.Helper()
 	f := &Services{ReadOperation: sharing.ClipboardRead}
+	shareLabel := "Share text"
+	if shareFiles {
+		shareLabel = "Share files"
+	}
 	settle := func(_ context.Context, request nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
 		f.Calls = append(f.Calls, ServiceCall{request, outcome})
 		return nativeui.Result{}, nil
@@ -39,7 +54,7 @@ func NewServices(t testing.TB) *Services {
 				{ID: "copy", Label: "Copy text", Primary: true},
 				{ID: "open", Label: "Open link", Icon: nativeui.IconInfo},
 				{ID: "read", Label: "Read clipboard", Icon: nativeui.IconNotes},
-				{ID: "share", Label: "Share text", Icon: nativeui.IconShare},
+				{ID: "share", Label: shareLabel, Icon: nativeui.IconShare},
 			}, Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "body", Kind: "multiline", Label: "Text", Value: "saved text"},
 				{Key: "url", Kind: "text", Label: "URL", Value: "https://example.org/help", Required: true},
@@ -56,9 +71,12 @@ func NewServices(t testing.TB) *Services {
 				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: f.ReadOperation}}}, nil
 			},
 			"share": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{
-					Title: "Editor text", Text: request.Values["body"],
-				}}}, nil
+				body := request.Values["body"]
+				share := sharing.Request{Title: "Editor text", Text: body}
+				if shareFiles {
+					share = sharing.Request{Files: []files.Document{{Name: "draft.txt", MediaType: "text/plain", Data: []byte(body)}}}
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "share", Share: &share}}, nil
 			},
 		},
 		Services: map[string]nativeui.ServiceRespond{"copy": settle, "open": settle, "read": settle, "share": settle},

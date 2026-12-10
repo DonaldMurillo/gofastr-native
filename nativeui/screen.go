@@ -105,7 +105,35 @@ type List struct {
 	Filters           []Field    `json:"filters,omitempty"`
 	Selection         *Selection `json:"selection,omitempty"`
 	Paging            *Paging    `json:"paging,omitempty"`
-	Rows              []Row      `json:"rows"`
+	// ReorderAction opts an ordinary list into Move up and Move down on
+	// supported renderers. Name a registered action used only for moves.
+	// The handler receives "row" and either "moveBefore" or "moveAfter",
+	// all stable row IDs. It commits the order and may return an Announcement.
+	ReorderAction string `json:"reorderAction,omitempty"`
+	Rows          []Row  `json:"rows"`
+	// Sections replaces Rows. The renderer displays sections and their rows
+	// in slice order and omits headers for empty sections.
+	Sections []ListSection `json:"sections,omitempty"`
+}
+
+// ListSection groups rows under a plain-text heading. IDs are stable and
+// unique within the list. Row IDs are stable and unique across all sections.
+type ListSection struct {
+	ID     string `json:"id"`
+	Header string `json:"header"`
+	Rows   []Row  `json:"rows"`
+}
+
+// OrderedRows returns the list's rows in display order, without headings.
+func (list List) OrderedRows() []Row {
+	if len(list.Sections) == 0 {
+		return list.Rows
+	}
+	var rows []Row
+	for _, section := range list.Sections {
+		rows = append(rows, section.Rows...)
+	}
+	return rows
 }
 
 type Paging struct {
@@ -152,20 +180,29 @@ type Form struct {
 	DetailsTitle string  `json:"detailsTitle,omitempty"`
 }
 
+// FieldSecureText is a single-line, masked form input. Its initial Value must
+// be empty. Only an explicit action receives what the user enters.
+const FieldSecureText = "secure-text"
+
 // Field describes a form or filter control. Values and labels are always plain text.
 type Field struct {
-	Key         string   `json:"key"`
-	Label       string   `json:"label"`
-	Placeholder string   `json:"placeholder,omitempty"`
-	Value       string   `json:"value"`
-	Kind        string   `json:"kind"`
-	Style       string   `json:"style,omitempty"`
-	Required    bool     `json:"required,omitempty"`
-	Disabled    bool     `json:"disabled,omitempty"`
-	Options     []Option `json:"options,omitempty"`
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Value       string `json:"value"`
+	Kind        string `json:"kind"`
+	Style       string `json:"style,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
+	// ReadOnly lets a secure text field take focus while refusing edits.
+	ReadOnly bool     `json:"readOnly,omitempty"`
+	Options  []Option `json:"options,omitempty"`
 	// Number is required for a field of kind "number". It defines the
 	// inclusive bounds and parses values from the form's string map.
 	Number *NumberRange `json:"number,omitempty"`
+	// Slider is required for a field of kind "slider". Value is a selectable
+	// integer in decimal notation, including when the field is disabled.
+	Slider *SliderRange `json:"slider,omitempty"`
 }
 
 type Option struct {

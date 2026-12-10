@@ -3,13 +3,16 @@ package featuresnative
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -56,6 +59,99 @@ func demoCommand(t *testing.T) func(nativeui.Command) nativeui.Reply {
 			t.Fatalf("%s: %+v (%v)", command.Kind, reply, err)
 		}
 		return reply
+	}
+}
+
+func TestDemoOrientationUsesAdvertisedActionsAndKeepsDraft(t *testing.T) {
+	if err := Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	send := demoCommand(t)
+	hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "webview",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+		}}
+	connected := send(nativeui.Command{Kind: "hello", Hello: hello})
+	opened := send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
+	if slices.ContainsFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" }) {
+		t.Fatal("a WebView without orientation support advertised the demo")
+	}
+
+	hello.Renderer = "android"
+	hello.Capabilities[nativeui.CapabilityScreenOrientation] = nativeui.SupportAvailable
+	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScreenOrientation: {"landscape", "reset"}}
+	connected = send(nativeui.Command{Kind: "hello", Hello: hello})
+	opened = send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
+	index := slices.IndexFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" })
+	if index == -1 {
+		t.Fatal("orientation demo missing from the native Android list")
+	}
+	opened = send(nativeui.Command{Kind: "open", Route: opened.Screen.List.Rows[index].Destination, Connection: connected.Connection})
+	if actions := opened.Screen.Actions; len(actions) != 2 || actions[0].ID != "landscape" || actions[1].ID != "reset" {
+		t.Fatalf("orientation actions = %+v", actions)
+	}
+	command := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
+		Revision: 1, Action: "landscape", RequestID: "landscape", Values: map[string]string{"sample": "Keep this draft"}}
+	send(command)
+	command.Kind = "complete"
+	admitted := send(command)
+	if admitted.ServiceID == "" || admitted.Response.Service.Orientation.Operation != orientation.Landscape || !admitted.Editor.DraftStored {
+		t.Fatalf("orientation admission or draft storage failed: %+v", admitted)
+	}
+	command.Kind, command.RequestID, command.ServiceID = "service-result", "result", admitted.ServiceID
+	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "App orientation request accepted."}
+	observed := send(command)
+	if observed.Response.Announcement != command.ServiceResult.Message || observed.Editor.Values["sample"] != "Keep this draft" || !observed.Editor.Dirty {
+		t.Fatalf("orientation result or draft mismatch: %+v", observed)
+	}
+}
+
+func TestDemoKeepAwakeThroughBinding(t *testing.T) {
+	if err := Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	send := demoCommand(t)
+	hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+	}}
+	connect := func() nativeui.Reply {
+		connection := send(nativeui.Command{Kind: "hello", Hello: &hello}).Connection
+		return send(nativeui.Command{Kind: "open", Connection: connection, Route: "/features/device"})
+	}
+	if old := connect(); len(old.Screen.Actions) != 2 {
+		t.Fatalf("host without keep-awake got actions: %+v", old.Screen.Actions)
+	}
+	hello.Capabilities[nativeui.CapabilityKeepAwake] = nativeui.SupportAvailable
+	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityKeepAwake: {keepawake.Set}}
+	opened := connect()
+	if len(opened.Screen.Actions) != 4 || opened.ServiceID != "" {
+		t.Fatalf("keep-awake did not discover both explicit actions: %+v", opened)
+	}
+	for _, action := range []struct {
+		id      string
+		enabled bool
+		message string
+	}{
+		{"keep-awake", true, "Keep-awake requested."},
+		{"allow-sleep", false, "Keep-awake released."},
+	} {
+		command := nativeui.Command{Kind: "action", Connection: opened.Connection, Instance: opened.Instance, Revision: 1, RequestID: action.id, Action: action.id}
+		send(command)
+		command.Kind = "complete"
+		admitted := send(command)
+		if admitted.ServiceID == "" || admitted.Response.Service == nil || admitted.Response.Service.KeepAwake == nil ||
+			admitted.Response.Service.KeepAwake.Enabled != action.enabled {
+			t.Fatalf("%s issued a different request: %+v", action.id, admitted)
+		}
+		command.Kind, command.ServiceID, command.RequestID = "service-result", admitted.ServiceID, action.id+"-result"
+		command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+		if observed := send(command); observed.Response.Announcement != action.message {
+			t.Fatalf("%s acknowledgement: %+v", action.id, observed)
+		}
+		command.Kind = "complete"
+		send(command)
 	}
 }
 
@@ -144,8 +240,12 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 		Capabilities: map[nativeui.Capability]nativeui.Support{
 			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
 			nativeui.CapabilityLifecycle: nativeui.SupportAvailable, nativeui.CapabilityNetwork: nativeui.SupportAvailable,
+			nativeui.CapabilityDeviceInfo: nativeui.SupportAvailable,
 		},
-		Operations: map[nativeui.Capability][]string{nativeui.CapabilityNetwork: {network.Status, network.Observe}},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityNetwork:    {network.Status, network.Observe},
+			nativeui.CapabilityDeviceInfo: {string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale},
+		},
 	}})
 	if !hello.AppEvents {
 		t.Fatal("Start did not attach the event owner")
@@ -160,6 +260,29 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 	reply := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/network"})
 	if reply.Screen == nil || !strings.Contains(reply.Screen.Text, "foreground") || !strings.Contains(reply.Screen.Text, "transport: wifi") {
 		t.Fatalf("network screen missed lifecycle or provider status: %+v", reply.Screen)
+	}
+	localeWatch := send(nativeui.Command{Kind: "locale-interest", Connection: hello.Connection}).LocaleWatch
+	if localeWatch == nil || !localeWatch.Active {
+		t.Fatal("Start did not subscribe to locale settings")
+	}
+	snapshot := deviceinfo.Locale{LanguageTag: "fr-CA", TimeZone: "America/Toronto"}
+	send(nativeui.Command{Kind: "locale-change", Connection: hello.Connection, EventGeneration: localeWatch.Generation, LocaleChange: &snapshot})
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/locale"})
+	if !strings.Contains(opened.Screen.Text, "Language fr-CA. Time zone America/Toronto.") {
+		t.Fatalf("locale screen missed the observation: %+v", opened.Screen)
+	}
+	read := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "read", RequestID: "read"}
+	send(read)
+	read.Kind = "complete"
+	shown := send(read)
+	if shown.ServiceID == "" || shown.Response == nil || shown.Response.Service == nil ||
+		shown.Response.Service.DeviceInfo == nil || shown.Response.Service.DeviceInfo.Operation != deviceinfo.ReadLocale {
+		t.Fatalf("locale read was not admitted: %+v", shown)
+	}
+	read.Kind, read.RequestID, read.ServiceID, read.Revision = "service-result", "observed", shown.ServiceID, 2
+	read.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &snapshot}}
+	if got := send(read).Response.Announcement; got != "Language fr-CA. Time zone America/Toronto." {
+		t.Fatalf("one-shot locale read = %q", got)
 	}
 	if err := Stop(); err != nil {
 		t.Fatal(err)
@@ -183,6 +306,7 @@ func TestDeviceSnapshotText(t *testing.T) {
 		{deviceinfo.Result{Info: &deviceinfo.Info{}}, "app unknown"},
 		{deviceinfo.Result{Battery: &deviceinfo.Battery{LevelKnown: true, Level: 42, State: deviceinfo.Charging, PowerSource: deviceinfo.AC}}, "Battery: 42% charging (ac), power save off."},
 		{deviceinfo.Result{Battery: &deviceinfo.Battery{State: deviceinfo.UnknownState, PowerSource: deviceinfo.UnknownSource, PowerSave: true}}, "Battery: unknown unknown (unknown), power save on."},
+		{deviceinfo.Result{Locale: &deviceinfo.Locale{LanguageTag: "und"}}, "Language unknown. Time zone unknown."},
 		{deviceinfo.Result{}, "Device snapshot unavailable."},
 	} {
 		if got := snapshotText(test.result); !strings.Contains(got, test.want) {

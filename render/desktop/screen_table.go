@@ -43,6 +43,7 @@ func (w *screens) tableNodes(p nativeframe.PaneView, sheet bool) []Node {
 	})
 	rows.table = &screenTable{TableView: view, name: p.Heading,
 		activate: func(id string) { w.controller.OpenTableRow(p.Level, p.Key, id) }}
+	rows.rowID = func(row int) string { return view.Rows[row].ID }
 	if sheet {
 		rows = rows.Height(240)
 	}
