@@ -58,6 +58,9 @@ class CameraPermission {
         int[] received;
         void permissionsResult(int[] grants) { calls++; received=grants; }
     }
+    static class BluetoothLE {
+        void permissionsResult(int code,int[] grants) {}
+    }
     static class JSON { static String object(String key,String value) { return value; } }
     static class Context {
         PackageManager manager=new PackageManager();
@@ -81,6 +84,7 @@ class CameraPermission {
     final DeviceLocation location=new DeviceLocation();
     final CalendarEvents calendar=new CalendarEvents();
     final DocumentScan documentScan=new DocumentScan();
+    final BluetoothLE bluetoothLE=new BluetoothLE();
     final Host host=new Host();
     Runnable permissionGranted;
     Consumer<Uri> picked;

@@ -93,6 +93,7 @@ type rawScreen struct {
 	} `json:"form"`
 	Text        string            `json:"text"`
 	Progress    *json.RawMessage  `json:"progress"`
+	RichText    *json.RawMessage  `json:"richText"`
 	FilePreview *json.RawMessage  `json:"filePreview"`
 	Images      []json.RawMessage `json:"images"`
 	Attachments []json.RawMessage `json:"attachments"`
@@ -276,6 +277,8 @@ func structure(raw rawScreen) *outline {
 		out.Content = "file-preview"
 	case raw.Text != "":
 		out.Content = "text"
+	case raw.RichText != nil:
+		out.Content = "rich-text"
 	case len(raw.Components) != 0:
 		out.Content = "components"
 	case raw.Progress != nil:

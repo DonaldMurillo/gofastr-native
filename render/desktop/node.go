@@ -34,6 +34,7 @@ const (
 	paragraphNode
 	scrollNode
 	mediaNode
+	gridNode
 	progressNode
 )
 
@@ -41,17 +42,24 @@ const (
 // when application state changes. Give interactive nodes distinct keys that
 // stay the same when a node moves within the window.
 type Node struct {
-	kind     nodeKind
-	key      string
-	width    int
-	height   int
-	padding  int
-	gap      int
-	ratio    int
-	children []Node
-	value    any
-	card     *mediaCard
-	dropFile func(path string)
+	kind                  nodeKind
+	key                   string
+	width                 int
+	height                int
+	padding               int
+	gap                   int
+	ratio                 int
+	children              []Node
+	value                 any
+	card                  *mediaCard
+	bold                  []textRun // bold byte ranges in a read-only text area
+	dropFile              func(path string)
+	help                  string
+	returnFocus           string
+	listRow, listSelected bool
+	// Shared lists that reorder keep accessible row identities across moves.
+	rowID       func(index int) string
+	activateRow func(index int)
 }
 
 // HStack lays out children left to right, with a gap in logical pixels.
@@ -140,6 +148,7 @@ type Field struct {
 	// Enter. Change is not called. A read-only TextArea is how a long
 	// passage, such as a log, scrolls without a Scroll container.
 	ReadOnly bool
+	secure   bool
 	Change   func(string)
 	Submit   func()
 }

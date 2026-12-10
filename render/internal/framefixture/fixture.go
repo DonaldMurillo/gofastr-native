@@ -42,6 +42,10 @@ type Fixture struct {
 	// NoArchived leaves the disabled Archived row out of the notes list,
 	// so a list without notes has no rows.
 	NoArchived bool
+	// Sections groups the Notes rows and enables a row action that reverses
+	// their order.
+	Sections   bool
+	RowApplied string
 	// OldTag adds Old to a note's tags. RetiredOldTag disables it, so a
 	// draft kept with Old reopens on an option that can no longer be
 	// chosen.
@@ -84,7 +88,9 @@ func New(t testing.TB) *Fixture {
 		}
 		return screen
 	}
+	grid := gridRoute(f)
 	app, err := nativeui.New("/",
+		grid,
 		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			rows := []nativeui.Row{}
 			for _, id := range f.Order {
@@ -97,6 +103,18 @@ func New(t testing.TB) *Fixture {
 			if !f.NoArchived {
 				rows = append(rows, nativeui.Row{ID: "x", Title: "Archived", Disabled: true, Destination: "/notes/x"})
 			}
+			list := &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}
+			if f.Sections {
+				for i := range rows {
+					rows[i].TrailingActions = []nativeui.RowAction{{ID: "reverse", Label: "Reverse"}}
+				}
+				first := min(1, len(rows))
+				list.Rows = nil
+				list.Sections = []nativeui.ListSection{
+					{ID: "first", Header: "First", Rows: rows[:first]},
+					{ID: "rest", Header: "Rest", Rows: rows[first:]},
+				}
+			}
 			return tabbed("notes", nativeui.Screen{Title: "Notes", Prompt: "On this device", LargeTitle: true,
 				Actions: []nativeui.Action{
 					{ID: "new", Label: "New note", Icon: nativeui.IconCompose, Shortcut: "Ctrl+N"},
@@ -104,8 +122,13 @@ func New(t testing.TB) *Fixture {
 					{ID: "share", Label: "Share list", Shortcut: "Ctrl+S"},
 					{ID: "broken", Label: "Fail"},
 				},
-				List: &nativeui.List{Header: "All notes", Footer: fmt.Sprintf("%d notes", len(f.Order)), Rows: rows}}), nil
+				List: list}), nil
 		}, Actions: map[string]nativeui.Handle{
+			"reverse": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				f.RowApplied = request.Values["row"]
+				slices.Reverse(f.Order)
+				return nativeui.Result{}, nil
+			},
 			"new": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/notes/new"}}, nil
 			},
@@ -357,6 +380,51 @@ func New(t testing.TB) *Fixture {
 	}
 	f.app = app
 	return f
+}
+
+func gridRoute(f *Fixture) nativeui.Route {
+	var mu sync.Mutex
+	reversed := false
+	return nativeui.Route{Path: "/grid/{mode}", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		rows := []nativeui.Row{
+			{ID: "alpha", Title: "Alpha & Sons", Subtitle: "First tile", Destination: "/row/r1"},
+			{ID: "locked", Title: "Locked tile", Disabled: true},
+			{ID: "beta", Title: "Beta", Destination: "/row/r1"},
+			{ID: "gamma", Title: "Gamma", Destination: "/row/r2"},
+			{ID: "delta", Title: "Delta"},
+			{ID: "epsilon", Title: "Epsilon"},
+		}
+		columns := 4
+		mu.Lock()
+		if reversed {
+			slices.Reverse(rows)
+			columns = 3
+		}
+		mu.Unlock()
+		list := &nativeui.List{Grid: &nativeui.GridLayout{Columns: columns}, Rows: rows}
+		if request.Params["mode"] == "pick" {
+			list.Selection = &nativeui.Selection{Key: "picked", Maximum: 2}
+		} else {
+			for i := range rows {
+				rows[i].Disabled = rows[i].Disabled || rows[i].Destination == ""
+			}
+		}
+		return nativeui.Screen{Title: "Grid fixture", List: list, Actions: []nativeui.Action{
+			{ID: "reflow", Label: "Reflow", Primary: true},
+			{ID: "gridCount", Label: "Count"},
+		}}, nil
+	}, Actions: map[string]nativeui.Handle{
+		"reflow": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			mu.Lock()
+			reversed = !reversed
+			mu.Unlock()
+			return nativeui.Result{}, nil
+		},
+		"gridCount": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+			f.Counted = request.Values["picked"]
+			return nativeui.Result{}, nil
+		},
+	}}
 }
 
 // Start opens the runtime with drafts kept under dataDir, as the Notes

@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
@@ -45,6 +47,7 @@ type gpuWindow struct {
 	text       gpuTextInput
 	previews   previewTextures
 	appMenu    gpuAppMenu
+	tray       gpuNotificationArea
 	drops      fileDropHost
 }
 
@@ -244,6 +247,11 @@ func (w *gpuWindow) refresh() {
 		w.drag = ""
 	}
 	w.scene.layout(w.scene.size)
+	if w.text.key != "" {
+		if _, ok := w.scene.find(w.text.key); !ok {
+			w.confirmInput()
+		}
+	}
 	if asked {
 		w.scene.request(next.Focus)
 	}
@@ -273,6 +281,7 @@ func (w *gpuWindow) refresh() {
 			w.drag = ""
 		}
 	}
+	w.notificationAreaSync()
 }
 
 // closeRequested reports whether the window closes now. A request goes
@@ -305,6 +314,7 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
+			w.notificationAreaClose()
 			w.appMenuClose()
 			w.closeFileDrops()
 			w.accessibilityClose()
@@ -330,6 +340,9 @@ func (w *gpuWindow) Update() (err error) {
 	x, y := ebiten.CursorPositionF()
 	w.pointer(w.deviceScale.logicalPoint(x, y))
 	w.keyboard()
+	if w.err == nil && w.notificationAreaUpdate() {
+		return ebiten.Termination
+	}
 	if w.err == nil && ebiten.IsWindowVisible() {
 		w.accessibilityUpdate()
 		w.appMenuUpdate()
@@ -631,7 +644,11 @@ func (w *gpuWindow) changeChoice(item placedNode, i int) {
 func (w *gpuWindow) press(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
+		item.rememberGridFocus()
 		item.node.value.(Button).Press()
+		if item.node.returnFocus != "" {
+			w.scene.focus = item.node.returnFocus
+		}
 		w.refresh()
 	}
 }
@@ -698,6 +715,13 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	}
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok {
+		return
+	}
+	if item.grid != nil && w.gridKeys(item, ev) {
+		return
+	}
+	if item.node.listRow && (ev.up || ev.down || ev.home || ev.end) {
+		w.scene.moveListRow(item, ev)
 		return
 	}
 	// Page Up and Page Down scroll the area holding the focus, unless the
@@ -816,10 +840,51 @@ func (w *gpuWindow) dismissDialog(item placedNode) {
 func (w *gpuWindow) pressToggle(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
+		item.rememberGridFocus()
 		toggle := item.node.value.(Toggle)
 		toggle.Change(!toggle.Checked)
 		w.refresh()
 	}
+}
+
+func (w *gpuWindow) gridKeys(item placedNode, ev keyEvents) bool {
+	tile := item.grid
+	var direction nativeframe.GridDirection
+	switch {
+	case ev.left:
+		direction = nativeframe.GridLeft
+	case ev.right:
+		direction = nativeframe.GridRight
+	case ev.up:
+		direction = nativeframe.GridUp
+	case ev.down:
+		direction = nativeframe.GridDown
+	case ev.home:
+		direction = nativeframe.GridFirst
+	case ev.end:
+		direction = nativeframe.GridLast
+	case ev.enter && item.node.kind == checkboxNode && tile.grid.list.Rows[tile.index].Enabled:
+		for _, other := range w.scene.items {
+			if other.grid != nil && other.grid.grid.list == tile.grid.list && other.grid.index == tile.index && other.grid.open {
+				other.node.value.(Button).Press()
+				w.refresh()
+				break
+			}
+		}
+		return true
+	default:
+		return false
+	}
+	index := nativeframe.MoveGridFocus(tile.grid.list.Rows, tile.columns, tile.index, direction)
+	if index >= 0 {
+		for _, other := range w.scene.items {
+			if other.grid != nil && other.grid.grid.list == tile.grid.list && other.grid.index == index && !other.grid.open {
+				w.scene.request(other.node.key)
+				break
+			}
+		}
+	}
+	return true
 }
 
 func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
@@ -841,6 +906,9 @@ func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 		w.selectRow(item, 0)
 	case ev.end:
 		w.selectRow(item, table.Count-1)
+	case ev.enter && item.node.activateRow != nil && table.Selected >= 0 && table.Selected < table.Count:
+		item.node.activateRow(table.Selected)
+		w.refresh()
 	case ev.controlC:
 		w.copyMessage(table.Copy)
 	}

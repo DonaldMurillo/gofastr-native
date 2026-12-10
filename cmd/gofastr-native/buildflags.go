@@ -15,6 +15,7 @@ import (
 type buildFlags struct {
 	fs            *flag.FlagSet
 	networkStatus *bool
+	bluetoothLE   *bool
 	location      *bool
 	locationUsage *string
 	calendar      *bool
@@ -46,6 +47,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 	return &buildFlags{
 		fs:                fs,
 		networkStatus:     fs.Bool("network-status", false, "enable Android network status queries"),
+		bluetoothLE:       fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
 		location:          fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
 		calendar:          fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
@@ -86,7 +88,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		shot:              fs.String("screenshot", "", "screenshot path"),
 		existingApp:       fs.String("app", "", "existing signed iOS device app (doctor only)"),
 		icon:              fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
-		notifyIcon:        fs.Bool("notification-area-icon", false, "show a notification-area icon (--platform windows --renderer native)"),
+		notifyIcon:        fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
 		require:           fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:           fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:              fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
@@ -115,8 +117,8 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--devices is only supported by doctor")
 		return 2
 	}
-	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || *f.renderer != "native") {
-		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows --renderer native")
+	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || (*f.renderer != "native" && *f.renderer != "gpu")) {
+		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
 		return 2
 	}
 	if sub == "doctor" {
@@ -337,6 +339,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
 	a.AndroidDocumentScan = *f.androidDocumentScan
+	a.BluetoothLE = *f.bluetoothLE
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		fmt.Fprintln(stderr, err)
 		return app{}, 2

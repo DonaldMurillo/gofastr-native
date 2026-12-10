@@ -16,9 +16,12 @@ import (
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -34,6 +37,11 @@ type mediaFixture struct {
 }
 
 func openMediaFixture(t *testing.T, live bool) (*window, *mediaFixture) {
+	t.Helper()
+	return openMediaFixtureWithPDF(t, live, nil)
+}
+
+func openMediaFixtureWithPDF(t *testing.T, live bool, decode winhost.PDFDecode) (*window, *mediaFixture) {
 	t.Helper()
 	f := &mediaFixture{}
 	f.version.Store(1)
@@ -51,6 +59,10 @@ func openMediaFixture(t *testing.T, live bool) (*window, *mediaFixture) {
 	thumb.Destination = "/photo"
 	agenda := nativeui.Attachment{ID: "agenda", Name: "Work & home.md", MediaType: "text/markdown", Size: len(mediaTextFixture), Destination: "/agenda"}
 	pdf := nativeui.Attachment{ID: "map", Name: "map.pdf", MediaType: "application/pdf", Size: 42, Destination: "/map"}
+	pdfData := fixtures.TwoPagePDF(450, 300)
+	if decode != nil {
+		pdf.Size = len(pdfData)
+	}
 	photoFile := nativeui.Attachment{ID: photo.ID, Name: "park.jpg", MediaType: "image/jpeg", Size: len(photo.Data), Destination: "/photo"}
 	removed := false
 	app, err := nativeui.NewWithExtensions("/", []extension.Definition{media.Definition()},
@@ -101,8 +113,13 @@ func openMediaFixture(t *testing.T, live bool) (*window, *mediaFixture) {
 			removed = true
 			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
 		}}},
-		nativeui.Route{Path: "/map", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			return nativeui.Screen{Title: "Attachment", FilePreview: &nativeui.FilePreview{File: pdf}}, nil
+		nativeui.Route{Path: "/map", Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			preview := &nativeui.FilePreview{File: pdf}
+			contract, _ := nativeui.RendererContract(ctx)
+			if contract.Capabilities[nativeui.CapabilityPDFPreview] == nativeui.SupportAvailable {
+				preview.PDF = &files.Document{Name: pdf.Name, MediaType: pdf.MediaType, Data: pdfData}
+			}
+			return nativeui.Screen{Title: "Attachment", FilePreview: preview}, nil
 		}},
 		nativeui.Route{Path: "/photo", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Attachment", FilePreview: &nativeui.FilePreview{File: photoFile}, Images: []nativeui.Image{photo}}, nil
@@ -139,7 +156,8 @@ func openMediaFixture(t *testing.T, live bool) (*window, *mediaFixture) {
 		t.Fatal(err)
 	}
 	t.Cleanup(w.close)
-	w.controller = nativeframe.NewController(renderer, binding, w, w.runner)
+	w.pdf.decode = decode
+	w.controller = nativeframe.NewController(rendererWithPDF(decode), binding, w, w.runner)
 	w.update()
 	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
 	w.controller.Start(t.TempDir())
@@ -172,6 +190,11 @@ func mediaKeyDown(t *testing.T, w *window, hwnd, key, flags uintptr) {
 
 func assertMediaPixel(t *testing.T, w *window, p *pane, item *mediaControl) {
 	t.Helper()
+	assertMediaPixelColor(t, w, p, item, mediaInk)
+}
+
+func assertMediaPixelColor(t *testing.T, w *window, p *pane, item *mediaControl, want color.RGBA) {
+	t.Helper()
 	// Ask the HWND's paint path to draw into a DIB so another window on
 	// the desktop cannot cover the sampled pixels.
 	area := clientRect(item.hwnd)
@@ -193,13 +216,14 @@ func assertMediaPixel(t *testing.T, w *window, p *pane, item *mediaControl) {
 	} else {
 		send(item.hwnd, wmPrintClient, dc, 0)
 	}
+	gdi32.NewProc("GdiFlush").Call() // Complete drawing before reading the DIB memory.
 	x, y := area.width()/2, area.height()/2-w.px(8)
 	pixels := unsafe.Slice((*byte)(bits), area.width()*area.height()*4)
 	i := (y*area.width() + x) * 4
 	got := color.RGBA{R: pixels[i+2], G: pixels[i+1], B: pixels[i], A: 255}
 	near := func(channel, want uint8) bool { return int(channel) >= int(want)-4 && int(channel) <= int(want)+4 }
-	if !near(got.R, mediaInk.R) || !near(got.G, mediaInk.G) || !near(got.B, mediaInk.B) {
-		t.Fatalf("preview pixel %v, want %v", got, mediaInk)
+	if !near(got.R, want.R) || !near(got.G, want.G) || !near(got.B, want.B) {
+		t.Fatalf("preview pixel %v, want %v", got, want)
 	}
 }
 
@@ -254,7 +278,7 @@ func TestWindowAttachmentPreviews(t *testing.T) {
 	if focused() != agenda.hwnd {
 		t.Fatal("Tab did not reach the next card")
 	}
-	checkMediaUIA(t, w, agenda.hwnd, func(el *uiaObject) error {
+	checkControlUIA(t, w, agenda.hwnd, func(el *uiaObject) error {
 		return el.check("Work & home.md, "+nativeui.FileDescription("text/markdown", len(mediaTextFixture)), uiaButton, 1)
 	})
 	mediaKeyDown(t, w, agenda.hwnd, 0x09, 0)
