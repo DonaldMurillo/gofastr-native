@@ -248,6 +248,47 @@ and popup controls take precedence. Invoking a shortcut uses the same
 action handler, form values and pending-action guards as the button.
 Bindings live inside the app window.
 
+### Opt-in collection grids
+
+Win32 and Windows GPU advertise `grid/v1`. Set
+`List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
+Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
+columns in narrow panes. Each response can contain up to 128 tiles. Every tile
+needs a unique, stable `Row.ID`. The grid uses the list's title and detail
+text, destination, disabled state, query controls and selection. Screen
+actions receive the same selection value as they do for a list. Swipe actions
+belong to ordinary lists.
+
+Tab moves through enabled controls. The arrow keys move through the grid
+and skip disabled tiles. Home and End focus the first and last enabled
+tiles. Enter opens a tile that has a destination. With collection selection,
+Space toggles the focused tile and **Open** activates its destination.
+Resizing or reading the same collection again keeps focus and selection on
+the same IDs while those tiles remain available.
+
+UI Automation sees each tile as a separate button, or a check box when the
+list has a selection, named by its title and detail text. Neither renderer
+implements the Grid or GridItem pattern, so screen readers do not announce a
+tile's row and column, the grid's size, or the direction an arrow key moved.
+Put what a person needs to tell tiles apart in the title and detail text.
+
+A grid cannot have sections or list reordering.
+
+The screen automatically requires available `grid/v1` when it declares a
+grid. To provide a regular list on other renderers, use the same list
+definition and set Grid only when the negotiated renderer advertises support.
+
+```go
+if contract, ok := nativeui.RendererContract(ctx); ok &&
+	contract.Capabilities[nativeui.CapabilityGrid] == nativeui.SupportAvailable {
+	list.Grid = &nativeui.GridLayout{Columns: 4}
+}
+```
+
+Keep Grid unset when the renderer contract is absent, including legacy
+render calls. A screen that always declares a grid is refused when the
+capability is absent or marked as fallback.
+
 ## Linux: GTK 4
 
 `render/linux` is written in Go over GTK 4, in the same process as the
