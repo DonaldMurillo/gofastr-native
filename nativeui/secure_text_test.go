@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -228,5 +230,109 @@ func TestSecureTextIsOmittedFromPresentationResponse(t *testing.T) {
 	command.Values["note"] = "kept"
 	if reply := wire(t, rt, command); reply.Error != nil || !responded {
 		t.Fatalf("presentation response: %+v", reply)
+	}
+}
+
+func TestSecureTextIsOmittedFromFileAndServiceContinuations(t *testing.T) {
+	for _, kind := range []string{"file", "service", "drop"} {
+		t.Run(kind, func(t *testing.T) {
+			continued := false
+			assertValues := func(request nativeui.Request) {
+				continued = true
+				_, hasValue := request.Values["sample"]
+				_, hasAdmittedValue := request.ServiceValues["sample"]
+				if hasValue || hasAdmittedValue || request.Values["note"] != "updated note" {
+					t.Error("continuation did not receive just the ordinary editor value")
+				}
+			}
+			drop := kind == "drop"
+			app, err := nativeui.New("/items", nativeui.Route{
+				Path: "/items",
+				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					screen := secureTextForm()
+					screen.Actions[0].Commit = false
+					if drop {
+						screen.FileDropAction = "save"
+					}
+					return screen, nil
+				},
+				Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+					input, exists := request.Values["sample"]
+					if drop && exists || !drop && (!exists || input != secureTextSample) {
+						t.Error("the initial action received the wrong secure input")
+					}
+					switch kind {
+					case "file":
+						return nativeui.Result{Files: &nativeui.FileRequest{ID: "work", Pick: &files.Pick{Title: "Open", MaxBytes: 16}}}, nil
+					case "drop":
+						return nativeui.Result{Files: &nativeui.FileRequest{ID: "work", StreamPick: &files.StreamPick{Title: "Open", MaxBytes: 16}}}, nil
+					default:
+						return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "work", Clipboard: &sharing.Clipboard{Text: "Copy"}}}, nil
+					}
+				}},
+				Files: map[string]nativeui.FileRespond{"work": func(_ context.Context, request nativeui.Request, _ nativeui.FileResult) (nativeui.Result, error) {
+					assertValues(request)
+					return nativeui.Result{}, nil
+				}},
+				Services: map[string]nativeui.ServiceRespond{"work": func(_ context.Context, request nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
+					assertValues(request)
+					return nativeui.Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			caps := allCapabilities()
+			caps[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
+			hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "win32", Capabilities: caps}
+			if drop {
+				hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileDropOperation}}
+			}
+			connected := wire(t, rt, nativeui.Command{Kind: "hello", Hello: hello})
+			if connected.Error != nil {
+				t.Fatal(connected.Error)
+			}
+			opened := wire(t, rt, nativeui.Command{Kind: "open", Connection: connected.Connection, Route: "/items"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			command := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
+				Action: "save", RequestID: "request", Revision: 1, FileDrop: drop, Values: map[string]string{"sample": secureTextSample}}
+			if reply := wire(t, rt, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			admitted := wire(t, rt, command)
+			if admitted.Error != nil {
+				t.Fatal(admitted.Error)
+			}
+			command.RequestID = "result"
+			command.Values["note"] = "updated note"
+			switch kind {
+			case "file", "drop":
+				if admitted.FileID == "" {
+					t.Fatal("file effect was not admitted")
+				}
+				command.Kind, command.FileID = "file-result", admitted.FileID
+				command.FileResult = &nativeui.FileResult{Status: nativeui.EffectCompleted,
+					File: &files.Document{Name: "note.txt", MediaType: "text/plain"}}
+				if drop {
+					command.FileResult = &nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+			case "service":
+				if admitted.ServiceID == "" {
+					t.Fatal("service effect was not admitted")
+				}
+				command.Kind, command.ServiceID = "service-result", admitted.ServiceID
+				command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+			}
+			if reply := wire(t, rt, command); reply.Error != nil || continued == drop {
+				t.Fatalf("settlement: error=%v continuation=%t", reply.Error, continued)
+			}
+		})
 	}
 }

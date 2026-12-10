@@ -116,13 +116,16 @@ unavailable, and a read-only field can take focus. Both refuse edits.
 
 Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
 mask committed text, allow keyboard paste and block copy, cut and reveal.
-Other renderers refuse the form. The accessibility element identifies the
-input as a password field and omits its value.
+Windows GPU takes direct keyboard characters without opening an input-method
+composition session. Other renderers refuse the form. The accessibility
+element identifies the input as a password field and omits its value.
 
 Enter the value again when reopening the form. An explicit action receives
-the value in `Request.Values` and a successful submission clears the input.
-The value stays out of checkpoints, saved baselines, drafts, inspection,
-traces and device or presentation continuations. A draft still recovers the
+the value in `Request.Values`. The renderer clears the input when Go accepts
+the action. If settlement later reports an unknown outcome, the input stays
+empty. The value stays out of checkpoints, saved baselines, drafts,
+inspection, traces, file-drop actions, and file, service or presentation
+continuations. A draft still recovers the
 other fields. Keep submitted values out of application logs, returned
 messages and any application storage that should exclude them. Masking
 changes the display. The live control and submitted request hold plaintext

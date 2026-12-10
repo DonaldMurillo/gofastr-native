@@ -1021,12 +1021,13 @@ and the Gallery's **Secure text field**.
 
 Both regular Windows Gallery builds passed. The private-desktop Win32 test
 checked the password style and native UI Automation value protection. The
-Windows GPU test checked the mask, input method context, copy and cut path,
-and UI Automation provider directly. Both fixtures checked required input,
-submission, clearing and draft recovery across close and reopen. A portable
-runtime test inspected the on-disk draft before and during submission.
-Manual clipboard, keyboard and screen-reader checks and an end-to-end GPU
-UI Automation client check are **NOT RUN**.
+portable GPU tests cover masking, direct character input, refusal to start a
+composition session, copy and cut protection, and the accessibility
+snapshot. A Windows-only provider test checks UI Automation password
+properties. Portable controller and runtime tests cover action admission,
+clearing, draft recovery, checkpoints, file drops, and file and service
+continuations. Manual clipboard, keyboard, input-method and screen-reader
+checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
 
 ### Live updates
 
