@@ -20,6 +20,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android screens can open HTTP and HTTPS links through `browser/v1`
   when an installed browser supports Custom Tabs. See
   [in-app browsing](docs/android.md#in-app-browsing).
+- Native Android apps can subscribe to [foreground accelerometer and gyroscope
+  samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
+  availability under `motion/v1`.
 - Android 17 supports choosing names or multiple contacts with phone, email,
   postal address, and organization fields. Older Android versions can pick a
   single postal address when a provider supports it. Go apps can query
@@ -29,6 +32,10 @@ This repository holds two Go modules, tagged separately:
   one-time products. Use `play-billing-libraries` to prepare the dependencies
   and pass `--play-billing-config` and `--play-billing-libraries` when building.
   See [in-app purchases](docs/iap.md).
+- Native Android apps can opt in to named one-shot and periodic jobs with
+  independent schedule status and cancellation. Jobs can require a network
+  connection, an unmetered connection, or charging. See
+  [named background jobs](docs/background-refresh.md#named-jobs-on-android).
 - Native Android apps built with `--calendar` can check calendar permission,
   read events within a bounded date range, list writable calendars, and add
   events directly. See [calendar events](docs/calendar-events.md).
@@ -53,6 +60,9 @@ This repository holds two Go modules, tagged separately:
 - The UIKit barcode scanner can scan an image selected from Photos without
   camera or photo-library permission. Go apps can discover and request an
   explicit scan mode. See [barcode scanner](docs/scanner.md).
+- WebView screens can scan barcodes in a selected JPEG or PNG through
+  `scanner/v1` when the browser provides barcode detection. See
+  [selected-image scanning](docs/scanner.md#webview-selected-images).
 - The UIKit renderer reads `network/v1` and `deviceinfo/v1` snapshots
   (connection, transport and metered state; device family, OS version,
   locale, app version and battery) with no permission or build flag. See
@@ -249,6 +259,8 @@ This repository holds two Go modules, tagged separately:
 - Windows GPU screens can preview pages of bounded PDF attachments.
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
+- Windows GPU screens can open the system print dialog for a PDF through
+  `print/v1`. Notes offers Print PDF on eligible attachments.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.
@@ -273,6 +285,8 @@ This repository holds two Go modules, tagged separately:
 - Native Windows apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
   close through the app's existing draft and dialog checks.
+- Win32 screens can add declared actions to the notification-area icon's
+  menu through `Screen.NotificationAreaMenu`. Notes offers Save note.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
