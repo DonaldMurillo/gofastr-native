@@ -57,7 +57,10 @@ func Run(app App) error {
 
 func (w *window) bindController(dir string) {
 	w.files = &fileWindow{window: w, dataDir: dir}
-	r := renderer
+	if winhost.PDFAvailable() {
+		w.pdf.decode = winhost.DecodePDF
+	}
+	r := rendererWithPDF(w.pdf.decode)
 	r.FileDrop = winhost.ShellDropsAvailable()
 	w.controller = nativeframe.NewController(r, w.app, w.files, w.runner)
 }

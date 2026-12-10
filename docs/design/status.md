@@ -1066,6 +1066,20 @@ an unavailable message. A linked card exposes a named button with UI
 Automation Invoke. A passive image exposes its alternative text and the
 image role. The preview text exposes its name and read-only value.
 
+Win32 advertises `pdf-preview/v1` when the Windows PDF APIs are available.
+The same sheet offers **Preview PDF**, **Previous page** and **Next page**
+for app-provided PDF bytes. Win32 and Windows GPU share the in-memory
+decoder and [its source and raster limits](../files-services.md#pdf-previews-on-windows).
+Closing the sheet or replacing its document cancels the render and drops
+its result.
+
+On Windows 10, a private-desktop fixture rendered both pages of a PDF and
+checked the pixels, page buttons, editor draft, selection and focus after
+closing the sheet. It also checked cancellation after closing the sheet or
+owner window and verified that a late page did not reach a reopened sheet.
+Interactive and assistive technology checks for Win32 PDF previews were
+NOT RUN.
+
 On Windows 10, `TestWindowAttachmentPreviews` drove an app fixture with
 preloaded attachments through real Win32 controls. It checked thumbnail
 and full preview pixels, a click at the edge of a thumbnail, Tab, Enter,

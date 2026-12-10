@@ -17,6 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -302,7 +303,7 @@ func (w *screens) wideAt() bool { return w.width == 0 || w.width >= splitWidth }
 func (w *screens) build() View {
 	w.wide = w.wideAt()
 	frame := w.controller.Frame(w.wide)
-	if w.pdf != nil && !ownsPDF(frame, w.pdf.pane, w.pdf.document) {
+	if w.pdf != nil && !winhost.OwnsPDF(frame, w.pdf.pane, w.pdf.document) {
 		w.clearPDF()
 	}
 	w.forgetTyped(frame)
