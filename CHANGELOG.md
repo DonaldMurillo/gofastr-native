@@ -207,6 +207,9 @@ This repository holds two Go modules, tagged separately:
   previews from shared screens and `gofastr.media/v1`, which Notes uses.
   Cards open a preview sheet and return focus when it closes. Files without
   a supported preview still show their name, type and size.
+- Windows GPU screens can preview pages of bounded PDF attachments.
+  Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
+  `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.

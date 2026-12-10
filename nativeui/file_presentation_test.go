@@ -53,15 +53,32 @@ func TestPDFPreviewMatchesDocument(t *testing.T) {
 	if err := validateFilePreview(FilePreview{File: file, PDF: &pdf}); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []files.Document{
-		{Name: "elsewhere.pdf", MediaType: pdf.MediaType, Data: pdf.Data},
-		{Name: pdf.Name, MediaType: "image/png", Data: pdf.Data},
-		{Name: pdf.Name, MediaType: pdf.MediaType, Data: make([]byte, files.MaxBytes+1)},
-		{Name: pdf.Name, MediaType: pdf.MediaType},
+	for _, test := range []struct {
+		name   string
+		change func(*FilePreview)
+	}{
+		{"different name", func(p *FilePreview) { p.PDF.Name = "elsewhere.pdf" }},
+		{"different MIME type", func(p *FilePreview) { p.File.MediaType = "text/plain" }},
+		{"non-PDF MIME type", func(p *FilePreview) {
+			p.File.MediaType, p.PDF.MediaType = "image/png", "image/png"
+		}},
+		{"different length", func(p *FilePreview) { p.File.Size++ }},
+		{"oversized", func(p *FilePreview) {
+			p.PDF.Data = make([]byte, files.MaxBytes+1)
+			p.File.Size = len(p.PDF.Data)
+		}},
+		{"empty", func(p *FilePreview) {
+			p.PDF.Data, p.File.Size = nil, 0
+		}},
 	} {
-		if err := validateFilePreview(FilePreview{File: file, PDF: &bad}); err == nil {
-			t.Errorf("accepted PDF preview %q (%s, %d bytes)", bad.Name, bad.MediaType, len(bad.Data))
-		}
+		t.Run(test.name, func(t *testing.T) {
+			document := pdf
+			preview := FilePreview{File: file, PDF: &document}
+			test.change(&preview)
+			if err := validateFilePreview(preview); err == nil || err.Error() != "nativeui: invalid PDF preview document" {
+				t.Fatalf("got %v, want invalid PDF document", err)
+			}
+		})
 	}
 	decoder := json.NewDecoder(strings.NewReader(`{"pdf":{"path":"sample.pdf","url":"https://example.invalid/sample.pdf"}}`))
 	decoder.DisallowUnknownFields()

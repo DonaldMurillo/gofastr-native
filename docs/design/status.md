@@ -1510,6 +1510,9 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   and displays supplied text as plain text, including Markdown source. It
   decodes images as they come into view and keeps at most 16 preview textures.
   Files without a supported preview show their metadata and a fallback message.
+  Windows Go tests checked text previews, PDF fallback, accessibility semantics,
+  removal, and the retained draft and list selection. OS picker use, screen-reader
+  listening, and macOS and Linux window runs of the attachment cards: NOT RUN.
 - Windows GPU can render an authorized PDF from `FilePreview.PDF`. **Preview
   PDF** starts a Windows.Data.Pdf worker. The window displays one bounded
   raster page at a time and discards results after the preview closes or

@@ -23,7 +23,7 @@ func testDirectXPreviews() error {
 	if err != nil {
 		return err
 	}
-	w := newScreens(app, dir, func(work func() func()) { work()() }, nil, nil)
+	w := newScreens(app, dir, func(work func() func()) { work()() }, nil, nil, platformPDFDecoder())
 	w.view()
 	defer w.controller.Shutdown()
 	defer w.clearPDF()

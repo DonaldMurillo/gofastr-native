@@ -61,9 +61,13 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err != nil {
 		return err
 	}
-	w := newScreens(app, dir, nil, nil, platformFileDialog())
+	w := newScreens(app, dir, nil, nil, platformFileDialog(), platformPDFDecoder())
 	w.services = platformServices()
-	err = Run(ctx, w.view, w.updates)
+	return w.runWindow(ctx, Run)
+}
+
+func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
+	err := run(ctx, w.view, w.updates)
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
@@ -162,8 +166,8 @@ const splitWidth = 360 + 480
 
 // newScreens makes the window's state. run and after default to a
 // goroutine and time.AfterFunc; tests pass their own.
-func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, chooseFile fileDialog) *screens {
-	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialog: chooseFile, typed: map[string]string{}, decodePDF: platformPDFDecoder()}
+func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, chooseFile fileDialog, decodePDF pdfDecoder) *screens {
+	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialog: chooseFile, typed: map[string]string{}, decodePDF: decodePDF}
 	if w.after == nil {
 		w.after = func(delay time.Duration, run func()) func() bool { return time.AfterFunc(delay, run).Stop }
 	}
