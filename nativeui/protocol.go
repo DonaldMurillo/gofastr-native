@@ -60,6 +60,9 @@ const (
 	CapabilityPush           Capability = "push/v1"
 )
 
+// CapabilityRepeatingNotifications supports opt-in schedules with a fixed repeat interval.
+const CapabilityRepeatingNotifications Capability = "repeating-notifications/v1"
+
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
 	CapabilitySpeechRecognition Capability = "speech-recognition/v1"
@@ -153,6 +156,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: file drop requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: multi-file import requires streamed files")
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -219,8 +226,8 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
-	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true, CapabilityRichText: true,
-	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityScanner: true,
+	CapabilityNotifications: true, CapabilityNumberField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySpeechRecognition: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 }

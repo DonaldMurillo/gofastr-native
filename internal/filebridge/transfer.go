@@ -113,6 +113,7 @@ type Transfer struct {
 	accept   func(string, string) error
 	maxBytes int64
 	imported *Handle
+	multi    *multiImport
 
 	open    func(context.Context) (io.ReadCloser, error)
 	source  io.ReadCloser
@@ -122,11 +123,27 @@ type Transfer struct {
 	failed  bool
 }
 
+type multiImport struct {
+	maxFiles      int
+	maxTotalBytes int64
+	totalBytes    int64
+	finished      []*Handle
+	borrowed      bool
+}
+
 var transfers sync.Map
 
 func ClaimImport(id string, maxBytes int64, accept func(string, string) error) *Transfer {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &Transfer{ctx: ctx, cancel: cancel, maxBytes: maxBytes, accept: accept}
+	transfers.Store(id, t)
+	return t
+}
+
+func ClaimMultiImport(id string, maxFiles int, maxBytes, maxTotalBytes int64, accept func(string, string) error) *Transfer {
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &Transfer{ctx: ctx, cancel: cancel, maxBytes: maxBytes, accept: accept,
+		multi: &multiImport{maxFiles: maxFiles, maxTotalBytes: maxTotalBytes}}
 	transfers.Store(id, t)
 	return t
 }
@@ -162,7 +179,7 @@ func Cancel(id string) {
 	}
 }
 
-// Release removes the adapter's access and discards any unclaimed snapshot.
+// Release removes the adapter's access and discards snapshots it still owns.
 func Release(id string) {
 	value, found := transfers.LoadAndDelete(id)
 	if !found {
@@ -177,6 +194,12 @@ func Release(id string) {
 	clean := func() {
 		t.imported.Close()
 		t.imported = nil
+		if t.multi != nil {
+			for _, handle := range t.multi.finished {
+				handle.Close()
+			}
+			t.multi.finished = nil
+		}
 		t.mu.Unlock()
 	}
 	if t.mu.TryLock() {
@@ -201,11 +224,17 @@ func BeginImport(id, directory, name, mediaType string) error {
 	if t.accept == nil || t.imported != nil || t.failed || t.ctx.Err() != nil {
 		return ErrUnavailable
 	}
+	if t.multi != nil && (t.ready.Load() || len(t.multi.finished) >= t.multi.maxFiles) {
+		t.failed = true
+		return errTransfer
+	}
 	if err := t.accept(name, mediaType); err != nil {
+		t.failed = t.multi != nil
 		return err
 	}
 	file, err := scratchFile(directory)
 	if err != nil {
+		t.failed = t.multi != nil
 		return errTransfer
 	}
 	t.imported = &Handle{info: Info{Name: name, MediaType: mediaType}, blob: &blob{file: file}}
@@ -227,6 +256,10 @@ func WriteImport(id string, data []byte) error {
 		t.failed = true
 		return errTransfer
 	}
+	if t.multi != nil && int64(len(data)) > t.multi.maxTotalBytes-t.multi.totalBytes {
+		t.failed = true
+		return errTransfer
+	}
 	n, err := t.imported.blob.file.Write(data)
 	// os.File.Write reports an error whenever it writes fewer bytes.
 	if err != nil {
@@ -234,6 +267,9 @@ func WriteImport(id string, data []byte) error {
 		return errTransfer
 	}
 	t.imported.info.Size += int64(n)
+	if t.multi != nil {
+		t.multi.totalBytes += int64(n)
+	}
 	return nil
 }
 
@@ -249,6 +285,11 @@ func FinishImport(id string) error {
 	if t.imported == nil || t.ready.Load() || t.failed || t.ctx.Err() != nil {
 		return ErrUnavailable
 	}
+	if t.multi != nil {
+		t.multi.finished = append(t.multi.finished, t.imported)
+		t.imported = nil
+		return nil
+	}
 	t.ready.Store(true)
 	return nil
 }
@@ -257,12 +298,52 @@ func FinishImport(id string) error {
 func (t *Transfer) TakeImport() *Handle {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.ready.Load() || t.ctx.Err() != nil {
+	if t.multi != nil || !t.ready.Load() || t.ctx.Err() != nil {
 		return nil
 	}
 	file := t.imported
 	t.imported = nil
 	return file
+}
+
+// FinishMultiImport marks the whole selection ready after every file finished.
+func FinishMultiImport(id string) error {
+	t, err := lookup(id)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.multi == nil || len(t.multi.finished) == 0 || t.imported != nil || t.ready.Load() || t.failed || t.ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	t.ready.Store(true)
+	return nil
+}
+
+// BorrowMultiImport gives the continuation the ordered snapshots once. The
+// transfer owns the snapshots until settlement and can still revoke them.
+func (t *Transfer) BorrowMultiImport() []*Handle {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.multi == nil || t.multi.borrowed || !t.ready.Load() || t.failed || t.ctx.Err() != nil {
+		return nil
+	}
+	t.multi.borrowed = true
+	return t.multi.finished
+}
+
+// SettleMultiImport ends the transfer and passes ownership to the borrower
+// if the host has not released it. On failure the caller must release the ID.
+func (t *Transfer) SettleMultiImport(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.multi == nil || !t.multi.borrowed || t.ctx.Err() != nil || !transfers.CompareAndDelete(id, t) {
+		return false
+	}
+	t.multi.finished = nil
+	t.cancel()
+	return true
 }
 
 // ReadExport fills a buffer supplied by the host. Zero bytes with no error
