@@ -844,7 +844,9 @@ Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
 (`info`, `battery`, `locale`). Keep-awake calls `SetThreadExecutionState` on
 the owning UI thread with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED`
 and releases with `ES_CONTINUOUS` on explicit release, screen departure, modal
-sheet coverage, window close, or shutdown; in-place refreshes retain ownership.
+sheet coverage, split-view narrowing, minimizing or hiding the window, window
+close, or shutdown; in-place refreshes and losing focus without minimizing
+retain ownership, while restoring a minimized window requires a new request.
 Device-info snapshots read `RtlGetVersion`, non-placeholder SMBIOS make/model
 when present, `GetSystemPowerStatus` (reporting `levelKnown=false`, `level=0`,
 `state="unknown"` on no-battery desktops), `GetUserDefaultLocaleName`, and
@@ -867,6 +869,24 @@ submission of live editor text, and rejection after screen, owner, command,
 or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
+
+Win32 advertises `secondary-windows/v1`. Gallery's **Open draft in new
+window** button uses `Action.WindowRoute` to open its draft form in a
+secondary window. Both windows share one Go app lifecycle. Each window
+has its own runtime connection, screen stack, and dialog owner. Closing
+the secondary window ends its connection and leaves the primary
+window open. A draft key can have only one window owner at a time.
+The notification-area icon and its menu stay with the primary window, so a
+secondary window's `NotificationAreaMenu` entries do not appear.
+
+A private Windows desktop fixture is the only test for these Win32 window
+decisions. It checks that the app opens at most one secondary window, refuses
+a different route while that window is open, and restores the existing window
+when asked for the same route. It checks that closing the primary window prompts
+the secondary editor first, and that Keep Editing cancels the close.
+The fixture also checks file chooser ownership, failed opens, draft recovery,
+and app shutdown. Physical keyboard and mouse input, UI Automation, and
+screen-reader checks for secondary windows were NOT RUN.
 
 Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and

@@ -406,3 +406,140 @@ func TestKeepAwakeCancelledOnClosedOrBackgroundScreenAndHostFailure(t *testing.T
 		t.Fatalf("Shutdown did not retry releasing keep-awake: %v", awakeCalls)
 	}
 }
+
+func TestKeepAwakeWideSheetNonNavigableAndWindowVisibility(t *testing.T) {
+	t.Run("modal sheet over navigable wide pane releases keep-awake", func(t *testing.T) {
+		f := newDeviceAppFixture(t)
+		var awakeCalls []bool
+		surface := &serviceSurface{services: DesktopServices{
+			KeepAwake: func(enabled bool) bool {
+				awakeCalls = append(awakeCalls, enabled)
+				return true
+			},
+		}}
+		c := NewController(testRenderer, f.toApp(nil), surface, inline)
+		c.Start(t.TempDir())
+		defer c.Shutdown()
+		c.Frame(true)
+
+		// Root "/" has a List (navigable) at stack[0]. Opening a modal sheet puts
+		// the sheet at stack[1] with sheetAt == 1 while wide == true.
+		c.Action(0, "awake")
+		if !slices.Equal(awakeCalls, []bool{true}) {
+			t.Fatalf("expected enable on navigable root, got %v", awakeCalls)
+		}
+		c.Action(0, "sheet")
+		if !slices.Equal(awakeCalls, []bool{true, false}) {
+			t.Fatalf("modal sheet over navigable wide pane did not release keep-awake: %v", awakeCalls)
+		}
+	})
+
+	t.Run("pushing over non-navigable screen in wide window releases keep-awake", func(t *testing.T) {
+		var rt *nativeui.Runtime
+		var awakeCalls []bool
+		settle := func(_ context.Context, _ nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
+			return nativeui.Result{Announcement: outcome.Message}, nil
+		}
+		uiApp, err := nativeui.New("/",
+			nativeui.Route{
+				Path: "/",
+				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					return nativeui.Screen{
+						Title: "Plain", Text: "Not navigable",
+						Actions: []nativeui.Action{
+							{ID: "awake", Label: "Keep awake"},
+							{ID: "next", Label: "Next"},
+						},
+					}, nil
+				},
+				Actions: map[string]nativeui.Handle{
+					"awake": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+						return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "awake", KeepAwake: &keepawake.Request{Enabled: true}}}, nil
+					},
+					"next": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+						return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/next"}}, nil
+					},
+				},
+				Services: map[string]nativeui.ServiceRespond{"awake": settle},
+			},
+			nativeui.Route{
+				Path: "/next",
+				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					return nativeui.Screen{Title: "Next", Text: "Covers root"}, nil
+				},
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := App{
+			Name: "Plain", ID: "dev.example.plain",
+			Start: func(string) error {
+				var err error
+				rt, err = nativeui.NewRuntime(uiApp, nativeui.RuntimeOptions{})
+				return err
+			},
+			Stop:    func() error { return nil },
+			Root:    func() string { return uiApp.Root() },
+			Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
+		}
+		surface := &serviceSurface{services: DesktopServices{
+			KeepAwake: func(enabled bool) bool {
+				awakeCalls = append(awakeCalls, enabled)
+				return true
+			},
+		}}
+		c := NewController(testRenderer, app, surface, inline)
+		c.Start(t.TempDir())
+		defer c.Shutdown()
+		c.Frame(true)
+
+		c.Action(0, "awake")
+		if !slices.Equal(awakeCalls, []bool{true}) {
+			t.Fatalf("expected enable on plain root, got %v", awakeCalls)
+		}
+		c.Action(0, "next")
+		if !slices.Equal(awakeCalls, []bool{true, false}) {
+			t.Fatalf("pushing over non-navigable screen in wide window did not release keep-awake: %v", awakeCalls)
+		}
+	})
+
+	t.Run("minimizing or hiding window releases keep-awake and restore does not re-acquire", func(t *testing.T) {
+		f := newDeviceAppFixture(t)
+		var awakeCalls []bool
+		surface := &serviceSurface{services: DesktopServices{
+			KeepAwake: func(enabled bool) bool {
+				awakeCalls = append(awakeCalls, enabled)
+				return true
+			},
+		}}
+		c := NewController(testRenderer, f.toApp(nil), surface, inline)
+		c.Start(t.TempDir())
+		defer c.Shutdown()
+
+		c.Action(0, "awake")
+		if !slices.Equal(awakeCalls, []bool{true}) {
+			t.Fatalf("expected enable, got %v", awakeCalls)
+		}
+		c.SetWindowVisible(false)
+		c.SetWindowVisible(false) // idempotent
+		if !slices.Equal(awakeCalls, []bool{true, false}) {
+			t.Fatalf("hiding window did not release keep-awake once: %v", awakeCalls)
+		}
+		// Requests arriving while hidden settle as cancelled without enabling.
+		callsBefore := len(f.calls)
+		c.Action(0, "awake")
+		if len(f.calls) != callsBefore+1 || f.calls[len(f.calls)-1].Status != nativeui.EffectCancelled || len(awakeCalls) != 2 {
+			t.Fatalf("hidden window admitted keep-awake: outcome=%+v calls=%v", f.calls[len(f.calls)-1], awakeCalls)
+		}
+		// Restoring the window does not re-acquire automatically; a fresh action can.
+		c.SetWindowVisible(true)
+		if !slices.Equal(awakeCalls, []bool{true, false}) {
+			t.Fatalf("restoring window unexpectedly re-acquired keep-awake: %v", awakeCalls)
+		}
+		c.Action(0, "awake")
+		if !slices.Equal(awakeCalls, []bool{true, false, true}) || f.calls[len(f.calls)-1].Status != nativeui.EffectCompleted {
+			t.Fatalf("fresh action after restore failed: calls=%v outcome=%+v", awakeCalls, f.calls[len(f.calls)-1])
+		}
+	})
+}

@@ -174,5 +174,12 @@ func TestBuildLocaleAndTimeZone(t *testing.T) {
 		if err := (deviceinfo.Request{Operation: deviceinfo.ReadLocale}).Accept(deviceinfo.Result{Locale: &outOfRange}); err != nil {
 			t.Fatal(err)
 		}
+		unread := buildLocale("en-US", timeZoneReading{}, nil)
+		if unread.LanguageTag != "en-US" || unread.TimeZone != "" {
+			t.Fatalf("failed timezone read = %+v, want empty TimeZone", unread)
+		}
+		if err := (deviceinfo.Request{Operation: deviceinfo.ReadLocale}).Accept(deviceinfo.Result{Locale: &unread}); err != nil {
+			t.Fatal(err)
+		}
 	})
 }

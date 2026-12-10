@@ -17,8 +17,23 @@ func (c *Controller) ReleaseKeepAwake() {
 	}
 }
 
+// SetWindowVisible reports whether the host window is currently visible on
+// screen (neither minimized nor hidden). Hiding or minimizing releases any
+// active keep-awake request; becoming visible again does not re-acquire it
+// until a new action requests keep-awake.
+func (c *Controller) SetWindowVisible(visible bool) {
+	hidden := !visible
+	if c.windowHidden == hidden {
+		return
+	}
+	c.windowHidden = hidden
+	if hidden {
+		c.ReleaseKeepAwake()
+	}
+}
+
 func (c *Controller) isKeepAwakeForeground(s *session) bool {
-	if s == nil || s.closed || len(c.stack) == 0 {
+	if c.windowHidden || s == nil || s.closed || len(c.stack) == 0 {
 		return false
 	}
 	if c.sheetAt >= 0 {

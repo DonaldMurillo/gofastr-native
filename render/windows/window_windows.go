@@ -161,6 +161,9 @@ type window struct {
 	divider                      int
 	navWidth                     int
 	closing                      bool
+	checkingClose                bool
+	closeErr                     error
+	appWindows                   *appWindows
 	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
@@ -174,14 +177,15 @@ type window struct {
 
 	work struct {
 		sync.Mutex
-		queue []func()
+		queue  []func()
+		closed bool
 	}
 }
 
-// active is the app's window. Win32 callbacks without a context pointer
-// (subclass procedures) find a window by handle in windowsByHandle: the
-// app's window and the sheet over it.
+// Only one Run owns the UI thread at a time. Win32 callbacks find each
+// top-level window or sheet by HWND on that thread.
 var (
+	windowThread    sync.Mutex
 	active          *window
 	windowsByHandle = map[uintptr]*window{}
 	getAncestor     = user32.NewProc("GetAncestor")
@@ -189,11 +193,11 @@ var (
 
 // windowOf is the top-level window hwnd belongs to.
 func windowOf(hwnd uintptr) *window {
-	root, _, _ := getAncestor.Call(hwnd, 2) // GA_ROOT
-	if w := windowsByHandle[root]; w != nil {
-		return w
+	if hwnd == 0 {
+		return nil
 	}
-	return active
+	root, _, _ := getAncestor.Call(hwnd, 2) // GA_ROOT
+	return windowsByHandle[root]
 }
 
 var initWindowClass = sync.OnceValues(func() (uintptr, error) {
@@ -250,27 +254,31 @@ func moduleHandle() (uintptr, error) {
 
 // newWindow creates the window and its controls, hidden.
 func newWindow(app App) (*window, error) {
-	if active != nil {
-		return nil, errors.New("windows: only one window per process")
+	if !windowThread.TryLock() {
+		return nil, errors.New("windows: an app is already running in this process")
 	}
 	instance, err := initWindowClass()
 	if err != nil {
+		windowThread.Unlock()
 		return nil, err
 	}
-	w, err := newTopLevel(app, nil, instance)
+	w, err := newTopLevel(app, nil, instance, 0)
 	if err != nil {
+		windowThread.Unlock()
 		return nil, err
 	}
+	active = w
 	w.services = w.platformServices()
 	return w, nil
 }
 
 // newTopLevel creates a top-level window of the registered class, hidden:
-// the app's window, or a sheet's dialog window when owner is set.
-func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
+// a regular window or a modal sheet. parent is the native owner HWND of a
+// secondary window. A sheet uses its Go owner's HWND instead.
+func newTopLevel(app App, owner *window, instance, parent uintptr) (*window, error) {
 	class, title := wide(windowClassName), wide(app.Name)
 	const useDefault = 0x80000000
-	style, ex, parent := uintptr(wsOverlapped|wsClipChildren), uintptr(wsExControlParent), uintptr(0)
+	style, ex := uintptr(wsOverlapped|wsClipChildren), uintptr(wsExControlParent)
 	if owner != nil {
 		// A dialog frame: a caption with a close box, resizable, owned
 		// by the app's window so it stays above it.
@@ -288,9 +296,6 @@ func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
 	w := &window{app: app, hwnd: hwnd, buttons: map[int]*button{}, byHandle: map[uintptr]*button{},
 		onBase: map[uintptr]bool{}, secondary: map[uintptr]bool{}, danger: map[uintptr]bool{}, nextID: 100, navHot: -1, divider: -1, owner: owner}
 	windowsByHandle[hwnd] = w
-	if owner == nil {
-		active = w
-	}
 	w.dpi = w.currentDPI()
 	w.fonts = newFonts(w.dpi)
 	if owner != nil {
@@ -303,10 +308,6 @@ func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
 	w.makeBrushes()
 	if err := w.createControls(); err != nil {
 		w.destroy()
-		// destroy posted WM_QUIT; take it off the queue so the error
-		// message box Main shows next stays open.
-		var msg message
-		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
 		return nil, err
 	}
 	w.applyTheme()
@@ -634,9 +635,11 @@ func (w *window) After(delay time.Duration, run func()) func() {
 // post queues apply to run on the window's thread.
 func (w *window) post(apply func()) {
 	w.work.Lock()
-	w.work.queue = append(w.work.queue, apply)
-	w.work.Unlock()
-	postMessage.Call(w.hwnd, wmWork, 0, 0)
+	defer w.work.Unlock()
+	if !w.work.closed {
+		w.work.queue = append(w.work.queue, apply)
+		postMessage.Call(w.hwnd, wmWork, 0, 0)
+	}
 }
 
 // runner runs backend work on a goroutine and its result on the window's
@@ -1230,7 +1233,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmDestroy:
 		w.pdf.clear()
 		w.removeNotificationIcon()
-		if w.owner == nil {
+		if w == active {
 			postQuitMessage.Call(0)
 		}
 		return 0
@@ -1244,6 +1247,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			return 0
 		}
 		if w.controller != nil && !w.closing {
+			w.controller.SetWindowVisible(wparam != sizeMinimized)
 			if w.wide(len(w.frame.Tabs) > 0) != w.wideNow {
 				w.update()
 			} else {
@@ -1251,6 +1255,11 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 		}
 		return 0
+	case wmShowWindow:
+		if w.owner == nil && w.controller != nil && !w.closing {
+			minimized, _, _ := isIconic.Call(w.hwnd)
+			w.controller.SetWindowVisible(wparam != 0 && minimized == 0)
+		}
 	case wmEraseBackground:
 		return 1
 	case wmPaint:
@@ -1701,14 +1710,37 @@ func (w *window) dpiChanged(dpi int, lparam uintptr) {
 // person keeps or discards unsaved changes first, or keeps editing and
 // the window stays open.
 func (w *window) requestClose() {
-	if w.closing {
+	app := w.appWindows
+	if app != nil && app.main == w && app.secondary != nil {
+		app.requestClose()
+		return
+	}
+	w.checkClose(w.close, func() {})
+}
+
+func (w *window) checkClose(proceed, cancelled func()) {
+	app := w.appWindows
+	multiWindowClose := app != nil && (app.quitting || app.secondary == w)
+	if w.closing || w.checkingClose || (multiWindowClose && w.controller.Busy()) {
+		cancelled()
 		return
 	}
 	if w.controller == nil {
-		w.close()
+		proceed()
 		return
 	}
-	w.act().Close(w.close)
+	w.checkingClose = true
+	editor := w
+	if w.sheet != nil {
+		editor = w.sheet
+	}
+	editor.act().CloseWithCancel(func() {
+		w.checkingClose = false
+		proceed()
+	}, func() {
+		w.checkingClose = false
+		cancelled()
+	})
 }
 
 func (w *window) close() {
@@ -1716,12 +1748,18 @@ func (w *window) close() {
 		return
 	}
 	w.closing = true
+	if app := w.appWindows; app != nil && app.main == w && app.secondary != nil {
+		app.secondary.close()
+	}
 	w.pdf.clear()
 	w.removeNotificationIcon()
 	showWindow.Call(w.hwnd, 0)
 	if w.controller != nil {
 		w.controller.ReleaseKeepAwake()
-		_ = w.controller.Shutdown()
+		w.closeErr = w.controller.Shutdown()
+	}
+	if app := w.appWindows; app != nil && app.secondary == w {
+		app.secondaryErr = errors.Join(app.secondaryErr, w.closeErr)
 	}
 	w.destroy()
 }
@@ -1730,6 +1768,13 @@ func (w *window) destroy() {
 	if w.controller != nil {
 		w.controller.ReleaseKeepAwake()
 	}
+	w.work.Lock()
+	if w.work.closed {
+		w.work.Unlock()
+		return
+	}
+	w.work.closed, w.work.queue = true, nil
+	w.work.Unlock()
 	if w.cancelPrint != nil {
 		w.cancelPrint()
 		w.printWorkers.Wait()
@@ -1782,6 +1827,10 @@ func (w *window) destroy() {
 	}
 	if active == w {
 		active = nil
+		windowThread.Unlock()
+	}
+	if app := w.appWindows; app != nil && app.secondary == w {
+		app.secondary = nil
 	}
 }
 
@@ -1797,19 +1846,24 @@ func (w *window) loop() error {
 		case 0:
 			return nil
 		}
-		// Keys go to the sheet while one is open.
-		target := w
-		if w.sheet != nil {
-			target = w.sheet
-		}
-		if w.closing || !target.translate(&msg) {
-			if handled, _, _ := isDialogMessage.Call(target.hwnd, uintptr(pointer)); handled == 0 {
-				translateMessage.Call(uintptr(pointer))
-				dispatchMessage.Call(uintptr(pointer))
-			}
-		}
+		dispatch(&msg)
 		runtime.KeepAlive(&msg)
 	}
+}
+
+func dispatch(msg *message) {
+	pointer := unsafe.Pointer(msg)
+	if target := windowOf(msg.Window); target != nil && !target.closing && target.sheet == nil && target.controller != nil {
+		if target.translate(msg) {
+			return
+		}
+		if handled, _, _ := isDialogMessage.Call(target.hwnd, uintptr(pointer)); handled != 0 {
+			return
+		}
+	}
+	translateMessage.Call(uintptr(pointer))
+	dispatchMessage.Call(uintptr(pointer))
+	runtime.KeepAlive(msg)
 }
 
 func syscallN(proc uintptr, args ...uintptr) uintptr {

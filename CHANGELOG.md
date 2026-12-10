@@ -228,6 +228,9 @@ This repository holds two Go modules, tagged separately:
 - The Windows GPU renderer also shows `Screen.AppMenu` for the top screen.
   Notes uses the same File menu. Its commands use the current editor values
   and are disabled while a sheet, prompt or pending command owns the window.
+- Win32 screens can use `Action.WindowRoute` to open a registered route in
+  a secondary window. Gallery's **Open draft in new window** button
+  demonstrates keeping a draft without closing the primary window.
 - The Windows renderer draws forms (text, multiline, toggle, select, date
   and time fields) with native controls and keeps drafts through the
   runtime's command protocol: edits are checkpointed, and leaving or
