@@ -47,7 +47,10 @@ public class BluetoothLEFixture {
         host.foreground = false;
         scan.perform(request(2), owner, outcomes::add);
         expect("cancelled");
-        require(host.permissionRequests == 0 && host.scanner().starts == 0, "unsupported, invalid or hidden scan had a side effect");
+        host.foreground = true;
+        scan.perform(request(2), null, outcomes::add);
+        expect("cancelled");
+        require(host.permissionRequests == 0 && host.scanner().starts == 0, "scan without an eligible owner had a side effect");
     }
 
     private void discovery() {
@@ -69,6 +72,8 @@ public class BluetoothLEFixture {
         JSONObject first = (JSONObject) devices.opt(0);
         String id = (String) first.opt("id");
         require(id.matches("ble-[0-9a-f]{32}") && !devices.toString().contains(ADDRESS), "address escaped as a device identifier");
+        // The fixture address has this identifier when the process key is all zeros.
+        require(!id.equals("ble-2cc9846d399ce6ee4e2dffdb98a5d05b"), "scan used an uninitialized process key");
         require(first.opt("rssi").equals(-61) && first.optJSONArray("serviceUUIDs").toString().equals(List.of(SERVICE, SECOND).toString()), "advertised metadata was not bounded to the filter");
 
         BluetoothLE replacement = new BluetoothLE(host, () -> true);

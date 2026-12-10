@@ -55,6 +55,34 @@ func TestAndroidBluetoothLEBuildGating(t *testing.T) {
 	}
 }
 
+func TestAndroidBluetoothLEHostOwnership(t *testing.T) {
+	services, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, source, start, end, call string
+	}{
+		{"Back", string(services), "boolean back()", "void resume()", "bluetoothLE.cancel()"},
+		{"pause", string(services), "void pause()", "void stopped()", "bluetoothLE.pause()"},
+		{"stop", string(services), "void stopped()", "void ownerLost(", "bluetoothLE.cancel()"},
+		{"owner loss", string(services), "void ownerLost(", "void save(", "bluetoothLE.ownerLost(owner)"},
+		{"frame disposal", string(activity), "void dispose() {", "}", "services.ownerLost(this)"},
+		{"current frame", string(activity), "private void apply(Frame ", "private void ack(", `services.run(response.optJSONObject("service"),f==current?f:null,`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			section := androidJavaSection(t, tc.source, tc.start, tc.end)
+			if !strings.Contains(section, tc.call) {
+				t.Errorf("missing %q in %s", tc.call, section)
+			}
+		})
+	}
+}
+
 func TestAndroidBluetoothLEProvider(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/BluetoothLEFixture.java")
 	if err != nil {
