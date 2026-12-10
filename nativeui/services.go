@@ -224,9 +224,9 @@ func (request ServiceRequest) capability() Capability {
 }
 
 func (request ServiceRequest) accept(outcome ServiceResult) error {
-	clipboardRead := request.Clipboard != nil && request.Clipboard.Operation == sharing.ClipboardRead
+	clipboardRead := request.Clipboard != nil && request.Clipboard.IsRead()
 	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: only a completed clipboard read may return text")
+		return errors.New("nativeui: only a completed clipboard read may return content")
 	}
 	if outcome.AppSettings != nil && (request.AppSettings == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected app settings handoff")
@@ -288,9 +288,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 		}
 		if clipboardRead {
 			if outcome.Clipboard == nil {
-				return errors.New("nativeui: a completed clipboard read requires text")
+				return errors.New("nativeui: a completed clipboard read requires content")
 			}
-			if err := outcome.Clipboard.Validate(); err != nil {
+			if err := request.Clipboard.Accept(*outcome.Clipboard); err != nil {
 				return err
 			}
 		}
