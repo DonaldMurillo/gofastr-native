@@ -143,3 +143,63 @@ func TestTableCapabilityAndAuthorizedSelection(t *testing.T) {
 		t.Fatalf("selected deleted row: %+v", got)
 	}
 }
+
+func TestTableConfirmationKeepsAdmittedSelection(t *testing.T) {
+	var received []string
+	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		return tableScreen(), nil
+	}, func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		return nativeui.Result{Presentation: &nativeui.Presentation{
+			ID: "confirm", Kind: nativeui.PresentationConfirmation, Title: "Save stock?", Commit: true,
+			Choices: []nativeui.PresentationChoice{{ID: "yes", Label: "Save"}, {ID: "cancel", Label: "Cancel", Role: "cancel"}},
+		}}, nil
+	}, func(_ context.Context, request nativeui.Request, _ nativeui.PresentationResult) (nativeui.Result, error) {
+		received = append(received, request.Values["stock"])
+		return nativeui.Result{}, nil
+	})
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(command nativeui.Command) nativeui.Reply {
+		t.Helper()
+		command.Version = nativeui.ProtocolVersion
+		return runtime.Handle(t.Context(), command)
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "win32",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+			nativeui.CapabilityTable: nativeui.SupportAvailable, nativeui.CapabilityPresentation: nativeui.SupportAvailable,
+		},
+	}})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/items"})
+	if opened.Error != nil {
+		t.Fatal(opened.Error)
+	}
+	action := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "save", Action: "save", Values: map[string]string{"stock": `[ "first" ]`}}
+	if reply := send(action); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	action.Kind = "complete"
+	shown := send(action)
+	if shown.Error != nil || shown.PresentationID == "" {
+		t.Fatalf("expected confirmation: %+v", shown)
+	}
+
+	response := nativeui.Command{Kind: "respond", Connection: hello.Connection, Instance: opened.Instance, RequestID: "confirm", PresentationID: shown.PresentationID, Choice: "yes"}
+	for _, selection := range []string{`["second"]`, "[]"} {
+		response.Values = map[string]string{"stock": selection}
+		reply := send(response)
+		if reply.Error == nil || reply.Error.Fields["stock"] == "" || len(received) != 0 {
+			t.Fatalf("confirmation accepted changed selection %s: error=%v handler=%v", selection, reply.Error, received)
+		}
+	}
+	response.Values["stock"] = `[ "first" ]`
+	if reply := send(response); reply.Error != nil || !slices.Equal(received, []string{`["first"]`}) {
+		t.Fatalf("confirmation rejected admitted selection: error=%v handler=%v", reply.Error, received)
+	}
+}
