@@ -89,6 +89,7 @@ func (w *window) showSheet(view nativeframe.SheetView) {
 	}
 	w.show(nativeframe.Frame{Title: pane.Heading, Panes: []nativeframe.PaneView{pane}})
 	w.layout()
+	w.syncFileDrops()
 }
 
 // makeSheetButtons recreates the button row. Creation order is tab

@@ -24,6 +24,13 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println("DirectX workspace rendered and preserved the paused viewport during replay")
 	}
+	if os.Getenv("GOFASTR_DESKTOP_MENU_TEST") == "1" {
+		if err := testDirectXAppMenu(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("DirectX menu selection preserved the client area, focus and current draft")
+	}
 	if os.Getenv("GOFASTR_DESKTOP_IME_TEST") == "1" {
 		if err := testIMEPipeline(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -36,7 +43,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Println("DirectX attachment thumbnail and detail painted, accepted input, and restored focus")
+		fmt.Println("DirectX painted attachment thumbnails, photo detail and two PDF pages, and restored focus")
 	}
 	os.Exit(m.Run())
 }

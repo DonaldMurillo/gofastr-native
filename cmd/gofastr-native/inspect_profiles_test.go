@@ -112,6 +112,10 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		declarations[renderer] = facts
 	}
 	declarations["windows-gpu"] = maps.Clone(declarations["gpu"])
+	windowsGPU := block(read("render/desktop/screens.go"), `if runtime.GOOS == "windows" {`, "}")
+	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
+		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
+	}
 	for capability := range windowsOperations {
 		declarations["win32"][capability] = "available"
 		declarations["windows-gpu"][capability] = "available"

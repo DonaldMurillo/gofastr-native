@@ -52,7 +52,7 @@ Attachment storage is separate from the Notes repository.
 
 ## Stream a file
 
-Win32, Windows GPU and native Android advertise the `stream` operation under
+AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
 `files/v1`. Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
 for `nativeui.SupportAvailable` before offering a stream action.
@@ -99,10 +99,13 @@ the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
 
-Windows writes to a temporary file beside the destination and replaces it
-after a clean copy and close. On Win32, the active window or sheet owns both
-the chooser and the copy dialog. Use Cancel in the copy dialog to stop the
-transfer. Android reads from the selected Storage Access
+AppKit and Windows write to a temporary file beside the destination and
+replace it after a clean copy and close. In AppKit and Win32, the active
+window or sheet owns both the chooser and the copy dialog. Use Cancel in
+the copy dialog to stop the transfer. AppKit cancels if the owner closes or
+the owning sheet ends before the export starts its final rename. Open
+rechecks the selected file's extension and byte limit before streaming it.
+Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy
 is interrupted. A provider can refuse deletion or defer its own writes after
@@ -115,8 +118,9 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-Folder and multi-file selection, restart-persistent grants, outgoing shares,
-transfer progress reporting, and recovery of exports after process death remain in
+Folder and multi-file selection, restart-persistent grants and their expiration
+or revocation, outgoing shares, byte progress reporting, and recovery after
+process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
@@ -138,6 +142,29 @@ between zero and 1 MiB. They contain no file bytes or device paths. Destinations
 must resolve to a registered route, whose handler still authorizes access.
 Photos with valid previews use `Screen.Images`; other attachments use file
 cards. Storage alone does not add either representation to a screen.
+
+### PDF previews on Windows
+
+The Windows GPU renderer advertises `pdf-preview/v1`. When
+`nativeui.RendererContract(ctx)` reports it as available, a detail route can
+attach an authorized `files.Document` to `nativeui.FilePreview.PDF`. Supply
+`application/pdf`, 1 MiB or less of content, and the same filename, MIME type,
+and byte count as `FilePreview.File`. The source is the document's bytes. The
+renderer opens no device path or remote URL.
+
+In Notes, add a PDF to a saved note, open its attachment card, then choose
+**Preview PDF**. **Previous page** and **Next page** show one page at a time.
+The Windows decoder uses in-memory streams. It admits page dimensions up to
+16,384 DIPs per edge, requests up to 768 DIPs per edge, and checks that the
+result fits within 2,048 pixels per edge before decoding. The window discards
+pending results when the preview closes or changes. Escape returns to the
+attachment card and retains the note's draft.
+
+If Windows PDF support is unavailable or a page fails to render, the detail
+view shows a message and retains the file actions. Win32 and other renderers
+show file metadata and the existing fallback. Printing, OCR, and document
+scanning are tracked in [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
+The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfdocument.loadfromstreamasync).
 
 ## Renderer and runtime boundary
 
@@ -179,9 +206,9 @@ add remote executable presentation or upload attachments to a server.
 - **Saved note → More → Add file:** attach a file directly, then see its filename,
   type, and size below the note body. **More → Attachments** opens the full list.
   Opening a card shows its detail screen, export, and removal confirmation.
-- Text attachments show a literal UTF-8 preview, limited to the first 16 KiB at
-  a valid character boundary. Markdown/HTML is not executed. Binary files show
-  metadata and export; export always uses the original stored bytes.
+- Text attachments show literal UTF-8 up to 16 KiB at a valid character boundary.
+  Windows GPU opens PDFs through **Preview PDF**. Export uses the original
+  stored bytes for every file type.
 - Opening Attachments or a file card preserves unsaved note text. Forward
   navigation requires a durably stored draft and no pending/unknown save;
   failure reports a visible error instead of silently refusing navigation.

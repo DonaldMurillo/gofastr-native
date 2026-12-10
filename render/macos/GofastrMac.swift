@@ -8,17 +8,20 @@ public struct GofastrMacBackend {
     let stop: () throws -> Void
     let root: () -> String
     let command: (String) throws -> String
+    let fileStreams: GofastrMacFileStreams?
 
     public init(
         start: @escaping (String) throws -> Void,
         stop: @escaping () throws -> Void,
         root: @escaping () -> String,
-        command: @escaping (String) throws -> String
+        command: @escaping (String) throws -> String,
+        fileStreams: GofastrMacFileStreams? = nil
     ) {
         self.start = start
         self.stop = stop
         self.root = root
         self.command = command
+        self.fileStreams = fileStreams
     }
 }
 
@@ -580,6 +583,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
     private var waiting: (() -> Void)?
     private var closing = false
+    private var windowClosed = false
+    private var dataDirectory = ""
+    private var retiredSheets: [MacSession] = []
 
     public convenience init(backend: GofastrMacBackend) {
         self.init(backend: backend, filePanel: MacFilePanel())
@@ -593,6 +599,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Opens the window and starts the backend with its data in directory.
     public func start(directory: String, title: String) {
+        dataDirectory = directory
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 170
         sidebarItem.maximumThickness = 260
@@ -667,7 +674,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
-        guard !busy, !previewActive else { return .terminateCancel }
+        guard !busy else { return .terminateCancel }
+        if windowClosed { return .terminateNow }
+        guard !previewActive else { return .terminateCancel }
         guard anyDirty else { return .terminateNow }
         leaveAll({ NSApp.reply(toApplicationShouldTerminate: true) },
                  cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
@@ -678,8 +687,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available"]
-        command(["kind": "hello", "hello": ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
-                                                        "components": [MacMediaComponent.name]]]) { result in
+        var hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
+                                    "components": [MacMediaComponent.name]]
+        if backend.fileStreams != nil { hello["operations"] = ["files/v1": ["stream"]] }
+        command(["kind": "hello", "hello": hello]) { result in
             self.busy = false
             switch result {
             case .success(let reply) where reply.error == nil:
@@ -756,7 +767,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Runs the request kept while busy, once nothing else is running.
     private func runWaiting() {
-        guard !busy, let next = waiting else { return }
+        guard !busy else { return }
+        if windowClosed { NSApp.terminate(nil); return }
+        for session in retiredSheets { close(session) }
+        retiredSheets.removeAll()
+        guard let next = waiting else { return }
         waiting = nil
         next()
     }
@@ -990,7 +1005,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
         sheets.append(MacSheetLayer(controller: controller, window: sheetWindow, session: session, origin: origin))
         showSheet()
-        owner.beginSheet(sheetWindow) { [weak self, weak owner] _ in
+        owner.beginSheet(sheetWindow) { [weak self, weak owner, weak sheetWindow] _ in
+            if let sheetWindow { self?.sheetEnded(sheetWindow) }
             guard let owner, self?.alertWindow === owner, owner.attachedSheet == nil else { return }
             origin?.focus.restore(in: owner)
         }
@@ -1039,6 +1055,18 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         for session in layer.stack { close(session) }
         layer.window.sheetParent?.endSheet(layer.window)
         if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
+    }
+
+    private func sheetEnded(_ window: NSWindow) {
+        filePanel.ownerLost(window)
+        guard let index = sheets.firstIndex(where: { $0.window === window }) else { return }
+        let removed = Array(sheets[index...])
+        sheets.removeSubrange(index...)
+        // A platform dismissal can take the owner away during a file copy.
+        // Let that task settle before closing its instance in Go.
+        retiredSheets += removed.flatMap(\.stack)
+        for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
+        runWaiting()
     }
 
     // MARK: Media
@@ -1330,6 +1358,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 return self.complete(request, session: session, column: column, values: values,
                                      retries: retries - 1, fileOutcome: fileOutcome)
             }
+            if fileOutcome != nil, self.windowClosed || self.session(column) !== session {
+                self.busy = false
+                return
+            }
             // A question stays modal: nothing else runs until it is answered.
             if reply.error == nil, let presentation = reply.response?.presentation {
                 guard let id = reply.presentationId, !id.isEmpty else {
@@ -1370,7 +1402,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
             // Only an import can run a Go continuation and change its screen.
             switch fileOutcome {
-            case .none, .some(.picked):
+            case .none, .some(.picked), .some(.imported):
                 if column == .sheet { self.sheets.last?.refreshOrigin = true }
                 self.apply(response, from: column, session: session)
             default: break
@@ -1381,26 +1413,32 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     // MARK: Files
 
     private func showFile(_ files: MacFiles, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
-        let owner = column == .sheet ? sheetWindow : window
-        filePanel.show(files, on: owner) { outcome in
+        let stream = files.isStream ? backend.fileStreams.map { MacFileStream($0, id: id, directory: dataDirectory) } : nil
+        let settle = { (outcome: MacFileOutcome) in
             session.checkpoint?.cancel()
             session.checkpoint = nil
             let submitted = session.isForm ? values.merging(session.values) { $1 } : values
-            self.fileResult(outcome, id: id, session: session, column: column, values: submitted)
+            self.fileResult(outcome, id: id, session: session, column: column, values: submitted, stream: stream)
         }
+        guard !windowClosed, self.session(column) === session else { return settle(.cancelled) }
+        let owner = column == .sheet ? sheetWindow : window
+        filePanel.show(files, on: owner, stream: stream, done: settle)
     }
 
-    private func fileResult(_ outcome: MacFileOutcome, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
+    private func fileResult(_ outcome: MacFileOutcome, id: String, session: MacSession, column: MacColumn,
+                            values: [String: String], stream: MacFileStream? = nil) {
         let request = UUID().uuidString
         send(session, "file-result", extra: ["requestId": request, "fileId": id,
                                              "fileResult": outcome.wire, "values": values]) { result in
+            defer { stream?.discard() }
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
-                if case .picked = outcome, error.code == "validation" {
+                if outcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the
                     // continuation. Release this admission with no payload.
                     return self.fileResult(.failed, id: id, session: session, column: column, values: values)
                 }
                 self.busy = false
+                guard !self.windowClosed, self.session(column) === session else { return }
                 session.editor = reply.editor ?? session.editor
                 return self.report(error, in: session, column: column)
             }
@@ -1869,6 +1907,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     public func windowWillClose(_ notification: Notification) {
-        NSApp.terminate(nil)
+        windowClosed = true
+        waiting = nil
+        filePanel.ownerLost(window)
+        if !busy { NSApp.terminate(nil) }
     }
 }

@@ -138,7 +138,7 @@ type Form struct {
 	DetailsTitle string  `json:"detailsTitle,omitempty"`
 }
 
-// Field describes a mobile control. Values and labels are always plain text.
+// Field describes a form or filter control. Values and labels are always plain text.
 type Field struct {
 	Key         string   `json:"key"`
 	Label       string   `json:"label"`
@@ -149,6 +149,9 @@ type Field struct {
 	Required    bool     `json:"required,omitempty"`
 	Disabled    bool     `json:"disabled,omitempty"`
 	Options     []Option `json:"options,omitempty"`
+	// Number is required for a field of kind "number". It defines the
+	// inclusive bounds and parses values from the form's string map.
+	Number *NumberRange `json:"number,omitempty"`
 }
 
 type Option struct {

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -40,7 +41,7 @@ func TestPreviewImageAccessibility(t *testing.T) {
 	}
 }
 
-func previewFixture(compiled bool) (nativeframe.App, error) {
+func previewFixture(compiled bool, pdfData []byte) (nativeframe.App, error) {
 	photo := image.NewRGBA(image.Rect(0, 0, 380, 150))
 	draw.Draw(photo, photo.Bounds(), image.NewUniform(previewInk), image.Point{}, draw.Src)
 	var encoded bytes.Buffer
@@ -53,6 +54,9 @@ func previewFixture(compiled bool) (nativeframe.App, error) {
 	}
 	file := nativeui.Attachment{ID: "agenda", Name: "agenda.md", MediaType: "text/markdown", Size: len(previewText), Destination: "/agenda"}
 	pdf := nativeui.Attachment{ID: "map", Name: "map.pdf", MediaType: "application/pdf", Size: 42, Destination: "/map"}
+	if len(pdfData) != 0 {
+		pdf.Size = len(pdfData)
+	}
 	removed := false
 	decorate := func(screen nativeui.Screen, content nativeui.Media) (nativeui.Screen, error) {
 		if compiled {
@@ -91,7 +95,11 @@ func previewFixture(compiled bool) (nativeframe.App, error) {
 			removed = true
 			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
 		}}}, nativeui.Route{Path: "/map", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			return decorate(nativeui.Screen{Title: "Attachment"}, nativeui.Media{Preview: &nativeui.FilePreview{File: pdf}})
+			preview := &nativeui.FilePreview{File: pdf}
+			if len(pdfData) != 0 {
+				preview.PDF = &files.Document{Name: pdf.Name, MediaType: pdf.MediaType, Data: pdfData}
+			}
+			return decorate(nativeui.Screen{Title: "Attachment"}, nativeui.Media{Preview: preview})
 		}}, nativeui.Route{Path: "/photo", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			file := nativeui.Attachment{ID: picture.ID, Name: "park.jpg", MediaType: "image/jpeg", Size: len(picture.Data), Destination: "/photo"}
 			return decorate(nativeui.Screen{Title: "Attachment"}, nativeui.Media{Preview: &nativeui.FilePreview{File: file}, Images: []nativeui.Image{picture}})
@@ -119,11 +127,11 @@ func TestScreensAttachmentCardsKeepTheEditor(t *testing.T) {
 			group = "component/files"
 		}
 		t.Run(group, func(t *testing.T) {
-			app, err := previewFixture(compiled)
+			app, err := previewFixture(compiled, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil)
+			w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
 			t.Cleanup(func() { _ = w.controller.Shutdown() })
 			window, err := newGPUWindow(t.Context(), w.view)
 			if err != nil {

@@ -45,7 +45,7 @@ func TestDropRejectsInterveningDialogsAndEmptyInput(t *testing.T) {
 		}}
 	inline := func(work func() func()) { work()() }
 	dir := t.TempDir()
-	w := newScreens(binding, dir, inline, nil, nil)
+	w := newScreens(binding, dir, inline, nil, nil, nil)
 	renderer := screensRenderer
 	renderer.Capabilities = maps.Clone(renderer.Capabilities)
 	renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
