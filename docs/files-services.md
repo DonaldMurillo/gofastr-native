@@ -173,9 +173,10 @@ cards. Storage alone does not add either representation to a screen.
 
 ### PDF previews on Windows
 
-The Windows GPU renderer advertises `pdf-preview/v1`. When
-`nativeui.RendererContract(ctx)` reports it as available, a detail route can
-attach an authorized `files.Document` to `nativeui.FilePreview.PDF`. Supply
+Win32 and Windows GPU support `pdf-preview/v1`. Win32 advertises the capability
+when the local Windows PDF APIs are available. When `nativeui.RendererContract(ctx)`
+reports it as available, a detail route can attach an authorized
+`files.Document` to `nativeui.FilePreview.PDF`. Supply
 `application/pdf`, 1 MiB or less of content, and the same filename, MIME type,
 and byte count as `FilePreview.File`. The source is the document's bytes. The
 renderer opens no device path or remote URL.
@@ -184,13 +185,14 @@ In Notes, add a PDF to a saved note, open its attachment card, then choose
 **Preview PDF**. **Previous page** and **Next page** show one page at a time.
 The Windows decoder uses in-memory streams. It admits page dimensions up to
 16,384 DIPs per edge, requests up to 768 DIPs per edge, and checks that the
-result fits within 2,048 pixels per edge before decoding. The window discards
-pending results when the preview closes or changes. Escape returns to the
-attachment card and retains the note's draft.
+result fits within 2,048 pixels per edge and 17 MiB of PNG data before decoding.
+Each page request has a 10-second deadline. The window cancels the request
+and discards pending results when the preview closes or changes. Escape
+returns to the attachment card and retains the note's draft.
 
-If Windows PDF support is unavailable or a page fails to render, the detail
-view shows a message and retains the file actions. Win32 and other renderers
-show file metadata and the existing fallback.
+If PDF preview is unavailable, the detail view shows file metadata and the
+existing fallback. If a page fails to render, the detail view shows a
+message and retains the file actions.
 The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfdocument.loadfromstreamasync).
 
 ### Print a PDF on Windows
