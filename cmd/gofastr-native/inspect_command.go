@@ -150,7 +150,7 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilitySharing):   {sharing.ShareText},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		}
 		if renderer == "win32" {
