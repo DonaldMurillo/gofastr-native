@@ -17,6 +17,7 @@ type Screen struct {
 	Values      map[string]string     `json:"values,omitempty"`
 	Actions     []Action              `json:"actions,omitempty"`
 	List        *List                 `json:"list,omitempty"`
+	Table       *Table                `json:"table,omitempty"`
 	Form        *Form                 `json:"form,omitempty"`
 	Text        string                `json:"text,omitempty"`
 	RichText    RichText              `json:"richText,omitempty"`
