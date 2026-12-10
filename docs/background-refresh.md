@@ -105,3 +105,92 @@ period; it is not retried early.
   shows the pending job. A forced run skips the scheduler's own timing, so it
   says nothing about when Android would have run the job.
 - The demo's `Background refresh` screen shows when the last run happened.
+
+## Named jobs on Android
+
+`ServiceRequest.BackgroundJob` uses the `device/jobs` contract and the
+`background-jobs/v1` capability. A native Android build can opt in by
+declaring up to 32 names with `--android-background-jobs sync,upload`. Names
+start with a lowercase ASCII letter and use up to 64 lowercase ASCII letters,
+digits, underscores or hyphens. Keep a name stable across upgrades to retain its
+schedule. The opt-in can coexist with `--background-refresh`.
+
+| Operation | Request | Completed state |
+| --- | --- | --- |
+| `jobs.Schedule` | Declared `Name` and a `Spec` | `BackgroundJob.Scheduled == true` |
+| `jobs.Cancel` | Declared `Name` | `BackgroundJob.Scheduled == false` |
+| `jobs.Status` | Declared `Name` | Whether JobScheduler still holds the named job |
+
+Every completed result includes the job name in `BackgroundJob.Name`.
+
+Set `Kind: jobs.OneShot` for one execution with a minimum delay of 0 to
+10,080 minutes. Set `Kind: jobs.Periodic` for an interval of 15 to 10,080
+minutes. A schedule replaces the previous schedule for that name. Use
+`NetworkConnected` or `NetworkUnmetered` to constrain when Android starts
+the job. Omit `Network` for any network state. `RequiresCharging` adds a
+charging constraint. These constraints apply to scheduling. The Go handler
+uses the process's default network for its requests.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+	ID: "schedule-sync",
+	BackgroundJob: &jobs.Request{
+		Operation: jobs.Schedule,
+		Name:      "sync",
+		Spec: &jobs.Spec{
+			Kind:             jobs.Periodic,
+			IntervalMinutes:  60,
+			Network:          jobs.NetworkUnmetered,
+			RequiresCharging: true,
+		},
+	},
+}}, nil
+```
+
+Register the same names in the bound Go package and expose a prepare function.
+The host calls it when Android delivers a job. Each execution has a cancellable
+context with a budget of up to 25 seconds.
+
+```go
+func newJobs() *jobs.Runner {
+	runner, err := jobs.NewRunner(map[jobs.Name]func(context.Context) error{
+		"sync":   syncChanges,
+		"upload": uploadPending,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return runner
+}
+
+var backgroundJobs = newJobs()
+
+func PrepareBackgroundJob(name string, timeoutMillis int64) (*jobs.Run, error) {
+	return backgroundJobs.Prepare(jobs.Name(name), timeoutMillis)
+}
+```
+
+Use the context for all cancellable work. Different names can run concurrently.
+Replacing or cancelling a schedule cancels its active context and prevents a
+late completion from settling the replacement. Work that already wrote data can
+leave those changes in place. Android may deliver a one-shot again after it
+stops a still-scheduled execution, for example when a constraint is lost.
+Handler errors finish the attempt. Periodic schedules keep their next period.
+Keep handler effects safe to repeat across process interruptions.
+
+JobScheduler holds the persisted schedule and chooses when to run it. Battery
+saver, Doze, quotas, standby, and unavailable constraints can defer runs.
+A schedule returns `denied` with `Permission: "restricted"` when Android
+reports background activity restricted. Status and cancellation still work.
+An undeclared name, a job ID already occupied by another component, or
+scheduler rejection returns `failed`. The adapter removes jobs for dropped
+declarations before a new schedule or when Android delivers the old job.
+Force-stop can remove jobs. Apps can query status and schedule them again after
+reopening. Status covers only the schedule. Handler results and durable
+progress belong to the app.
+
+The named adapter uses Android's [JobScheduler](https://developer.android.com/reference/android/app/job/JobScheduler)
+and the app's existing `RECEIVE_BOOT_COMPLETED` permission for reboot
+persistence. The opt-in adds `ACCESS_NETWORK_STATE` for network constraints.
+The Go runtime uses the same lease as the activity and original refresh.
+`background-jobs/v1` is available only with the native Android opt-in.
