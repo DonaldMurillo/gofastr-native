@@ -8,7 +8,9 @@ import streambind.Streambind;
 import {{.JavaPkg}}.{{.JavaClass}};
 
 public final class MainActivity extends GofastrActivity {
-    @Override protected Backend createBackend() {
+    @Override protected Backend createBackend() { return newBackend(); }
+
+    static Backend newBackend() {
         CompiledExtensions.install();
         return new Backend() {
             public void start(String directory) throws Exception { {{.JavaClass}}.start(directory); }
@@ -45,4 +47,6 @@ public final class MainActivity extends GofastrActivity {
     @Override protected boolean biometricsEnabled() { return {{if .BiometricUsage}}true{{else}}false{{end}}; }
     @Override protected boolean widgetsEnabled() { return {{.Widgets}}; }
     @Override protected boolean backgroundRefreshEnabled() { return {{.BackgroundRefresh}}; }
+{{if .AndroidBackgroundJobs}}    @Override protected java.util.Map<String, Integer> backgroundJobIDs() { return NamedBackgroundService.JOB_IDS; }
+{{end}}
 }

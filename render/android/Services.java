@@ -226,6 +226,12 @@ public final class Services {
                 JSONObject operation=request.getJSONObject("refresh");
                 background(()->BackgroundJobs.perform(host,operation));
             }
+            else if(request.has("backgroundJob")) {
+                Map<String, Integer> ids = host.backgroundJobIDs();
+                if (ids.isEmpty()) { finish(outcome("unsupported", "Background jobs are disabled.")); return; }
+                JSONObject operation = request.getJSONObject("backgroundJob");
+                background(() -> NamedBackgroundJobs.perform(host, ids, operation));
+            }
             else if(request.has("widget")) {
                 if(!host.widgetsEnabled()){finish(outcome("unsupported","Widgets are disabled."));return;}
                 HomeWidget.perform(host,request.getJSONObject("widget"),this::finish);
