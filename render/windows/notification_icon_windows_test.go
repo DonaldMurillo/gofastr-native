@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -146,17 +147,174 @@ func TestNotificationIconRestoresAndGuardsClose(t *testing.T) {
 	if asked != 0 || active != w {
 		t.Fatal("Close acted while the modal owner was disabled")
 	}
-	w.notificationIconCommand(notificationClose)
+	chooseClose := func(menu, _, _ uintptr) uintptr {
+		assertNotificationPopup(t, menu)
+		return notificationClose
+	}
+	w.notificationIconMenu(chooseClose)
 	pump(t, w)
 	if asked != 1 || active != w || w.sheet != s || w.notificationIcon == nil || deletes != 0 ||
 		windowText(control(t, s.panes[0], "name")) != "Errands" {
 		t.Fatalf("Keep Editing lost the draft, window or icon: prompts %d, deletes %d", asked, deletes)
 	}
 	answer = "discard"
-	w.notificationIconCommand(notificationClose)
+	w.notificationIconMenu(chooseClose)
 	pump(t, w)
 	if asked != 2 || !f.Stopped || active != nil || deletes != 1 {
 		t.Fatalf("confirmed close: prompts %d, stopped %v, deletes %d", asked, f.Stopped, deletes)
+	}
+}
+
+func openNotificationMenuWindow(t *testing.T) (*framefixture.Fixture, *window) {
+	t.Helper()
+	usePrivateTestDesktop(t)
+	f := framefixture.New(t)
+	f.NotificationAreaMenu = func(s nativeui.Screen) []nativeui.MenuEntry {
+		switch s.Title {
+		case "Notes":
+			return []nativeui.MenuEntry{{ActionID: "new", Label: "New note"}}
+		case "Note":
+			return []nativeui.MenuEntry{{ActionID: "copy", Label: "Copy title & text"}, {ActionID: "save", Label: "Save note"}}
+		case "Rows":
+			return []nativeui.MenuEntry{{ActionID: "count", Label: "Count rows"}, {ActionID: "sheet", Label: "Open sheet"}}
+		}
+		return nil
+	}
+	w := openTestWindow(t, appOf(f))
+	w.notificationIcon = &notificationIcon{added: true, generation: 1, notify: func(uint32, *notifyIconData) bool { return true }}
+	t.Cleanup(w.close)
+	return f, w
+}
+
+func TestNotificationAreaMenuUsesDetailAndSubmitsLiveFields(t *testing.T) {
+	f, w := openNotificationMenuWindow(t)
+	showWindow.Call(w.hwnd, 1) // SW_SHOWNORMAL
+	resizeEP(w, 1100, 650)
+	w.controller.OpenRow(0, 0)
+	pump(t, w)
+	if len(w.frame.Panes) != 2 {
+		t.Fatal("expected a list and its detail pane")
+	}
+	p := w.panes[1]
+	setText(control(t, p, "title"), "Packing list")
+	setText(control(t, p, "body"), "boots\r\nsocks") // WM_SETTEXT sends no multiline EN_CHANGE
+	showWindow.Call(w.hwnd, 7)                       // SW_SHOWMINNOACTIVE
+	if live := windowText(control(t, w.panes[len(w.frame.Panes)-1], "body")); live != "boots\r\nsocks" {
+		t.Fatalf("minimizing replaced the editor text with %q", live)
+	}
+	var handle uintptr
+	w.notificationIconMenu(func(menu, owner, iconWindow uintptr) uintptr {
+		handle = menu
+		if owner != w.hwnd || iconWindow != w.hwnd {
+			t.Fatalf("menu owner %#x, icon window %#x, main window %#x", owner, iconWindow, w.hwnd)
+		}
+		assertNotificationPopup(t, menu, "Copy title && text", "Save note")
+		return notificationFirstAction + 1
+	})
+	assertMenusDestroyed(t, handle)
+	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 || !isVisible(w.hwnd) {
+		t.Fatal("selecting Save note did not restore the window")
+	}
+	pump(t, w)
+	if len(f.Saved) != 1 || f.Saved[0]["title"] != "Packing list" || f.Saved[0]["body"] != "boots\nsocks" {
+		t.Fatalf("notification-area Save note submitted %v", f.Saved)
+	}
+}
+
+func TestNotificationAreaMenuDropsObsoleteSelections(t *testing.T) {
+	_, w := openNotificationMenuWindow(t)
+	w.notificationIconMenu(func(menu, _, _ uintptr) uintptr {
+		assertNotificationPopup(t, menu, "New note")
+		w.controller.OpenTab(2)
+		pump(t, w)
+		return notificationFirstAction
+	})
+	if w.controller.Busy() || routeAt(w, 0) != "/rows" {
+		t.Fatal("a menu choice ran after switching screens")
+	}
+	for _, test := range []struct {
+		name string
+		run  func()
+	}{
+		{"temporarily disabled owner", func() {
+			enableWindow.Call(w.hwnd, 0)
+			enableWindow.Call(w.hwnd, 1)
+		}},
+		{"settled command", func() {
+			w.controller.Action(0, "count")
+			pump(t, w)
+		}},
+		{"dismissed leave prompt", func() {
+			w.ask = func(nativeframe.LeavePrompt) string { return "" }
+			w.Ask(nativeframe.LeavePrompt{}, func(string) {})
+		}},
+		{"icon re-registered", func() {
+			icon := w.notificationIcon
+			icon.remove(w.hwnd)
+			icon.add(w.hwnd, w.app.Name)
+		}},
+	} {
+		w.notificationIconMenu(func(menu, _, _ uintptr) uintptr {
+			assertNotificationPopup(t, menu, "Count rows", "Open sheet")
+			test.run()
+			return notificationFirstAction + 1
+		})
+		if w.controller.Busy() || w.sheet != nil {
+			t.Fatalf("the obsolete choice opened a sheet after %s", test.name)
+		}
+	}
+
+	w.controller.Action(0, "sheet")
+	checkBuiltins := func(menu, _, _ uintptr) uintptr {
+		assertNotificationPopup(t, menu)
+		return notificationFirstAction // no corresponding item
+	}
+	w.notificationIconMenu(checkBuiltins) // pending sheet command
+	pump(t, w)
+	if w.sheet == nil {
+		t.Fatal("expected a modal sheet")
+	}
+	w.notificationIconMenu(func(menu, owner, iconWindow uintptr) uintptr {
+		if owner != w.sheet.hwnd || iconWindow != w.hwnd {
+			t.Fatal("the popup did not use the active sheet as owner")
+		}
+		return checkBuiltins(menu, owner, iconWindow)
+	})
+	if w.controller.Busy() {
+		t.Fatal("a screen action ran while the sheet owned the window")
+	}
+}
+
+func assertNotificationPopup(t *testing.T, menu uintptr, labels ...string) {
+	t.Helper()
+	var want []string
+	if len(labels) != 0 {
+		want = append([]string{""}, labels...)
+		want = append(want, "")
+	}
+	want = append(append([]string{"&Open"}, want...), "&Close")
+	count, _, _ := getMenuItemCount.Call(menu)
+	if int(count) != len(want) {
+		t.Fatalf("menu has %d items, want %d", count, len(want))
+	}
+	for i, label := range want {
+		var text [64]uint16
+		getMenuString.Call(menu, uintptr(i), uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), mfByPosition)
+		if got := windows.UTF16ToString(text[:]); got != label {
+			t.Errorf("item %d label = %q, want %q", i, got, label)
+		}
+		if label == "" {
+			continue
+		}
+		wantID := uintptr(notificationFirstAction + i - 2)
+		if i == 0 {
+			wantID = notificationOpen
+		} else if i == len(want)-1 {
+			wantID = notificationClose
+		}
+		if id, _, _ := user32.NewProc("GetMenuItemID").Call(menu, uintptr(i)); id != wantID {
+			t.Errorf("item %d command = %d, want %d", i, id, wantID)
+		}
 	}
 }
 

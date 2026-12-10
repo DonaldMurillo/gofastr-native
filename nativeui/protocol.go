@@ -38,6 +38,7 @@ const (
 	CapabilityOpenURL         Capability = "open-url/v1"
 	CapabilityAudio           Capability = "audio/v1"
 	CapabilityLive            Capability = "live/v1"
+	CapabilityMotion          Capability = "motion/v1"
 	CapabilityIncomingShares  Capability = "incoming-shares/v1"
 	CapabilitySecureStorage   Capability = "secure-storage/v1"
 	CapabilityLocation        Capability = "location/v1"
@@ -52,7 +53,9 @@ const (
 	CapabilityCalendar        Capability = "calendar/v1"
 	// CapabilityBackgroundRefresh schedules periodic work while the app is closed.
 	CapabilityBackgroundRefresh Capability = "background-refresh/v1"
-	CapabilityPush              Capability = "push/v1"
+	// CapabilityBackgroundJobs schedules independently named work.
+	CapabilityBackgroundJobs Capability = "background-jobs/v1"
+	CapabilityPush           Capability = "push/v1"
 )
 
 const (
@@ -209,11 +212,11 @@ func BuiltinCapabilities() []Capability {
 }
 
 var builtinCapabilities = map[Capability]bool{
-	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true,
+	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
 	CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true,
-	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySecureTextField: true, CapabilityOAuthWebLogin: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrivacy: true, CapabilityPush: true, CapabilityScanner: true,
 	CapabilitySecureStorage: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
