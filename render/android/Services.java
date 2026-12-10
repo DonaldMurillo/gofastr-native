@@ -9,6 +9,7 @@ import android.database.Cursor;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -27,6 +28,7 @@ public final class Services {
     private final DeviceLocation location;
     private final CalendarEvents calendar;
     private final Speech speech;
+    private final Browser browser;
     private final Contacts contacts;
     private final StreamFiles.Bridge fileBridge;
     private StreamFiles stream;
@@ -48,7 +50,7 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.location=new DeviceLocation(host);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.contacts=new Contacts(host,host.workers);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     public boolean busy(){return result!=null;}
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
@@ -195,6 +197,10 @@ public final class Services {
                 ClipboardManager clipboard=(ClipboardManager)host.getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("",request.getJSONObject("clipboard").optString("text")));finish(outcome("completed","Copied to clipboard."));
             }else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("browser")) {
+                if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
+                else finish(outcome("cancelled", "Browsing cancelled."));
+            }
             else if(request.has("deviceInfo")) finish(DeviceInfo.snapshot(host,request.getJSONObject("deviceInfo")));
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
@@ -366,11 +372,14 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    boolean back(){if(browser.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void dispose(){disposed=true;calendar.dispose();contacts.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void stopped(){browser.stopped();}
+    void save(Bundle state){browser.save(state);}
+    void dispose(){disposed=true;calendar.dispose();contacts.dispose();browser.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
+        if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(CalendarEvents.editorClosed());return;}
