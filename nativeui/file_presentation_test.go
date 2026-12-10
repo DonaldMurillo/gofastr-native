@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 )
 
 func TestFilePresentationMetadata(t *testing.T) {
@@ -42,5 +44,28 @@ func TestFilePreviewBounds(t *testing.T) {
 		if err := validateFilePreview(FilePreview{File: file, Text: text}); err == nil {
 			t.Fatalf("accepted invalid preview of %d bytes", len(text))
 		}
+	}
+}
+
+func TestPDFPreviewMatchesDocument(t *testing.T) {
+	pdf := files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4")}
+	file := Attachment{ID: "sample", Name: pdf.Name, MediaType: pdf.MediaType, Size: len(pdf.Data), Destination: "/files/sample"}
+	if err := validateFilePreview(FilePreview{File: file, PDF: &pdf}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []files.Document{
+		{Name: "elsewhere.pdf", MediaType: pdf.MediaType, Data: pdf.Data},
+		{Name: pdf.Name, MediaType: "image/png", Data: pdf.Data},
+		{Name: pdf.Name, MediaType: pdf.MediaType, Data: make([]byte, files.MaxBytes+1)},
+		{Name: pdf.Name, MediaType: pdf.MediaType},
+	} {
+		if err := validateFilePreview(FilePreview{File: file, PDF: &bad}); err == nil {
+			t.Errorf("accepted PDF preview %q (%s, %d bytes)", bad.Name, bad.MediaType, len(bad.Data))
+		}
+	}
+	decoder := json.NewDecoder(strings.NewReader(`{"pdf":{"path":"sample.pdf","url":"https://example.invalid/sample.pdf"}}`))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(new(FilePreview)) == nil {
+		t.Error("accepted a path or URL as a PDF source")
 	}
 }
