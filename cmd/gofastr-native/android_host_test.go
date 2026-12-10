@@ -40,7 +40,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "CalendarEvents"} {
+	for _, class := range []string{"DeviceLocation", "CalendarEvents", "ReminderReceiver"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
@@ -48,7 +48,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", "Contacts.class")); err != nil {
 		t.Fatalf("Contacts.java was not compiled: %v", err)
 	}
-	t.Log("SDK javac compiled DeviceLocation.java, CalendarEvents.java and Contacts.java against generated Go bindings")
+	t.Log("SDK javac compiled device services, including ReminderReceiver.java, against generated Go bindings")
 	entries, _ := renderandroid.Sources.ReadDir(".")
 	for _, entry := range entries {
 		want, _ := renderandroid.Sources.ReadFile(entry.Name())
@@ -69,6 +69,11 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS"} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
+		}
+	}
+	for _, forbidden := range []string{"SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM"} {
+		if bytes.Contains(manifest, []byte(forbidden)) {
+			t.Errorf("reminder manifest requests %s", forbidden)
 		}
 	}
 }

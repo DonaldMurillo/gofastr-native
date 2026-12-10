@@ -36,6 +36,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
 	}
+	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
+		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
+		return
+	}
 	if definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardRead &&
 		session.contract.OperationSupport(CapabilityClipboard, sharing.ClipboardRead) == SupportUnavailable {
 		// Older hosts treat every clipboard request as a write, including empty text.

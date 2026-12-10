@@ -92,6 +92,10 @@ when support is unavailable: the adapter returns `unsupported` through the
 typed result so Go can render status. `Screen.Requires` still enforces hard
 capability requirements before a screen opens.
 
+Repeating reminders require `repeating-notifications/v1`. The runtime checks
+for available support before admitting a repeat so older hosts cannot silently
+schedule a one-shot reminder. See [Android local reminders](../android.md#local-reminders).
+
 ### Reading clipboard text
 
 Win32 and Windows GPU advertise `read` and `write` for `clipboard/v1`. Check
