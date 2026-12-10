@@ -710,7 +710,7 @@ icon. Native Notes built through the CLI with and without the icon.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
 
-Forms use native controls: an edit for `text`, a multiline edit for
+Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
 date and time pickers for `date` and `time` (with a check box when the
 value is optional). Labels sit in a column. A `document` form shows its
@@ -941,6 +941,25 @@ fail without the fix:
   so a second row could not be added.
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
+
+### Numeric form fields
+
+Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
+edit and let Go validate on submit. The editor keeps the entered text as
+the person types, including partial decimals. Win32 associates the error
+with the edit's accessible description. Windows GPU exposes it through the
+edit's UI Automation HelpText. See the [numeric field contract](component-contracts.md#numeric-form-fields)
+and the Gallery's **Number field**.
+
+Both Windows CLI builds succeeded. The Win32 window test sent character
+messages without foreground input. The GPU test drove accessibility actions
+through the Gallery screen. Both tests refused a partial decimal, restored
+it from a draft, and saved a negative decimal, zero, and an empty value.
+On an isolated Windows desktop, a UI Automation client read the Win32
+labels, disabled zero, and validation description. It set values and
+invoked Save for the negative decimal, zero, and empty value.
+Windows GPU end-to-end UI Automation, screen-reader speech and interactive
+checks on other renderers are **NOT RUN**.
 
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
