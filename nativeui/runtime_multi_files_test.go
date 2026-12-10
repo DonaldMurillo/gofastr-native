@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
@@ -27,6 +28,8 @@ func TestMultiFileAdmission(t *testing.T) {
 		{MultiPick: &pick, StreamPick: &files.StreamPick{Title: "Open file", MaxBytes: 4}},
 		{MultiPick: &files.MultiPick{Title: pick.Title, MaxFiles: files.MaxPickedFiles + 1, MaxBytes: 4, MaxTotalBytes: 6}},
 		{MultiPick: &files.MultiPick{Title: pick.Title, MaxFiles: 2, MaxBytes: 4}},
+		{MultiPick: &files.MultiPick{Title: pick.Title, MaxBytes: 4, MaxTotalBytes: 6}},
+		{MultiPick: &files.MultiPick{Title: pick.Title, MaxFiles: 2, MaxTotalBytes: 6}},
 	} {
 		if _, reply := openStreamFixture(t, false, invalid, nil, FileMultiImportOperation); reply.Error == nil || reply.FileID != "" {
 			t.Fatalf("invalid multi-file request reached the renderer: %+v", reply)
@@ -35,14 +38,17 @@ func TestMultiFileAdmission(t *testing.T) {
 }
 
 func TestMultiFileSettlement(t *testing.T) {
-	for _, mode := range []string{"success", "cancel", "close", "continuation error", "owner lost"} {
+	for _, mode := range []string{"success", "cancel", "close", "continuation error", "owner lost", "owner lost before continuation", "screen locked"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			pick := &files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
 			var calls int
 			var snapshots []*files.Handle
 			var id string
-			f, issued := openStreamFixture(t, false, FileRequest{MultiPick: pick},
+			var f *streamFixture
+			f, issued := openStreamFixture(t, mode == "screen locked", FileRequest{
+				MultiPick: pick, Commit: mode == "owner lost before continuation",
+			},
 				func(_ context.Context, _ Request, result FileResult) (Result, error) {
 					calls++
 					if result.Handle != nil {
@@ -60,6 +66,10 @@ func TestMultiFileSettlement(t *testing.T) {
 						}
 					case "continuation error":
 						return Result{}, errors.New("storage unavailable")
+					case "screen locked":
+						if reply := f.send(Command{Kind: "lock", Connection: f.connection}); reply.Error != nil {
+							t.Fatal(reply.Error)
+						}
 					}
 					return Result{Announcement: "Imported files"}, nil
 				}, FileMultiImportOperation)
@@ -101,8 +111,17 @@ func TestMultiFileSettlement(t *testing.T) {
 			case "close":
 				cmd = Command{Kind: "close", Connection: f.connection, Instance: f.instance}
 			}
-			reply := f.send(cmd)
+			var reply Reply
+			if mode == "owner lost before continuation" {
+				reply = settleMultiFileAfterOwnerLoss(t, f, cmd)
+			} else {
+				reply = f.send(cmd)
+			}
 			switch mode {
+			case "owner lost before continuation":
+				if reply.Error == nil || reply.Error.Code != "expired" || calls != 0 {
+					t.Fatalf("owner loss ran the continuation or settled: %+v, calls %d", reply, calls)
+				}
 			case "close", "cancel":
 				if reply.Error != nil || calls != 0 {
 					t.Fatalf("%s ran the continuation: %+v, calls %d", mode, reply, calls)
@@ -124,8 +143,8 @@ func TestMultiFileSettlement(t *testing.T) {
 						snapshot.Close()
 					}
 				} else {
-					if reply.Error == nil {
-						t.Fatalf("%s settled successfully", mode)
+					if reply.Error == nil || (mode == "screen locked" && reply.Error.Code != "expired") {
+						t.Fatalf("%s did not reject settlement: %+v", mode, reply)
 					}
 					for _, snapshot := range snapshots {
 						if _, err := snapshot.Open(); !errors.Is(err, files.ErrRevoked) {
@@ -138,5 +157,50 @@ func TestMultiFileSettlement(t *testing.T) {
 				t.Fatalf("settled import left resources: %v, %v", entries, err)
 			}
 		})
+	}
+}
+
+// Hold the commit barrier until the runtime borrows the completed snapshots.
+func settleMultiFileAfterOwnerLoss(t *testing.T, f *streamFixture, command Command) Reply {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session := f.runtime.sessions[f.instance]
+	f.runtime.mutations.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			f.runtime.mutations.Unlock()
+		}
+	}()
+	command.Version = ProtocolVersion
+	done := make(chan Reply, 1)
+	go func() { done <- f.runtime.Handle(ctx, command) }()
+	check := time.NewTicker(time.Millisecond)
+	defer check.Stop()
+	for {
+		session.mu.Lock()
+		active := session.active
+		session.mu.Unlock()
+		if active {
+			break
+		}
+		select {
+		case reply := <-done:
+			t.Fatalf("file result returned before the commit barrier: %+v", reply)
+		case <-ctx.Done():
+			t.Fatal("file result did not reach the commit barrier")
+		case <-check.C:
+		}
+	}
+	filebridge.Release(f.transfer)
+	f.runtime.mutations.Unlock()
+	locked = false
+	select {
+	case reply := <-done:
+		return reply
+	case <-ctx.Done():
+		t.Fatal("file result did not settle after owner loss")
+		return Reply{}
 	}
 }
