@@ -818,6 +818,21 @@ block screen actions. Changed screens, changed menus, and re-registered
 icons invalidate older selections. Native Notes exposes **Save note** from
 its editor.
 
+Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
+(`info`, `battery`, `locale`). Keep-awake calls `SetThreadExecutionState` on
+the owning UI thread with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED`
+and releases with `ES_CONTINUOUS` on explicit release, screen departure, modal
+sheet coverage, window close, or shutdown; in-place refreshes retain ownership.
+Device-info snapshots read `RtlGetVersion`, non-placeholder SMBIOS make/model
+when present, `GetSystemPowerStatus` (reporting `levelKnown=false`, `level=0`,
+`state="unknown"` on no-battery desktops), `GetUserDefaultLocaleName`, and
+`GetDynamicTimeZoneInformation` with `icu.dll` IANA mapping and `GMT±HH:MM`
+fallback. Observation (`observe-battery`, `observe-locale`) and thermal reads
+are not advertised on Windows. Portable tests cover admission, validation,
+snapshot mapping, and keep-awake scoping; Windows tests exercise the real Win32
+APIs and Win32/GPU host wiring. Live display-timeout observation, laptop battery
+hardware checks, and accessibility checks are **NOT RUN**.
+
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
 `TaskbarCreated` message. The shell reported no icon after deletion. A
