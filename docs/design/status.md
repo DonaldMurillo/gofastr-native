@@ -1120,6 +1120,28 @@ A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
 under them.
 
+### Read-only rich text
+
+Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
+optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
+reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+
+The Windows CLI built both Gallery executables. The Win32 fixture checked
+wrapping, bold ranges after a line break and a supplementary character,
+focus and selection during a refresh, and text read by a UI Automation
+client. A portable GPU test enables the capability itself, so it is not
+limited to Windows, and passed on Linux. It checks bold measurement, the caret after a bold run,
+wrapping at two widths, filling the pane, rewrapping after a style-only
+change, and focus, selection and the read-only accessible element across
+a refresh. A portable controller test checks that the pane key survives
+the refresh. A Windows-only GPU test checks the read-only value and the
+refused write in the UI Automation provider; that test is **NOT RUN** in
+its current form. No test checks which face paints a bold run.
+Windows GPU exposes the text as a read-only value rather than a text
+pattern, so screen-reader navigation by word or line can differ from Win32.
+Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
+**NOT RUN**.
+
 ### Secure text fields
 
 Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
@@ -1916,17 +1938,20 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   checked the retained editor and draft. The native decoder test exercised a
   corrupt PDF, an oversized input and an oversized page. Manual UI, the OS
   picker and screen-reader testing for the Windows GPU PDF preview: NOT RUN.
-- Windows GPU advertises `print/v1` for a bounded PDF when its local print
-  and PDF APIs are available. Notes exposes **More → Print PDF** on the
-  attachment detail. An explicit action opens the window-owned Windows print
-  dialog. The adapter keeps one rasterized page in memory at a time and
-  reports submission only after Windows accepts the job via `EndDoc`.
+- Win32 and Windows GPU advertise `print/v1` for a bounded PDF when their
+  local print and PDF APIs are available. Notes exposes **More → Print PDF**
+  on the attachment detail and a **Print PDF** button on Win32 attachment
+  sheets. The action opens the Windows print dialog for its window or sheet.
+  The shared adapter rasterizes one page at a time and reports submission
+  after `EndDoc` succeeds.
   [Print a PDF on Windows](../files-services.md#print-a-pdf-on-windows)
   documents the result statuses and limits. Windows tests used a controlled
   chooser and submission to check validation, cancellation, unavailable
-  providers, and confirmation. The Notes fixture checked that printing kept
-  the preview, control focus and draft. Native print dialog UI, live spooler
-  submission, physical printing, and screen-reader verification: NOT RUN.
+  providers, and confirmation. The private-desktop Win32 Notes fixture checked
+  window and sheet ownership, focus, and the retained editor draft across
+  cancellation, failure and simulated job acceptance. The GPU Notes fixture
+  checked the open preview, focus and draft. Native print dialog UI, live
+  spooler submission, physical printing, and print accessibility: NOT RUN.
 - Windows GPU advertises `ocr/v1` with `recognize` after activating the
   Windows OCR engine for a profile language. An explicit action supplies one
   private PNG or JPEG. Worker cancellation and owner closure revoke the
@@ -2586,15 +2611,18 @@ selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
 Java lifecycle tests and the Android SDK compile check pass. Emulator and
 hardware runs are **NOT RUN**.
 
-WebView advertises `scanner/v1` with the `image` operation when the browser
-reports compatible formats and the document has the picker and bitmap APIs.
-The image stays on the device. The Go continuation receives the code and
-format, cancellation, or an explicit failure for a code-free image. The
-Chromium fixture passed in Chrome and Edge on Windows with real PNG decoding
-and a controlled barcode detector. Both browsers reported native detection
-unavailable and returned `unsupported`. Native barcode decoding, WebView2,
-WKWebView, WebKitGTK, Android WebView, physical-device and accessibility checks
-are **NOT RUN**.
+WebView advertises `scanner/v1` with the operations its secure document and
+browser detector support. `image` uses the local picker and bitmap APIs. `live`
+requires camera APIs and opens the camera only after **Start camera** in the
+Go-admitted dialog. The renderer stops the video tracks on settlement or loss
+of foreground ownership. Images and frames stay on the device. A completed Go
+continuation receives the value and symbology.
+
+Headless Chromium checks on Windows used a controlled detector with real PNG
+decoding and a synthetic camera stream. They covered negotiation, explicit
+start, cancellation, camera denial, track cleanup and typed Go results. Native
+barcode decoding, WebView2, WKWebView, WebKitGTK, Android WebView, physical
+cameras and accessibility are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
 `notesscreens`, through either UIKit or the generic WebView renderer. The latter
@@ -2841,6 +2869,21 @@ draft preservation, restoration and stale requests. The renderer compiles
 against the Android SDK and generated Go bindings. The Android 14 emulator
 exited before boot. Emulator services smoke, physical-device brightness and
 accessibility acceptance are **NOT RUN**.
+
+[Status-bar appearance](../android.md#status-bar-appearance) lets a native
+Android screen set light or dark icons from an explicit action, or reset them
+to the current app theme. The override ends on screen departure, backgrounding
+or Activity teardown. Go and JVM checks cover service admission, the
+explicit non-committing action rule, draft preservation, stale action
+rejection and masked icon updates. A JVM fixture runs the activity's
+admission and lifecycle code: actions count only from the current screen of
+a foreground activity that is top-resumed on API 29 and later, and pause,
+screen change, loss of top-resumed state and destroy restore the app theme
+and reject earlier actions. The renderer
+compiles against the Android SDK and generated Go bindings. Android emulator
+acceptance and the services smoke test are **NOT RUN**. The local emulator
+exited before boot because it did not support the launcher's `-no-metrics`
+argument. Physical-device and accessibility acceptance are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation through UIKit and native Android. UIKit requires both

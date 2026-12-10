@@ -130,6 +130,7 @@ func adoptTable(old, fresh *session) {
 		return
 	}
 	fresh.serial = old.serial
+	fresh.paneSerial = old.paneSerial
 	if old.tableOrder.Column == "" || table.CanSort(old.tableOrder.Column) {
 		fresh.tableOrder = old.tableOrder
 	}

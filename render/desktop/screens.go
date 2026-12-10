@@ -199,6 +199,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
+		renderer.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
@@ -625,6 +626,13 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 		}
 		nodes = append(nodes, text)
 	}
+	if p.RichText != nil {
+		text := richTextArea(paneKey(p)+"-rich-text:"+p.Key, p.Heading, p.RichText)
+		if sheet {
+			text = text.Height(264)
+		}
+		nodes = append(nodes, text)
+	}
 	if p.List != nil {
 		nodes = append(nodes, w.listNodes(p, sheet, narrow)...)
 	}
@@ -646,7 +654,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	// Without a table, a lone note field or a paragraph to fill the
 	// height, an empty node takes the rest of it.
 	fills := p.Table != nil || (p.List != nil && len(p.List.Rows) > 0 && !p.List.Multiple && p.List.Key == "") ||
-		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil)
+		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil) || p.RichText != nil
 	if !sheet && !fills {
 		nodes = append(nodes, Node{})
 	}

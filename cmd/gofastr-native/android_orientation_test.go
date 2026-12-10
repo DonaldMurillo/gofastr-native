@@ -213,6 +213,9 @@ public class OrientationActivityChecks extends Activity {
         void motionVisibility(boolean visible) {}
         void close() {}
     }
+    final class StatusBar {
+        void clearOverride() {}
+    }
     final class Services {
         final OrientationActivityChecks host = OrientationActivityChecks.this;
         final Brightness brightness = new Brightness();
@@ -234,6 +237,7 @@ public class OrientationActivityChecks extends Activity {
     private Events events;
     final KeepAwake keepAwake = new KeepAwake();
     final Services services = new Services();
+    private final StatusBar statusBar = new StatusBar();
     private final ScreenOrientation orientation = new ScreenOrientation(this);
 
     void stopWatch() {}
