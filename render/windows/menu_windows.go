@@ -2,7 +2,6 @@ package windows
 
 import (
 	"runtime"
-	"slices"
 	"strings"
 	"unsafe"
 
@@ -28,14 +27,6 @@ var (
 	endMenu     = user32.NewProc("EndMenu")
 )
 
-type appMenu struct {
-	bar     uintptr
-	key     string
-	groups  []nativeui.MenuGroup
-	popups  map[uintptr][]nativeui.MenuEntry
-	enabled bool
-}
-
 func (w *window) menuPane() nativeframe.PaneView {
 	if len(w.frame.Panes) == 0 {
 		return nativeframe.PaneView{}
@@ -43,56 +34,28 @@ func (w *window) menuPane() nativeframe.PaneView {
 	return w.frame.Panes[len(w.frame.Panes)-1]
 }
 
-func (w *window) menuAllowed() bool {
-	return w.owner == nil && w.controller != nil && !w.closing && !w.menuPrompt &&
-		w.frame.Sheet == nil && !w.controller.Busy()
-}
-
-func (m appMenu) matches(p nativeframe.PaneView) bool {
-	return m.key == p.Key && slices.EqualFunc(m.groups, p.AppMenu, func(a, b nativeui.MenuGroup) bool {
-		return a.Label == b.Label && slices.Equal(a.Entries, b.Entries)
-	})
+func (w *window) menuState() menuState {
+	return menuState{
+		owned: w.owner != nil, hasController: w.controller != nil, closing: w.closing,
+		prompt: w.menuPrompt, sheet: w.frame.Sheet != nil, busy: w.controller != nil && w.controller.Busy(),
+	}
 }
 
 func (w *window) syncAppMenu() {
 	if w.owner != nil || w.closing {
 		return
 	}
-	p := w.menuPane()
-	if w.menu.bar == 0 && len(p.AppMenu) == 0 {
-		return
-	}
-	enabled := w.menuAllowed()
-	same := w.menu.matches(p)
-	if same && w.menu.enabled == enabled {
-		return
-	}
-	if w.menuTracking {
-		// Win32 can dispatch work while the menu is open. End tracking
-		// before changing the items or destroying a submenu in use.
-		endMenu.Call()
-		return
-	}
-	if !same {
-		next := appMenu{key: p.Key, groups: p.AppMenu}
-		if len(p.AppMenu) != 0 && !next.create() {
-			return
-		}
-		if ok, _, _ := setMenu.Call(w.hwnd, next.bar); ok == 0 {
-			if next.bar != 0 {
-				destroyMenu.Call(next.bar)
-			}
-			return
-		}
-		if w.menu.bar != 0 {
-			destroyMenu.Call(w.menu.bar)
-		}
-		w.menu = next
-	}
-	if w.menu.bar != 0 {
-		w.menu.setEnabled(enabled)
-	}
-	drawMenuBar.Call(w.hwnd)
+	w.menu.sync(w.menuPane(), w.menuState().allowed(), w.menuTracking, menuDriver{
+		endTracking: func() { endMenu.Call() },
+		create:      (*appMenu).create,
+		attach: func(bar uintptr) bool {
+			ok, _, _ := setMenu.Call(w.hwnd, bar)
+			return ok != 0
+		},
+		destroy: func(bar uintptr) { destroyMenu.Call(bar) },
+		enable:  (*appMenu).setEnabled,
+		redraw:  func() { drawMenuBar.Call(w.hwnd) },
+	})
 }
 
 // create builds a detached bar. Destroying the bar frees all appended popups.
@@ -169,10 +132,10 @@ func (m *appMenu) setEnabled(enabled bool) {
 
 func (w *window) menuCommand(popup, position uintptr) {
 	p := w.menuPane()
-	entries := w.menu.popups[popup]
-	if position >= uintptr(len(entries)) || !w.menu.enabled || !w.menuAllowed() ||
-		w.reconciling || !isWindowEnabled(w.hwnd) || !w.menu.matches(p) {
-		return
+	state := w.menuState()
+	state.reconciling = w.reconciling
+	state.windowEnabled = isWindowEnabled(w.hwnd)
+	if id := w.menu.action(p, popup, position, state); id != "" {
+		w.acting().Action(p.Level, id)
 	}
-	w.acting().Action(p.Level, entries[position].ActionID)
 }
