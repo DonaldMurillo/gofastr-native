@@ -5,18 +5,110 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
 	"github.com/DonaldMurillo/gofastr/framework"
 )
 
+const testSnapshotDocument = "01234567-89ab-cdef-0123-456789abcdef"
+
+func snapshotCompletion() (nativeui.Command, nativeui.Reply) {
+	return nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "complete", RequestID: "read"}, nativeui.Reply{
+		Version: nativeui.ProtocolVersion, RequestID: "read", ServiceID: "snapshot-admission",
+		Response: &nativeui.Response{Result: nativeui.Result{
+			Service: &nativeui.ServiceRequest{ID: "snapshot", Network: &network.Request{Operation: network.Status}},
+		}},
+	}
+}
+
+func TestAndroidSnapshotCommandRequiresMatchingCompletion(t *testing.T) {
+	type exchange struct {
+		in       BridgeRequest
+		header   http.Header
+		response FetchResponse
+		reply    nativeui.Reply
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*exchange)
+	}{
+		{name: "admitted completion"},
+		{"non POST", func(e *exchange) { e.in.Method = http.MethodGet }},
+		{"navigation", func(e *exchange) { e.in.Navigate = true }},
+		{"wrong request URL", func(e *exchange) { e.in.URL = DefaultOrigin + "/other" }},
+		{"wrong response URL", func(e *exchange) { e.response.URL = DefaultOrigin + "/other" }},
+		{"redirected response", func(e *exchange) { e.response.Redirected = true }},
+		{"non 200 status", func(e *exchange) { e.response.Status = http.StatusAccepted }},
+		{"missing protocol header", func(e *exchange) { e.header.Del("X-GoFastr-Mobile-Protocol") }},
+		{"mismatched request ID", func(e *exchange) { e.reply.RequestID = "other" }},
+		{"reply error", func(e *exchange) { e.reply.Error = &nativeui.ActionError{Code: "validation"} }},
+		{"invalid service", func(e *exchange) { e.reply.Response.Service.ID = "" }},
+		{"not a snapshot", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "hello"}}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const actionURL = DefaultOrigin + webview.ActionPath
+			command, reply := snapshotCompletion()
+			e := exchange{
+				in:       BridgeRequest{Method: http.MethodPost, URL: actionURL, AndroidSnapshotDocument: testSnapshotDocument},
+				header:   http.Header{"X-Gofastr-Mobile-Protocol": {"1"}},
+				response: FetchResponse{URL: actionURL, Response: Response{Status: http.StatusOK}},
+				reply:    reply,
+			}
+			if test.change != nil {
+				test.change(&e)
+			}
+			e.response.Body = mustJSON(e.reply)
+			got := androidSnapshotCommand(e.in, e.header, mustJSON(command), &e.response)
+			if test.change == nil {
+				want := bridgeSnapshot{Document: testSnapshotDocument, ServiceID: reply.ServiceID, Operation: "network-status"}
+				if got == nil || *got != want {
+					t.Fatalf("valid completion did not admit the snapshot: %+v", got)
+				}
+			} else if got != nil {
+				t.Fatalf("invalid completion admitted a snapshot: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAndroidSnapshotBridgeRequiresDefaultOrigin(t *testing.T) {
+	origin, err := url.Parse(DefaultOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The HTTP request still reaches the handler with an equivalent
+	// configured origin. Only the exact default enables native admissions.
+	origin.Host = strings.ToUpper(origin.Host)
+	command, completion := snapshotCompletion()
+	host := testHostWithOrigin(t, origin.String(), func(app *framework.App) {
+		app.Router().Post(webview.ActionPath, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(mustJSON(completion))
+		}))
+	})
+	request := BridgeRequest{
+		Method: http.MethodPost, URL: DefaultOrigin + webview.ActionPath,
+		Headers: [][2]string{{"X-GoFastr-Mobile-Protocol", "1"}},
+		Body:    base64.StdEncoding.EncodeToString(mustJSON(command)), AndroidSnapshotDocument: testSnapshotDocument,
+	}
+	wire := host.Bridge(string(mustJSON(request)))
+	var reply BridgeReply
+	if err := json.Unmarshal([]byte(wire), &reply); err != nil || reply.Status != http.StatusOK || reply.Error != "" || reply.AndroidSnapshot != nil {
+		t.Fatalf("unexpected bridge reply for configured origin: %s (%v)", wire, err)
+	}
+}
+
 func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
-	const document = "01234567-89ab-cdef-0123-456789abcdef"
+	const document = testSnapshotDocument
 	for _, test := range []struct {
 		operation string
 		service   nativeui.ServiceRequest
