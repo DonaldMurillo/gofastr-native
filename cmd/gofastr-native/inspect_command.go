@@ -29,6 +29,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -155,6 +156,9 @@ func inspectProfiles() []inspectProfile {
 		if name == "windows-gpu" {
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+			// Assume a Windows OCR recognizer is installed for this profile.
+			setSupport(caps, "available", "ocr")
+			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}
 		}
 		profiles = append(profiles, profile)
 	}

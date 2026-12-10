@@ -21,6 +21,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -54,6 +55,7 @@ type ServiceRequest struct {
 	Location       *location.Request       `json:"location,omitempty"`
 	Widget         *widgets.Request        `json:"widget,omitempty"`
 	Scan           *scanner.Request        `json:"scan,omitempty"`
+	OCR            *ocr.Request            `json:"ocr,omitempty"`
 	AR             *ar.Request             `json:"ar,omitempty"`
 	Authentication *authentication.Request `json:"authentication,omitempty"`
 	Refresh        *refresh.Request        `json:"refresh,omitempty"`
@@ -84,6 +86,7 @@ type ServiceResult struct {
 	Location       *location.Result       `json:"location,omitempty"`
 	Widget         *widgets.State         `json:"widget,omitempty"`
 	Scan           *scanner.Result        `json:"scan,omitempty"`
+	OCR            *ocr.Result            `json:"ocr,omitempty"`
 	AR             *ar.Result             `json:"ar,omitempty"`
 	Authentication *authentication.Result `json:"authentication,omitempty"`
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
@@ -106,7 +109,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Push != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Audio != nil, request.Speech != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -125,6 +128,8 @@ func (request ServiceRequest) Validate() error {
 		return request.Contacts.Validate()
 	case request.Scan != nil:
 		return request.Scan.Validate()
+	case request.OCR != nil:
+		return request.OCR.Validate()
 	case request.AR != nil:
 		return request.AR.Validate()
 	case request.Push != nil:
@@ -184,6 +189,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityContacts
 	case request.Scan != nil:
 		return CapabilityScanner
+	case request.OCR != nil:
+		return CapabilityOCR
 	case request.AR != nil:
 		return CapabilityAR
 	case request.Push != nil:
@@ -266,6 +273,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.Scan != nil && (request.Scan == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected scanner content")
 	}
+	if outcome.OCR != nil && (request.OCR == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected recognized text")
+	}
 	if outcome.AR != nil && (request.AR == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected AR content")
 	}
@@ -336,6 +346,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: scanner result is required")
 			}
 			if err := request.Scan.Accept(*outcome.Scan); err != nil {
+				return err
+			}
+		}
+		if request.OCR != nil {
+			if outcome.OCR == nil {
+				return errors.New("nativeui: a completed OCR request requires a text result")
+			}
+			if err := outcome.OCR.Validate(); err != nil {
 				return err
 			}
 		}
