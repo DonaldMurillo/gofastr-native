@@ -1645,6 +1645,19 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   scaling kept the client and framebuffer sizes and editor focus through
   menu attachment, selection and removal. Interactive GPU menu use, GPU
   hardware and assistive technology acceptance: NOT RUN.
+- Windows GPU apps can use `nativeframe.App.NotificationAreaIcon` or
+  `--notification-area-icon` to show the same [notification-area menu as
+  Win32](#windows-native-renderer). Open restores the window or focuses its
+  native dialog. Close uses the GPU window's draft guard.
+  `Screen.NotificationAreaMenu` uses the active main-window pane and its live
+  field values. A modal sheet, prompt or pending command blocks authored
+  actions. The renderer drops stale choices if the pane, menu, owner or icon
+  registration changes before dispatch. Private Windows desktop tests checked
+  restore, live draft submission, guarded close, stale selections, and icon
+  cleanup after a synthetic `TaskbarCreated` message and window destruction.
+  Notes built through the normal GPU CLI with the flag enabled. Interactive
+  tray clicks and keyboard use, an actual Explorer restart, GPU hardware,
+  UI Automation, screen readers and other platform runs were NOT RUN.
 - Tabs are a tab strip. Each screen has a toolbar with Back, its
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and

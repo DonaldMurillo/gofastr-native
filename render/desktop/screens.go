@@ -17,6 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -56,6 +57,9 @@ func MainScreens(app nativeframe.App) int {
 func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("desktop: %w", err)
+	}
+	if runtime.GOOS == "windows" && app.NotificationAreaIcon && !wintray.ValidName(app.Name) {
+		return errors.New("desktop: a notification-area icon requires a valid App.Name")
 	}
 	dir, err := ScreensDataDir(app.ID)
 	if err != nil {
@@ -338,7 +342,7 @@ func (w *screens) build() View {
 	}
 	return View{
 		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
-		appMenu: w.screenAppMenu(frame),
+		appMenu: w.screenAppMenu(frame), notificationArea: w.screenNotificationArea(frame),
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},

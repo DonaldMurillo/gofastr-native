@@ -295,11 +295,11 @@ This repository holds two Go modules, tagged separately:
   images up to 1 MiB and 2048 pixels per side. Apps can discover image
   operations separately from text. See
   [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images).
-- Native Windows apps can opt into a notification-area icon with
+- Win32 and Windows GPU apps can opt into a notification-area icon with
   `--notification-area-icon`. Its menu opens the window or requests a normal
-  close through the app's existing draft and dialog checks.
-- Win32 screens can add declared actions to the notification-area icon's
-  menu through `Screen.NotificationAreaMenu`. Notes offers Save note.
+  close through the app's existing draft and dialog checks. Screens can add
+  actions to the menu through `Screen.NotificationAreaMenu`. Notes offers
+  Save note.
 - The GPU window (`render/desktop`) runs on Linux, drawing with OpenGL in
   an X11 or XWayland window, and `build` and `run --platform linux
   --renderer gpu` build it into a plain `<Exe>` binary. Ebitengine opens
