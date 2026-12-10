@@ -15,6 +15,13 @@ import (
 
 // ---- unit tests over the provider dispatch layer ----
 
+func TestUIAPreviewImageRole(t *testing.T) {
+	role := previewImageElement(t).Role
+	if accControlType(role) != 50006 || accAriaRole(role) != "img" {
+		t.Fatalf("UIA preview role = %d (%s)", accControlType(role), accAriaRole(role))
+	}
+}
+
 func accTestSnapshot(t *testing.T, checked bool) accSnapshot {
 	t.Helper()
 	content := VStack(8,
