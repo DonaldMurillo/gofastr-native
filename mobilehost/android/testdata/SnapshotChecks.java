@@ -1,13 +1,16 @@
 package dev.gofastr.nativeui;
 
-import android.content.Context;
+import android.app.Activity;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.webkit.ValueCallback;
 import android.webkit.WebView;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import java.util.ArrayDeque;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -15,13 +18,14 @@ import java.util.regex.Pattern;
 public final class SnapshotChecks {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private final WebView view = new WebView();
-    private final Context context = new Context();
+    private final Activity context = new Activity();
+    private final ArrayDeque<Runnable> workers = new ArrayDeque<>();
     private final JavaScriptReplyProxy reply = new JavaScriptReplyProxy();
     private final WebViewServices bridge;
     private final String token;
 
     private SnapshotChecks(boolean network) {
-        bridge = WebViewServices.attach(view, context, ORIGIN, network);
+        bridge = WebViewServices.attach(view, context, workers::add, ORIGIN, network);
         require(bridge != null && WebViewCompat.origins.equals(Set.of(ORIGIN)), "exact origin registration");
         bridge.resume();
         view.url = ORIGIN + "/";
@@ -198,12 +202,95 @@ public final class SnapshotChecks {
         require(WebViewCompat.listener == null && context.batteryReads == 0 && fresh.replies.size() == 1, "destroy fenced work and replies");
     }
 
+    private void startPick(int id) {
+        admit(service(id), "contact-phone");
+        send(id, "contact-phone", service(id));
+        ValueCallback<String> first = view.checks.element();
+        view.confirm("true");
+        int replies = reply.replies.size();
+        first.onReceiveValue("true");
+        require(reply.replies.size() == replies, "duplicate confirmation cannot restart the picker");
+        result(id, "started=true");
+    }
+
+    private void contactPicker() {
+        send(1, "capabilities", null);
+        result(1, "contacts/v1=[]");
+        context.phonePicker = true;
+        send(2, "capabilities", null);
+        result(2, "contacts/v1=[single-phone]");
+        send(3, "contact-phone", service(3));
+        require(view.checks.isEmpty() && context.pickerLaunches == 0, "discovery cannot start a picker");
+        admit(service(3), "contact-phone");
+        deliver(message(token, 3, "contact-phone", service(3)), ORIGIN, false, reply, false);
+        require(view.checks.isEmpty(), "subframe cannot start a picker");
+        send(3, "contact-phone", service(3));
+        bridge.pause();
+        view.confirm("true");
+        result(3, "status=cancelled");
+        require(context.pickerLaunches == 0, "prelaunch pause fences the picker");
+        bridge.resume();
+
+        startPick(4);
+        bridge.pause();
+        int cancelledCode = context.pickerCode;
+        require(bridge.activityResult(cancelledCode, Activity.RESULT_CANCELED, null), "picker cancellation routed");
+        context.callbacks.remove().run();
+        require(view.checks.isEmpty(), "picker return waits for resume");
+        bridge.resume();
+        view.confirm("true");
+        result(4, "status=cancelled");
+        require(!bridge.activityResult(cancelledCode, Activity.RESULT_CANCELED, null), "duplicate callback ignored");
+        admit(service(4), "contact-phone");
+        send(5, "contact-phone", service(4));
+        require(context.pickerLaunches == 1 && view.checks.isEmpty(), "settled picker cannot reopen");
+
+        startPick(5);
+        require(!bridge.activityResult(cancelledCode, Activity.RESULT_CANCELED, null), "stale code cannot settle a new picker");
+        Intent returned = new Intent();
+        returned.pickerResult = JSON.object("status", "denied");
+        require(bridge.activityResult(context.pickerCode, Activity.RESULT_OK, returned), "picker result routed");
+        workers.remove().run();
+        context.callbacks.remove().run();
+        view.confirm("true");
+        result(5, "status=denied");
+
+        context.phonePicker = false;
+        startPick(6);
+        context.callbacks.remove().run();
+        view.confirm("true");
+        result(6, "status=unsupported");
+        require(context.pickerLaunches == 2, "provider disappeared before launch");
+        context.phonePicker = true;
+
+        returned.pickerResult = JSON.object("status", "completed", "contacts", JSON.object("selected", "Ada"));
+        startPick(7);
+        require(bridge.activityResult(context.pickerCode, Activity.RESULT_OK, returned), "selected contact routed");
+        workers.remove().run();
+        context.callbacks.remove().run();
+        view.confirm("true");
+        result(7, "contacts={selected=Ada}");
+
+        startPick(8);
+        require(bridge.activityResult(context.pickerCode, Activity.RESULT_OK, returned), "selected contact queued");
+        workers.remove().run();
+        context.callbacks.remove().run();
+        int replies = reply.replies.size();
+        bridge.navigationStarted();
+        bridge.navigationCommitted(view.url);
+        view.confirm("true");
+        require(reply.replies.size() == replies, "queued contact not sent after same-URL document replacement");
+        require(!bridge.activityResult(context.pickerCode, Activity.RESULT_OK, returned), "stale result cannot enter the new document");
+        bridge.close();
+    }
+
     public static void main(String[] args) {
-        require(WebViewServices.attach(new WebView(), new Context(), ORIGIN, true) == null &&
+        require(WebViewServices.attach(new WebView(), new Activity(), Runnable::run, ORIGIN, true) == null &&
                 WebViewCompat.listener == null, "unsupported engine has no listener");
         WebViewFeature.supported = true;
         new SnapshotChecks(true).providersAndAdmission();
         new SnapshotChecks(true).refusesOverlappingReads();
         new SnapshotChecks(false).lifecycle();
+        new SnapshotChecks(true).contactPicker();
     }
 }

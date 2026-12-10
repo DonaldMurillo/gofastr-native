@@ -501,6 +501,83 @@ test('Android snapshots negotiate each operation and settle the admitted read on
   assert.equal(fixture.commands.at(-1).kind, 'complete');
 });
 
+test('Android picks one phone contact after Go admission and drops replies after pagehide', async () => {
+  const selection = { contacts: [{ id: 'opaque', givenName: 'Ada', familyName: '', phones: [{ label: 'Mobile', value: '5550100' }] }] };
+  for (const outcome of [{ status: 'completed', contacts: selection }, { status: 'cancelled' }, { status: 'denied' }, null]) {
+    const calls = [];
+    let actionId;
+    const fixture = await connected(async command => {
+      if (command.kind === 'action') { actionId = command.requestId; return { response: {} }; }
+      if (command.kind === 'complete' && command.requestId === actionId) {
+        return { serviceId: 'go-contact-id', response: { service: request('contacts', { multiple: false, fields: ['phone'] }) } };
+      }
+      return { response: {} };
+    }, { setup({ window }) {
+      window.top = window;
+      window.__gofastrAndroidSnapshotDocument = 'contact-document';
+      window.__gofastrAndroidSnapshots = { postMessage(wire) {
+        const message = JSON.parse(wire);
+        calls.push(message);
+        if (message[2] === 'capabilities') queueMicrotask(() => this.onmessage({ data: JSON.stringify({
+          id: message[1], result: { 'contacts/v1': ['single-phone', 'single-email', 'session'] }
+        }) }));
+      } };
+    } });
+    const { hello } = fixture.commands[0];
+    assert.deepEqual(hello.operations, { 'contacts/v1': ['single-phone'] });
+    assert.equal(hello.capabilities['contacts/v1'], 'available');
+    const dialog = await fixture.launch();
+    assert.deepEqual(calls, [['contact-document', 1, 'capabilities']], 'admission alone does not launch the picker');
+    const button = dialog.querySelector('[data-gfw-service-perform]');
+    button.click(); button.click(); await flush();
+    assert.deepEqual(calls[1], ['contact-document', 2, 'contact-phone', 'go-contact-id']);
+    assert.equal(calls.length, 2);
+    const channel = fixture.window.__gofastrAndroidSnapshots;
+    const deliver = payload => channel.onmessage({ data: JSON.stringify({ id: 2, ...payload }) });
+    deliver({ started: true });
+    fixture.document.hidden = true;
+    fixture.document.dispatchEvent({ type: 'visibilitychange' });
+    await flush();
+    assert.equal(fixture.tick(2000), false, 'the system picker can stay open past the bridge deadline');
+    assert.ok(!fixture.commands.some(command => command.kind === 'service-result'), 'covering the page does not settle a pick');
+    if (!outcome) fixture.window.dispatchEvent({ type: 'pagehide' });
+    fixture.document.hidden = false;
+    fixture.document.dispatchEvent({ type: 'visibilitychange' });
+    deliver({ result: outcome || { status: 'completed', contacts: selection } });
+    deliver({ result: { status: 'completed', contacts: selection } });
+    await flush();
+    const outcomes = fixture.commands.filter(command => command.kind === 'service-result');
+    assert.deepEqual(outcomes.map(command => command.serviceResult), outcome ? [outcome] : []);
+  }
+});
+
+test('Android contact requests outside the discovered single-phone mode settle as unsupported', async () => {
+  for (const [modes, contacts] of [
+    [[], { fields: ['phone'] }],
+    [['single-phone'], { fields: ['email'] }],
+    [['single-phone'], { fields: ['phone'], multiple: true }],
+    [['single-phone'], { fields: ['phone', 'email'] }],
+    [['single-phone'], {}],
+  ]) {
+    const fixture = harness({ setup({ window }) {
+      window.top = window;
+      window.__gofastrAndroidSnapshotDocument = 'contact-document';
+      window.__gofastrAndroidSnapshots = { postMessage(wire) {
+        const [, id, operation] = JSON.parse(wire);
+        assert.equal(operation, 'capabilities');
+        queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id, result: { 'contacts/v1': modes } }) }));
+      } };
+    } });
+    const facts = await fixture.adapter.negotiate();
+    assert.equal(facts.capabilities['contacts/v1'], modes.length ? 'available' : 'unavailable');
+    let observed;
+    fixture.open(request('contacts', contacts), async outcome => { observed = outcome; })
+      .querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(observed.status, 'unsupported');
+  }
+});
+
 test('Android discovery waits for document commit and each denied, absent or cancelled operation settles without replay', async () => {
   const messages = [];
   const fixture = harness({ setup({ window }) {
