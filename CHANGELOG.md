@@ -12,6 +12,17 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Trusted iOS WKWebView screens now discover per-operation service support
+  through `gofastrServices` and can invoke additional `GofastrServiceRunner`
+  services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
+  (`info`, `battery`), opt-in `calendar/v1` (`status`, `add`, `read`, `edit`,
+  `calendars`, `update`, `delete`), and opt-in `location/v1` (`status`,
+  `authorize`, `current`, `track`), alongside explicit operation lists for
+  `notifications/v1`, `sharing/v1`, `clipboard/v1`, and `contacts/v1`. iOS
+  WebView builds now accept `--calendar --calendar-usage` and
+  `--location --location-usage`. `iap/v1` and UIKit-only services remain
+  explicitly refused. See
+  [iOS WebView native services](docs/webview-hosting.md#ios-native-services).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

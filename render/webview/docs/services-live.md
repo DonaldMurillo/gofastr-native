@@ -16,11 +16,22 @@ await handler.postMessage({ kind: 'perform', request });
 ```
 
 Both resolve decoded objects, not JSON strings. Capabilities return a map from
-`notifications/v1`, `sharing/v1`, `clipboard/v1` and `audio/v1` to
-`available`, `fallback` or `unavailable`. `live/v1` is renderer-owned.
+supported host capabilities (`notifications/v1`, `sharing/v1`, `clipboard/v1`,
+`contacts/v1`, `audio/v1`, `browser/v1`, `calendar/v1`, `location/v1`,
+`network/v1`, `deviceinfo/v1`, and explicitly unavailable `iap/v1`) to
+`available`, `fallback` or `unavailable`, together with an `operations` map
+advertising the exact operations the host can perform (also queryable directly
+via `{ kind: 'operations' }`). Operation-gated host services (`browser/v1`,
+`calendar/v1`, `location/v1`, `network/v1`, and `deviceinfo/v1`) are advertised
+and dispatched only for operations explicitly listed by the host; legacy hosts
+that omit `operations` continue to support the original five bridged
+capabilities and settle the newer services as `unsupported` without invoking the
+host. `live/v1` is renderer-owned.
 Discovery is permission-free and bounded to two seconds; unknown/failed host
 facts are unavailable. A discovered host is not silently replaced with a browser
-fallback after a device operation fails.
+fallback after a device operation fails. On `pagehide` or screen retirement,
+the WebView closes any pending hosted service dialog and discards late host
+replies or navigation-revocation errors without settling on a new screen.
 
 Other hosts and parent-owned deterministic browser tests may supply
 `window.__gofastrDeviceServices` with async `capabilities()` and
@@ -144,7 +155,7 @@ the current query; after failed paging, Load more remains available explicitly.
 
 | Selector | Meaning |
 | --- | --- |
-| `[data-gfw-service="notification\|share\|clipboard\|audio\|scan"]` | Singleton service dialog. Use one literal kind. |
+| `[data-gfw-service="browser\|calendar\|location\|network\|deviceInfo\|notification\|share\|clipboard\|contacts\|audio\|scan"]` | Singleton service dialog. Use one literal kind. |
 | `[data-gfw-service-id]` | Runtime-issued opaque identity. |
 | `[data-gfw-service-status]` | Accessible polite/assertive feedback. |
 | `[data-gfw-service-perform]` | Explicit native perform, browser share/copy, or unsupported Continue/Finish downloads. |
