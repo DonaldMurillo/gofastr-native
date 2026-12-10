@@ -46,6 +46,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
+    protected boolean calendarProviderEnabled() { return false; }
     protected boolean secureStorageEnabled() { return false; }
     protected boolean networkStatusEnabled() { return false; }
     protected boolean biometricsEnabled() { return false; }
@@ -121,7 +122,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.putAll(Extensions.capabilities(this));
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
-                operations.put("calendar/v1", Collections.singletonList("edit"));
+                operations.put("calendar/v1", calendarProviderEnabled()
+                    ? Arrays.asList("edit", "status", "read", "calendars", "add")
+                    : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
