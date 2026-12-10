@@ -116,9 +116,13 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
-	for capability := range windowsOperations {
-		declarations["win32"][capability] = "available"
-		declarations["windows-gpu"][capability] = "available"
+	windowsGPUOperations := maps.Clone(windowsOperations)
+	delete(windowsOperations, string(nativeui.CapabilityOCR)) // Only the GPU host installs an OCR handler.
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations}
+	for renderer, operations := range desktopOperations {
+		for capability := range operations {
+			declarations[renderer][capability] = "available"
+		}
 	}
 
 	for _, profile := range inspectProfiles() {
@@ -158,8 +162,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 					}
 				}
 			}
-			if (profile.Name == "win32" || profile.Name == "windows-gpu") && !maps.EqualFunc(profile.Operations, windowsOperations, slices.Equal[[]string]) {
-				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, windowsOperations)
+			if declared, ok := desktopOperations[profile.Name]; ok && !maps.EqualFunc(profile.Operations, declared, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, declared)
 			}
 			facts := declarations[profile.Name]
 			for name, support := range facts {

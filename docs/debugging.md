@@ -203,7 +203,7 @@ The profiles are assumptions taken from renderer source, not device measurements
 | `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and bounded files. |
 | `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, number fields, file dialogs, clipboard `read` and `write`, external URL `open`, and text sharing. |
 | `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
-| `windows-gpu` | gpu | The common GPU capabilities plus number fields, clipboard `read` and `write`, external URL `open`, and text sharing. |
+| `windows-gpu` | gpu | The common GPU capabilities plus number fields, clipboard `read` and `write`, external URL `open`, text sharing, and OCR `recognize` with an installed Windows recognizer. |
 
 `--profile all`, the default, runs every profile.
 
