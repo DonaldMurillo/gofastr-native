@@ -1103,6 +1103,40 @@ fail without the fix:
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
 
+### Sortable tables
+
+Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
+Win32 uses a report list view and focusable header buttons. Windows GPU uses
+the virtual table and exposes sort buttons and single-row selection through
+its UI Automation provider. The active header shows an arrow and its
+accessible name spells out the direction. Tab reaches the sortable headers
+and the row list. Enter on a selected row opens its detail when declared.
+See the [table contract](component-contracts.md#sortable-tables) and the
+Gallery's **Sortable table**.
+
+Screen readers get a list, not a table, from Windows GPU. Its UI
+Automation provider publishes the table as a list with one list item per
+row. Each item's name and value are the row's cells joined with `" | "`, in
+column order, without column names. The provider implements no Grid,
+GridItem, Table or TableItem pattern, reports no row or column count, and
+does not link a cell to its column header. The sort headers are separate
+buttons before the list. Win32 hides the report list view's column header,
+so whether the system list-view provider reports column headers through its
+Table pattern is unverified (**NOT RUN**).
+
+Portable tests cover definition validation at the size bounds, stable
+ordering, capability refusal and action admission. Portable controller tests
+cover sort, select and open while a leave prompt, file prompt or sheet is
+pending, the capability checks, disabled rows, an open deferred while busy,
+and the selection a refresh removes or disables. Portable GPU tests grant
+the capability on a cloned renderer and cover keyboard movement that skips
+disabled rows, Enter and double-click on a disabled row, and the
+accessible rows' IDs, enabled, offscreen, selected and focused state. The
+Windows tests exercise Win32 control messages and the GPU provider
+callbacks; they run only on Windows, and CI has no Windows job. Both Windows
+Gallery CLI builds succeeded. Interactive Gallery runs, external UI
+Automation clients and screen-reader checks are **NOT RUN**.
+
 ### Numeric form fields
 
 Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line

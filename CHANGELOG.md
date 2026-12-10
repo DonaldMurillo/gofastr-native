@@ -247,6 +247,9 @@ This repository holds two Go modules, tagged separately:
   Tiles reflow on resize and keep focus and selection by row ID as rows move.
 - Win32 and Windows GPU support read-only `Screen.RichText` with literal text
   and bold spans. See the [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
+- Win32 and Windows GPU support [shared sortable tables](docs/design/component-contracts.md#sortable-tables)
+  with text and integer columns. Selection follows the row ID when the table
+  is sorted or refreshed, and an open detail keeps its draft.
 - Forms can declare a `slider` field with a bounded, whole-number
   `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
   WebView and other renderers without that capability refuse those forms.
