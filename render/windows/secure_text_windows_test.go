@@ -71,7 +71,7 @@ func TestWin32SecureTextField(t *testing.T) {
 	if send(edit, emGetPasswordChar, 0, 0) != mask || windowText(edit) != sample {
 		t.Fatal("a cut or reveal command changed the secure edit")
 	}
-	checkWin32UIA(t, w, edit, func(el *uiaObject) error {
+	checkControlUIA(t, w, edit, func(el *uiaObject) error {
 		if err := el.check("Sample text (required)", uiaEdit, 1); err != nil {
 			return err
 		}

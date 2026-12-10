@@ -29,7 +29,7 @@ func TestProgressNativeControlKeepsFocusAndExposesRange(t *testing.T) {
 		if p.view.Key != paneKey || p.progressBar != bar || focused() != p.primary.hwnd || int32(send(bar, pbmGetPos, 0, 0)) != value {
 			t.Fatalf("progress update changed pane, control or focus, or failed to set value %d", value)
 		}
-		checkWin32UIA(t, w, bar, func(el *uiaObject) error {
+		checkControlUIA(t, w, bar, func(el *uiaObject) error {
 			name, err := el.string(uiaName)
 			if err != nil {
 				return err
