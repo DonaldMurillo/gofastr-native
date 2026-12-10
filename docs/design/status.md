@@ -647,6 +647,17 @@ copies bytes on a worker and reports the result through the runtime.
 Paths stay in the host. Save As installs the completed export after the
 source and temporary file close.
 
+Win32 also advertises the `drop` operation. `Screen.FileDropAction` opts
+the front pane or open modal sheet into a client-area drop of one file. The
+declared import action receives the current draft values. The window or
+sheet owns the same cancellable copy dialog used by Open. Gallery's Files
+pane uses its existing streamed import and accepts files up to 64 MiB.
+Win32 message fixtures checked drop registration, handle release, split
+pane and sheet ownership, stale revisions, size limits, cancellation,
+scratch cleanup, and draft and focus preservation. Manual Explorer drag
+and drop, real keyboard input, and assistive technology acceptance for
+file drops were NOT RUN.
+
 On Windows 10, Native Notes built with `--renderer native` imported one
 text file through Open and reported cancellation when Open was dismissed
 with Escape. Save As wrote the current draft, and the editor still marked it
