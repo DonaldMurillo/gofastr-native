@@ -206,6 +206,11 @@ renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
 documents and single-file streams. The active window or sheet owns the
 Windows Open or Save As dialog and the stream's cancellable copy dialog.
+When a Windows OCR recognizer is installed for a profile language, `win32`
+also advertises `ocr/v1` with `recognize`, runs recognition off the UI
+thread with a cancellable status-bar control, and preserves drafts,
+selection and focus; see
+[local text recognition](../files-services.md#local-text-recognition-on-windows).
 The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off

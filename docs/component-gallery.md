@@ -46,9 +46,9 @@ On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
 Progress indicator**. Focus **Advance** and press it to step from zero to
 four files copied. The next press resets the bar. Focus stays on the button.
 
-Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
-to read the bundled image with the local Windows recognizer. The action appears
-when Windows has a recognizer for a profile language.
+Open **Device → Text recognition** in Win32 or Windows GPU and choose
+**Recognize text** to read the bundled image with the local Windows recognizer.
+The action appears when Windows has a recognizer for a profile language.
 
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,

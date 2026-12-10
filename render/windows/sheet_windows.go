@@ -86,7 +86,7 @@ func (w *window) showSheet(view nativeframe.SheetView, status string) {
 		w.sheetKey = key
 		w.makeSheetButtons(back, view.Dismiss, actions, primary, pane.Form != nil)
 	}
-	visible(w.status, status != "")
+	visible(w.status, status != "" || (w.controller != nil && w.controller.RecognizingText()))
 	w.show(nativeframe.Frame{Title: pane.Heading, Panes: []nativeframe.PaneView{pane}, Status: status})
 	w.layout()
 	w.syncFileDrops()

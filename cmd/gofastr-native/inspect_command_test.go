@@ -835,6 +835,17 @@ func TestInspectRichTextProfiles(t *testing.T) {
 	}
 }
 
+func TestInspectOCRProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		want := profile.Name == "win32" || profile.Name == "windows-gpu"
+		available := profile.Caps["ocr/v1"] == "available"
+		hasRecognize := slices.Equal(profile.Operations["ocr/v1"], []string{"recognize"})
+		if available != want || hasRecognize != want {
+			t.Errorf("%s: ocr capability %q, operations %v, want available=%t", profile.Name, profile.Caps["ocr/v1"], profile.Operations["ocr/v1"], want)
+		}
+	}
+}
+
 func TestInspectAppKitSharingProfile(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		if profile.Name == "appkit" {

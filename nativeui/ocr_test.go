@@ -13,7 +13,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
 
-func TestOCRSourceRequiresAdmittedGPUOperation(t *testing.T) {
+func TestOCRSourceRequiresAdmittedDesktopOperation(t *testing.T) {
 	var pngBytes bytes.Buffer
 	if err := png.Encode(&pngBytes, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
@@ -25,12 +25,18 @@ func TestOCRSourceRequiresAdmittedGPUOperation(t *testing.T) {
 		wantSource     bool
 		closeOwner     bool
 	}{
-		{"available", "gpu", SupportAvailable, []string{ocr.Recognize}, true, false},
-		{"owner closed", "gpu", SupportAvailable, []string{ocr.Recognize}, true, true},
-		{"capability only", "gpu", SupportAvailable, nil, false, false},
-		{"fallback", "gpu", SupportFallback, []string{ocr.Recognize}, false, false},
-		{"unavailable", "gpu", SupportUnavailable, nil, false, false},
-		{"other renderer", "win32", SupportAvailable, []string{ocr.Recognize}, false, false},
+		{"gpu available", "gpu", SupportAvailable, []string{ocr.Recognize}, true, false},
+		{"gpu owner closed", "gpu", SupportAvailable, []string{ocr.Recognize}, true, true},
+		{"gpu capability only", "gpu", SupportAvailable, nil, false, false},
+		{"gpu fallback", "gpu", SupportFallback, []string{ocr.Recognize}, false, false},
+		{"gpu unavailable", "gpu", SupportUnavailable, nil, false, false},
+		{"win32 available", "win32", SupportAvailable, []string{ocr.Recognize}, true, false},
+		{"win32 owner closed", "win32", SupportAvailable, []string{ocr.Recognize}, true, true},
+		{"win32 capability only", "win32", SupportAvailable, nil, false, false},
+		{"win32 fallback", "win32", SupportFallback, []string{ocr.Recognize}, false, false},
+		{"win32 unavailable", "win32", SupportUnavailable, nil, false, false},
+		{"other renderer appkit", "appkit", SupportAvailable, []string{ocr.Recognize}, false, false},
+		{"other renderer android", "android", SupportAvailable, []string{ocr.Recognize}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -70,7 +76,7 @@ func TestOCRSourceRequiresAdmittedGPUOperation(t *testing.T) {
 			request.OCR.Image.Data[0] ^= 255 // The admitted source is a snapshot.
 			command.Kind = "complete"
 			admitted := serviceCommand(t, ctx, runtime, command)
-			if tc.renderer != "gpu" {
+			if tc.renderer != "gpu" && tc.renderer != "win32" {
 				if admitted.Error == nil || admitted.Error.Code != "unsupported" || admitted.ServiceID != "" || admitted.Response.Service != nil {
 					t.Fatalf("issued OCR to another renderer: %+v", admitted)
 				}

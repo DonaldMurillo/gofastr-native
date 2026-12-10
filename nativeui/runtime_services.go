@@ -87,7 +87,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
 	}
-	if definition.OCR != nil && session.contract.Renderer != "gpu" {
+	if definition.OCR != nil && session.contract.Renderer != "gpu" && session.contract.Renderer != "win32" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
 		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")
 		return
@@ -156,7 +156,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	}
 	identifier := runtimeID()
 	if source := definition.OCR; source != nil {
-		// Only the in-process GPU adapter can take this image, and only once.
+		// Only the in-process GPU and Win32 adapters can take this image, and only once.
 		if session.contract.OperationSupport(CapabilityOCR, source.Operation) == SupportAvailable {
 			ocrbridge.Claim(identifier, *source)
 		}

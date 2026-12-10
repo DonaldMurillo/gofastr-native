@@ -143,23 +143,18 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		constants[match[1]] = match[2]
 	}
 	windowsOperations := make(map[string][]string)
-	windowsGPUOperations := make(map[string][]string)
 	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
 	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
 		sourcePath := "device/" + match[2] + "/" + match[2] + ".go"
-		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
-		} else if match[1] == "CapabilityOCR" {
-			// OCR is Windows GPU only; both Windows renderers print.
-			operations = windowsGPUOperations
 		}
 		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
 		capability := constants[match[1]]
 		if len(operation) != 2 || capability == "" {
 			t.Fatalf("could not resolve %s", match[0])
 		}
-		operations[capability] = append(operations[capability], operation[1])
+		windowsOperations[capability] = append(windowsOperations[capability], operation[1])
 	}
 	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
 		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
@@ -174,8 +169,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
-	maps.Copy(windowsGPUOperations, windowsOperations)
-	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations}
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsOperations}
 	for renderer, operations := range desktopOperations {
 		for capability := range operations {
 			declarations[renderer][capability] = "available"
