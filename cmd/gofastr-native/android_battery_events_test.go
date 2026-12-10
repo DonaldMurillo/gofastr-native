@@ -5,7 +5,7 @@ import "testing"
 func TestAndroidAppEventRelayWithFakeBatteryBroadcasts(t *testing.T) {
 	sources := androidDeviceEventStubs()
 	sources["BatteryEventChecks.java"] = androidBatteryEventChecks
-	runAndroidAppEventChecks(t, "BatteryEventChecks", []string{"DeviceInfo.java", "DeviceLocale.java"}, sources)
+	runAndroidAppEventChecks(t, "BatteryEventChecks", []string{"DeviceInfo.java"}, sources)
 }
 
 func androidDeviceEventStubs() map[string]string {

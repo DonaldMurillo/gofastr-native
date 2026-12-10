@@ -24,7 +24,12 @@ final class DeviceLocale {
         this.context = context;
     }
 
-    static JSONObject snapshot(Context context) {
+    static JSONObject read(Context context, JSONObject request) {
+        if (request.length() != 1) throw new IllegalArgumentException("Locale snapshot has no arguments");
+        return JSON.object("status", "completed", "deviceInfo", JSON.object("locale", snapshot(context)));
+    }
+
+    private static JSONObject snapshot(Context context) {
         LocaleList locales = context.getResources().getConfiguration().getLocales();
         String language = locales.isEmpty() ? "und" : locales.get(0).toLanguageTag();
         if (language.length() > 128 || !LANGUAGE_TAG.matcher(language).matches()) language = "und";

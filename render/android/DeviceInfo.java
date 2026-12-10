@@ -24,8 +24,6 @@ final class DeviceInfo {
         }else if(operation.equals("battery")) {
             Intent intent = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             result = JSON.object("battery", batterySnapshot(context, intent));
-        }else if(operation.equals("locale")) {
-            result = JSON.object("locale", DeviceLocale.snapshot(context));
         }else throw new IllegalArgumentException("Unknown device snapshot");
         return JSON.object("status","completed","deviceInfo",result);
     }
