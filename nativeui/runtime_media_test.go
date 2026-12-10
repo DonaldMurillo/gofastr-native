@@ -1,0 +1,108 @@
+package nativeui
+
+import (
+	"context"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/behavior"
+)
+
+func TestRuntimeMediaRefresh(t *testing.T) {
+	for _, test := range []struct{ name, wantError string }{
+		{"current screen", ""},
+		{"unsupported requirement", "unsupported"},
+		{"closed screen", "stale"},
+		{"changed route", "stale"},
+		{"superseded draft", "stale"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var duringRender func()
+			var requires []Requirement
+			draft := &Draft{Key: "note"}
+			if test.name == "closed screen" {
+				// Closing a draft owner also loses ownership. Use an
+				// editor without a draft to isolate the closed guard.
+				draft = nil
+			}
+			file := Attachment{ID: "note", Name: "note.txt", MediaType: "text/plain", Size: 4, Destination: "/saved"}
+			render := func(context.Context, Request) (Screen, error) {
+				if duringRender != nil {
+					change := duringRender
+					duringRender = nil
+					change()
+				}
+				return Screen{Title: "Editor", Form: &Form{Fields: []Field{{Key: "title", Label: "Title", Kind: "text", Value: "Baseline"}}, Draft: draft},
+					Actions: []Action{{ID: "save", Label: "Save", Commit: true}}, Requires: requires, Attachments: []Attachment{file}}, nil
+			}
+			save := map[string]Handle{"save": func(context.Context, Request) (Result, error) {
+				return Result{ClearDraft: true, Saved: &SavedState{Route: "/saved", Values: map[string]string{"title": "Saved"}}}, nil
+			}}
+			app, err := New("/new", Route{Path: "/new", Screen: render, Actions: save}, Route{Path: "/saved", Screen: render, Actions: save})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{Drafts: store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := func(command Command) Reply {
+				command.Version = ProtocolVersion
+				return runtime.Handle(t.Context(), command)
+			}
+			hello := call(Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "gpu", Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityDrafts: SupportAvailable,
+			}}})
+			if hello.Error != nil || hello.Connection == "" {
+				t.Fatalf("attach renderer: %+v", hello)
+			}
+			open := Command{Kind: "open", Connection: hello.Connection, Route: "/new"}
+			opened := call(open)
+			if opened.Error != nil || opened.Instance == "" {
+				t.Fatalf("open editor: %+v", opened)
+			}
+			switch test.name {
+			case "unsupported requirement":
+				requires = []Requirement{{Capability: CapabilityShare}}
+			case "closed screen":
+				duringRender = func() {
+					if reply := call(Command{Kind: "close", Connection: hello.Connection, Instance: opened.Instance}); reply.Error != nil {
+						t.Fatalf("close editor: %+v", reply)
+					}
+				}
+			case "changed route":
+				duringRender = func() {
+					command := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance,
+						Revision: 1, Action: "save", RequestID: "save", Values: map[string]string{"title": "Saved"}}
+					if reply := call(command); reply.Error != nil {
+						t.Fatalf("save editor: %+v", reply)
+					}
+					command.Kind = "complete"
+					if reply := call(command); reply.Error != nil || reply.Response == nil || reply.Response.Saved == nil || reply.Response.Saved.Route != "/saved" {
+						t.Fatalf("adopt saved route: %+v", reply)
+					}
+				}
+			case "superseded draft":
+				duringRender = func() {
+					if reply := call(open); reply.Error != nil || reply.Instance == "" || reply.Instance == opened.Instance {
+						t.Fatalf("open replacement editor: %+v", reply)
+					}
+				}
+			}
+			reply := call(Command{Kind: "render-media", Connection: hello.Connection, Instance: opened.Instance})
+			if test.wantError != "" {
+				if reply.Error == nil || reply.Error.Code != test.wantError || reply.Screen != nil {
+					t.Fatalf("media refresh = %+v, want %s with no screen", reply, test.wantError)
+				}
+				return
+			}
+			if reply.Error != nil || reply.Screen == nil || reply.Screen.Route != "/new" || reply.Screen.Form != nil || reply.Editor != nil ||
+				len(reply.Screen.Attachments) != 1 || reply.Screen.Attachments[0] != file {
+				t.Fatalf("valid refresh must return only media: %+v", reply)
+			}
+		})
+	}
+}

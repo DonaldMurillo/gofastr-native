@@ -108,6 +108,12 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 	}
 }
 
+func TestAXPreviewImageRole(t *testing.T) {
+	if role := axRole(previewImageElement(t).Role); role != "AXImage" {
+		t.Fatalf("AX preview role = %s", role)
+	}
+}
+
 func TestAXRefusesWhatTheSceneWouldNotKeep(t *testing.T) {
 	snap := axTestScene(t, false, 0)
 	readOnly := axElement(t, snap, "id", -1)

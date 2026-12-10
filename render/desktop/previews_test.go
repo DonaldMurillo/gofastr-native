@@ -24,6 +24,22 @@ const previewText = "# Schedule\n<em>plain text</em>"
 
 var previewInk = color.RGBA{37, 184, 116, 255}
 
+func previewImageElement(t *testing.T) accElement {
+	t.Helper()
+	pane := nativeframe.PaneView{Media: []nativeframe.MediaView{{Images: []nativeframe.MediaImageView{{
+		Key: "screen/image/park", Picture: nativeui.Image{ID: "park", Alt: "A green park"},
+	}}}}}
+	window := &screens{}
+	snap := accScene(t, View{Content: VStack(8, window.mediaNodes(pane)...)}, image.Pt(600, 400))
+	return accFind(t, snap, "pane0-media/screen/image/park", -1)
+}
+
+func TestPreviewImageAccessibility(t *testing.T) {
+	if image := previewImageElement(t); image.Role != accImageRole || image.Name != "A green park" || image.Focusable {
+		t.Fatalf("unlinked preview accessibility: %+v", image)
+	}
+}
+
 func previewFixture(compiled bool) (nativeframe.App, error) {
 	photo := image.NewRGBA(image.Rect(0, 0, 380, 150))
 	draw.Draw(photo, photo.Bounds(), image.NewUniform(previewInk), image.Point{}, draw.Src)

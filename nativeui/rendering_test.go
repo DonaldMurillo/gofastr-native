@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/arkit"
+	"github.com/DonaldMurillo/gofastr-native/extension/media"
+	"github.com/DonaldMurillo/gofastr-native/extension/photos"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -61,6 +65,44 @@ func TestRenderingComponentProtocolRequiresActualAdapter(t *testing.T) {
 				t.Fatalf("compiled component failed: %+v", reply)
 			}
 		})
+	}
+}
+
+func TestHelloNegotiatesOnlyNamedComponentAdapters(t *testing.T) {
+	photo := photos.Definition()
+	app, err := nativeui.NewWithExtensions("/", []extension.Definition{media.Definition(), arkit.Definition(), photo},
+		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Adapters", Text: "Available components"}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "gpu", Components: []string{media.Name, photo.Manifest.Name},
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+		}}
+	command := nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "hello", Hello: &hello}
+	reply := runtime.Handle(t.Context(), command)
+	if reply.Error != nil || reply.Contract == nil {
+		t.Fatalf("hello failed: %+v", reply)
+	}
+	caps := reply.Contract.Capabilities
+	if caps[nativeui.Capability(media.Name)] != nativeui.SupportAvailable ||
+		caps[nativeui.Capability(arkit.Name)] == nativeui.SupportAvailable ||
+		caps[nativeui.Capability(photo.Manifest.Name)] == nativeui.SupportAvailable {
+		t.Fatalf("unexpected adapter capabilities: %v", caps)
+	}
+	if _, changed := hello.Capabilities[nativeui.Capability(media.Name)]; changed {
+		t.Fatal("negotiation mutated the renderer's capabilities")
+	}
+	// The renderer may name at most 128 adapter entries.
+	hello.Components = slices.Repeat([]string{media.Name}, 129)
+	if reply := runtime.Handle(t.Context(), command); reply.Error == nil || reply.Error.Code != "protocol" || reply.Contract != nil {
+		t.Fatalf("oversized component advertisement was accepted: %+v", reply)
 	}
 }
 
