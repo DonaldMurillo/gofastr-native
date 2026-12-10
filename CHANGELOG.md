@@ -120,6 +120,9 @@ This repository holds two Go modules, tagged separately:
   A panel belongs to the initiating window or sheet. Save As exports the
   submitted bytes and keeps the editor draft open. See
   [typed file services](docs/files-services.md).
+- AppKit also supports single-file Open and Save As streams. The owning
+  window or sheet shows a cancellable copy. Imports return a private Go
+  handle, and Save As replaces the destination after the full copy succeeds.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
