@@ -218,4 +218,99 @@ func checkServiceWiring(in dir: URL) throws {
     expect(cancelled?["status"] == "cancelled" && reads == 1 && board.string(forType: .string) == "clipboard sample",
            "a late clipboard write cannot run for a dismissed sheet")
 }
+
+func checkServiceHistoryRenewal(in dir: URL) throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    expect(board.setString("private sample", forType: .string), "seed the renewal fixture")
+    let log = FileWireLog()
+    let service = ["id": "copy", "clipboard": ["operation": "read"]] as [String: Any]
+    let raw = #"{"route":"/","title":"Service History","actions":[{"id":"read","label":"Read Clipboard","primary":true},{"id":"save","label":"Save","icon":"compose"}],"form":{"fields":[{"key":"body","label":"Body","kind":"multiline","value":""}]}}"#
+    let screen = try JSONSerialization.jsonObject(with: Data(raw.utf8))
+    var instance = ""
+    var opened = 0
+    var history = 0
+    var reads = 0
+    var outcomes = 0
+    var values: [String: String] = ["body": ""]
+    var actions: [String: String] = [:]
+    var settlements: [String: Int] = [:]
+    let services = MacDesktopServices(pasteboard: { reads += 1; return board }, openURL: { _ in false })
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        log.record(input)
+        let kind = input["kind"] as! String
+        let request = input["requestId"] as? String ?? ""
+        func reply(_ fields: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+        }
+        func editor() -> [String: Any] {
+            ["values": values, "baseline": ["body": ""], "dirty": values["body"] != "", "pending": false,
+             "unknown": false, "restored": false, "draftStored": true, "canLeave": false]
+        }
+        switch kind {
+        case "hello": return try reply(["connection": "history"])
+        case "open":
+            opened += 1
+            instance = "form-\(opened)"
+            history = 0
+            return try reply(["instance": instance, "screen": screen, "editor": editor()])
+        case "checkpoint":
+            values = input["values"] as! [String: String]
+            return try reply(["revision": input["revision"] as! Int, "editor": editor()])
+        case "action", "service-result":
+            expect(input["instance"] as? String == instance, "new commands use the current instance")
+            expect(history < 64, "repeated services leave room for the next action and result")
+            history += 1
+            if kind == "action" {
+                actions[request] = input["action"] as? String
+            } else {
+                outcomes += 1
+                settlements[request] = outcomes
+            }
+            return try reply([:])
+        case "complete":
+            if actions[request] == "read" {
+                return try reply(["serviceId": "service-\(request)", "response": ["version": 1, "service": service]])
+            }
+            let message = settlements[request].map { "Clipboard result \($0)" } ?? "Draft saved"
+            return try reply(["response": ["version": 1, "announcement": message]])
+        default: return try reply([:])
+        }
+    })
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services)
+    renderer.start(directory: dir.path, title: "Service History Fixture")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer { host.orderOut(nil); renderer.stop() }
+    func toolbar(_ title: String) -> NSToolbarItem? { host.toolbar?.items.first { $0.label == title } }
+    func click(_ title: String) {
+        let item = toolbar(title)!
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "dispatch \(title)")
+    }
+    func shows(_ message: String) -> Bool {
+        mediaViews(NSTextField.self, in: host.contentView!).contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == message }
+    }
+    awaitUI("history fixture shows the actions") { toolbar("Read Clipboard") != nil && toolbar("Save") != nil }
+    let body = mediaViews(MacTextView.self, in: host.contentView!).first!
+    expect(host.makeFirstResponder(body), "focus the editor before renewing its instance")
+    body.string = "Unsaved draft"
+    body.didChangeText()
+    let selection = NSRange(location: 3, length: 4)
+    body.setSelectedRange(selection)
+    for index in 1...35 {
+        click("Read Clipboard")
+        awaitUI("settle clipboard action \(index)") { shows("Clipboard result \(index)") }
+    }
+    expect(reads == 35 && log.matching("open").count == 2, "repeated clipboard actions renew once without extra reads")
+    expect(log.matching("close").first?["instance"] as? String == "form-1", "renewal closes the retired instance")
+    expect(log.matching("checkpoint").first?["values"] as? [String: String] == ["body": "Unsaved draft"],
+           "renewal checkpoints the live draft")
+    expect(host.firstResponder === body && body.selectedRange() == selection && body.string == "Unsaved draft",
+           "renewal keeps the same editor, focus, selection, and draft")
+    click("Save")
+    awaitUI("save works after more than 64 history entries") { shows("Draft saved") }
+    let save = log.matching("action").last!
+    expect(save["instance"] as? String == "form-2" && save["values"] as? [String: String] == ["body": "Unsaved draft"],
+           "Save uses the renewed instance and the current draft")
+}
 `
