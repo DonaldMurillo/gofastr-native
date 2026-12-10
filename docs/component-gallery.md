@@ -58,7 +58,8 @@ The root has four tabs.
 
 | Route | Shows | Requires |
 |---|---|---|
-| `/gallery/fields` | All field kinds and styles; Validate and Save | editor |
+| `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
 | `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
