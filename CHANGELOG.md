@@ -239,6 +239,8 @@ This repository holds two Go modules, tagged separately:
 - Windows GPU screens can preview pages of bounded PDF attachments.
   Notes uses the `pdf-preview/v1` capability to supply PDF bytes through
   `nativeui.FilePreview.PDF` and shows the attachment in an owned sheet.
+- Win32 and Windows GPU screens draw read-only `nativeui.Screen.Progress`
+  indicators through `progress/v1`. The Gallery includes a progress demo.
 - The Win32 window draws attachment cards, image thumbnails and read-only
   text previews from shared screens and `gofastr.media/v1`. Cards open an
   owned sheet over the current screen and regain focus when it closes.
