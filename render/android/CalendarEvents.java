@@ -2,10 +2,13 @@ package dev.gofastr.nativeui;
 
 import android.Manifest;
 import android.content.ContentProviderClient;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.OperationApplicationException;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -22,6 +25,7 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.HashSet;
@@ -46,13 +50,20 @@ final class CalendarEvents {
     private static final long YEAR_10000 = calendarDay(10000, 1, 1) * DAY;
     private static final String WRITABLE = Calendars.CALENDAR_ACCESS_LEVEL + " >= ?";
     private static final String CONTRIBUTOR = Integer.toString(Calendars.CAL_ACCESS_CONTRIBUTOR);
+    private static final String[] RECURRENCE_RULES = {Events.RRULE, Events.RDATE, Events.EXRULE, Events.EXDATE};
     private static final String[] DESTINATIONS = {
         Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.CALENDAR_ACCESS_LEVEL, Calendars.IS_PRIMARY
     };
-    private static final String[] OCCURRENCES = {
+    private static final String[] EVENT_ACCESS = {
+        Events.CALENDAR_ID, Calendars.CALENDAR_ACCESS_LEVEL, Events.DELETED, Events.STATUS, Events.IS_ORGANIZER,
+        Events.GUESTS_CAN_MODIFY, Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME
+    };
+    private static final String[] OCCURRENCES = withEventAccess(
         Instances.EVENT_ID, Instances.BEGIN, Instances.END, Instances.ALL_DAY,
         Instances.TITLE, Instances.EVENT_LOCATION, Instances.DESCRIPTION
-    };
+    );
+    private static final String[] MUTATION_TARGET = withEventAccess(Events._ID, Events.ALL_DAY);
+    private static final String BY_EVENT_ID = Events._ID + " = ?";
 
     private final GofastrActivity host;
     private Runnable afterPermission;
@@ -81,6 +92,7 @@ final class CalendarEvents {
     void perform(JSONObject request, Consumer<JSONObject> complete) throws Exception {
         String op = request.optString("operation");
         ProviderOperation operation;
+        boolean writes = false;
         switch (op) {
             case "status":
                 complete.accept(completed("authorization", authorization()));
@@ -92,12 +104,23 @@ final class CalendarEvents {
             case "calendars":
                 operation = CalendarEvents::calendars;
                 break;
-            case "add":
-                String destination = request.optString("calendarIdentifier");
-                long calendarId = destination.isEmpty() ? 0 : destinationId(destination);
+            case "add": {
+                long calendarId = selectedCalendar(request);
                 Event event = new Event(request);
                 operation = (provider, cancel) -> add(provider, cancel, calendarId, event);
+                writes = true;
                 break;
+            }
+            case "update":
+            case "delete": {
+                long id = providerId(request.optString("identifier"), EVENT_ID);
+                boolean updating = "update".equals(op);
+                long selected = updating ? selectedCalendar(request) : 0;
+                Event event = updating ? new Event(request) : null;
+                operation = (provider, cancel) -> change(provider, cancel, id, selected, event);
+                writes = true;
+                break;
+            }
             default:
                 complete.accept(Services.outcome("unsupported", "This calendar operation is unavailable on Android."));
                 return;
@@ -108,7 +131,7 @@ final class CalendarEvents {
         }
         List<String> missing = new ArrayList<>(2);
         if (!granted(READ)) missing.add(READ);
-        if ("add".equals(op) && !granted(WRITE)) missing.add(WRITE);
+        if (writes && !granted(WRITE)) missing.add(WRITE);
         for (String permission : missing) {
             if (restricted(permission)) {
                 complete.accept(Services.outcome("denied", "Device policy blocks calendar access."));
@@ -256,7 +279,7 @@ final class CalendarEvents {
                 if (!validTitle(title) || !calendarText(location, 200) || !calendarText(notes, 2000)) continue;
                 events.put(JSON.object("identifier", EVENT_ID + id, "title", title,
                     "start", format.format(new Date(start)), "end", format.format(new Date(end)),
-                    "allDay", allDay, "location", location, "notes", notes));
+                    "allDay", allDay, "location", location, "notes", notes, "canModify", canModify(rows)));
             }
         }
         return completed("events", events);
@@ -294,14 +317,8 @@ final class CalendarEvents {
         if (chosen == 0) {
             return Services.outcome("failed", selected == 0 ? "Choose a writable calendar." : "The selected calendar is no longer writable.");
         }
-        ContentValues values = new ContentValues();
+        ContentValues values = event.values();
         values.put(Events.CALENDAR_ID, chosen);
-        values.put(Events.TITLE, event.title);
-        values.put(Events.EVENT_LOCATION, event.location);
-        values.put(Events.DESCRIPTION, event.notes);
-        values.put(Events.DTSTART, event.begin);
-        values.put(Events.DTEND, event.end);
-        values.put(Events.ALL_DAY, event.allDay ? 1 : 0);
         values.put(Events.EVENT_TIMEZONE, event.allDay ? "UTC" : TimeZone.getDefault().getID());
         cancel.throwIfCanceled();
         Uri saved = provider.insert(Events.CONTENT_URI, values);
@@ -312,6 +329,92 @@ final class CalendarEvents {
             }
         }
         return Services.outcome("failed", "The calendar provider did not confirm the save.");
+    }
+
+    private static String[] withEventAccess(String... columns) {
+        String[] projection = Arrays.copyOf(columns, columns.length + EVENT_ACCESS.length + RECURRENCE_RULES.length);
+        System.arraycopy(EVENT_ACCESS, 0, projection, columns.length, EVENT_ACCESS.length);
+        System.arraycopy(RECURRENCE_RULES, 0, projection, columns.length + EVENT_ACCESS.length, RECURRENCE_RULES.length);
+        return projection;
+    }
+
+    private static boolean canModify(Cursor rows) {
+        if (rows.getLong(rows.getColumnIndexOrThrow(Events.CALENDAR_ID)) <= 0
+            || rows.getInt(rows.getColumnIndexOrThrow(Calendars.CALENDAR_ACCESS_LEVEL)) < Calendars.CAL_ACCESS_CONTRIBUTOR
+            || rows.getInt(rows.getColumnIndexOrThrow(Events.DELETED)) != 0
+            || rows.getInt(rows.getColumnIndexOrThrow(Events.STATUS)) == Events.STATUS_CANCELED
+            || (rows.getInt(rows.getColumnIndexOrThrow(Events.IS_ORGANIZER)) != 1
+                && rows.getInt(rows.getColumnIndexOrThrow(Events.GUESTS_CAN_MODIFY)) != 1)) return false;
+        for (String rule : RECURRENCE_RULES) {
+            if (hasText(rows.getString(rows.getColumnIndexOrThrow(rule)))) return false;
+        }
+        return rows.isNull(rows.getColumnIndexOrThrow(Events.ORIGINAL_ID))
+            && !hasText(rows.getString(rows.getColumnIndexOrThrow(Events.ORIGINAL_SYNC_ID)))
+            && rows.isNull(rows.getColumnIndexOrThrow(Events.ORIGINAL_INSTANCE_TIME));
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isEmpty();
+    }
+
+    private static JSONObject change(ContentProviderClient provider, CancellationSignal cancel,
+                                    long id, long selected, Event event) throws RemoteException {
+        String[] args = {Long.toString(id)};
+        ContentProviderOperation.Builder guard = ContentProviderOperation.newAssertQuery(Events.CONTENT_URI)
+            .withSelection(BY_EVENT_ID, args).withExpectedCount(1);
+        boolean wasAllDay;
+        try (Cursor rows = provider.query(Events.CONTENT_URI, MUTATION_TARGET, BY_EVENT_ID, args, null, cancel)) {
+            if (rows == null) return unavailable();
+            if (!rows.moveToNext() || rows.getLong(0) != id || !canModify(rows)) {
+                return Services.outcome("failed", "The selected event is gone or cannot be changed.");
+            }
+            if (selected != 0 && selected != rows.getLong(rows.getColumnIndexOrThrow(Events.CALENDAR_ID))) {
+                return Services.outcome("unsupported", "Android updates events in their current calendar.");
+            }
+            wasAllDay = rows.getInt(1) == 1;
+            for (int i = 0; i < MUTATION_TARGET.length; i++) {
+                guard.withValue(MUTATION_TARGET[i], rows.getString(i));
+            }
+            if (rows.moveToNext()) return unconfirmedChange();
+        }
+
+        Uri target = ContentUris.withAppendedId(Events.CONTENT_URI, id);
+        ContentProviderOperation.Builder mutation;
+        if (event == null) {
+            mutation = ContentProviderOperation.newDelete(target);
+        } else {
+            ContentValues values = event.values();
+            if (event.allDay || wasAllDay) {
+                String zone = event.allDay ? "UTC" : TimeZone.getDefault().getID();
+                values.put(Events.EVENT_TIMEZONE, zone);
+                values.put(Events.EVENT_END_TIMEZONE, zone);
+            }
+            mutation = ContentProviderOperation.newUpdate(target).withValues(values);
+        }
+        // The provider evaluates the assertion and single-row mutation in one
+        // batch, so a concurrent change in eligibility can abort the write.
+        ArrayList<ContentProviderOperation> batch = new ArrayList<>(2);
+        batch.add(guard.build());
+        batch.add(mutation.withExpectedCount(1).build());
+        cancel.throwIfCanceled();
+        try {
+            ContentProviderResult[] results = provider.applyBatch(batch);
+            if (results == null || results.length != 2 || !confirmedOne(results[0]) || !confirmedOne(results[1])) {
+                return unconfirmedChange();
+            }
+        } catch (OperationApplicationException e) {
+            return unconfirmedChange();
+        }
+        return event == null ? JSON.object("status", "completed", "calendar", JSON.object())
+            : completed("identifier", EVENT_ID + id);
+    }
+
+    private static boolean confirmedOne(ContentProviderResult result) {
+        return result != null && Integer.valueOf(1).equals(result.count);
+    }
+
+    private static JSONObject unconfirmedChange() {
+        return Services.outcome("failed", "The calendar provider did not confirm the change.");
     }
 
     private static long choose(Cursor rows, long selected, CancellationSignal cancel) {
@@ -338,10 +441,15 @@ final class CalendarEvents {
         return multiple ? 0 : only;
     }
 
-    private static long destinationId(String value) {
-        if (!value.startsWith(CALENDAR_ID)) throw new IllegalArgumentException("Invalid calendar destination");
-        String id = value.substring(CALENDAR_ID.length());
-        if (!id.matches("[1-9][0-9]{0,18}")) throw new IllegalArgumentException("Invalid calendar destination");
+    private static long selectedCalendar(JSONObject request) {
+        String value = request.optString("calendarIdentifier");
+        return value.isEmpty() ? 0 : providerId(value, CALENDAR_ID);
+    }
+
+    private static long providerId(String value, String prefix) {
+        if (!value.startsWith(prefix)) throw new IllegalArgumentException("Invalid calendar identifier");
+        String id = value.substring(prefix.length());
+        if (!id.matches("[1-9][0-9]{0,18}")) throw new IllegalArgumentException("Invalid calendar identifier");
         return Long.parseLong(id);
     }
 
@@ -365,6 +473,17 @@ final class CalendarEvents {
             // Android stores all-day events at UTC midnight of each wall date.
             begin = allDay ? start[1] : start[0];
             end = allDay ? finish[1] : finish[0];
+        }
+
+        ContentValues values() {
+            ContentValues values = new ContentValues();
+            values.put(Events.TITLE, title);
+            values.put(Events.EVENT_LOCATION, location);
+            values.put(Events.DESCRIPTION, notes);
+            values.put(Events.DTSTART, begin);
+            values.put(Events.DTEND, end);
+            values.put(Events.ALL_DAY, allDay ? 1 : 0);
+            return values;
         }
     }
 

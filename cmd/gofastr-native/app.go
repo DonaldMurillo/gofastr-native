@@ -94,19 +94,27 @@ type app struct {
 	Push            bool
 	// PushConfig is google-services.json and PushLibraries the directory
 	// push-libraries filled; both set enables FCM push on Android.
-	PushConfig       string
-	PushLibraries    string
-	PushPermissions  string // merged library manifest entries, generated XML
-	PushComponents   string
-	ARCoreAAR        string
-	ARCoreComponents string
-	AppGroup         string
+	PushConfig         string
+	PushLibraries      string
+	LibraryPermissions string // merged Android library manifest entries
+	LibraryComponents  string
+	LibraryQueries     string
+	PlayBillingConfig  string
+	PlayBillingLibs    string
+	PlayBilling        playBillingConfig
+	ARCoreAAR          string
+	AndroidMapConfig   string
+	androidMapConfig   string
+	ARCoreComponents   string
+	AppGroup           string
 	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
 	// service on Android, that calls the bound package's
 	// BackgroundRefresh(timeoutMillis int64) error, cancelled by
 	// CancelBackgroundRefresh().
 	BackgroundRefresh bool
 	Extensions        []compiledExtension
+	// NotificationAreaIcon enables the Win32 native host's shell icon.
+	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")
 	// that WebView adapters in the app declare. Android WebView builds only.
 	WebViewFeatures []string

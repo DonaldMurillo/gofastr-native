@@ -38,11 +38,12 @@ Usage:
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
   gofastr-native plugin init --name <name> --out <new-directory> [--package <go-package>] [--dry-run]
-  gofastr-native inspect --pkg <bind package> [--profile uikit|android|webview|minimal|all]
+  gofastr-native inspect --pkg <bind package> [--profile <name>]
                         [--route /path] [--depth 4] [--max-screens 200] [--json] [--dry-run]
   gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
   gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
   gofastr-native push-libraries --out <dir> --accept-licenses
+  gofastr-native play-billing-libraries --out <dir> --accept-licenses
   gofastr-native share  --file <app.apk|app.ipa> [--host <ip>] [--port 8787] [--for 30m]
                        (serve a built app to phones on the local network;
                        share --help for iOS HTTPS options)
@@ -84,6 +85,7 @@ Flags (build, run):
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS
+  --android-map-config  HTTPS raster tile provider JSON for the native Android map adapter
   --widgets     package a home-screen widget; requires --url-scheme
   --background-refresh  let Go schedule periodic work while the app is closed
                 (iOS BGTaskScheduler, Android JobScheduler);
@@ -94,6 +96,9 @@ Flags (build, run):
   --push-config  Firebase google-services.json; enables Android FCM push
                 (native renderer; with --push-libraries)
   --push-libraries  directory filled by gofastr-native push-libraries
+  --play-billing-config     Play Billing public key and non-consumable catalog JSON
+                            (Android native; with --play-billing-libraries)
+  --play-billing-libraries  directory filled by gofastr-native play-billing-libraries
   --dry-run     print every step without running it
   --debug-trace enable redacted Go runtime traces in instrumented native apps
                 (debug builds only; see docs/debugging.md)
@@ -189,6 +194,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return initCommand(ctx, rest, stdout, stderr)
 	case "push-libraries":
 		return pushLibrariesCommand(ctx, rest, stdout, stderr)
+	case "play-billing-libraries":
+		return playBillingLibrariesCommand(ctx, rest, stdout, stderr)
 	case "dev":
 		return devCommand(ctx, rest, stdout, stderr)
 	case "inspect":

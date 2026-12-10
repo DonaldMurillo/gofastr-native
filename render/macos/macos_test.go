@@ -124,7 +124,7 @@ expect(macLeaveOutcome(mayLeave, sent: 4, current: 4) == .leave, "an approved le
 expect(macLeaveOutcome(mayLeave, sent: 4, current: 5) == .typed, "typing during the leave keeps the form open")
 expect(macLeaveOutcome(try leaveEditor(#""pending":false,"unknown":false,"canLeave":false"#), sent: 4, current: 4) == .ask, "a dirty form asks")
 expect(macLeaveOutcome(try leaveEditor(#""pending":true,"unknown":false,"canLeave":false"#), sent: 4, current: 4) == .wait("Wait for the save to finish before leaving."), "a pending save waits")
-expect(session.screen.hasUndrawnContent, "components are not drawn yet")
+expect(session.screen.hasUndrawnContent, "unknown components are flagged")
 
 expect(macParseDate("2024-02-29", kind: "date") != nil, "leap day")
 expect(macParseDate("2023-02-29", kind: "date") == nil, "no such day")
@@ -180,7 +180,7 @@ rowMenu.performActionForItem(at: trashIndex)
 expect(trashed == ["b:trash"], "a row that is gone gets no action")
 
 let sheetController = MacSheetController()
-sheetController.configure(MacSession(instance: "s1", screen: try decodeReply(#"{"version":1,"screen":{"route":"/about","title":"About","text":"Hi","actions":[{"id":"close","label":"Done","primary":true}]}}"#).screen!, editor: nil), canGoBack: true)
+sheetController.configure(MacSession(instance: "s1", screen: try decodeReply(#"{"version":1,"screen":{"route":"/about","title":"About","text":"Hi","actions":[{"id":"close","label":"Done","primary":true}]}}"#).screen!, editor: nil), canGoBack: true, isPreview: false)
 sheetController.pane.show(session)
 let sidebar = MacSidebarController()
 sidebar.view.frame = NSRect(x: 0, y: 0, width: 200, height: 300)
@@ -201,7 +201,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + `
+` + fileChecks + mediaChecks + `
 print("ok")
 `
 
