@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/rich-text" {
+			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/rich-text" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -101,6 +101,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("protected refuses", chromedp.Navigate(origin+"/device/protected"), bodyHas("privacy/v1"))
 	run("number field refuses", chromedp.Navigate(origin+"/gallery/number"), bodyHas("Screen unavailable"),
 		bodyHas("Open it in the Windows native or GPU renderer."))
+	run("progress refuses", chromedp.Navigate(origin+"/gallery/progress"), bodyHas("progress/v1"))
 	run("rich text refuses", chromedp.Navigate(origin+"/gallery/rich-text"), bodyHas("Screen unavailable"),
 		bodyHas("This screen needs rich text."))
 	run("capability matrix", screen("/device/capabilities"),

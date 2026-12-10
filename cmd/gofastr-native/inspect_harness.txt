@@ -92,6 +92,7 @@ type rawScreen struct {
 		Draft  *json.RawMessage `json:"draft"`
 	} `json:"form"`
 	Text        string            `json:"text"`
+	Progress    *json.RawMessage  `json:"progress"`
 	RichText    *json.RawMessage  `json:"richText"`
 	FilePreview *json.RawMessage  `json:"filePreview"`
 	Images      []json.RawMessage `json:"images"`
@@ -141,6 +142,7 @@ type outline struct {
 	ComponentNames []component    `json:"componentNames,omitempty"`
 	Images         int            `json:"images,omitempty"`
 	Attachments    int            `json:"attachments,omitempty"`
+	Progress       bool           `json:"progress,omitempty"`
 	Destinations   []string       `json:"destinations,omitempty"`
 	Links          []string       `json:"links,omitempty"`
 	LinksOmitted   int            `json:"linksOmitted,omitempty"`
@@ -265,7 +267,7 @@ func send(c command) (reply, error) {
 
 func structure(raw rawScreen) *outline {
 	out := &outline{Protected: raw.Protection != nil, Live: raw.Live != nil, Actions: len(raw.Actions), Tabs: len(raw.Tabs),
-		Components: len(raw.Components), Images: len(raw.Images), Attachments: len(raw.Attachments)}
+		Components: len(raw.Components), Images: len(raw.Images), Attachments: len(raw.Attachments), Progress: raw.Progress != nil}
 	switch {
 	case raw.List != nil:
 		out.Content = "list"
@@ -279,6 +281,8 @@ func structure(raw rawScreen) *outline {
 		out.Content = "rich-text"
 	case len(raw.Components) != 0:
 		out.Content = "components"
+	case raw.Progress != nil:
+		out.Content = "progress"
 	default:
 		out.Content = "none"
 	}
