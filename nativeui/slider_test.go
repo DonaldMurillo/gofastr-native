@@ -13,10 +13,11 @@ import (
 
 func sliderForm() nativeui.Screen {
 	bounds := nativeui.SliderRange{NumberRange: nativeui.NumberRange{Min: -12, Max: 12}, Step: 3}
+	fixedBounds := bounds
 	return nativeui.Screen{Title: "Gain", Actions: []nativeui.Action{{ID: "save", Label: "Save", Commit: true}, {ID: "bulk", Label: "Preview"}},
 		Form: &nativeui.Form{Fields: []nativeui.Field{
 			{Key: "gain", Label: "Gain", Kind: "slider", Value: "0", Slider: &bounds},
-			{Key: "fixed", Label: "Reference", Kind: "slider", Value: "0", Slider: &bounds, Disabled: true},
+			{Key: "fixed", Label: "Reference", Kind: "slider", Value: "0", Slider: &fixedBounds, Disabled: true},
 		}, Draft: &nativeui.Draft{Key: "slider-draft"}}}
 }
 
@@ -46,13 +47,13 @@ func TestSliderRangeAndDefinition(t *testing.T) {
 		{"fractional bound", func(f *nativeui.Field) { f.Slider.Min = -12.5 }},
 		{"infinity", func(f *nativeui.Field) { f.Slider.Max = math.Inf(1) }},
 		{"NaN", func(f *nativeui.Field) { f.Slider.Max = math.NaN() }},
-		{"equal bounds", func(f *nativeui.Field) { f.Slider.Min = f.Slider.Max }},
+		{"equal bounds", func(f *nativeui.Field) { f.Slider.Min, f.Value = f.Slider.Max, "12" }},
 		{"inverted bounds", func(f *nativeui.Field) { f.Slider.Min = 15 }},
 		{"below minimum", func(f *nativeui.Field) { f.Slider.Min = -32769 }},
 		{"above maximum", func(f *nativeui.Field) { f.Slider.Max = 32768 }},
 		{"zero step", func(f *nativeui.Field) { f.Slider.Step = 0 }},
 		{"negative step", func(f *nativeui.Field) { f.Slider.Step = -3 }},
-		{"partial step", func(f *nativeui.Field) { f.Slider.Step = 5 }},
+		{"partial step", func(f *nativeui.Field) { f.Slider.Step, f.Value = 5, "-2" }},
 		{"empty default", func(f *nativeui.Field) { f.Value, f.Disabled = "", true }},
 		{"off-step default", func(f *nativeui.Field) { f.Value = "2" }},
 		{"range on text", func(f *nativeui.Field) { f.Kind = "text" }},
@@ -74,6 +75,38 @@ func TestSliderRangeAndDefinition(t *testing.T) {
 	}, save, nil)
 	if _, err := app.Render(t.Context(), "/items", nil); err == nil {
 		t.Fatal("render accepted a slider filter")
+	}
+}
+
+func TestSavedSliderValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, value string
+		valid              bool
+	}{
+		{"valid value", "gain", "3", true},
+		{"off-step value", "gain", "2", false},
+		{"out-of-range value", "gain", "15", false},
+		{"changed disabled value", "fixed", "3", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return sliderForm(), nil
+			}, func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Saved: &nativeui.SavedState{
+					Route: "/items/1", Values: map[string]string{tc.field: tc.value},
+				}}, nil
+			}, nil)
+			reply, err := app.Dispatch(t.Context(), "/items", "save", nil)
+			if tc.valid {
+				if err != nil || reply.Saved == nil || reply.Saved.Values[tc.field] != tc.value {
+					t.Fatalf("valid slider save: %+v, %v", reply, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "invalid saved slider value for \""+tc.field+"\"") {
+				t.Fatalf("saved slider %s=%q was not rejected: %+v, %v", tc.field, tc.value, reply, err)
+			}
+		})
 	}
 }
 
@@ -185,8 +218,16 @@ func TestSliderValidationAndCurrentDraft(t *testing.T) {
 		t.Fatal(reply.Error)
 	}
 	step = 4
-	_, opened = open("win32", nativeui.SupportAvailable)
-	if opened.Error != nil || opened.Editor.Values["gain"] != "0" {
-		t.Fatalf("the new step left an unusable value in the draft: %+v", opened)
+	connection, opened = open("win32", nativeui.SupportAvailable)
+	if opened.Error != nil || opened.Editor == nil || !opened.Editor.Restored ||
+		opened.Editor.Values["gain"] != "0" || opened.Editor.Baseline["gain"] != "0" || opened.Editor.Dirty {
+		t.Fatalf("the new step left an unusable value or dirty draft: %+v", opened)
+	}
+	cmd = nativeui.Command{Kind: "checkpoint", Connection: connection, Instance: opened.Instance, Revision: 1}
+	if reply := send(cmd); reply.Error != nil || reply.Editor == nil || reply.Editor.Dirty {
+		t.Fatalf("checkpoint after restoring the sanitized slider: %+v", reply)
+	}
+	if draft, found, err := drafts.Load(t.Context(), "slider-draft"); err != nil || found {
+		t.Fatalf("an invalid saved baseline kept the sanitized draft dirty: %+v, %v", draft, err)
 	}
 }

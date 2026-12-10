@@ -156,6 +156,9 @@ This repository holds two Go modules, tagged separately:
   The result confirms handoff to the chooser and leaves the editor draft open.
 - Win32 and Windows GPU support numeric form fields with inclusive bounds.
   Optional blanks stay distinct from zero, and drafts keep partial input.
+- Forms can declare a `slider` field with a bounded, whole-number
+  `nativeui.SliderRange`. Win32 and Windows GPU support `slider/v1`.
+  WebView and other renderers without that capability refuse those forms.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
