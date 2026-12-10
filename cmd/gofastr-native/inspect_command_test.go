@@ -767,7 +767,8 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			opened++
 		}
 	}
-	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1", "/gallery/number": "number-field/v1"} {
+	for pattern, capability := range map[string]string{"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
+		"/gallery/number": "number-field/v1", "/gallery/secure-text": "secure-text-field/v1"} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
 		}
@@ -780,13 +781,15 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectNumberFieldProfiles(t *testing.T) {
-	if !slices.Contains(inspectFieldKinds, "number") {
-		t.Fatal("numeric fields are missing from inspect output")
-	}
-	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["number-field/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
-			t.Errorf("%s: unexpected numeric field support", profile.Name)
+func TestInspectWindowsFieldProfiles(t *testing.T) {
+	for kind, capability := range map[string]string{"number": "number-field/v1", "secure-text": "secure-text-field/v1"} {
+		if !slices.Contains(inspectFieldKinds, kind) {
+			t.Errorf("%s fields are missing from inspect output", kind)
+		}
+		for _, profile := range inspectProfiles() {
+			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+				t.Errorf("%s: unexpected %s field support", profile.Name, kind)
+			}
 		}
 	}
 }

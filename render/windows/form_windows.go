@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -32,6 +33,7 @@ const (
 
 const (
 	esAutoHScroll   = 0x0080
+	esPassword      = 0x0020
 	esWantReturn    = 0x1000
 	wsExClientEdge  = 0x0200
 	bsAutoCheckBox  = 0x0003
@@ -41,30 +43,32 @@ const (
 	dtsTimeFormat   = 0x0009
 	wsDisabled      = 0x08000000
 
-	enChange       = 0x0300
-	cbnSelChange   = 1
-	stnClicked     = 0
-	bmGetCheck     = 0x00f0
-	bmSetCheck     = 0x00f1
-	cbAddString    = 0x0143
-	cbResetContent = 0x014b
-	cbSetCurSel    = 0x014e
-	cbGetCurSel    = 0x0147
-	cbSetItemHt    = 0x0153
-	emSetCueBanner = 0x1501
-	dtmGetTime     = 0x1001
-	dtmSetTime     = 0x1002
-	dtmSetFormat   = 0x1032
-	dtnChange      = -759
-	gdtValid       = 0
-	gdtNone        = 1
-	wmEnable       = 0x000a
+	enChange          = 0x0300
+	cbnSelChange      = 1
+	stnClicked        = 0
+	bmGetCheck        = 0x00f0
+	bmSetCheck        = 0x00f1
+	cbAddString       = 0x0143
+	cbResetContent    = 0x014b
+	cbSetCurSel       = 0x014e
+	cbGetCurSel       = 0x0147
+	cbSetItemHt       = 0x0153
+	emSetCueBanner    = 0x1501
+	emSetPasswordChar = 0x00cc
+	dtmGetTime        = 0x1001
+	dtmSetTime        = 0x1002
+	dtmSetFormat      = 0x1032
+	dtnChange         = -759
+	gdtValid          = 0
+	gdtNone           = 1
+	wmEnable          = 0x000a
 )
 
 var (
 	getLocaleInfoEx     = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetLocaleInfoEx")
 	enableWindow        = user32.NewProc("EnableWindow")
 	isWindowEnabledProc = user32.NewProc("IsWindowEnabled")
+	secureEditSubclass  = windows.NewCallback(secureEditProc)
 )
 
 // fieldControl is one field's controls.
@@ -118,7 +122,7 @@ func (w *window) updateForm(p *pane, view *nativeframe.FormView) {
 	opened := false
 	for _, c := range f.fields {
 		next := fieldOf(view, c.field.Key)
-		if c.field.Kind == "number" && c.field.Error != next.Error {
+		if (c.field.Kind == "number" || c.field.Kind == nativeui.FieldSecureText) && c.field.Error != next.Error {
 			w.access.setDescription(c.control, next.Error)
 		}
 		c.field.Error = next.Error
@@ -170,7 +174,7 @@ func (w *window) createForm(p *pane, view nativeframe.FormView) *formControls {
 		w.danger[c.problem] = true
 		send(c.problem, wmSetFont, w.fonts.caption, 0)
 		name := spec.Label
-		if spec.Kind == "number" && spec.Required {
+		if (spec.Kind == "number" || spec.Kind == nativeui.FieldSecureText) && spec.Required {
 			name += " (required)"
 		}
 		w.access.setName(c.control, name)
@@ -251,12 +255,33 @@ func (w *window) fieldControl(c *fieldControl) uintptr {
 	if c.full {
 		ex = 0
 	}
-	hwnd := w.createEx(ex, "EDIT", wsTabStop|esAutoHScroll, "")
+	style := uintptr(wsTabStop | esAutoHScroll)
+	if spec.Kind == nativeui.FieldSecureText {
+		style |= esPassword
+	}
+	if spec.ReadOnly {
+		style |= esReadOnly
+	}
+	hwnd := w.createEx(ex, "EDIT", style, "")
+	if spec.Kind == nativeui.FieldSecureText {
+		setWindowSubclass.Call(hwnd, secureEditSubclass, 3, 0)
+	}
 	if spec.Placeholder != "" {
 		sendPtr(hwnd, emSetCueBanner, 1, unsafe.Pointer(wide(spec.Placeholder)))
 	}
 	send(hwnd, 0x00d3, 0x3, uintptr(w.px(4))|uintptr(w.px(4))<<16) // EM_SETMARGINS
 	return hwnd
+}
+
+// Keep the native password style and keyboard paste. The edit menu would
+// otherwise offer commands such as copy and cut for a selected value.
+func secureEditProc(hwnd, msg, wparam, lparam, _, _ uintptr) uintptr {
+	switch msg {
+	case 0x0300, 0x0301, wmContextMenu, emSetPasswordChar: // WM_CUT, WM_COPY
+		return 0
+	}
+	result, _, _ := defSubclassProc.Call(hwnd, msg, wparam, lparam)
+	return result
 }
 
 func (w *window) createEx(ex uintptr, class string, style uintptr, text string) uintptr {
@@ -287,7 +312,7 @@ func (w *window) themeField(c *fieldControl) {
 	}
 	name := "Explorer"
 	switch {
-	case w.colors.dark && (c.field.Kind == "select" || c.field.Kind == "text" || c.field.Kind == "number"):
+	case w.colors.dark && (c.field.Kind == "select" || c.field.Kind == "text" || c.field.Kind == "number" || c.field.Kind == nativeui.FieldSecureText):
 		name = "DarkMode_CFD"
 	case w.colors.dark:
 		name = "DarkMode_Explorer"
@@ -503,7 +528,7 @@ func (w *window) formCommand(control uintptr, code uint16) bool {
 			switch {
 			case c.field.Kind == "toggle" && code == 0, // BN_CLICKED
 				c.field.Kind == "select" && code == cbnSelChange,
-				(c.field.Kind == "text" || c.field.Kind == "multiline" || c.field.Kind == "number") && code == enChange:
+				(c.field.Kind == "text" || c.field.Kind == "multiline" || c.field.Kind == "number" || c.field.Kind == nativeui.FieldSecureText) && code == enChange:
 				w.edited(p, c)
 				w.fitScroll(c)
 			}
@@ -581,7 +606,7 @@ func (w *window) readPaneFields(p *pane, pickers bool) {
 	}
 	for _, c := range p.form.fields {
 		switch c.field.Kind {
-		case "text", "multiline", "number":
+		case "text", "multiline", "number", nativeui.FieldSecureText:
 			w.edited(p, c)
 		case "date", "time":
 			if pickers && c.field.Required && !c.field.Disabled {

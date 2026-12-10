@@ -62,8 +62,8 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		return
 	}
 	if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
-		if needsNumberField(definition) {
-			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: numberFieldUnavailable})
+		if message := unavailableField(definition); message != "" {
+			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: message})
 			return
 		}
 		if strings.HasPrefix(request.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {

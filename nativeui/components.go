@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 )
@@ -26,8 +27,15 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 		if field.Kind != "number" && field.Number != nil {
 			return errors.New("nativeui: only number fields accept numeric bounds")
 		}
+		if field.ReadOnly && field.Kind != FieldSecureText {
+			return errors.New("nativeui: only secure text fields accept read-only mode")
+		}
 		switch field.Kind {
 		case "text", "multiline", "toggle", "date", "time":
+		case FieldSecureText:
+			if !form || field.Value != "" {
+				return errors.New("nativeui: secure text fields require a form and an empty initial value")
+			}
 		case "number":
 			if !form || field.Number == nil {
 				return errors.New("nativeui: number fields require a form and numeric bounds")
@@ -69,6 +77,10 @@ func fieldValueError(field Field, value string, required bool) string {
 		return "Required."
 	}
 	switch field.Kind {
+	case FieldSecureText:
+		if !utf8.ValidString(value) || strings.ContainsAny(value, "\x00\r\n") {
+			return "Enter text on one line."
+		}
 	case "number":
 		if _, _, err := field.Number.Parse(value); err != nil {
 			return err.Error()
@@ -180,6 +192,9 @@ func componentValues(screen *Screen) error {
 	}
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText {
+				continue
+			}
 			if value, exists := values[field.Key]; !exists {
 				values[field.Key] = field.Value
 			} else if field.Disabled && value != field.Value {
@@ -191,7 +206,7 @@ func componentValues(screen *Screen) error {
 		list := *screen.List
 		for _, field := range list.Filters {
 			if value, exists := values[field.Key]; exists {
-				if failure := validateFieldSubmission([]Field{field}, map[string]string{field.Key: value}, false); len(failure) != 0 {
+				if failure := validateFieldSubmission([]Field{field}, map[string]string{field.Key: value}, false, false); len(failure) != 0 {
 					return invalidComponents(failure)
 				}
 			}
@@ -235,9 +250,12 @@ func componentValues(screen *Screen) error {
 	return nil
 }
 
-func validateFieldSubmission(fields []Field, values map[string]string, required bool) map[string]string {
+func validateFieldSubmission(fields []Field, values map[string]string, required, submitSecure bool) map[string]string {
 	failures := make(map[string]string)
 	for _, field := range fields {
+		if field.Kind == FieldSecureText && !submitSecure {
+			continue
+		}
 		value, exists := values[field.Key]
 		if !exists {
 			value = field.Value
@@ -245,6 +263,10 @@ func validateFieldSubmission(fields []Field, values map[string]string, required 
 		if field.Disabled {
 			if value != field.Value {
 				failures[field.Key] = "This control is disabled."
+			}
+		} else if field.ReadOnly {
+			if value != field.Value {
+				failures[field.Key] = "This control is read-only."
 			}
 		} else if message := fieldValueError(field, value, required); message != "" {
 			failures[field.Key] = message
@@ -286,7 +308,17 @@ func authorizedQuery(screen Screen) map[string]string {
 	return values
 }
 
-func submittedComponents(screen Screen, action string, submitted map[string]string) (map[string]string, Action, error) {
+func omitSecureValues(screen Screen, values map[string]string) {
+	if screen.Form != nil {
+		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText {
+				delete(values, field.Key)
+			}
+		}
+	}
+}
+
+func submittedComponents(screen Screen, action string, submitted map[string]string, submitSecure bool) (map[string]string, Action, error) {
 	values := maps.Clone(screen.Values)
 	if values == nil {
 		values = make(map[string]string)
@@ -295,15 +327,19 @@ func submittedComponents(screen Screen, action string, submitted map[string]stri
 	failures := make(map[string]string)
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
+			if field.Kind == FieldSecureText && !submitSecure {
+				delete(values, field.Key)
+				continue
+			}
 			if _, exists := submitted[field.Key]; !exists {
 				values[field.Key] = field.Value
 			}
 		}
-		maps.Copy(failures, validateFieldSubmission(screen.Form.Fields, values, true))
+		maps.Copy(failures, validateFieldSubmission(screen.Form.Fields, values, true, submitSecure))
 	}
 	if screen.List != nil {
 		list := screen.List
-		maps.Copy(failures, validateFieldSubmission(list.Filters, values, true))
+		maps.Copy(failures, validateFieldSubmission(list.Filters, values, true, false))
 		query := collectionQuery(screen)
 		nextQuery := maps.Clone(query)
 		for key := range nextQuery {

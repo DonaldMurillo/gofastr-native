@@ -6,6 +6,8 @@ import (
 	"image"
 	"slices"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/exp/textinput"
@@ -21,6 +23,22 @@ type gpuTextInput struct {
 }
 
 func (p placedNode) isText() bool { return p.node.kind == inputNode || p.node.kind == areaNode }
+
+// displayText is used for painting and measuring, including preedit. The
+// editing buffer still uses byte offsets into the original string.
+func (p placedNode) displayText(value string) string {
+	if p.node.value.(Field).secure {
+		return strings.Repeat("•", utf8.RuneCountInString(value))
+	}
+	return value
+}
+
+func (p placedNode) clipboardSelection(start, end int) string {
+	if p.node.value.(Field).secure {
+		return ""
+	}
+	return p.state.edit.value[start:end]
+}
 
 func (p placedNode) editBox() image.Rectangle {
 	box := p.box
@@ -82,7 +100,7 @@ func (w *gpuWindow) caret(item placedNode) image.Point {
 	b := item.state.edit
 	clip := item.textClip()
 	line := b.line(b.cursor)
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
+	x := int(text.Advance(item.displayText(b.value[b.lines[line]:b.cursor]), w.fieldFace(item)))
 	return image.Pt(clip.Min.X+x-b.scrollX, clip.Min.Y+(line-b.scrollLine)*textLineHeight)
 }
 
@@ -99,7 +117,7 @@ func (w *gpuWindow) keepCaret(item placedNode) {
 	b := item.state.edit
 	line := b.line(b.cursor)
 	b.scrollLine = max(0, min(line, max(b.scrollLine, line-visibleTextLines(item)+1)))
-	x := int(text.Advance(b.value[b.lines[line]:b.cursor], w.fieldFace(item)))
+	x := int(text.Advance(item.displayText(b.value[b.lines[line]:b.cursor]), w.fieldFace(item)))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 }
@@ -114,7 +132,7 @@ func (w *gpuWindow) revealPreedit(item placedNode) {
 	start, _ := b.selection()
 	lo, _ := b.lineBounds(line)
 	from := max(start, lo)
-	x := int(text.Advance(b.value[lo:from]+w.text.preedit, w.fieldFace(item)))
+	x := int(text.Advance(item.displayText(b.value[lo:from]+w.text.preedit), w.fieldFace(item)))
 	width := max(1, item.textClip().Dx()-2)
 	b.scrollX = max(0, min(x, max(b.scrollX, x-width)))
 	w.scene.reveal(item.node.key)
@@ -138,8 +156,8 @@ func (w *gpuWindow) stopNear(item placedNode, line int, x float64) int {
 	right, _ := slices.BinarySearch(b.stops, end)
 	face := w.fieldFace(item)
 	i := sort.Search(right-left, func(i int) bool {
-		a := text.Advance(b.value[start:b.stops[left+i]], face)
-		z := text.Advance(b.value[start:b.stops[left+i+1]], face)
+		a := text.Advance(item.displayText(b.value[start:b.stops[left+i]]), face)
+		z := text.Advance(item.displayText(b.value[start:b.stops[left+i+1]]), face)
 		return (a+z)/2 >= x
 	})
 	return b.stops[left+i]
@@ -194,10 +212,13 @@ func (w *gpuWindow) startInput(key string) {
 			}
 			caret.X = max(clip.Min.X, min(caret.X, clip.Max.X))
 			caret.Y = max(clip.Min.Y, min(caret.Y, clip.Max.Y))
-			return &textinput.SessionOptions{
-				CaretBounds:     w.deviceScale.rect(image.Rectangle{Min: caret, Max: caret.Add(image.Pt(2, textLineHeight))}),
-				TextBeforeCaret: b.value[:start], TextAfterCaret: b.value[end:],
+			options := &textinput.SessionOptions{
+				CaretBounds: w.deviceScale.rect(image.Rectangle{Min: caret, Max: caret.Add(image.Pt(2, textLineHeight))}),
 			}
+			if !item.node.value.(Field).secure {
+				options.TextBeforeCaret, options.TextAfterCaret = b.value[:start], b.value[end:]
+			}
+			return options
 		},
 		OnComposition: func(c *textinput.Composition) {
 			start, end := c.SelectionRangeInBytes()
@@ -239,7 +260,7 @@ func (w *gpuWindow) commitInput(key, text string, replaced bool, prefix, suffix 
 	}
 	b := item.state.edit
 	start, end := b.selection()
-	if replaced {
+	if replaced && !item.node.value.(Field).secure {
 		start, end = len(prefix), len(b.value)-len(suffix)
 	}
 	if start >= 0 && end >= start && end <= len(b.value) {
@@ -315,9 +336,9 @@ func (w *gpuWindow) inputKeys() bool {
 		b.selectAll()
 		w.revealCaret(item)
 	case ctrl && just(ebiten.KeyC):
-		w.copyMessage(b.value[start:end])
+		w.copyMessage(item.clipboardSelection(start, end))
 	case ctrl && just(ebiten.KeyX):
-		if start != end && item.editable() && w.copyText(b.value[start:end]) {
+		if value := item.clipboardSelection(start, end); value != "" && item.editable() && w.copyText(value) {
 			restart()
 			w.replaceInput(item, start, end, "")
 		}

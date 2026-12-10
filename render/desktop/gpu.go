@@ -244,6 +244,11 @@ func (w *gpuWindow) refresh() {
 		w.drag = ""
 	}
 	w.scene.layout(w.scene.size)
+	if w.text.key != "" {
+		if _, ok := w.scene.find(w.text.key); !ok {
+			w.confirmInput()
+		}
+	}
 	if asked {
 		w.scene.request(next.Focus)
 	}

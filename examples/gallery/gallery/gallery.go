@@ -72,9 +72,11 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			nativeui.Row{ID: "document", Title: "Document form", Subtitle: "Document style with a details section", Icon: nativeui.IconFile, Destination: "/gallery/document"},
 			nativeui.Row{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
 			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
+			nativeui.Row{ID: "secure-text", Title: "Secure text field", Subtitle: "Masked input omitted from drafts", Destination: "/gallery/secure-text"},
 		), called),
 		fieldsRoute(demo, called),
 		numberRoute(demo, called),
+		secureTextRoute(called),
 		documentRoute(demo, called),
 		draftRoute(called),
 		unknownRoute(called),
@@ -272,6 +274,26 @@ func numberRoute(demo *state, called func(string)) nativeui.Route {
 		demo.offset = request.Values["offset"]
 		demo.mu.Unlock()
 		return nativeui.Result{Saved: &nativeui.SavedState{Route: route}, Announcement: "Offset saved in memory."}, nil
+	}}}
+}
+
+func secureTextRoute(called func(string)) nativeui.Route {
+	const route = "/gallery/secure-text"
+	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(route + " screen")
+		return nativeui.Screen{Title: "Secure text field", Prompt: "Type blue kite to try the masked field. A draft keeps only the note.", Requires: editor(),
+			Actions: []nativeui.Action{{ID: "submit", Label: "Submit", Primary: true, Commit: true}},
+			Form: &nativeui.Form{Fields: []nativeui.Field{
+				{Key: "sample", Label: "Sample text", Kind: nativeui.FieldSecureText, Required: true},
+				{Key: "note", Label: "Note", Kind: "text"},
+			}, Draft: &nativeui.Draft{Key: "gallery-secure-text", Changed: "Draft saved on this device.", Restored: "Restored your note draft.",
+				Title: "Keep this draft?", Message: "Only the note can be restored.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"}}}, nil
+	}, Actions: map[string]nativeui.Handle{"submit": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		called(route + " submit")
+		if request.Values["sample"] != "blue kite" {
+			return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Check the sample text.", Fields: map[string]string{"sample": "Type blue kite."}}
+		}
+		return nativeui.Result{Announcement: "Sample received."}, nil
 	}}}
 }
 
@@ -725,7 +747,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilitySecureTextField, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,

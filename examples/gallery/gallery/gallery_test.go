@@ -190,6 +190,9 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			for _, field := range screen.Form.Fields {
 				values[field.Key] = field.Value
 			}
+			if pattern == "/gallery/secure-text" {
+				values["sample"] = "blue kite"
+			}
 			values["name"] = "Ada"
 		}
 		for _, action := range screen.Actions {

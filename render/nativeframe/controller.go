@@ -63,7 +63,10 @@ type session struct {
 	media    screenMedia
 	editor   *nativeui.EditorState
 	values   map[string]string
-	// revision goes up on every edit; the runtime rejects commands older
+	// secure holds live input outside editor state, checkpoints and drafts.
+	secure         map[string]secureInput
+	secureRevision uint64
+	// revision goes up on every ordinary edit; the runtime rejects commands older
 	// than the newest it has seen.
 	revision uint64
 	// changed marks edits the runtime has not acknowledged.
@@ -112,6 +115,11 @@ type session struct {
 	liveRetries   int
 }
 
+type secureInput struct {
+	value    string
+	revision uint64
+}
+
 func (s *session) isForm() bool { return s.screen.Form != nil }
 
 // dirty reports unsaved edits, typed or restored from a draft.
@@ -135,7 +143,9 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 		return values
 	}
 	for _, field := range screen.Form.Fields {
-		values[field.Key] = field.Value
+		if field.Kind != nativeui.FieldSecureText {
+			values[field.Key] = field.Value
+		}
 	}
 	if editor != nil {
 		for key, value := range editor.Values {
@@ -289,6 +299,7 @@ func (c *Controller) Shutdown() error {
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
+		s.secure = nil
 	}
 	// A watch can wait for seconds; stopping it ends it in the runtime.
 	c.stopLive()
@@ -434,7 +445,9 @@ func (c *Controller) pane(level, selected int) PaneView {
 		pane.Form.Status = formStatus(*s.screen.Form, editor, s.changed, s.message)
 		for i := range pane.Form.Fields {
 			field := &pane.Form.Fields[i]
-			if value, ok := s.values[field.Key]; ok {
+			if field.Kind == nativeui.FieldSecureText {
+				field.Value = s.secure[field.Key].value
+			} else if value, ok := s.values[field.Key]; ok {
 				field.Value = value
 			}
 			field.Error = s.errors[field.Key]
@@ -590,12 +603,29 @@ func (c *Controller) Close(proceed func()) {
 // may still list one that was the value when the form opened.
 func (c *Controller) Edit(level int, key string, value string) {
 	s := c.at(level)
-	if s == nil || !s.isForm() {
+	if s == nil || s.closed || !s.isForm() {
 		return
 	}
 	fields := s.screen.Form.Fields
 	i := slices.IndexFunc(fields, func(f nativeui.Field) bool { return f.Key == key })
-	if i < 0 || fields[i].Disabled {
+	if i < 0 || fields[i].Disabled || fields[i].ReadOnly {
+		return
+	}
+	if fields[i].Kind == nativeui.FieldSecureText {
+		if s.secure[key].value != value {
+			s.secureRevision++
+			if value == "" {
+				delete(s.secure, key)
+			} else {
+				if s.secure == nil {
+					s.secure = make(map[string]secureInput)
+				}
+				s.secure[key] = secureInput{value: value, revision: s.secureRevision}
+			}
+			delete(s.errors, key)
+			s.message = ""
+			c.changed()
+		}
 		return
 	}
 	if fields[i].Kind == "select" && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
@@ -693,9 +723,16 @@ func (c *Controller) action(level int, id string, drop fileStream) {
 	if s.screen.List != nil && s.screen.List.Selection != nil {
 		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
 	}
+	var secure map[string]secureInput
+	if drop == nil {
+		secure = maps.Clone(s.secure)
+	}
 	c.begin("Working…")
 	c.send(s, "action", func(command *nativeui.Command) {
 		command.RequestID, command.Action, command.Values = request, id, maps.Clone(values)
+		for key, input := range secure {
+			command.Values[key] = input.value
+		}
 		command.FileDrop = drop != nil
 	}, func(reply nativeui.Reply, err error) {
 		switch {
@@ -709,6 +746,18 @@ func (c *Controller) action(level int, id string, drop fileStream) {
 			}
 			c.report(s, reply.Error)
 		default:
+			if reply.Error == nil {
+				version := s.version
+				for key, value := range secure {
+					if s.secure[key] == value {
+						delete(s.secure, key)
+						s.version++
+					}
+				}
+				if s.version != version {
+					c.changed()
+				}
+			}
 			c.complete(request, s, 1, values, "", drop)
 		}
 	})
@@ -1519,6 +1568,7 @@ func (c *Controller) closeSession(s *session) {
 		return
 	}
 	s.closed = true
+	s.secure = nil
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})
 }

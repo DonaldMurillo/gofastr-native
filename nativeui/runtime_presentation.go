@@ -131,7 +131,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		var request Request
 		route, _, err = runtime.app.resolve(routeName, values)
 		if err == nil {
-			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen)
+			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
 		}
 		if err == nil {
 			var effects Result

@@ -103,6 +103,28 @@ field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
 consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
 
+### Secure text fields
+
+Use `Field{Key: "sample", Label: "Sample text", Kind: FieldSecureText}`
+in a form. A secure text field starts empty and takes one line of UTF-8
+text. `Required` rejects empty or whitespace-only input. Submission preserves
+the exact text, including leading and trailing spaces. A disabled field is
+unavailable, and a read-only field can take focus. Both refuse edits.
+
+Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
+mask committed text, allow keyboard paste and block copy, cut and reveal.
+Other renderers refuse the form. The accessibility element identifies the
+input as a password field and omits its value.
+
+Enter the value again when reopening the form. An explicit action receives
+the value in `Request.Values` and a successful submission clears the input.
+The value stays out of checkpoints, saved baselines, drafts, inspection,
+traces and device or presentation continuations. A draft still recovers the
+other fields. Keep submitted values out of application logs, returned
+messages and any application storage that should exclude them. Masking
+changes the display. The live control and submitted request hold plaintext
+in process memory.
+
 ## Collection values and pure behavior
 
 Rendered `Screen.Values` includes search/filter values, the current paging value,
