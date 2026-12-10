@@ -85,6 +85,18 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android OAuth capability declaration")
 	}
 	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
+	orientationSource := read("render/android/ScreenOrientation.java")
+	orientation := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(orientationSource)
+	if len(orientation) != 2 || !strings.Contains(androidHello, `caps.put(ScreenOrientation.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, "operations.put(ScreenOrientation.CAPABILITY, ScreenOrientation.operations())") {
+		t.Fatal("could not find the Android orientation capability and operations")
+	}
+	android[orientation[1]] = "available"
+	orientationConstants := block(orientationSource, "private static final String PORTRAIT", ";")
+	var orientationOperations []string
+	for _, match := range quoted.FindAllStringSubmatch(orientationConstants, -1) {
+		orientationOperations = append(orientationOperations, match[1])
+	}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -182,6 +194,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations["calendar/v1"]; !slices.Equal(modes, []string{androidCalendar[2]}) {
 					t.Errorf("calendar operations are %v in the profile and %q in the default renderer", modes, androidCalendar[2])
+				}
+				if modes := profile.Operations[orientation[1]]; !slices.Equal(modes, orientationOperations) {
+					t.Errorf("orientation operations are %v in the profile and %v in the renderer", modes, orientationOperations)
 				}
 			}
 			if profile.Name == "uikit" {
