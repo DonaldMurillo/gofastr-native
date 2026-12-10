@@ -71,7 +71,7 @@ func TestScreensNotesPDFPreview(t *testing.T) {
 		w.view()
 		w.controller.OpenRow(0, 0)
 		w.controller.Action(1, "attach")
-		pane := pdfOwner(w.controller.Frame(true))
+		pane := winhost.PDFOwner(w.controller.Frame(true))
 		if sentPDF || len(pane.Media) != 1 || pane.Media[0].Preview == nil || pane.Media[0].Preview.PDF != nil {
 			t.Fatalf("expected metadata without PDF bytes: %+v", pane.Media)
 		}
@@ -100,14 +100,14 @@ func TestScreensNotesPDFPreview(t *testing.T) {
 	window.scene.layout(image.Pt(1100, 680))
 	w.controller.OpenRow(0, 0)
 	w.controller.Action(1, "attach")
-	if pane := pdfOwner(w.controller.Frame(true)); pane.Level != 2 || len(pane.Media) != 1 || pane.Media[0].Preview == nil {
+	if pane := winhost.PDFOwner(w.controller.Frame(true)); pane.Level != 2 || len(pane.Media) != 1 || pane.Media[0].Preview == nil {
 		t.Fatalf("Add file did not open the attachment: %+v", pane)
 	}
 	w.controller.Back()
 	w.controller.Edit(1, "body", unsaved)
 	window.refresh()
 	before, _ := w.controller.State(1)
-	pane := pdfOwner(w.controller.Frame(true))
+	pane := winhost.PDFOwner(w.controller.Frame(true))
 	file := pane.Media[0].Files[0]
 	key := paneKey(pane) + "-media/" + file.Key
 	openSheet := func() string {

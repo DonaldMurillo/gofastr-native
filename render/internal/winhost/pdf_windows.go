@@ -30,6 +30,26 @@ var (
 	iidAsyncInfo          = windows.GUID{Data1: 0x00000036, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 )
 
+// PDFAvailable checks the Windows PDF classes from an MTA worker.
+func PDFAvailable() bool {
+	ready := make(chan error, 1)
+	go func() {
+		ready <- withWindowsPDFThread(func() error {
+			factory, err := windowsPDFFactory()
+			if err != nil {
+				return err
+			}
+			factory.release()
+			options, err := windowsPDFRenderOptions()
+			if err == nil {
+				options.release()
+			}
+			return err
+		})
+	}()
+	return <-ready == nil
+}
+
 // DecodePDF rasterizes one page on a Windows PDF worker.
 func DecodePDF(ctx context.Context, file *files.Document, index uint32) (bitmap image.Image, total uint32, err error) {
 	err = withWindowsPDF(ctx, file, func(document *pdfCOM, count uint32) error {
