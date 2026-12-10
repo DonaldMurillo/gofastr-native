@@ -1,10 +1,46 @@
 package maps_test
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestAndroidRasterTileFetchPolicy(t *testing.T) {
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	source, err := os.ReadFile("RasterMap.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		_, after, found := strings.Cut(string(source), start)
+		body, _, ended := strings.Cut(after, end)
+		if !found || !ended {
+			t.Fatalf("raster policy section missing: %s", start)
+		}
+		return start + body
+	}
+	constants := section("    private static final int TILE_SIZE", "    private static final int WORKERS")
+	load := section("    private Bitmap load(", "    private final class TileCanvas")
+	fixture, err := os.ReadFile(filepath.Join("testdata", "RasterTileTest.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "RasterTileTest.java")
+	program := strings.Replace(string(fixture), "    // Production policy", constants+load, 1)
+	if err := os.WriteFile(path, []byte(program), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
+		t.Fatalf("raster tile fixture: %v\n%s", err, output)
+	}
+}
 
 func TestAndroidMapPresentation(t *testing.T) {
 	javac, err := exec.LookPath("javac")

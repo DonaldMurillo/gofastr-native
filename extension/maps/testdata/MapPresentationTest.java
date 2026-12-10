@@ -135,10 +135,17 @@ public final class MapPresentationTest {
 
         location.granted = false;
         map.update(region, List.of(), true, key -> {});
+        Runnable staleRequest = view.location;
+        map.suspend();
+        staleRequest.run();
+        check(location.requests == 2, "a suspended map requested location");
+        map.resume();
         view.location.run();
         map.dispose();
         location.finish(true);
         check(!location.tracking && view.location == null && view.disposed == 1, "permission reply restarted a disposed view");
+        map.resume();
+        check(!location.tracking && !view.active && view.location == null, "resume restarted a disposed view");
     }
 
     private static void projection() {
@@ -157,6 +164,11 @@ public final class MapPresentationTest {
         MapViewport.Region single = MapViewport.enclose(List.of(pins.iterator().next()));
         check(MapViewport.fit(single, 400, 360, 32, 256, 20) == 16,
                 "single pin did not fit its minimum span");
+        check(MapViewport.fit(single, 400, 360, 32, 256, 10) == 10,
+                "pin fit exceeded the provider's maximum zoom");
+        MapViewport.Region wide = MapViewport.Region.degrees(0, 0, 120, 180);
+        check(MapViewport.fit(wide, 100, 100, 32, 256, 20) == 0,
+                "viewport smaller than a tile used negative zoom");
         MapViewport.Region pole = MapViewport.Region.degrees(90, 0, .08, .08);
         check(MapViewport.fit(pole, 400, 360, 32, 256, 20) == 12,
                 "a zero vertical span should leave the horizontal fit in control");
