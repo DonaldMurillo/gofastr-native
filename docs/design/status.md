@@ -1103,6 +1103,40 @@ fail without the fix:
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
 
+### Sortable tables
+
+Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
+Win32 uses a report list view and focusable header buttons. Windows GPU uses
+the virtual table and exposes sort buttons and single-row selection through
+its UI Automation provider. The active header shows an arrow and its
+accessible name spells out the direction. Tab reaches the sortable headers
+and the row list. Enter on a selected row opens its detail when declared.
+See the [table contract](component-contracts.md#sortable-tables) and the
+Gallery's **Sortable table**.
+
+Screen readers get a list, not a table, from Windows GPU. Its UI
+Automation provider publishes the table as a list with one list item per
+row. Each item's name and value are the row's cells joined with `" | "`, in
+column order, without column names. The provider implements no Grid,
+GridItem, Table or TableItem pattern, reports no row or column count, and
+does not link a cell to its column header. The sort headers are separate
+buttons before the list. Win32 hides the report list view's column header,
+so whether the system list-view provider reports column headers through its
+Table pattern is unverified (**NOT RUN**).
+
+Portable tests cover definition validation at the size bounds, stable
+ordering, capability refusal and action admission. Portable controller tests
+cover sort, select and open while a leave prompt, file prompt or sheet is
+pending, the capability checks, disabled rows, an open deferred while busy,
+and the selection a refresh removes or disables. Portable GPU tests grant
+the capability on a cloned renderer and cover keyboard movement that skips
+disabled rows, Enter and double-click on a disabled row, and the
+accessible rows' IDs, enabled, offscreen, selected and focused state. The
+Windows tests exercise Win32 control messages and the GPU provider
+callbacks; they run only on Windows, and CI has no Windows job. Both Windows
+Gallery CLI builds succeeded. Interactive Gallery runs, external UI
+Automation clients and screen-reader checks are **NOT RUN**.
+
 ### Numeric form fields
 
 Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
@@ -1340,12 +1374,17 @@ The typed result reports the observed OS outcome. An outcome-only
 continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
-AppKit advertises `text` under `sharing/v1`. A Go-admitted action opens the
-system chooser in its foreground window or app sheet. The provider can
-receive up to 64 KiB of plain text and an optional subject. AppKit reports
+AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
+opens the system chooser in its foreground window or app sheet. The provider
+can receive up to 64 KiB of plain text, up to four bounded documents totaling
+1 MiB, or both, with an optional subject. AppKit validates filenames, MIME types
+and bounds before staging documents in private temporary directories (`0700`
+directories, `0600` files) and deletes the staged files immediately on
+completion, cancellation, failure, timeout or owner loss. AppKit reports
 provider handoff, cancellation or failure through the typed continuation.
 Outcome-only responses leave the draft, selection and focus in place.
-See [AppKit text sharing](device-services.md#appkit-text-sharing).
+See [AppKit text sharing](device-services.md#appkit-text-sharing) and
+[AppKit file sharing](device-services.md#appkit-file-sharing).
 
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
@@ -1356,7 +1395,7 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard, attachment sharing,
+Quick Look and playback remain unavailable. Image clipboard,
 drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
@@ -1496,8 +1535,20 @@ of the live draft, text selection and first responder. A separate AppKit
 probe opened the system chooser from an app sheet after an asynchronous
 callback. The native CLI built and ad-hoc signed Gallery, and strict
 signature verification passed.
-NOT RUN for sharing: manual chooser and provider interaction, recipient
-delivery, keyboard-only use, VoiceOver, Intel and other macOS versions.
+
+The file sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
+27.2 SDK exercised `sharing.ShareFiles` admission, file-only and text-plus-file
+requests, filename and MIME validation, file-count and individual/combined
+byte bounds, private `0700`/`0600` temporary staging, duplicate and
+case-equivalent filename isolation, symlinked staging-root refusal, busy
+rejection, pane and sheet ownership, provider callbacks, chooser dismissal,
+timeout, owner loss, and immediate temporary-directory cleanup across every
+terminal path and rejected request. They also checked a byte-identical result
+retry after acknowledgement loss and retention of the live draft, text
+selection and first responder.
+NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
+chooser and provider interaction, recipient delivery, keyboard-only use,
+VoiceOver, Intel and other macOS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
