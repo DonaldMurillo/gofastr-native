@@ -429,16 +429,19 @@ public final class CarTemplatePolicy {
             return Collections.emptyList();
         }
         boolean bridgeReady = bridge != null && bridge.isProjectionAvailable();
-        if (isDisposed()) {
+        synchronized (this) {
+            if (disposed) {
+                return Collections.emptyList();
+            }
+            if (bridgeReady) {
+                return ALL_OPERATIONS;
+            }
+            // Keep status dispatchable until the host retires the active session.
+            if (inCarUiMode || activeSession != null) {
+                return Collections.singletonList(OP_STATUS);
+            }
             return Collections.emptyList();
         }
-        if (bridgeReady) {
-            return ALL_OPERATIONS;
-        }
-        if (inCarUiMode) {
-            return Collections.singletonList(OP_STATUS);
-        }
-        return Collections.emptyList();
     }
 
     public String capabilityState(boolean inCarUiMode) {

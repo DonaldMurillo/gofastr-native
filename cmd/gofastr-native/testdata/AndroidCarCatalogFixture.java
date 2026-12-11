@@ -139,10 +139,16 @@ public final class AndroidCarCatalogFixture {
         JSONObject before = completed(perform(installed, "status", null));
 
         bridge.available = false;
-        JSONObject during = completed(perform(installed, "status", null));
-        check(during.get("available").equals(false) && during.get("pendingEvents").equals(1),
-                "status must report projection unavailable and preserve the pending connect event");
-        check("unsupported".equals(perform(installed, "update", "root").get("status")),
+        Extensions.ServiceFactory dispatchable = Extensions.service(null, CAPABILITY);
+        check(dispatchable == installed, "status must pass the capability check before the disconnect callback");
+        check(Collections.singletonList("status").equals(Extensions.supportedOperations(null).get(CAPABILITY)),
+                "projection loss must advertise only status outside car UI mode");
+        JSONObject during = completed(perform(dispatchable, "status", null));
+        check(during.get("available").equals(false) && during.get("connected").equals(false)
+                        && during.get("state").equals("disconnected") && !during.has("sessionId")
+                        && during.get("stackDepth").equals(0) && during.get("pendingEvents").equals(1),
+                "status must report disconnection and preserve the pending connect event");
+        check("unsupported".equals(perform(dispatchable, "update", "root").get("status")),
                 "projection loss blocks stack mutations");
 
         bridge.available = true;
@@ -154,6 +160,8 @@ public final class AndroidCarCatalogFixture {
 
         bridge.available = false;
         check(session.onDisconnected() && !session.onDisconnected(), "host disconnect is recorded once");
+        check(Extensions.service(null, CAPABILITY) == null && !Extensions.supportedOperations(null).containsKey(CAPABILITY),
+                "without projection or car UI mode, the capability is unavailable after the callback");
         JSONObject after = completed(perform(installed, "status", null));
         check(after.get("connected").equals(false) && after.get("stackDepth").equals(0)
                         && after.get("pendingEvents").equals(2),
