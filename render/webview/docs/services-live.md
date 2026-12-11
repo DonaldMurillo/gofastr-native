@@ -12,7 +12,7 @@ The parent bootstrap supplies a trusted-main-frame, reply-capable
 
 ```js
 await handler.postMessage({ kind: 'capabilities' });
-await handler.postMessage({ kind: 'perform', request });
+await handler.postMessage({ kind: 'perform', serviceId, request });
 ```
 
 Both resolve decoded objects, not JSON strings. Capabilities return a map from

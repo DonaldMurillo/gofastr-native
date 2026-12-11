@@ -3316,16 +3316,22 @@ advertises `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
 `delete` with `--calendar --calendar-usage`), `location/v1` (`status`,
 `authorize`, `current`, `track` with `--location --location-usage`), and
 `audio/v1` (with `--microphone-usage`). `iap/v1` and UIKit-only services
-remain explicitly refused. Every call requires the trusted app main frame and
-current document generation; provisional navigation cancels the active runner,
-revokes pending replies once, and discards late completions.
+remain explicitly refused. Every call requires the trusted app main frame, a
+matching unconsumed Go-admitted `serviceId`, operation, and canonical payload
+observed through `GoBridge`, and the current document generation; provisional
+navigation clears pending admissions and active state, cancels the active
+runner, revokes pending replies once, and discards late completions.
 
 Executable Swift bridge tests, iOS simulator SDK typechecking (standalone and
-against `GofastrServiceRunner`), Go CLI/protocol tests, and WebView Node tests
-cover discovery, operation filtering, dispatch, cancellation, busy rejection,
-navigation revocation, IAP/UIKit-only refusals, and rejected frame origins and
-subframes. Live WKWebView Simulator, physical iPhone, and VoiceOver checks are
-**NOT RUN**. See [iOS native services](../webview-hosting.md#ios-native-services).
+against `GofastrServiceRunner`), Go CLI/bridge/protocol tests, and WebView Node
+tests cover discovery, operation filtering, Go-admission binding (forged IDs,
+replays, mismatched operations, tampered payloads, retirement, and navigation
+invalidation), dispatch, cancellation, busy rejection, navigation revocation,
+IAP/UIKit-only refusals, and rejected frame origins and subframes. The
+executable Swift bridge tests and iOS simulator SDK typechecks run on macOS
+with Swift/Xcode and do not run in CI. Live WKWebView Simulator, physical
+iPhone, headless Chromium, and VoiceOver checks are **NOT RUN**. See
+[iOS native services](../webview-hosting.md#ios-native-services).
 
 ## Android composers and dialer
 

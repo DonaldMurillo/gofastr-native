@@ -40,6 +40,24 @@ func TestCalendarBuildGating(t *testing.T) {
 	if err := validateDeviceFeatures(a, "ios-device"); err != nil {
 		t.Fatalf("iOS device WebView calendar opt-in refused: %v", err)
 	}
+	webPlist, err := render("templates/ios/Info.plist.tmpl", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"GofastrCalendar", "NSCalendarsFullAccessUsageDescription", "NSCalendarsWriteOnlyAccessUsageDescription", "NSCalendarsUsageDescription"} {
+		if !strings.Contains(string(webPlist), key) {
+			t.Fatalf("iOS WebView Info.plist missing %s", key)
+		}
+	}
+	webAppSwift, err := render("templates/ios/App.swift.tmpl", a.forIOS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wire := range []string{"bridge.services = services", "services?.currentGeneration", "observeGoReply(raw, generation: generation)", "services?.navigationStarted()"} {
+		if !strings.Contains(string(webAppSwift), wire) {
+			t.Fatalf("iOS WebView App.swift missing %s", wire)
+		}
+	}
 	a.CalendarUsage = ""
 	if validateDeviceFeatures(a, "ios-sim") == nil {
 		t.Fatal("accepted iOS WebView calendar without usage")

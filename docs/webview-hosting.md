@@ -61,11 +61,21 @@ within bridged capabilities (such as `network/v1` `observe`, `deviceinfo/v1`
 `locale`/`thermal`, repeating reminders, and clipboard reads or image writes)
 are refused explicitly.
 
-Service calls are bound to the current document generation. Provisional
-navigation increments the generation, immediately rejects the previous
+Service execution is bound to Go-admitted actions in the current document
+generation. `mobilehost.Host.Bridge` attaches typed `iosService` admission and
+retirement metadata on validated `/_mobile/actions` `complete` and
+`service-result` exchanges; `GoBridge` strips that field before handing the
+reply to JavaScript and forwards it to `GofastrWebViewServices.observeGoReply`.
+Each `perform` message must supply the Go-issued `serviceId` along with a
+service kind, operation, and canonical payload matching the unconsumed Go
+admission for the current document generation, and the host executes the
+Go-admitted payload once before consuming the ID so replays and forged or
+tampered page calls are refused. Provisional navigation increments the
+generation, clears pending admissions and active state, rejects the previous
 document's pending reply once, cancels the active runner, and discards late
-completion callbacks so a navigated-away document can never settle or mutate a
-new screen. Only one native service may run at a time; concurrent calls are
+completion callbacks so the previous document's reply is discarded rather than
+settling on a new screen (an EventKit write already received by the OS can
+still commit). Only one native service may run at a time; concurrent calls are
 rejected without cancelling the active task.
 
 ## Android native snapshots

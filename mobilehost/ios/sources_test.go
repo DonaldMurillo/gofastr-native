@@ -264,6 +264,39 @@ final class FakeRunner: GofastrWebViewServicePerforming {
             return got
         }
 
+        func admit(_ serviceID: String, _ request: [String: Any], expectedGeneration: Int? = nil) -> String {
+            let envelope: [String: Any] = [
+                "status": 200,
+                "url": "gofastr://app/_mobile/actions",
+                "body": "e30=",
+                "iosService": ["serviceId": serviceID, "service": request],
+            ]
+            let data = try! JSONSerialization.data(withJSONObject: envelope)
+            let raw = String(data: data, encoding: .utf8)!
+            let sanitized = session.observeGoReply(raw, expectedGeneration: expectedGeneration)
+            precondition(!sanitized.contains("iosService"), "iosService metadata leaked to JS: \(sanitized)")
+            return sanitized
+        }
+
+        func retire(_ serviceID: String, expectedGeneration: Int? = nil) {
+            let envelope: [String: Any] = [
+                "status": 200,
+                "url": "gofastr://app/_mobile/actions",
+                "body": "e30=",
+                "iosService": ["serviceId": serviceID],
+            ]
+            let data = try! JSONSerialization.data(withJSONObject: envelope)
+            let raw = String(data: data, encoding: .utf8)!
+            let sanitized = session.observeGoReply(raw, expectedGeneration: expectedGeneration)
+            precondition(!sanitized.contains("iosService"), "iosService retirement leaked to JS: \(sanitized)")
+        }
+
+        var admissionSeq = 0
+        func nextID(_ prefix: String) -> String {
+            admissionSeq += 1
+            return "\(prefix)-\(admissionSeq)"
+        }
+
         // 1. Discovery exposes per-capability and per-operation facts while filtering UIKit-only capabilities and IAP.
         let (discVal, discErr) = send(["kind": "capabilities"])
         precondition(discErr == nil)
@@ -299,6 +332,8 @@ final class FakeRunner: GofastrWebViewServicePerforming {
         precondition(opsErr == nil && (opsVal as? [String: [String]]) == ops)
 
         // 2. Rejected origins and subframes never reach discovery or runner.
+        let untrustedReq: [String: Any] = ["id": "s1", "browser": ["url": "https://example.com"]]
+        _ = admit("admitted-for-origin-test", untrustedReq)
         for (mainFrame, scheme, host, port, url) in [
             (false, "gofastr", "app", 0, URL(string: "gofastr://app/notes")),
             (true, "https", "app", 0, URL(string: "gofastr://app/notes")),
@@ -309,7 +344,7 @@ final class FakeRunner: GofastrWebViewServicePerforming {
         ] {
             let saved = currentURL
             currentURL = url
-            for body in [["kind": "capabilities"], ["kind": "operations"], ["kind": "perform", "request": ["id": "s1", "browser": ["url": "https://example.com"]]]] as [[String: Any]] {
+            for body in [["kind": "capabilities"], ["kind": "operations"], ["kind": "perform", "serviceId": "admitted-for-origin-test", "request": untrustedReq]] as [[String: Any]] {
                 let (val, err) = send(body, mainFrame: mainFrame, scheme: scheme, host: host, port: port)
                 precondition(val == nil && err != nil, "untrusted frame admitted")
             }
@@ -317,30 +352,124 @@ final class FakeRunner: GofastrWebViewServicePerforming {
         }
         precondition(runner.performed.isEmpty)
 
-        // 3. Success paths for browser, calendar, location, network, deviceInfo, and existing bridged services.
+        // 3. Go-admission enforcement: unadmitted IDs, mismatched operations, tampered payloads, replays, retirement, and navigation invalidation are all rejected.
+        for forged in [
+            ["id": "cal", "calendar": ["operation": "delete", "identifier": "ev-1"]],
+            ["id": "cal", "calendar": ["operation": "read", "start": "2028-01-01T00:00:00Z", "end": "2028-01-02T00:00:00Z"]],
+            ["id": "loc", "location": ["operation": "current"]],
+            ["id": "web", "browser": ["url": "https://example.com"]],
+            ["id": "net", "network": ["operation": "status"]],
+            ["id": "dev", "deviceInfo": ["operation": "info"]],
+        ] as [[String: Any]] {
+            let (val, err) = send(["kind": "perform", "serviceId": "never-issued-by-go", "request": forged])
+            precondition(val == nil && err?.contains("not admitted") == true, "forged request admitted: \(forged)")
+        }
+        precondition(runner.performed.isEmpty, "forged request invoked runner")
+
+        // Mismatched operation for an admitted serviceId is rejected.
+        let calStatusID = nextID("cal-op")
+        _ = admit(calStatusID, ["id": "cal", "calendar": ["operation": "status"]])
+        let (misOpVal, misOpErr) = send(["kind": "perform", "serviceId": calStatusID, "request": ["id": "cal", "calendar": ["operation": "delete", "identifier": "ev-1"]]])
+        precondition(misOpVal == nil && misOpErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        // Mismatched service kind for an admitted serviceId is rejected.
+        let (misKindVal, misKindErr) = send(["kind": "perform", "serviceId": calStatusID, "request": ["id": "loc", "location": ["operation": "status"]]])
+        precondition(misKindVal == nil && misKindErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        // Tampered payload for an admitted serviceId is rejected.
+        let calAddID = nextID("cal-tamper")
+        let admittedAdd: [String: Any] = ["id": "cal", "calendar": ["operation": "add", "event": ["title": "Team sync", "start": "2028-01-01T09:00:00Z", "end": "2028-01-01T10:00:00Z", "allDay": false]]]
+        let tamperedAdd: [String: Any] = ["id": "cal", "calendar": ["operation": "add", "event": ["title": "Tampered", "start": "2028-01-01T09:00:00Z", "end": "2028-01-01T10:00:00Z", "allDay": false]]]
+        _ = admit(calAddID, admittedAdd)
+        let (tamperVal, tamperErr) = send(["kind": "perform", "serviceId": calAddID, "request": tamperedAdd])
+        precondition(tamperVal == nil && tamperErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        let browserTamperID = nextID("browser-tamper")
+        _ = admit(browserTamperID, ["id": "web", "browser": ["url": "https://example.com"]])
+        let (bTamperVal, bTamperErr) = send(["kind": "perform", "serviceId": browserTamperID, "request": ["id": "web", "browser": ["url": "https://evil.example"]]])
+        precondition(bTamperVal == nil && bTamperErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        // Admission invalidated by navigationStarted() cannot be executed on the new document.
+        let navInvalidID = nextID("nav-invalid")
+        let navInvalidReq: [String: Any] = ["id": "cal", "calendar": ["operation": "delete", "identifier": "ev-1"]]
+        _ = admit(navInvalidID, navInvalidReq)
+        let oldGen = session.currentGeneration
+        session.navigationStarted()
+        let (afterNavInvalidVal, afterNavInvalidErr) = send(["kind": "perform", "serviceId": navInvalidID, "request": navInvalidReq])
+        precondition(afterNavInvalidVal == nil && afterNavInvalidErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        // Stale-generation observeGoReply (in-flight reply from before navigation) is ignored.
+        let staleGenID = nextID("stale-gen")
+        _ = admit(staleGenID, navInvalidReq, expectedGeneration: oldGen)
+        let (staleGenVal, staleGenErr) = send(["kind": "perform", "serviceId": staleGenID, "request": navInvalidReq])
+        precondition(staleGenVal == nil && staleGenErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        // Admission retired by service-result cannot be executed or re-admitted.
+        let retiredID = nextID("retired")
+        let retiredReq: [String: Any] = ["id": "loc", "location": ["operation": "current"]]
+        _ = admit(retiredID, retiredReq)
+        retire(retiredID)
+        let (retVal, retErr) = send(["kind": "perform", "serviceId": retiredID, "request": retiredReq])
+        precondition(retVal == nil && retErr?.contains("not admitted") == true)
+        _ = admit(retiredID, retiredReq)
+        let (reAdmitVal, reAdmitErr) = send(["kind": "perform", "serviceId": retiredID, "request": retiredReq])
+        precondition(reAdmitVal == nil && reAdmitErr?.contains("not admitted") == true)
+        precondition(runner.performed.isEmpty)
+
+        // 4. Success paths for browser, calendar, location, network, deviceInfo, and existing bridged services, plus replay rejection.
         runner.synchronousReply = #"{"status":"completed","network":{"connected":true,"transport":"wifi","metered":false,"validated":false,"validationUnknown":true}}"#
-        let (netVal, netErr) = send(["kind": "perform", "request": ["id": "net", "network": ["operation": "status"]]])
+        let netID = nextID("net")
+        let netReq: [String: Any] = ["id": "net", "network": ["operation": "status"]]
+        _ = admit(netID, netReq)
+        let (netVal, netErr) = send(["kind": "perform", "serviceId": netID, "request": netReq])
         precondition(netErr == nil && (netVal as? [String: Any])?["status"] as? String == "completed")
+
+        // Replaying the consumed serviceId (directly or after re-observing) is rejected.
+        let countAfterNet = runner.performed.count
+        let (replayVal, replayErr) = send(["kind": "perform", "serviceId": netID, "request": netReq])
+        precondition(replayVal == nil && replayErr?.contains("not admitted") == true)
+        _ = admit(netID, netReq)
+        let (replay2Val, replay2Err) = send(["kind": "perform", "serviceId": netID, "request": netReq])
+        precondition(replay2Val == nil && replay2Err?.contains("not admitted") == true)
+        precondition(runner.performed.count == countAfterNet, "replayed serviceId invoked runner")
 
         runner.synchronousReply = #"{"status":"completed","deviceInfo":{"info":{"platform":"ios","manufacturer":"Apple","model":"iPhone","osVersion":"18.0","apiLevel":0,"locale":"en-US","appVersion":"1.0"}}}"#
         for op in ["info", "battery"] {
-            let (val, err) = send(["kind": "perform", "request": ["id": "dev", "deviceInfo": ["operation": op]]])
+            let sid = nextID("dev")
+            let req: [String: Any] = ["id": "dev", "deviceInfo": ["operation": op]]
+            _ = admit(sid, req)
+            let (val, err) = send(["kind": "perform", "serviceId": sid, "request": req])
             precondition(err == nil && (val as? [String: Any])?["status"] as? String == "completed")
         }
 
         runner.synchronousReply = #"{"status":"completed"}"#
-        let (browserVal, browserErr) = send(["kind": "perform", "request": ["id": "web", "browser": ["url": "https://example.com", "readerMode": true]]])
+        let webID = nextID("web")
+        let webReq: [String: Any] = ["id": "web", "browser": ["url": "https://example.com", "readerMode": true]]
+        _ = admit(webID, webReq)
+        let (browserVal, browserErr) = send(["kind": "perform", "serviceId": webID, "request": webReq])
         precondition(browserErr == nil && (browserVal as? [String: Any])?["status"] as? String == "completed")
 
         runner.synchronousReply = #"{"status":"completed","calendar":{"authorization":"full"}}"#
         for op in ["status", "add", "read", "edit", "calendars", "update", "delete"] {
-            let (val, err) = send(["kind": "perform", "request": ["id": "cal", "calendar": ["operation": op]]])
+            let sid = nextID("cal")
+            let req: [String: Any] = ["id": "cal", "calendar": ["operation": op]]
+            _ = admit(sid, req)
+            let (val, err) = send(["kind": "perform", "serviceId": sid, "request": req])
             precondition(err == nil && (val as? [String: Any])?["status"] as? String == "completed")
         }
 
         runner.synchronousReply = #"{"status":"completed","location":{"permission":"when_in_use","servicesEnabled":true,"precise":true}}"#
         for op in ["status", "authorize", "current", "track"] {
-            let (val, err) = send(["kind": "perform", "request": ["id": "loc", "location": ["operation": op]]])
+            let sid = nextID("loc")
+            let req: [String: Any] = ["id": "loc", "location": ["operation": op]]
+            _ = admit(sid, req)
+            let (val, err) = send(["kind": "perform", "serviceId": sid, "request": req])
             precondition(err == nil && (val as? [String: Any])?["status"] as? String == "completed")
         }
 
@@ -353,11 +482,13 @@ final class FakeRunner: GofastrWebViewServicePerforming {
             ["id": "p1", "contacts": ["multiple": false]],
             ["id": "a1", "audio": ["title": "Voice note"]]
         ] as [[String: Any]] {
-            let (val, err) = send(["kind": "perform", "request": req])
+            let sid = nextID("svc")
+            _ = admit(sid, req)
+            let (val, err) = send(["kind": "perform", "serviceId": sid, "request": req])
             precondition(err == nil && (val as? [String: Any])?["status"] as? String == "completed")
         }
 
-        // 4. Explicit IAP, UIKit-only, unsupported operation, and disabled opt-in refusals never invoke runner.
+        // 5. Explicit IAP, UIKit-only, unsupported operation, and disabled opt-in refusals never invoke runner.
         let performedBeforeRefusals = runner.performed.count
         for (req, expectMessage) in [
             (["id": "i1", "iap": ["operation": "purchase", "productId": "pro"]], "In-app purchases"),
@@ -379,7 +510,8 @@ final class FakeRunner: GofastrWebViewServicePerforming {
             (["id": "o7", "clipboard": ["operation": "read"]], "clipboard text writes only"),
             (["id": "o8", "clipboard": ["operation": "write-image"]], "clipboard text writes only")
         ] as [([String: Any], String)] {
-            let (val, err) = send(["kind": "perform", "request": req])
+            let sid = nextID("refuse")
+            let (val, err) = send(["kind": "perform", "serviceId": sid, "request": req])
             let dict = val as? [String: Any]
             precondition(err == nil && dict?["status"] as? String == "unsupported", "expected unsupported for \(req)")
             precondition((dict?["message"] as? String)?.contains(expectMessage) == true, "unexpected message: \(String(describing: dict))")
@@ -401,7 +533,9 @@ final class FakeRunner: GofastrWebViewServicePerforming {
             ["id": "l", "location": ["operation": "status"]],
             ["id": "a", "audio": ["title": "Voice note"]]
         ] as [[String: Any]] {
-            let (val, err) = send(["kind": "perform", "request": req])
+            let sid = nextID("disabled")
+            _ = admit(sid, req)
+            let (val, err) = send(["kind": "perform", "serviceId": sid, "request": req])
             precondition(err == nil && (val as? [String: Any])?["status"] as? String == "unsupported")
         }
         precondition(runner.performed.count == performedBeforeRefusals)
@@ -411,41 +545,66 @@ final class FakeRunner: GofastrWebViewServicePerforming {
         runnerCaps["location/v1"] = "available"
         runner.synchronousReply = nil
 
-        // 5. Busy rejection while active does not cancel or disrupt the first request.
+        // 6. Busy rejection while active does not cancel or disrupt the first request.
         var firstReplies: [(Any?, String?)] = []
+        let firstID = nextID("first")
+        let firstReq: [String: Any] = ["id": "first", "browser": ["url": "https://example.com"]]
+        _ = admit(firstID, firstReq)
         session.handle(mainFrame: true, scheme: "gofastr", host: "app", port: 0,
-                       body: ["kind": "perform", "request": ["id": "first", "browser": ["url": "https://example.com"]]]) { v, e in
+                       body: ["kind": "perform", "serviceId": firstID, "request": firstReq]) { v, e in
             firstReplies.append((v, e))
         }
-        let (busyVal, busyErr) = send(["kind": "perform", "request": ["id": "second", "network": ["operation": "status"]]])
+        let secondID = nextID("second")
+        let secondReq: [String: Any] = ["id": "second", "network": ["operation": "status"]]
+        _ = admit(secondID, secondReq)
+        let cancelCountBeforeBusy = runner.cancelCount
+        let (busyVal, busyErr) = send(["kind": "perform", "serviceId": secondID, "request": secondReq])
         precondition(busyErr == nil && (busyVal as? [String: Any])?["status"] as? String == "failed")
-        precondition(runner.cancelCount == 0 && firstReplies.isEmpty)
+        precondition(runner.cancelCount == cancelCountBeforeBusy && firstReplies.isEmpty)
         runner.finish(#"{"status":"cancelled"}"#)
         precondition(firstReplies.count == 1 && firstReplies[0].1 == nil && (firstReplies[0].0 as? [String: Any])?["status"] as? String == "cancelled")
 
-        // 6. Navigation revocation cancels the runner, settles old reply once, discards late result, and permits new screen requests after completion.
+        // 7. Navigation revocation clears active immediately so a new document is never wedged even if the cancelled runner completes late or never calls back.
         var revokedReplies: [(Any?, String?)] = []
+        let navID = nextID("nav")
+        let navReq: [String: Any] = ["id": "nav", "location": ["operation": "current"]]
+        _ = admit(navID, navReq)
         session.handle(mainFrame: true, scheme: "gofastr", host: "app", port: 0,
-                       body: ["kind": "perform", "request": ["id": "nav", "location": ["operation": "current"]]]) { v, e in
+                       body: ["kind": "perform", "serviceId": navID, "request": navReq]) { v, e in
             revokedReplies.append((v, e))
         }
+        let staleCompletion = runner.pendingCompletion
+        runner.pendingCompletion = nil
+        let cancelBeforeNav = runner.cancelCount
         session.navigationStarted()
-        precondition(runner.cancelCount == 1)
+        precondition(runner.cancelCount == cancelBeforeNav + 1)
         precondition(revokedReplies.count == 1 && revokedReplies[0].0 == nil && revokedReplies[0].1?.contains("screen changed") == true)
-        // Late completion from runner must not invoke replyHandler again.
-        runner.finish(#"{"status":"completed","location":{"permission":"when_in_use","servicesEnabled":true,"precise":true}}"#)
-        precondition(revokedReplies.count == 1, "late runner completion invoked replyHandler twice")
 
-        // New document can run a fresh service cleanly after the cancelled runner finished.
-        runner.synchronousReply = #"{"status":"completed"}"#
-        let (afterNavVal, afterNavErr) = send(["kind": "perform", "request": ["id": "after", "browser": ["url": "https://example.com"]]])
-        precondition(afterNavErr == nil && (afterNavVal as? [String: Any])?["status"] as? String == "completed")
+        // New document runs a fresh service immediately BEFORE the cancelled runner calls back.
+        var afterNavReplies: [(Any?, String?)] = []
+        let afterID = nextID("after")
+        let afterReq: [String: Any] = ["id": "after", "browser": ["url": "https://example.com"]]
+        _ = admit(afterID, afterReq)
+        session.handle(mainFrame: true, scheme: "gofastr", host: "app", port: 0,
+                       body: ["kind": "perform", "serviceId": afterID, "request": afterReq]) { v, e in
+            afterNavReplies.append((v, e))
+        }
+        precondition(afterNavReplies.isEmpty, "fresh async service should be pending, not rejected as busy")
+        // Late completion from the old cancelled runner must neither re-invoke the old replyHandler nor disturb the new active service.
+        staleCompletion?(#"{"status":"completed","location":{"permission":"when_in_use","servicesEnabled":true,"precise":true}}"#)
+        precondition(revokedReplies.count == 1, "late runner completion invoked old replyHandler twice")
+        precondition(afterNavReplies.isEmpty, "late runner completion disturbed new active service")
+        runner.finish(#"{"status":"completed"}"#)
+        precondition(afterNavReplies.count == 1 && afterNavReplies[0].1 == nil && (afterNavReplies[0].0 as? [String: Any])?["status"] as? String == "completed")
 
-        // 7. Untrusted currentURL change before completion revokes reply even without navigationStarted.
+        // 8. Untrusted currentURL change before completion revokes reply even without navigationStarted.
         runner.synchronousReply = nil
         var urlChangeReplies: [(Any?, String?)] = []
+        let urlID = nextID("url")
+        let urlReq: [String: Any] = ["id": "url", "network": ["operation": "status"]]
+        _ = admit(urlID, urlReq)
         session.handle(mainFrame: true, scheme: "gofastr", host: "app", port: 0,
-                       body: ["kind": "perform", "request": ["id": "url", "network": ["operation": "status"]]]) { v, e in
+                       body: ["kind": "perform", "serviceId": urlID, "request": urlReq]) { v, e in
             urlChangeReplies.append((v, e))
         }
         currentURL = URL(string: "https://evil.example/")!
@@ -453,23 +612,29 @@ final class FakeRunner: GofastrWebViewServicePerforming {
         precondition(urlChangeReplies.count == 1 && urlChangeReplies[0].0 == nil && urlChangeReplies[0].1?.contains("screen changed") == true)
         currentURL = URL(string: "gofastr://app/notes")!
 
-        // 8. Malformed requests and invalid runner results are rejected cleanly.
+        // 9. Malformed requests (including missing/empty serviceId) and invalid runner results are rejected cleanly.
         for bad in [
             ["kind": "unknown"],
             ["kind": "capabilities", "extra": 1],
             ["kind": "operations", "extra": 1],
-            ["kind": "perform", "request": ["id": "mixed", "browser": ["url": "https://example.com"], "network": ["operation": "status"]]],
-            ["kind": "perform", "request": ["id": "empty"]],
-            ["kind": "perform", "request": ["id": "badtype", "browser": "https://example.com"]]
+            ["kind": "perform", "request": ["id": "missing-sid", "network": ["operation": "status"]]],
+            ["kind": "perform", "serviceId": "", "request": ["id": "empty-sid", "network": ["operation": "status"]]],
+            ["kind": "perform", "serviceId": "s1", "extra": 1, "request": ["id": "extra", "network": ["operation": "status"]]],
+            ["kind": "perform", "serviceId": "s1", "request": ["id": "mixed", "browser": ["url": "https://example.com"], "network": ["operation": "status"]]],
+            ["kind": "perform", "serviceId": "s1", "request": ["id": "empty"]],
+            ["kind": "perform", "serviceId": "s1", "request": ["id": "badtype", "browser": "https://example.com"]]
         ] as [[String: Any]] {
             let (val, err) = send(bad)
             precondition(val == nil && err != nil, "accepted malformed message: \(bad)")
         }
         runner.synchronousReply = "not-json"
-        let (badResVal, badResErr) = send(["kind": "perform", "request": ["id": "badres", "network": ["operation": "status"]]])
+        let badResID = nextID("badres")
+        let badResReq: [String: Any] = ["id": "badres", "network": ["operation": "status"]]
+        _ = admit(badResID, badResReq)
+        let (badResVal, badResErr) = send(["kind": "perform", "serviceId": badResID, "request": badResReq])
         precondition(badResVal == nil && badResErr?.contains("Invalid native service result") == true)
 
-        // 9. Deallocation while a service is active settles replyHandler once and cancels runner.
+        // 10. Deallocation while a service is active settles replyHandler once and cancels runner.
         var closedReplies: [(Any?, String?)] = []
         let closingRunner = FakeRunner()
         do {
@@ -479,8 +644,12 @@ final class FakeRunner: GofastrWebViewServicePerforming {
                 currentURL: { currentURL },
                 runner: closingRunner
             )
+            let closeReq: [String: Any] = ["id": "close", "browser": ["url": "https://example.com"]]
+            let env: [String: Any] = ["status": 200, "url": "gofastr://app/_mobile/actions", "body": "e30=", "iosService": ["serviceId": "close-1", "service": closeReq]]
+            let envStr = String(data: try! JSONSerialization.data(withJSONObject: env), encoding: .utf8)!
+            _ = ephemeral.observeGoReply(envStr)
             ephemeral.handle(mainFrame: true, scheme: "gofastr", host: "app", port: 0,
-                             body: ["kind": "perform", "request": ["id": "close", "browser": ["url": "https://example.com"]]]) { v, e in
+                             body: ["kind": "perform", "serviceId": "close-1", "request": closeReq]) { v, e in
                 closedReplies.append((v, e))
             }
         }
