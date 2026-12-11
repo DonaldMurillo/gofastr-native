@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- `extension/camera` adds the compiled `gofastr.camera/v1` reusable camera
+  controls component with bounded `zoom`, `torch`, `focus`, and `exposure`
+  controls and a native Android Camera2 adapter (`GofastrCamera.java` and
+  `CameraControlState.java`, API 24+ with `CONTROL_ZOOM_RATIO` on API 30+ and
+  `SCALER_CROP_REGION` fallback on API 24–29). See
+  [camera controls](docs/camera-controls.md).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
