@@ -209,15 +209,16 @@ missing offer handling, checkout cancellation, pending payment, invalid RSA
 signature rejection, wrong-package rejection, foreground-loss and teardown
 guards, merged `INAPP` + `SUBS` entitlements, `subscriptionStatus` (`subscribed`
 with `autoRenews` true/false, pending, unowned, and unknown products),
-idempotent `INAPP` and `SUBS` acknowledgement, and repeated callbacks. Go
-contract tests validate emitted Play Billing wire payloads directly through
-`device/iap.Request.Accept` and `nativeui` operation negotiation. The default
-and opt-in packages build with Android SDK 36, JDK 17 and generated Go bindings.
-The opt-in manifest has the billing permission and its DEX contains the SDK.
-Both are absent from the default APK.
+idempotent `INAPP` and `SUBS` acknowledgement, and repeated callbacks. Go contract tests validate emitted Play Billing wire payloads directly through
+`device/iap.Request.Accept`, `nativeui` operation negotiation, and
+explicit-action purchase admission.
 
-Google Play Console test-storefront runs, emulator acceptance, physical-device
-subscription purchases and TalkBack accessibility checks are **NOT RUN**. A
+For the subscription (`SUBS`) changes, compilation against the real Android SDK
+36 and Google Play Billing Library 9.2.1 AAR, opt-in APK manifest/DEX
+inspection, Google Play Console test-storefront runs, emulator acceptance,
+physical-device subscription purchases, and TalkBack accessibility checks are
+**NOT RUN** (the stub harness compiles against hand-written Billing Library
+stubs). A
 storefront test requires a matching Play Console app ID, a published test
 catalog (with one-time products and auto-renewing base plans) and a registered
 license tester on a device or emulator with Google Play Store. Use the Play test

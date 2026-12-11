@@ -256,6 +256,35 @@ public final class PlayBillingAdapterTest {
         check(BillingClient.Stub.ackTokens.isEmpty(), "already acknowledged SUBS was re-acknowledged");
         emit("finish_sub_idempotent", finishAgainReply);
 
+        // 11b. Fail-closed entitlements merge: failing either INAPP or SUBS query fails the whole call.
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappQueryCode = BillingClient.BillingResponseCode.ERROR;
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
+        emit("entitlements_inapp_failed", call(iap, JSON.object("operation", "entitlements")));
+
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappPurchases = Collections.singletonList(inappPurchased);
+        BillingClient.Stub.subsQueryCode = BillingClient.BillingResponseCode.ERROR;
+        emit("entitlements_subs_failed", call(iap, JSON.object("operation", "entitlements")));
+
+        // 11c. Non-admitted / deferred purchase returns cancelled without connecting or launching Play checkout.
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        List<JSONObject> unAdmittedReplies = new ArrayList<>();
+        iap.perform(JSON.object("operation", "purchase", "productId", MONTHLY), false, unAdmittedReplies::add);
+        check(unAdmittedReplies.size() == 1, "expected immediate cancelled reply for non-admitted purchase");
+        check(BillingClient.Stub.connectCount == 0 && BillingClient.Stub.launchCount == 0,
+                "non-admitted purchase connected or launched Play Billing");
+        emit("purchase_unadmitted", unAdmittedReplies.get(0));
+
+        // Non-purchase operations (entitlements) remain allowed when admittedAction is false.
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
+        List<JSONObject> nonPurchaseReplies = new ArrayList<>();
+        iap.perform(JSON.object("operation", "entitlements"), false, nonPurchaseReplies::add);
+        check(nonPurchaseReplies.size() == 1 && "completed".equals(nonPurchaseReplies.get(0).optString("status")),
+                "entitlements should succeed without admittedAction");
+
         // 12. Close tears down active subscription checkout without delivering late callback
         BillingClient.Stub.reset();
         BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
