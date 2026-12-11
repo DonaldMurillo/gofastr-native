@@ -353,8 +353,9 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
 
                 @Override public void onStopDiscoveryFailed(String type, int errorCode) {
                     host.post(() -> {
-                        stoppingDiscovery = false;
-                        stopRetry.schedule();
+                        // Android removes the listener before reporting stop failure.
+                        finishDiscoveryListener();
+                        if (!stopped) sink.onDiscoveryFailed("Nearby discovery stopped unexpectedly.");
                     });
                 }
             };
@@ -590,7 +591,12 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
                 }
 
                 @Override public void onUnregistrationFailed(NsdServiceInfo failed, int errorCode) {
-                    host.post(AndroidRegistrationTask.this::unregistrationFailed);
+                    host.post(() -> {
+                        if (listener == null) return;
+                        // Android removes the listener before reporting unregistration failure.
+                        finishRegistration();
+                        sink.onUnregistrationFailed(true);
+                    });
                 }
             };
             manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
@@ -609,15 +615,10 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
             try {
                 manager.unregisterService(listener);
             } catch (RuntimeException error) {
-                unregistrationFailed();
+                stopping = false;
+                stopRetry.schedule();
+                sink.onUnregistrationFailed(false);
             }
-        }
-
-        private void unregistrationFailed() {
-            if (listener == null || !stopping) return;
-            stopping = false;
-            stopRetry.schedule();
-            sink.onUnregistrationFailed();
         }
 
         private void finishRegistration() {

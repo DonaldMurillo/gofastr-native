@@ -87,9 +87,11 @@ if res.Status == nativeui.EffectCompleted {
   Android confirms unregistration. A missing or mismatched registration or a
   confirmed registration failure returns `Stopped: false`. An unregistration
   failure or timeout returns `failed`.
-  The adapter keeps the registration for cleanup and retries platform failures.
-  A replacement advertisement waits for confirmation that the previous one
-  ended.
+  While the adapter tracks an earlier registration, a replacement waits for
+  its teardown. The adapter retries synchronous unregistration errors with the
+  same listener. Android removes the listener before delivering an asynchronous
+  teardown failure, so the adapter releases that registration and a later
+  request can advertise again.
 
 ## Verification
 
@@ -100,7 +102,8 @@ if res.Status == nativeui.EffectCompleted {
 - JVM tests run `NearbyPolicy.java` and `GofastrNearby.java` with controlled
   platform callbacks. They cover scan bounds, queued dialog cancellation,
   expired authority, same-activity screen departure, late registration,
-  unregistration failures and retries, and service loss before teardown.
+  unregistration retries, recovery after Android removes a listener on teardown
+  failure, and service loss before teardown.
 - SDK compilation tests (`TestAndroidNearbyCompilesAgainstSDK` and
   `gofastr-native extension check --pkg ./extension/nearby --java`) compile
   unmodified `GofastrNearby.java` and `NearbyPolicy.java` against the bundled

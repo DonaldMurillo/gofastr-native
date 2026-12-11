@@ -363,7 +363,7 @@ final class NearbyPolicy {
         void onRegistered(String assignedName);
         void onRegistrationFailed(String message);
         void onUnregistered();
-        void onUnregistrationFailed();
+        void onUnregistrationFailed(boolean listenerRemoved);
     }
 
     interface Platform {
@@ -518,27 +518,32 @@ final class NearbyPolicy {
                 }
 
                 @Override public void onRegistrationFailed(String message) {
-                    finishAdvertisement(session, false, Outcome.error("failed", message));
+                    finishAdvertisement(session, Outcome.error("failed", message),
+                        Outcome.completedStopAdvertise(false, session.registrationId));
                 }
 
                 @Override public void onUnregistered() {
-                    finishAdvertisement(session, true, Outcome.error("cancelled", "Nearby advertisement stopped."));
+                    finishAdvertisement(session, Outcome.error("cancelled", "Nearby advertisement stopped."),
+                        Outcome.completedStopAdvertise(true, session.registrationId));
                 }
 
-                @Override public void onUnregistrationFailed() {
-                    if (activeAdvertisement == session) {
-                        settleStop(Outcome.error("failed", "Android could not stop the nearby advertisement."));
-                    }
+                @Override public void onUnregistrationFailed(boolean listenerRemoved) {
+                    if (activeAdvertisement != session) return;
+                    Outcome failure = Outcome.error("failed", "Android could not stop the nearby advertisement.");
+                    if (listenerRemoved) finishAdvertisement(session, failure, failure);
+                    else settleStop(failure);
                 }
             };
             try {
                 session.handle = platform.registerService(
                     request.serviceType, request.name, request.port, request.attributes, sink);
             } catch (SecurityException denied) {
-                finishAdvertisement(session, false, Outcome.error("denied", "Local network access was denied."));
+                finishAdvertisement(session, Outcome.error("denied", "Local network access was denied."),
+                    Outcome.completedStopAdvertise(false, session.registrationId));
                 return;
             } catch (RuntimeException error) {
-                finishAdvertisement(session, false, Outcome.error("failed", "Nearby advertisement could not start."));
+                finishAdvertisement(session, Outcome.error("failed", "Nearby advertisement could not start."),
+                    Outcome.completedStopAdvertise(false, session.registrationId));
                 return;
             }
             if (activeAdvertisement == session && session.stopping) session.handle.unregister();
@@ -573,12 +578,12 @@ final class NearbyPolicy {
             if (session.handle != null) session.handle.unregister();
         }
 
-        private void finishAdvertisement(AdvertisementSession session, boolean stopped, Outcome outcome) {
+        private void finishAdvertisement(AdvertisementSession session, Outcome startOutcome, Outcome stopOutcome) {
             if (activeAdvertisement != session) return;
             StopRequest stop = takePendingStop();
             activeAdvertisement = null;
-            settleAdvertisementStart(session, outcome);
-            if (stop != null) stop.callback.accept(Outcome.completedStopAdvertise(stopped, session.registrationId));
+            settleAdvertisementStart(session, startOutcome);
+            if (stop != null) stop.callback.accept(stopOutcome);
         }
 
         private void settleAdvertisementStart(AdvertisementSession session, Outcome outcome) {

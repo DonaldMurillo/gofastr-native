@@ -48,8 +48,13 @@ public class NsdManager {
         discovery = listener;
     }
     public void stopServiceDiscovery(DiscoveryListener listener) {
-        if (listener != discovery) throw new AssertionError("Wrong discovery listener");
         discoveryStops++;
+        if (listener != discovery) throw new IllegalArgumentException("listener not registered");
+    }
+    public void failStopDiscovery(String type) {
+        DiscoveryListener listener = discovery;
+        discovery = null;
+        listener.onStopDiscoveryFailed(type, 0);
     }
     public void resolveService(NsdServiceInfo info, ResolveListener listener) {
         throw new AssertionError("Unexpected legacy resolution on API 34");
@@ -59,9 +64,19 @@ public class NsdManager {
         registration = listener;
     }
     public void unregisterService(RegistrationListener listener) {
-        if (listener != registration) throw new AssertionError("Wrong registration listener");
         unregistrations++;
+        if (listener != registration) throw new IllegalArgumentException("listener not registered");
         if (throwUnregistration) throw new IllegalStateException("Unregister failed");
+    }
+    public void failUnregistration() {
+        RegistrationListener listener = registration;
+        registration = null;
+        listener.onUnregistrationFailed(null, 0);
+    }
+    public void completeUnregistration() {
+        RegistrationListener listener = registration;
+        registration = null;
+        listener.onServiceUnregistered(null);
     }
     public void registerServiceInfoCallback(NsdServiceInfo info, Executor executor, ServiceInfoCallback callback) {
         infoCallback = callback;
