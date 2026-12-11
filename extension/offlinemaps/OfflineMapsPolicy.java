@@ -2,13 +2,19 @@ package dev.gofastr.nativeui;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
+import java.net.URLConnection;
+import javax.net.ssl.HttpsURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -41,6 +47,8 @@ final class OfflineMapsPolicy {
     static final int MAX_ATTRIBUTION_BYTES = 128;
     static final double MAX_LATITUDE = 85.0511;
     static final int MAX_SWEPT_TEMP_COUNT = 1024;
+    static final int CONNECT_TIMEOUT_MS = 5_000;
+    static final int READ_TIMEOUT_MS = 5_000;
     static final String OP_DOWNLOAD = "download";
     static final String OP_LIST = "list";
     static final String OP_STATUS = "status";
@@ -54,6 +62,10 @@ final class OfflineMapsPolicy {
 
     interface TileFetcher {
         byte[] fetch(String tileUrl, int maxBytes, BooleanSupplier cancelled) throws IOException;
+    }
+
+    interface ConnectionOpener {
+        URLConnection open(String tileUrl) throws IOException;
     }
 
     interface NetworkPolicy {
@@ -75,6 +87,10 @@ final class OfflineMapsPolicy {
 
     static final class TileTooLargeException extends IOException {
         TileTooLargeException() { super("Tile exceeds the 256 KiB limit."); }
+    }
+
+    static final class PolicyMessageException extends IOException {
+        PolicyMessageException(String message) { super(message); }
     }
 
     static final class Bounds {
@@ -260,6 +276,7 @@ final class OfflineMapsPolicy {
         final Consumer<Outcome> sink;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final AtomicBoolean settled = new AtomicBoolean(false);
+        boolean committed;
         volatile Thread workerThread;
 
         ActiveTask(Object owner, Consumer<Outcome> sink) {
@@ -272,7 +289,13 @@ final class OfflineMapsPolicy {
         }
 
         boolean cancel(String message) {
-            boolean newlyCancelled = cancelled.compareAndSet(false, true);
+            boolean newlyCancelled;
+            synchronized (this) {
+                if (committed) {
+                    return false;
+                }
+                newlyCancelled = cancelled.compareAndSet(false, true);
+            }
             Thread worker = workerThread;
             if (worker != null && worker != Thread.currentThread()) {
                 worker.interrupt();
@@ -328,21 +351,25 @@ final class OfflineMapsPolicy {
     }
 
     static boolean isPlainText(String value, int maxBytes) {
-        if (value == null || value.isEmpty() || value.trim().isEmpty()) {
+        if (value == null || value.isEmpty()) {
             return false;
         }
         byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
         if (utf8.length == 0 || utf8.length > maxBytes) {
             return false;
         }
+        boolean hasNonWhitespace = false;
         for (int i = 0; i < value.length(); ) {
             int cp = value.codePointAt(i);
             if (Character.isISOControl(cp)) {
                 return false;
             }
+            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                hasNonWhitespace = true;
+            }
             i += Character.charCount(cp);
         }
-        return true;
+        return hasNonWhitespace;
     }
 
     static void validateTileTemplate(String template) {
@@ -491,6 +518,65 @@ final class OfflineMapsPolicy {
         return null;
     }
 
+    static byte[] fetchHttpsTile(String tileUrl, int maxBytes, BooleanSupplier cancelled) throws IOException {
+        return fetchHttpsTile(tileUrl, maxBytes, cancelled, url -> new URL(url).openConnection());
+    }
+
+    static byte[] fetchHttpsTile(String tileUrl, int maxBytes, BooleanSupplier cancelled,
+            ConnectionOpener opener) throws IOException {
+        if (cancelled.getAsBoolean()) {
+            throw new CancelledException();
+        }
+        if (tileUrl == null || !tileUrl.startsWith("https://")) {
+            throw new PolicyMessageException("Tile URL must use HTTPS.");
+        }
+        URLConnection raw = opener.open(tileUrl);
+        if (!(raw instanceof HttpsURLConnection)) {
+            throw new PolicyMessageException("Tile URL must use HTTPS.");
+        }
+        HttpsURLConnection connection = (HttpsURLConnection) raw;
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(READ_TIMEOUT_MS);
+        connection.setRequestMethod("GET");
+        connection.setUseCaches(false);
+        try {
+            if (cancelled.getAsBoolean()) {
+                throw new CancelledException();
+            }
+            int code = connection.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw new PolicyMessageException("Tile provider returned HTTP " + code + ".");
+            }
+            long declaredLength = connection.getContentLengthLong();
+            if (declaredLength > maxBytes) {
+                throw new TileTooLargeException();
+            }
+            try (InputStream input = connection.getInputStream()) {
+                if (input == null) {
+                    throw new PolicyMessageException("Tile response had no body.");
+                }
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int total = 0;
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    if (cancelled.getAsBoolean()) {
+                        throw new CancelledException();
+                    }
+                    total += read;
+                    if (total > maxBytes) {
+                        throw new TileTooLargeException();
+                    }
+                    output.write(buffer, 0, read);
+                }
+                return output.toByteArray();
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     void performDownload(DownloadRequest request, Object owner, Executor executor, Consumer<Outcome> sink) {
         ActiveTask task = beginTask(owner, sink);
         if (task == null) return;
@@ -499,11 +585,21 @@ final class OfflineMapsPolicy {
             try {
                 Outcome outcome = executeDownload(request, task);
                 task.settle(outcome);
-            } catch (Exception error) {
+            } catch (CancelledException cancelled) {
+                task.settle(Outcome.error("cancelled", "Offline map download cancelled."));
+            } catch (TileTooLargeException tooLarge) {
+                task.settle(Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit."));
+            } catch (PolicyMessageException | IllegalArgumentException error) {
                 if (task.isCancelled()) {
                     task.settle(Outcome.error("cancelled", "Offline map download cancelled."));
                 } else {
                     task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Offline map download failed.")));
+                }
+            } catch (Exception error) {
+                if (task.isCancelled()) {
+                    task.settle(Outcome.error("cancelled", "Offline map download cancelled."));
+                } else {
+                    task.settle(Outcome.error("failed", "Offline map download failed."));
                 }
             } finally {
                 task.workerThread = null;
@@ -519,8 +615,10 @@ final class OfflineMapsPolicy {
             task.workerThread = Thread.currentThread();
             try {
                 task.settle(executeList());
-            } catch (Exception error) {
+            } catch (IllegalArgumentException error) {
                 task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not list offline map packs.")));
+            } catch (Exception error) {
+                task.settle(Outcome.error("failed", "Could not list offline map packs."));
             } finally {
                 task.workerThread = null;
                 finishTask(task);
@@ -535,8 +633,10 @@ final class OfflineMapsPolicy {
             task.workerThread = Thread.currentThread();
             try {
                 task.settle(executeStatus(packId));
-            } catch (Exception error) {
+            } catch (IllegalArgumentException error) {
                 task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not read offline map pack status.")));
+            } catch (Exception error) {
+                task.settle(Outcome.error("failed", "Could not read offline map pack status."));
             } finally {
                 task.workerThread = null;
                 finishTask(task);
@@ -551,8 +651,10 @@ final class OfflineMapsPolicy {
             task.workerThread = Thread.currentThread();
             try {
                 task.settle(executeDelete(packId));
-            } catch (Exception error) {
+            } catch (IllegalArgumentException error) {
                 task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not delete offline map pack.")));
+            } catch (Exception error) {
+                task.settle(Outcome.error("failed", "Could not delete offline map pack."));
             } finally {
                 task.workerThread = null;
                 finishTask(task);
@@ -567,8 +669,10 @@ final class OfflineMapsPolicy {
             task.workerThread = Thread.currentThread();
             try {
                 task.settle(executeClear());
-            } catch (Exception error) {
+            } catch (IllegalArgumentException error) {
                 task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not clear offline map packs.")));
+            } catch (Exception error) {
+                task.settle(Outcome.error("failed", "Could not clear offline map packs."));
             } finally {
                 task.workerThread = null;
                 finishTask(task);
@@ -711,9 +815,6 @@ final class OfflineMapsPolicy {
                 writeBytes(new File(tileDir, tile.y + "." + format), data);
                 bytesStored += data.length;
             }
-            if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
-                return Outcome.error("cancelled", "Offline map download cancelled.");
-            }
             long createdAt = Math.max(1L, clock.nowMillis());
             PackMetadata metadata = new PackMetadata(
                     packId,
@@ -728,17 +829,20 @@ final class OfflineMapsPolicy {
                     createdAt);
             writeMetadata(new File(tmpDir, META_FILE), metadata);
             synchronized (storageLock) {
-                if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
-                    return Outcome.error("cancelled", "Offline map download cancelled.");
+                synchronized (task) {
+                    if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
+                        return Outcome.error("cancelled", "Offline map download cancelled.");
+                    }
+                    if (countCommittedPacksLocked() >= MAX_PACKS) {
+                        return Outcome.error("failed", "Maximum of " + MAX_PACKS + " offline map packs already stored.");
+                    }
+                    if (finalDir.exists()) {
+                        return Outcome.error("failed", "Pack identifier collision occurred.");
+                    }
+                    moveDirectoryAtomically(tmpDir, finalDir);
+                    task.committed = true;
+                    committed = true;
                 }
-                if (countCommittedPacksLocked() >= MAX_PACKS) {
-                    return Outcome.error("failed", "Maximum of " + MAX_PACKS + " offline map packs already stored.");
-                }
-                if (finalDir.exists()) {
-                    return Outcome.error("failed", "Pack identifier collision occurred.");
-                }
-                moveDirectoryAtomically(tmpDir, finalDir);
-                committed = true;
             }
             return Outcome.downloadCompleted(metadata);
         } finally {
@@ -929,7 +1033,7 @@ final class OfflineMapsPolicy {
         if (target == null || !target.exists()) {
             return;
         }
-        if (target.isDirectory()) {
+        if (target.isDirectory() && !isSymbolicLink(target)) {
             File[] children = target.listFiles();
             if (children != null) {
                 for (File child : children) {
@@ -938,6 +1042,20 @@ final class OfflineMapsPolicy {
             }
         }
         target.delete();
+    }
+
+    static boolean isSymbolicLink(File file) {
+        if (file == null) {
+            return false;
+        }
+        try {
+            File parent = file.getParentFile();
+            File canonicalParent = parent == null ? null : parent.getCanonicalFile();
+            File candidate = canonicalParent == null ? file : new File(canonicalParent, file.getName());
+            return !candidate.getCanonicalFile().equals(candidate.getAbsoluteFile());
+        } catch (IOException error) {
+            return true;
+        }
     }
 
     private static int countOccurrences(String haystack, String needle) {

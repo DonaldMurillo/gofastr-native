@@ -1,0 +1,392 @@
+package dev.gofastr.nativeui;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import java.io.File;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * JVM fixture compiling and executing unmodified GofastrOfflineMaps.java and
+ * OfflineMapsPolicy.java against minimal Android stubs.
+ */
+public final class GofastrOfflineMapsAdapterTest {
+    private static final String VALID_URL = "https://tiles.example.com/v1/{z}/{x}/{y}.png";
+    private static final byte[] PNG_TILE = new byte[] {
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+    };
+
+    public static void main(String[] args) throws Exception {
+        if (args.length < 1) {
+            throw new IllegalArgumentException("Expected temp root directory argument");
+        }
+        File base = new File(args[0]);
+        testCapabilitiesAndInvalidRequests(new File(base, "caps"));
+        testBoundsKeyValidation(new File(base, "bounds"));
+        testAndroidNetworkPolicyMeteredAndOffline(new File(base, "network"));
+        testSingleSettleSink(new File(base, "sink"));
+        testLifecyclePauseStopDestroyFiltering(new File(base, "lifecycle"));
+        testProcessWidePolicySharing(new File(base, "shared-policy"));
+        testResumedActivityGate(new File(base, "resumed-gate"));
+        System.out.println("GofastrOfflineMapsAdapterTest PASS");
+    }
+
+    private static void testCapabilitiesAndInvalidRequests(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        TestEnv env = new TestEnv(root, true, false);
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
+
+        Map<String, String> caps = adapter.capabilities(env.host);
+        assertEq("available", caps.get(OfflineMapsPolicy.CAPABILITY), "capability advertised");
+        Map<String, List<String>> ops = adapter.supportedOperations(env.host);
+        List<String> list = ops.get(OfflineMapsPolicy.CAPABILITY);
+        assertTrue(list != null && list.size() == 5 && list.contains("download") && list.contains("clear"),
+                "all 5 operations advertised");
+
+        JSONObject nullOut = performSync(adapter, env.host, null);
+        assertEq("failed", nullOut.optString("status", ""), "null request fails");
+
+        JSONObject badOp = performSync(adapter, env.host, new JSONObject().put("operation", "export"));
+        assertEq("failed", badOp.optString("status", ""), "unknown operation fails");
+    }
+
+    private static void testBoundsKeyValidation(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        TestEnv env = new TestEnv(root, true, false);
+        env.resume();
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
+
+        // Missing bounds object
+        JSONObject missingBounds = validDownloadJson();
+        missingBounds.remove("bounds");
+        assertEq("failed", performSync(adapter, env.host, missingBounds).optString("status", ""), "missing bounds rejected");
+
+        // Each missing bounds key must be rejected individually.
+        for (String key : new String[] { "south", "west", "north", "east" }) {
+            JSONObject req = validDownloadJson();
+            req.optJSONObject("bounds").remove(key);
+            JSONObject out = performSync(adapter, env.host, req);
+            assertEq("failed", out.optString("status", ""), "missing bounds." + key + " rejected");
+        }
+
+        // Missing zoom/maxBytes keys
+        for (String key : new String[] { "minZoom", "maxZoom", "maxBytes" }) {
+            JSONObject req = validDownloadJson();
+            req.remove(key);
+            JSONObject out = performSync(adapter, env.host, req);
+            assertEq("failed", out.optString("status", ""), "missing " + key + " rejected");
+        }
+    }
+
+    private static void testAndroidNetworkPolicyMeteredAndOffline(File root) throws Exception {
+        // 1. Metered via isActiveNetworkMetered() -> denied with zero fetches.
+        GofastrOfflineMaps.resetForTests();
+        AtomicInteger fetches = new AtomicInteger(0);
+        TestEnv meteredFlag = new TestEnv(new File(root, "m1"), true, true);
+        meteredFlag.resume();
+        GofastrOfflineMaps adapter1 = new GofastrOfflineMaps((url, max, cancelled) -> {
+            fetches.incrementAndGet();
+            return PNG_TILE;
+        });
+        JSONObject denied1 = performSync(adapter1, meteredFlag.host, validDownloadJson());
+        assertEq("denied", denied1.optString("status", ""), "isActiveNetworkMetered denied");
+        assertEq(0, fetches.get(), "metered denial performs zero fetches");
+
+        // 2. Metered via missing NET_CAPABILITY_NOT_METERED (isActiveNetworkMetered=false) -> denied.
+        GofastrOfflineMaps.resetForTests();
+        TestEnv missingNotMetered = new TestEnv(new File(root, "m2"), true, false);
+        missingNotMetered.connectivity.capabilities.setCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED, false);
+        missingNotMetered.resume();
+        GofastrOfflineMaps adapter2 = new GofastrOfflineMaps((url, max, cancelled) -> {
+            fetches.incrementAndGet();
+            return PNG_TILE;
+        });
+        JSONObject denied2 = performSync(adapter2, missingNotMetered.host, validDownloadJson());
+        assertEq("denied", denied2.optString("status", ""), "missing NOT_METERED denied");
+        assertEq(0, fetches.get(), "missing NOT_METERED performs zero fetches");
+
+        // 3. Disconnected (no NET_CAPABILITY_INTERNET) -> failed with zero fetches.
+        GofastrOfflineMaps.resetForTests();
+        TestEnv offline = new TestEnv(new File(root, "m3"), false, false);
+        offline.resume();
+        GofastrOfflineMaps adapter3 = new GofastrOfflineMaps((url, max, cancelled) -> {
+            fetches.incrementAndGet();
+            return PNG_TILE;
+        });
+        JSONObject failed = performSync(adapter3, offline.host, validDownloadJson());
+        assertEq("failed", failed.optString("status", ""), "offline fails");
+        assertEq(0, fetches.get(), "offline performs zero fetches");
+    }
+
+    private static void testSingleSettleSink(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        TestEnv env = new TestEnv(root, true, false);
+        Application.ActivityLifecycleCallbacks dummy = new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity a, android.os.Bundle s) {}
+            @Override public void onActivityStarted(Activity a) {}
+            @Override public void onActivityResumed(Activity a) {}
+            @Override public void onActivityPaused(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivitySaveInstanceState(Activity a, android.os.Bundle s) {}
+            @Override public void onActivityDestroyed(Activity a) {}
+        };
+        env.app.registerActivityLifecycleCallbacks(dummy);
+        AtomicInteger deliveries = new AtomicInteger(0);
+        AtomicReference<JSONObject> first = new AtomicReference<>();
+        Consumer<OfflineMapsPolicy.Outcome> sink = GofastrOfflineMaps.singleSettleSink(
+                env.host, env.app, dummy, payload -> {
+                    deliveries.incrementAndGet();
+                    first.set(payload);
+                });
+        sink.accept(OfflineMapsPolicy.Outcome.error("cancelled", "first"));
+        sink.accept(OfflineMapsPolicy.Outcome.error("failed", "second"));
+        assertEq(1, deliveries.get(), "singleSettleSink must deliver exactly once");
+        assertEq("cancelled", first.get().optString("status", ""), "first outcome wins");
+        assertEq(1, env.app.unregisterCount, "lifecycle callbacks unregistered once");
+    }
+
+    private static void testLifecyclePauseStopDestroyFiltering(File root) throws Exception {
+        for (String event : new String[] { "pause", "stop", "destroy" }) {
+            GofastrOfflineMaps.resetForTests();
+            File sub = new File(root, event);
+            CountDownLatch inFetch = new CountDownLatch(1);
+            CountDownLatch releaseFetch = new CountDownLatch(1);
+            CountDownLatch settled = new CountDownLatch(1);
+            AtomicReference<JSONObject> outRef = new AtomicReference<>();
+            ExecutorService bg = Executors.newSingleThreadExecutor();
+            try {
+                TestEnv env = new TestEnv(sub, true, false, bg);
+                env.resume();
+                Activity otherActivity = new Activity(env.app, sub, env.connectivity);
+                GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> {
+                    inFetch.countDown();
+                    try {
+                        releaseFetch.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {}
+                    return PNG_TILE;
+                });
+                adapter.perform(env.host, validDownloadJson(), payload -> {
+                    outRef.set(payload);
+                    settled.countDown();
+                });
+                assertTrue(inFetch.await(5, TimeUnit.SECONDS), event + ": reached fetcher");
+
+                // Unrelated activity lifecycle event must NOT cancel or settle!
+                if ("pause".equals(event)) {
+                    env.app.dispatchPaused(otherActivity);
+                } else if ("stop".equals(event)) {
+                    env.app.dispatchStopped(otherActivity);
+                } else {
+                    env.app.dispatchDestroyed(otherActivity);
+                }
+                assertEq(1L, settled.getCount(), event + ": unrelated activity must not cancel");
+
+                // Hosting activity lifecycle event MUST cancel and settle.
+                if ("pause".equals(event)) {
+                    env.app.dispatchPaused(env.activity);
+                } else if ("stop".equals(event)) {
+                    env.app.dispatchStopped(env.activity);
+                } else {
+                    env.app.dispatchDestroyed(env.activity);
+                }
+                assertTrue(settled.await(5, TimeUnit.SECONDS), event + ": hosting activity cancels download");
+                assertEq("cancelled", outRef.get().optString("status", ""), event + ": cancelled status");
+                releaseFetch.countDown();
+            } finally {
+                bg.shutdownNow();
+                bg.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static void testProcessWidePolicySharing(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        File canonicalRoot = new File(root, "app-files");
+        File aliasRoot = new File(canonicalRoot, "sub/..");
+        new File(canonicalRoot, "sub").mkdirs();
+
+        CountDownLatch inFetch = new CountDownLatch(1);
+        CountDownLatch releaseFetch = new CountDownLatch(1);
+        CountDownLatch firstDone = new CountDownLatch(1);
+        AtomicReference<JSONObject> firstOut = new AtomicReference<>();
+        ExecutorService bg = Executors.newSingleThreadExecutor();
+        try {
+            TestEnv env1 = new TestEnv(canonicalRoot, true, false, bg);
+            TestEnv env2 = new TestEnv(aliasRoot, true, false, Runnable::run);
+            env1.resume();
+            env2.resume();
+
+            // Two distinct adapter instances (simulating Activity recreation / CompiledExtensions.install).
+            GofastrOfflineMaps adapter1 = new GofastrOfflineMaps((url, max, cancelled) -> {
+                inFetch.countDown();
+                try {
+                    releaseFetch.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {}
+                return PNG_TILE;
+            });
+            GofastrOfflineMaps adapter2 = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
+
+            adapter1.perform(env1.host, validDownloadJson(), payload -> {
+                firstOut.set(payload);
+                firstDone.countDown();
+            });
+            assertTrue(inFetch.await(5, TimeUnit.SECONDS), "adapter1 reached fetcher");
+
+            // adapter2 must share the exact same process-wide OfflineMapsPolicy and reject as busy!
+            JSONObject busy = performSync(adapter2, env2.host, validDownloadJson());
+            assertEq("failed", busy.optString("status", ""), "second adapter shares busy lock");
+            assertEq("Another offline map operation is already running.", busy.optString("message", ""), "shared busy message");
+
+            releaseFetch.countDown();
+            assertTrue(firstDone.await(5, TimeUnit.SECONDS), "adapter1 finished");
+            assertEq("completed", firstOut.get().optString("status", ""), "adapter1 completed");
+
+            // Fill remaining 7 packs across alternating adapter instances, then 9th must fail.
+            for (int i = 2; i <= OfflineMapsPolicy.MAX_PACKS; i++) {
+                GofastrOfflineMaps next = (i % 2 == 0) ? adapter2 : adapter1;
+                TestEnv nextEnv = (i % 2 == 0) ? env2 : env1;
+                JSONObject ok = performSync(next, nextEnv.host, validDownloadJson());
+                assertEq("completed", ok.optString("status", ""), "pack " + i + " completes");
+            }
+            JSONObject ninth = performSync(new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE),
+                    env2.host, validDownloadJson());
+            assertEq("failed", ninth.optString("status", ""), "9th pack refused across recreated adapter");
+        } finally {
+            bg.shutdownNow();
+            bg.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void testResumedActivityGate(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        AtomicInteger fetches = new AtomicInteger(0);
+        TestEnv env = new TestEnv(root, true, false);
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> {
+            fetches.incrementAndGet();
+            return PNG_TILE;
+        });
+
+        // 1. Not resumed and no window focus -> refused as cancelled with 0 fetches.
+        env.activity.windowFocus = false;
+        JSONObject notResumed = performSync(adapter, env.host, validDownloadJson());
+        assertEq("cancelled", notResumed.optString("status", ""), "unresumed activity refuses download");
+        assertEq(0, fetches.get(), "unresumed activity performs zero fetches");
+
+        // 2. Resumed -> succeeds.
+        env.resume();
+        JSONObject resumedOk = performSync(adapter, env.host, validDownloadJson());
+        assertEq("completed", resumedOk.optString("status", ""), "resumed activity allows download");
+        assertEq(1, fetches.get(), "resumed activity fetches tile");
+
+        // 3. Paused after resume (even if windowFocus is still true) -> refused with 0 fetches.
+        env.activity.windowFocus = true;
+        env.app.dispatchPaused(env.activity);
+        JSONObject pausedOut = performSync(adapter, env.host, validDownloadJson());
+        assertEq("cancelled", pausedOut.optString("status", ""), "paused activity refuses download");
+        assertEq(1, fetches.get(), "paused activity performs zero fetches");
+
+        // 4. Stopped after resume -> refused with 0 fetches.
+        env.app.dispatchStopped(env.activity);
+        JSONObject stoppedOut = performSync(adapter, env.host, validDownloadJson());
+        assertEq("cancelled", stoppedOut.optString("status", ""), "stopped activity refuses download");
+        assertEq(1, fetches.get(), "stopped activity performs zero fetches");
+
+        // 5. Finishing even while state was RESUMED -> refused with 0 fetches.
+        env.resume();
+        env.activity.finishing = true;
+        JSONObject finishingOut = performSync(adapter, env.host, validDownloadJson());
+        assertEq("cancelled", finishingOut.optString("status", ""), "finishing activity refuses download");
+        assertEq(1, fetches.get(), "finishing activity performs zero fetches");
+        env.activity.finishing = false;
+
+        // 6. Destroyed -> refused with 0 fetches.
+        env.activity.destroyed = true;
+        JSONObject destroyedOut = performSync(adapter, env.host, validDownloadJson());
+        assertEq("cancelled", destroyedOut.optString("status", ""), "destroyed activity refuses download");
+        assertEq(1, fetches.get(), "destroyed activity performs zero fetches");
+    }
+
+    private static JSONObject validDownloadJson() throws JSONException {
+        return new JSONObject()
+                .put("operation", "download")
+                .put("name", "Downtown")
+                .put("tileTemplate", VALID_URL)
+                .put("attribution", "© OpenStreetMap contributors")
+                .put("bounds", new JSONObject()
+                        .put("south", 0.0)
+                        .put("west", 0.0)
+                        .put("north", 0.0)
+                        .put("east", 0.0))
+                .put("minZoom", 0)
+                .put("maxZoom", 0)
+                .put("maxBytes", 1024L)
+                .put("allowMetered", false);
+    }
+
+    private static JSONObject performSync(GofastrOfflineMaps adapter, ExtensionHost host, JSONObject req) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JSONObject> out = new AtomicReference<>();
+        adapter.perform(host, req, payload -> {
+            out.set(payload);
+            latch.countDown();
+        });
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "perform settled");
+        return out.get();
+    }
+
+    private static final class TestEnv {
+        final Application app = new Application();
+        final ConnectivityManager connectivity;
+        final Activity activity;
+        final ExtensionHost host;
+
+        TestEnv(File filesDir, boolean connected, boolean metered) {
+            this(filesDir, connected, metered, Runnable::run);
+        }
+
+        TestEnv(File filesDir, boolean connected, boolean metered, Executor executor) {
+            NetworkCapabilities caps = new NetworkCapabilities();
+            caps.setCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET, connected);
+            caps.setCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED, !metered);
+            this.connectivity = new ConnectivityManager(connected ? new Network() : null, caps, metered);
+            this.activity = new Activity(app, filesDir, connectivity);
+            this.host = new ExtensionHost() {
+                @Override public Activity activity() { return activity; }
+                @Override public void execute(Runnable work) { executor.execute(work); }
+                @Override public void post(Runnable work) { work.run(); }
+            };
+        }
+
+        void resume() {
+            new GofastrOfflineMaps().capabilities(host);
+            activity.windowFocus = true;
+            app.dispatchResumed(activity);
+        }
+    }
+
+    private static void assertTrue(boolean cond, String message) {
+        if (!cond) throw new AssertionError(message);
+    }
+
+    private static void assertEq(Object expected, Object actual, String message) {
+        if (!java.util.Objects.equals(expected, actual)) {
+            throw new AssertionError(message + ": expected=" + expected + " actual=" + actual);
+        }
+    }
+}

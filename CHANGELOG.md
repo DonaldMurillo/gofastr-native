@@ -14,12 +14,19 @@ This repository holds two Go modules, tagged separately:
 
 - Added the `extension/offlinemaps` (`gofastr.offlinemaps/v1`) compiled service
   extension with a zero-dependency native Android API 24+ adapter for bounded
-  offline raster map tile packs (`download`, `list`, `status`, `delete`, and
-  `clear`). Enforces opaque pack IDs, strict credential-free HTTPS `{z}/{x}/{y}`
-  templates, required attribution, Slippy Map tile-count limits (up to 512 tiles
-  and 32 MiB per pack, 256 KiB per tile, 8 packs), PNG/JPEG/WebP magic-byte
-  validation, metered-network gating, and atomic `.tmp` staging cleanup. See
-  [offline maps](docs/offline-maps.md).
+  offline raster map tile-pack storage (`download`, `list`, `status`, `delete`,
+  and `clear`; storage only for now — no renderer reads packs yet). Enforces
+  opaque pack IDs, strict HTTPS `{z}/{x}/{y}` templates without URL userinfo,
+  required attribution, Slippy Map tile-count limits (up to 512 tiles and 32 MiB
+  per pack, 256 KiB per tile, 8 packs), PNG/JPEG/WebP magic-byte validation,
+  metered-network gating, a resumed-activity download gate, process-wide policy
+  locking per storage root, path-free I/O error messages, and atomic `.tmp`
+  staging cleanup. See [offline maps](docs/offline-maps.md).
+- Native Android screens can request a [store review handoff](docs/store-review.md)
+  through `device/storereview` and `store-review/v1` (`request`) from an
+  explicit, non-committing foreground screen action when an enabled app store
+  resolves the running app's own `market://details` listing. `HandedOff: true`
+  reports only OS/store handoff acceptance, not prompt display or submission.
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
@@ -300,7 +307,8 @@ This repository holds two Go modules, tagged separately:
   Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
-- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+- Win32 and Windows GPU support `files/v1` multi-file import with the
+  `multi-import` operation.
   Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.

@@ -61,6 +61,244 @@ func TestAndroidOfflineMapsPolicyJVM(t *testing.T) {
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
+func TestAndroidGofastrOfflineMapsAdapterJVM(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+
+	dir := t.TempDir()
+	stubsDir := filepath.Join(dir, "stubs")
+	stubFiles := map[string]string{
+		"android/os/Bundle.java": `package android.os;
+public class Bundle {}
+`,
+		"android/content/Context.java": `package android.content;
+import java.io.File;
+public class Context {
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    private final File filesDir;
+    private final Object connectivity;
+    public Context(File filesDir, Object connectivity) {
+        this.filesDir = filesDir;
+        this.connectivity = connectivity;
+    }
+    public Context getApplicationContext() { return this; }
+    public File getFilesDir() { return filesDir; }
+    public Object getSystemService(String name) {
+        return CONNECTIVITY_SERVICE.equals(name) ? connectivity : null;
+    }
+}
+`,
+		"android/app/Application.java": `package android.app;
+import android.os.Bundle;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+public class Application {
+    public interface ActivityLifecycleCallbacks {
+        void onActivityCreated(Activity activity, Bundle savedInstanceState);
+        void onActivityStarted(Activity activity);
+        void onActivityResumed(Activity activity);
+        void onActivityPaused(Activity activity);
+        void onActivityStopped(Activity activity);
+        void onActivitySaveInstanceState(Activity activity, Bundle outState);
+        void onActivityDestroyed(Activity activity);
+    }
+    private final List<ActivityLifecycleCallbacks> callbacks = new CopyOnWriteArrayList<>();
+    public int unregisterCount = 0;
+    public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks cb) {
+        callbacks.add(cb);
+    }
+    public void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks cb) {
+        if (callbacks.remove(cb)) {
+            unregisterCount++;
+        }
+    }
+    public void dispatchResumed(Activity a) {
+        for (ActivityLifecycleCallbacks cb : callbacks) cb.onActivityResumed(a);
+    }
+    public void dispatchPaused(Activity a) {
+        for (ActivityLifecycleCallbacks cb : callbacks) cb.onActivityPaused(a);
+    }
+    public void dispatchStopped(Activity a) {
+        for (ActivityLifecycleCallbacks cb : callbacks) cb.onActivityStopped(a);
+    }
+    public void dispatchDestroyed(Activity a) {
+        for (ActivityLifecycleCallbacks cb : callbacks) cb.onActivityDestroyed(a);
+    }
+}
+`,
+		"android/app/Activity.java": `package android.app;
+import android.content.Context;
+import java.io.File;
+public class Activity extends Context {
+    private final Application application;
+    public boolean finishing;
+    public boolean destroyed;
+    public boolean windowFocus;
+    public Activity(Application application, File filesDir, Object connectivity) {
+        super(filesDir, connectivity);
+        this.application = application;
+    }
+    public Application getApplication() { return application; }
+    public boolean isFinishing() { return finishing; }
+    public boolean isDestroyed() { return destroyed; }
+    public boolean hasWindowFocus() { return windowFocus; }
+}
+`,
+		"android/net/Network.java": `package android.net;
+public class Network {}
+`,
+		"android/net/NetworkCapabilities.java": `package android.net;
+import java.util.HashSet;
+import java.util.Set;
+public class NetworkCapabilities {
+    public static final int NET_CAPABILITY_INTERNET = 12;
+    public static final int NET_CAPABILITY_NOT_METERED = 11;
+    private final Set<Integer> caps = new HashSet<>();
+    public void setCapability(int cap, boolean present) {
+        if (present) caps.add(cap); else caps.remove(cap);
+    }
+    public boolean hasCapability(int cap) { return caps.contains(cap); }
+}
+`,
+		"android/net/ConnectivityManager.java": `package android.net;
+public class ConnectivityManager {
+    public Network activeNetwork;
+    public NetworkCapabilities capabilities;
+    public boolean metered;
+    public ConnectivityManager(Network activeNetwork, NetworkCapabilities capabilities, boolean metered) {
+        this.activeNetwork = activeNetwork;
+        this.capabilities = capabilities;
+        this.metered = metered;
+    }
+    public Network getActiveNetwork() { return activeNetwork; }
+    public NetworkCapabilities getNetworkCapabilities(Network network) {
+        return network == activeNetwork ? capabilities : null;
+    }
+    public boolean isActiveNetworkMetered() { return metered; }
+}
+`,
+		"org/json/JSONException.java": `package org.json;
+public class JSONException extends Exception {
+    public JSONException(String message) { super(message); }
+}
+`,
+		"org/json/JSONArray.java": `package org.json;
+import java.util.ArrayList;
+import java.util.List;
+public class JSONArray {
+    private final List<Object> items = new ArrayList<>();
+    public JSONArray put(Object value) { items.add(value); return this; }
+    public int length() { return items.size(); }
+    public Object opt(int index) { return index >= 0 && index < items.size() ? items.get(index) : null; }
+}
+`,
+		"org/json/JSONObject.java": `package org.json;
+import java.util.LinkedHashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String, Object> map = new LinkedHashMap<>();
+    public JSONObject put(String name, Object value) throws JSONException {
+        if (name == null) throw new JSONException("null key");
+        map.put(name, value);
+        return this;
+    }
+    public JSONObject put(String name, boolean value) throws JSONException { return put(name, Boolean.valueOf(value)); }
+    public JSONObject put(String name, int value) throws JSONException { return put(name, Integer.valueOf(value)); }
+    public JSONObject put(String name, long value) throws JSONException { return put(name, Long.valueOf(value)); }
+    public JSONObject put(String name, double value) throws JSONException { return put(name, Double.valueOf(value)); }
+    public boolean has(String name) { return map.containsKey(name); }
+    public Object remove(String name) { return map.remove(name); }
+    public String optString(String name, String fallback) {
+        Object v = map.get(name);
+        return v == null ? fallback : String.valueOf(v);
+    }
+    public boolean optBoolean(String name, boolean fallback) {
+        Object v = map.get(name);
+        return v instanceof Boolean ? (Boolean) v : fallback;
+    }
+    public JSONObject optJSONObject(String name) {
+        Object v = map.get(name);
+        return v instanceof JSONObject ? (JSONObject) v : null;
+    }
+    public double getDouble(String name) throws JSONException {
+        Object v = map.get(name);
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        throw new JSONException("Not a double: " + name);
+    }
+    public int getInt(String name) throws JSONException {
+        Object v = map.get(name);
+        if (v instanceof Number) return ((Number) v).intValue();
+        throw new JSONException("Not an int: " + name);
+    }
+    public long getLong(String name) throws JSONException {
+        Object v = map.get(name);
+        if (v instanceof Number) return ((Number) v).longValue();
+        throw new JSONException("Not a long: " + name);
+    }
+}
+`,
+		"dev/gofastr/nativeui/ExtensionHost.java": `package dev.gofastr.nativeui;
+import android.app.Activity;
+public interface ExtensionHost {
+    Activity activity();
+    void execute(Runnable work);
+    void post(Runnable work);
+}
+`,
+		"dev/gofastr/nativeui/Extensions.java": `package dev.gofastr.nativeui;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import org.json.JSONObject;
+public final class Extensions {
+    public interface ServiceFactory {
+        Map<String, String> capabilities(ExtensionHost host);
+        Map<String, List<String>> supportedOperations(ExtensionHost host);
+        void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+    }
+}
+`,
+	}
+
+	sources := make([]string, 0, len(stubFiles)+3)
+	for rel, content := range stubFiles {
+		full := filepath.Join(stubsDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, full)
+	}
+	sources = append(sources,
+		"OfflineMapsPolicy.java",
+		"GofastrOfflineMaps.java",
+		filepath.Join("testdata", "GofastrOfflineMapsAdapterTest.java"),
+	)
+
+	classes := filepath.Join(dir, "classes")
+	if err := os.MkdirAll(classes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	compileArgs := append([]string{"--release", "11", "-encoding", "UTF-8", "-d", classes}, sources...)
+	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("compile GofastrOfflineMaps.java and JVM adapter fixture: %v\n%s", err, output)
+	}
+
+	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest", filepath.Join(dir, "work")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run GofastrOfflineMapsAdapterTest: %v\n%s", err, output)
+	}
+	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
 func TestAndroidOfflineMapsCompileAgainstSDK(t *testing.T) {
 	javac, err := exec.LookPath("javac")
 	if err != nil {

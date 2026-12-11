@@ -7,20 +7,16 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.URL;
-import java.net.URLConnection;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -31,12 +27,12 @@ import org.json.JSONObject;
  * <p>Uses only ExtensionHost and standard Android API 24+ classes. Tile pack
  * files are stored strictly inside app-private storage under
  * {@code context.getFilesDir()/gofastr-offlinemaps/} and never cross the wire
- * as raw OS paths.
+ * as raw OS paths. A single process-wide {@link OfflineMapsPolicy} is shared
+ * per canonical storage root so activity recreation cannot bypass concurrency
+ * or pack-count limits.
  */
 public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
     private static final String STORAGE_DIR = "gofastr-offlinemaps";
-    private static final int CONNECT_TIMEOUT_MS = 5_000;
-    private static final int READ_TIMEOUT_MS = 5_000;
     private static final List<String> OPERATIONS = Collections.unmodifiableList(Arrays.asList(
             OfflineMapsPolicy.OP_DOWNLOAD,
             OfflineMapsPolicy.OP_LIST,
@@ -44,17 +40,50 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
             OfflineMapsPolicy.OP_DELETE,
             OfflineMapsPolicy.OP_CLEAR));
 
-    private final Object policyLock = new Object();
-    private OfflineMapsPolicy policy;
-    private File policyRoot;
+    private enum LifecycleState {
+        RESUMED,
+        PAUSED,
+        STOPPED
+    }
 
-    public GofastrOfflineMaps() {}
+    private static final Object POLICIES_LOCK = new Object();
+    private static final Map<String, OfflineMapsPolicy> POLICIES = new HashMap<>();
+
+    private static final Object LIFECYCLE_LOCK = new Object();
+    private static final WeakHashMap<Application, Boolean> TRACKED_APPLICATIONS = new WeakHashMap<>();
+    private static final WeakHashMap<Activity, LifecycleState> ACTIVITY_STATES = new WeakHashMap<>();
+
+    private final OfflineMapsPolicy.TileFetcher tileFetcher;
+
+    public GofastrOfflineMaps() {
+        this(OfflineMapsPolicy::fetchHttpsTile);
+    }
+
+    GofastrOfflineMaps(OfflineMapsPolicy.TileFetcher tileFetcher) {
+        this.tileFetcher = tileFetcher == null ? OfflineMapsPolicy::fetchHttpsTile : tileFetcher;
+    }
+
+    static void resetForTests() {
+        synchronized (POLICIES_LOCK) {
+            POLICIES.clear();
+        }
+        synchronized (LIFECYCLE_LOCK) {
+            TRACKED_APPLICATIONS.clear();
+            ACTIVITY_STATES.clear();
+        }
+    }
 
     @Override public Map<String, String> capabilities(ExtensionHost host) {
+        if (host != null) {
+            ensureLifecycleTracker(host.activity());
+        }
         return Collections.singletonMap(OfflineMapsPolicy.CAPABILITY, "available");
     }
 
     @Override public Map<String, List<String>> supportedOperations(ExtensionHost host) {
+        if (host != null) {
+            ensureLifecycleTracker(host.activity());
+        }
         return Collections.singletonMap(OfflineMapsPolicy.CAPABILITY, OPERATIONS);
     }
 
@@ -64,10 +93,14 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
             return;
         }
         Activity activity = host.activity();
-        OfflineMapsPolicy currentPolicy = policyFor(activity);
+        ensureLifecycleTracker(activity);
+        OfflineMapsPolicy currentPolicy = policyFor(activity, tileFetcher);
         String operation = request.optString("operation", "");
-        Application application = activity.getApplication();
-        AtomicBoolean settled = new AtomicBoolean(false);
+        if (OfflineMapsPolicy.OP_DOWNLOAD.equals(operation) && !isActivityResumed(activity)) {
+            deliver(host, result, errorJson("cancelled", "Offline map download requires a resumed foreground activity."));
+            return;
+        }
+        Application application = activity == null ? null : activity.getApplication();
         Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity a, Bundle savedInstanceState) {}
             @Override public void onActivityStarted(Activity a) {}
@@ -86,15 +119,7 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
         if (application != null) {
             application.registerActivityLifecycleCallbacks(lifecycle);
         }
-        Consumer<OfflineMapsPolicy.Outcome> sink = outcome -> {
-            if (!settled.compareAndSet(false, true)) {
-                return;
-            }
-            if (application != null) {
-                host.post(() -> application.unregisterActivityLifecycleCallbacks(lifecycle));
-            }
-            deliver(host, result, toJson(outcome));
-        };
+        Consumer<OfflineMapsPolicy.Outcome> sink = singleSettleSink(host, application, lifecycle, result);
         try {
             switch (operation) {
                 case OfflineMapsPolicy.OP_DOWNLOAD:
@@ -124,19 +149,88 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
         }
     }
 
-    private OfflineMapsPolicy policyFor(Activity activity) {
+    private static void ensureLifecycleTracker(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        Application application = activity.getApplication();
+        if (application == null) {
+            return;
+        }
+        synchronized (LIFECYCLE_LOCK) {
+            if (Boolean.TRUE.equals(TRACKED_APPLICATIONS.get(application))) {
+                return;
+            }
+            TRACKED_APPLICATIONS.put(application, Boolean.TRUE);
+        }
+        application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity a, Bundle savedInstanceState) {}
+            @Override public void onActivityStarted(Activity a) {}
+            @Override public void onActivityResumed(Activity a) {
+                synchronized (LIFECYCLE_LOCK) {
+                    ACTIVITY_STATES.put(a, LifecycleState.RESUMED);
+                }
+            }
+            @Override public void onActivityPaused(Activity a) {
+                synchronized (LIFECYCLE_LOCK) {
+                    ACTIVITY_STATES.put(a, LifecycleState.PAUSED);
+                }
+            }
+            @Override public void onActivityStopped(Activity a) {
+                synchronized (LIFECYCLE_LOCK) {
+                    ACTIVITY_STATES.put(a, LifecycleState.STOPPED);
+                }
+            }
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
+            @Override public void onActivityDestroyed(Activity a) {
+                synchronized (LIFECYCLE_LOCK) {
+                    ACTIVITY_STATES.remove(a);
+                }
+            }
+        });
+    }
+
+    static boolean isActivityResumed(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
+        LifecycleState state;
+        synchronized (LIFECYCLE_LOCK) {
+            state = ACTIVITY_STATES.get(activity);
+        }
+        if (state == LifecycleState.RESUMED) {
+            return true;
+        }
+        if (state == LifecycleState.PAUSED || state == LifecycleState.STOPPED) {
+            return false;
+        }
+        return activity.hasWindowFocus();
+    }
+
+    static OfflineMapsPolicy policyFor(Activity activity, OfflineMapsPolicy.TileFetcher fetcher) {
         Context appContext = activity.getApplicationContext();
         Context storageContext = appContext != null ? appContext : activity;
         File root = new File(storageContext.getFilesDir(), STORAGE_DIR);
-        synchronized (policyLock) {
-            if (policy == null || !root.equals(policyRoot)) {
-                policyRoot = root;
-                policy = new OfflineMapsPolicy(
-                        root,
-                        GofastrOfflineMaps::fetchHttpsTile,
-                        new AndroidNetworkPolicy(storageContext));
+        String key = canonicalStorageKey(root);
+        synchronized (POLICIES_LOCK) {
+            OfflineMapsPolicy existing = POLICIES.get(key);
+            if (existing != null) {
+                return existing;
             }
-            return policy;
+            OfflineMapsPolicy created = new OfflineMapsPolicy(
+                    root,
+                    fetcher,
+                    new AndroidNetworkPolicy(storageContext));
+            POLICIES.put(key, created);
+            return created;
+        }
+    }
+
+    private static String canonicalStorageKey(File root) {
+        try {
+            return root.getCanonicalPath();
+        } catch (IOException error) {
+            return root.getAbsolutePath();
         }
     }
 
@@ -168,57 +262,6 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
                 request.optBoolean("allowMetered", false));
     }
 
-    private static byte[] fetchHttpsTile(String tileUrl, int maxBytes, BooleanSupplier cancelled) throws IOException {
-        if (cancelled.getAsBoolean()) {
-            throw new OfflineMapsPolicy.CancelledException();
-        }
-        URLConnection raw = new URL(tileUrl).openConnection();
-        if (!(raw instanceof HttpsURLConnection)) {
-            throw new IOException("Tile URL must use HTTPS.");
-        }
-        HttpsURLConnection connection = (HttpsURLConnection) raw;
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        connection.setReadTimeout(READ_TIMEOUT_MS);
-        connection.setRequestMethod("GET");
-        connection.setUseCaches(false);
-        try {
-            if (cancelled.getAsBoolean()) {
-                throw new OfflineMapsPolicy.CancelledException();
-            }
-            int code = connection.getResponseCode();
-            if (code != HttpsURLConnection.HTTP_OK) {
-                throw new IOException("Tile provider returned HTTP " + code + ".");
-            }
-            long declaredLength = connection.getContentLengthLong();
-            if (declaredLength > maxBytes) {
-                throw new OfflineMapsPolicy.TileTooLargeException();
-            }
-            try (InputStream input = connection.getInputStream()) {
-                if (input == null) {
-                    throw new IOException("Tile response had no body.");
-                }
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                int total = 0;
-                int read;
-                while ((read = input.read(buffer)) != -1) {
-                    if (cancelled.getAsBoolean()) {
-                        throw new OfflineMapsPolicy.CancelledException();
-                    }
-                    total += read;
-                    if (total > maxBytes) {
-                        throw new OfflineMapsPolicy.TileTooLargeException();
-                    }
-                    output.write(buffer, 0, read);
-                }
-                return output.toByteArray();
-            }
-        } finally {
-            connection.disconnect();
-        }
-    }
-
     private static final class AndroidNetworkPolicy implements OfflineMapsPolicy.NetworkPolicy {
         private final ConnectivityManager connectivity;
 
@@ -242,6 +285,23 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
             NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(active);
             return capabilities == null || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
         }
+    }
+
+    static Consumer<OfflineMapsPolicy.Outcome> singleSettleSink(
+            ExtensionHost host,
+            Application application,
+            Application.ActivityLifecycleCallbacks lifecycle,
+            Consumer<JSONObject> result) {
+        AtomicBoolean settled = new AtomicBoolean(false);
+        return outcome -> {
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
+            if (application != null && lifecycle != null) {
+                host.post(() -> application.unregisterActivityLifecycleCallbacks(lifecycle));
+            }
+            deliver(host, result, toJson(outcome));
+        };
     }
 
     private static void deliver(ExtensionHost host, Consumer<JSONObject> result, JSONObject payload) {

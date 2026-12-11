@@ -28,31 +28,65 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 ## Android offline map tile packs
 
 `extension/offlinemaps` (`gofastr.offlinemaps/v1`) provides a compiled service
-extension (adapter API 2) for bounded offline raster map tile packs on native
-Android (`download`, `list`, `status`, `delete`, `clear`). Go validation and
-`OfflineMapsPolicy.java` enforce opaque pack IDs (`^mappack-[0-9a-f]{32}$`),
-strict credential-free HTTPS `{z}/{x}/{y}` templates, required attribution,
-deterministic Slippy Map tile counts (`<= 512` tiles per pack, zoom `0..18`),
-per-tile (`<= 256 KiB`) and per-pack (`<= 32 MiB`) byte budgets, at most 8
-stored packs, PNG/JPEG/WebP magic-byte checks, unmetered-by-default network
-gating, atomic `.tmp` staging with immediate cleanup on cancellation or failure,
-and orphan `.tmp` sweeping on `clear`. `GofastrOfflineMaps.java` stores packs in
-app-private storage without exposing OS paths and compiles against Android API
-24+ using only `ExtensionHost` and standard SDK APIs. See
-[offline maps](../offline-maps.md).
+extension (adapter API 2) for bounded offline raster map tile-pack storage on
+native Android (`download`, `list`, `status`, `delete`, `clear`). Packs are
+storage only for now: no renderer (including `extension/maps`) reads stored
+packs yet. Go validation and `OfflineMapsPolicy.java` enforce opaque pack IDs
+(`^mappack-[0-9a-f]{32}$`), strict credential-free HTTPS `{z}/{x}/{y}`
+templates (no URL userinfo; query keys and IP/private hosts match
+`extension/maps`), required attribution, deterministic Slippy Map tile counts
+(`<= 512` tiles per pack, zoom `0..18`), per-tile (`<= 256 KiB`) and per-pack
+(`<= 32 MiB`) byte budgets, at most 8 stored packs, PNG/JPEG/WebP magic-byte
+checks, unmetered-by-default network gating, atomic `.tmp` staging serialized
+with cancellation (staging cleanup runs when the worker next checks
+cancellation, up to socket timeouts), symlink-safe deletion, and orphan `.tmp`
+sweeping on `clear`. `GofastrOfflineMaps.java` shares one process-wide
+`OfflineMapsPolicy` per canonical app-private storage root, requires a resumed
+hosting activity to start `download` (adapter API 2 does not pass Go's
+explicit-action flag, so continuations or deferred replies while resumed are
+not refused at the adapter boundary), returns fixed non-sensitive messages on
+I/O errors without OS paths or tile coordinates, and uses only `ExtensionHost`
+and standard Android API 24+ APIs. See [offline maps](../offline-maps.md).
 
 Go tests cover manifest/lint contracts (`extensiontest.Check`,
-`extensionlint.Static`), Slippy Map `TileCount` bounds, template and attribution
-rules, all five request/result shapes, and `nativeui.NewWithExtensions`
-admission through `nativeuitest`. JVM tests run unmodified
-`OfflineMapsPolicy.java` covering Go/Java tile-count agreement, persistence
-across restart, image and budget rejections, metered refusal, cancellation/pause/
-owner-loss/disposal `.tmp` cleanup, and `clear` orphan sweeping. `javac
---release 11` and `gofastr-native extension check --pkg ./extension/offlinemaps
---java` compile `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against
-the Android SDK and bundled renderer. Android emulator runtime, physical-device
-offline map pack downloads over real tile servers, and TalkBack checks are
-**NOT RUN**.
+`extensionlint.Static`), Slippy Map `TileCount` bounds, template/bounds/result
+validation, all five request/result shapes, and `nativeui.NewWithExtensions`
+admission through `nativeuitest`. CI-runnable JDK fixtures run unmodified
+`OfflineMapsPolicy.java` (`TestAndroidOfflineMapsPolicyJVM`, including HTTPS/
+no-redirect/200-only/size/cancel fetch guards, busy refusal, post-last-tile
+cancel, commit-time `MAX_PACKS` recheck, metadata integrity, path-free I/O
+errors, and traversal refusal) and unmodified `GofastrOfflineMaps.java`
+(`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
+including process-wide policy sharing, resumed-activity gating, metered/offline
+checks, and pause/stop/destroy filtering). Local developer runs with Android
+SDK platform `android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
+(`javac --release 11`) and `gofastr-native extension check --pkg
+./extension/offlinemaps --java`; CI skips the SDK compile test because no
+Android SDK is installed there. Android emulator runtime, physical-device
+offline map pack downloads over real tile servers, hardware metered/unmetered
+transitions, and TalkBack checks are **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2210,6 +2244,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

@@ -1,10 +1,15 @@
 # Offline maps
 
 `extension/offlinemaps` provides the `gofastr.offlinemaps/v1` compiled device
-service extension (adapter API 2) for bounded offline raster map tile packs on
-native Android. Register `offlinemaps.Definition()` with
+service extension (adapter API 2) for bounded offline raster map tile-pack
+storage on native Android. Register `offlinemaps.Definition()` with
 `nativeui.NewWithExtensions` and send typed requests through
 `nativeui.ServiceRequest.Extension`.
+
+Stored packs are **storage only** for now: no renderer (including
+[`extension/maps`](maps.md)) reads downloaded tile packs yet. When a map UI or
+custom viewer displays tiles from a stored pack, the app must display the
+pack's stored `attribution` alongside the map.
 
 ```go
 bounds := offlinemaps.Bounds{
@@ -58,8 +63,14 @@ limits before starting network downloads or committing packs:
   (`MaxTileBytes`), and zoom levels `0` through `18` (`MaxZoom`).
 - **Tile URL template**: strict credential-free `https://` URL of at most 512
   UTF-8 bytes with `{z}`, `{x}`, and `{y}` each appearing once in the path.
-  `http://`, userinfo, backslashes, whitespace, control characters, fragments,
-  dot path segments, and unsupported `{...}` placeholders are rejected.
+  `http://`, URL userinfo (`@`), backslashes, whitespace, control characters,
+  fragments, literal `.`/`..` path segments, and unsupported `{...}`
+  placeholders are rejected. Matching [`extension/maps`](maps.md), "credential-free"
+  forbids URL userinfo only: IP literals, `localhost`, private hosts,
+  percent-encoded dot segments (`%2e%2e`), and query-string API keys are
+  accepted. Query strings are never persisted in pack metadata, and I/O errors
+  return fixed non-sensitive messages without URLs, OS paths, or tile
+  coordinates.
 - **Attribution and names**: plain UTF-8 without control characters (`Name`
   1..96 bytes, `Attribution` 1..128 bytes).
 - **Bounding box**: finite Web Mercator coordinates with
@@ -69,6 +80,13 @@ limits before starting network downloads or committing packs:
 - **Metered networks**: `allowMetered` defaults to `false`. On a metered
   connection, downloads settle as `denied` without fetching tiles unless the
   request opts in.
+- **Privacy and provider terms**: the configured tile host receives every
+  requested `{z}/{x}/{y}` coordinate, which reveals the geographic area of
+  interest. Pack names, attribution strings, and geographic bounds are stored
+  in plain text in app-private storage (`pack.meta`). Many raster tile
+  providers restrict bulk prefetching or require a custom `User-Agent` header;
+  the adapter sends the platform default `User-Agent`, so apps must confirm
+  their provider's terms of service before enabling offline downloads.
 
 ## Android adapter behavior
 
@@ -77,15 +95,32 @@ limits before starting network downloads or committing packs:
 without redirects, `ConnectivityManager`, and app-private storage under
 `context.getFilesDir()/gofastr-offlinemaps/`). The manifest declares
 `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE`.
+The adapter shares one process-wide `OfflineMapsPolicy` instance per canonical
+storage root directory so recreating an activity cannot run overlapping writes
+or exceed `MaxPacks`.
 
-`OfflineMapsPolicy.java` owns the pure-Java Slippy Map tile enumeration,
-per-tile PNG/JPEG/WebP magic-byte verification, byte and pack-count limits,
-metered-network gating, single-settlement, and lifecycle cancellation. Downloads
-stage tiles and metadata in a `.tmp` directory and rename atomically into place
-only after all tiles validate; cancellation, activity pause, owner loss,
-disposal, invalid imagery, or budget overflow immediately delete the staging
-directory. `clear` removes stored packs and sweeps any orphaned `.tmp`
-directories.
+`download` requires the hosting Android activity to be resumed when `perform`
+runs; if the activity is paused, stopped, finishing, destroyed, or otherwise
+not resumed, `download` settles as `cancelled` without opening a network
+connection. Because adapter API 2 `ServiceFactory.perform` does not receive
+Go's explicit-action flag, a continuation or deferred reply that arrives while
+the activity is resumed can still invoke `download` unless the Go route gates
+it.
+
+`OfflineMapsPolicy.java` owns the pure-Java HTTPS tile fetch, Slippy Map tile
+enumeration, per-tile PNG/JPEG/WebP magic-byte verification, byte and
+pack-count limits, metered-network gating, single-settlement, and lifecycle
+cancellation. Downloads stage tiles and metadata in a `.tmp` directory and
+rename atomically into place only after all tiles validate (serialized with
+cancellation so a cancelled download cannot commit). Cancellation, activity
+pause, activity stop, or activity destruction settles immediately as
+`cancelled`; the background worker deletes the `.tmp` staging directory when it
+next reaches a cancellation check (up to the 5 s connect / 5 s read socket
+timeouts, or longer against a slow streaming response; during that window new
+requests fail as busy). Any I/O error returns a fixed non-sensitive failure
+message without exposing local filesystem paths or tile coordinates. `clear`
+removes stored packs and sweeps any orphaned `.tmp` directories without
+following symbolic links.
 
 iOS and WebView adapters are not included; renderers without a compiled adapter
 settle requests as `unsupported`.
@@ -95,14 +130,29 @@ settle requests as `unsupported`.
 - `GOWORK=off go test -count=1 ./extension/offlinemaps/... ./extension/extensionlint ./extension/extensiontest ./internal/repocheck`:
   covers manifest and contract checks (`extensiontest.Check`,
   `extensionlint.Static`), Slippy Map `TileCount` math and Go/Java agreement,
-  all five operations, template and bounds rejection, `nativeui.NewWithExtensions`
-  admission through `nativeuitest`, JVM execution of unmodified
-  `OfflineMapsPolicy.java`, and `javac --release 11` compilation of
-  `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against the Android SDK
-  and bundled renderer.
+  all five operations, template/bounds/result rejection,
+  `nativeui.NewWithExtensions` admission through `nativeuitest`, and two
+  CI-runnable JVM fixtures on a standard JDK:
+  - `TestAndroidOfflineMapsPolicyJVM` runs unmodified `OfflineMapsPolicy.java`
+    covering HTTPS-only/no-redirect/200-only/declared-length/256 KiB streaming/
+    cancel tile fetch checks, persistence across restart, busy refusal,
+    post-last-tile cancel, commit-time `MAX_PACKS` recheck, tampered `pack.meta`
+    rejection, `safeMessage` URL filtering, OS-path-free I/O error messages,
+    traversal `packId` refusal, and `clear` orphan sweeping.
+  - `TestAndroidGofastrOfflineMapsAdapterJVM` compiles and runs unmodified
+    `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against minimal
+    Android stubs covering capability/operation discovery, bounds-key checks,
+    metered/offline `ConnectivityManager` gating, single-settlement sink
+    behavior, hosting-activity pause/stop/destroy filtering, process-wide
+    policy sharing across recreated factories, and the resumed-activity gate
+    for `download`.
+- Local SDK compilation (with Android SDK platform `android-36` installed;
+  **SKIPPED in CI** because CI has no Android SDK):
+  `TestAndroidOfflineMapsCompileAgainstSDK` (`javac --release 11`) and
+  `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/offlinemaps --java`.
 - `GOWORK=off go vet ./extension/offlinemaps/...` and
   `GOWORK=off GOOS=linux CGO_ENABLED=0 go vet ./extension/offlinemaps/...`.
-- `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/offlinemaps --java`.
 
-Android emulator runs, physical-device offline map pack downloads over real tile
-servers, and TalkBack checks are **NOT RUN**.
+Android emulator runs (`scripts/android_smoke.py --services`), physical-device
+offline map pack downloads over real tile servers, metered/unmetered network
+transitions on hardware, and TalkBack checks are **NOT RUN**.
