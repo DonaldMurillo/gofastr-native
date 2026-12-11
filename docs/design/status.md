@@ -844,10 +844,12 @@ flat vs bounded recursive walking, deterministic sort order, extension
 filtering, symlink/reparse/cycle/non-regular refusal, empty and over-limit
 whole-batch rejection, mid-copy rollback and cancellation, `nativeframe`
 advertisement and draft preservation, and GPU screen folder import. Windows
-tests cover COM dialog availability/validation and private-desktop Win32
-folder import, sheet focus/draft preservation, mid-copy cancellation, and
-owner destruction. Interactive Windows folder picker UI dialogs and
-screen-reader checks: **NOT RUN**. See
+tests cover COM dialog availability/validation, refusal of same-size writes
+while a source is open for copying, and rollback when a writer already holds
+a source file. Private-desktop Win32 tests cover folder import, sheet
+focus/draft preservation, mid-copy cancellation, and owner destruction.
+Interactive Windows folder picker UI dialogs and screen-reader checks were
+**NOT RUN**. See
 [import a folder on Windows](../files-services.md#import-a-folder-on-windows).
 
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
