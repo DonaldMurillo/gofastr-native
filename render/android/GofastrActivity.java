@@ -120,6 +120,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
+                boolean appSettings = AppSettings.available(this);
+                caps.put("app-settings/v1", appSettings ? "available" : "unavailable");
                 caps.put("keep-awake/v1", "available");
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("notification-actions/v1", "available");
@@ -151,6 +153,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);
@@ -446,6 +449,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "notification-actions/v1", message)) continue;
+                if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -463,6 +467,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             advertised.remove("lifecycle/v1");
+            advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
             advertised.remove("notification-actions/v1");
             omitMotion(hello);
