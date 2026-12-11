@@ -715,13 +715,15 @@ order with literal underscores escaped and optional GTK accelerator hints
 derived from declared `Action.Shortcut` chords. The menu bar hides when
 `Screen.AppMenu` is empty, disables entries while a pending command, modal
 sheet, presentation or alert/leave dialog owns the window, rejects stale
-activations after a screen change, and disconnects signals and clears its model
-on window destroy.
+activations after a screen change, and leaves GTK to release the model with
+the menu bar when the window closes.
 
 Focus-scoped `Action.Shortcut` dispatch runs through `GtkEventControllerKey` in
-the bubble phase on both the main window and modal sheet windows so focused
-widgets, popovers and input methods take precedence. Standard text-editing
-chords (`Ctrl+A`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+Y` and control
+the bubble phase on both the main window and modal sheet windows. Screen
+shortcuts wait while the focused editor has preedit text or the window has
+a mapped popover. Find focuses the search entry when the screen leaves
+`Ctrl+F` unclaimed. Standard text-editing chords
+(`Ctrl+A`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+Y` and control
 editing keys) are never hijacked in editable text entries or views, and
 shortcuts dispatch only to the active owning pane (content, detail or modal
 sheet) while no busy command, presentation or modal dialog blocks input.
@@ -732,6 +734,17 @@ GTK 4 accelerator conversion and GDK key-event matching, text-editing chord
 preservation, modal/busy/stale-screen guards, and end-to-end
 `nativeframe.Controller` dispatch. Cross-compilation and `go vet` passed with
 `GOOS=linux CGO_ENABLED=0` for both `amd64` and `arm64`.
+
+The opt-in GTK test uses `xdotool` to send X11 key events to a searchable
+main window and sheet. It checks `Ctrl+F` ownership, suppression during a
+GTK preedit notification and while a popover is mapped, and closing a
+window with a populated menu with GTK critical errors treated as fatal.
+It passed under Xvfb with GTK 4.18.6 on linux/amd64.
+
+```sh
+GOWORK=off GOFASTR_GTK_MENU_TEST=1 dbus-run-session -- xvfb-run -a \
+    go test ./render/linux -run '^TestGTKMenuShortcuts$'
+```
 
 NOT RUN for Linux GTK 4 application menus and keyboard shortcuts:
 

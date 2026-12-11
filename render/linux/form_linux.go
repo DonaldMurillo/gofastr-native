@@ -315,6 +315,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 	switch spec.Kind {
 	case "multiline":
 		f.control = gtkTextViewNew()
+		connect(f.control, "preedit-changed", onPreeditChanged, 0)
 		gtkTextViewSetWrapMode(f.control, wrapWordChar)
 		// Tab moves the focus on, so the Tab order follows the fields.
 		gtkTextViewSetAcceptsTab(f.control, false)
@@ -411,6 +412,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkMenuButtonSetPopover(f.control, popover)
 	default:
 		f.control = gtkEntryNew()
+		watchEditablePreedit(f.control)
 		gtkWidgetSetHexpand(f.control, true)
 		// In a sheet, Enter runs the sheet's suggested action.
 		gtkEntrySetActivatesDefault(f.control, p.index == paneSheet)
