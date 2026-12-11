@@ -3,6 +3,7 @@ package macos
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -36,6 +37,54 @@ func TestAppMenuAndShortcutWireContract(t *testing.T) {
 	raw, err := app.RenderJSON(context.Background(), "/", "{}")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Pin exact case-sensitive JSON wire keys read by Swift Decodable (encoding/json
+	// struct unmarshaling matches field names case-insensitively).
+	for _, want := range []string{
+		`"appMenu":[`,
+		`"entries":[`,
+		`"actionId":"save"`,
+		`"actionId":"export"`,
+		`"shortcut":"Ctrl+S"`,
+		`"shortcut":"Ctrl+Shift+E"`,
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("RenderJSON missing exact wire key %s in %s", want, raw)
+		}
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal([]byte(raw), &rawMap); err != nil {
+		t.Fatal(err)
+	}
+	screenMap, ok := rawMap["screen"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing exact screen object in %s", raw)
+	}
+	groupsRaw, ok := screenMap["appMenu"].([]any)
+	if !ok || len(groupsRaw) != 1 {
+		t.Fatalf("missing exact appMenu array in %s", raw)
+	}
+	groupMap, ok := groupsRaw[0].(map[string]any)
+	if !ok || groupMap["label"] != "File" {
+		t.Fatalf("unexpected exact appMenu group in %s", raw)
+	}
+	entriesRaw, ok := groupMap["entries"].([]any)
+	if !ok || len(entriesRaw) != 2 {
+		t.Fatalf("missing exact entries array in %s", raw)
+	}
+	entry0, _ := entriesRaw[0].(map[string]any)
+	entry1, _ := entriesRaw[1].(map[string]any)
+	if entry0["actionId"] != "save" || entry0["label"] != "Save note" || entry1["actionId"] != "export" || entry1["label"] != "Export" {
+		t.Fatalf("unexpected exact appMenu entries in %s", raw)
+	}
+	actionsRaw, ok := screenMap["actions"].([]any)
+	if !ok || len(actionsRaw) != 2 {
+		t.Fatalf("missing exact actions array in %s", raw)
+	}
+	action0, _ := actionsRaw[0].(map[string]any)
+	action1, _ := actionsRaw[1].(map[string]any)
+	if action0["id"] != "save" || action0["shortcut"] != "Ctrl+S" || action1["id"] != "export" || action1["shortcut"] != "Ctrl+Shift+E" {
+		t.Fatalf("unexpected exact actions in %s", raw)
 	}
 	var wire struct {
 		Screen struct {
