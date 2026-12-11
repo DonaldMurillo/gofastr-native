@@ -240,3 +240,95 @@ func TestWin32OCRServiceDispatchCancelAndParentStop(t *testing.T) {
 		t.Fatalf("post-shutdown callback reached continuation: %+v", outcomes)
 	}
 }
+
+type fakeOCRCanceller struct {
+	recognizing bool
+	cancels     int
+}
+
+func (f *fakeOCRCanceller) RecognizingText() bool  { return f.recognizing }
+func (f *fakeOCRCanceller) CancelTextRecognition() { f.cancels++; f.recognizing = false }
+
+func TestWin32OCRCancelAndTeardownHelpers(t *testing.T) {
+	// Escape keydown (WM_KEYDOWN 0x1b): cancels active OCR on fresh press, swallows auto-repeat, ignores when idle.
+	var nilCanceller ocrCanceller
+	if ocrEscapeKey(nilCanceller, 0) {
+		t.Fatal("nil controller must not handle Escape")
+	}
+	f := &fakeOCRCanceller{recognizing: false}
+	if ocrEscapeKey(f, 0) || f.cancels != 0 {
+		t.Fatalf("idle Escape should not handle or cancel: cancels=%d", f.cancels)
+	}
+	f.recognizing = true
+	if !ocrEscapeKey(f, 1<<30) || f.cancels != 0 || !f.recognizing {
+		t.Fatalf("auto-repeat Escape should be swallowed without cancelling: cancels=%d recognizing=%v", f.cancels, f.recognizing)
+	}
+	if !ocrEscapeKey(f, 0) || f.cancels != 1 || f.recognizing {
+		t.Fatalf("fresh Escape while recognizing should cancel: cancels=%d recognizing=%v", f.cancels, f.recognizing)
+	}
+
+	// IDCANCEL command: cancels only when control == 0, id == cancelID, and OCR is active.
+	const cancelID = 2
+	if ocrCommandCancel(nilCanceller, 0, cancelID, cancelID) {
+		t.Fatal("nil controller must not handle IDCANCEL")
+	}
+	f = &fakeOCRCanceller{recognizing: false}
+	if ocrCommandCancel(f, 0, cancelID, cancelID) || f.cancels != 0 {
+		t.Fatal("idle IDCANCEL should not handle or cancel")
+	}
+	f.recognizing = true
+	if ocrCommandCancel(f, 1, cancelID, cancelID) || f.cancels != 0 {
+		t.Fatal("IDCANCEL with non-zero control should not cancel OCR")
+	}
+	if ocrCommandCancel(f, 0, cancelID+1, cancelID) || f.cancels != 0 {
+		t.Fatal("non-IDCANCEL command should not cancel OCR")
+	}
+	if !ocrCommandCancel(f, 0, cancelID, cancelID) || f.cancels != 1 || f.recognizing {
+		t.Fatalf("IDCANCEL while recognizing should cancel: cancels=%d recognizing=%v", f.cancels, f.recognizing)
+	}
+
+	// kindCancelOCR button: cancels when clicked and handles nil controller safely.
+	if ocrButtonCancel(f, false) || f.cancels != 1 {
+		t.Fatal("non-OCR button should not cancel OCR")
+	}
+	if !ocrButtonCancel(nilCanceller, true) {
+		t.Fatal("kindCancelOCR button should be handled even if controller is nil")
+	}
+	f.recognizing = true
+	if !ocrButtonCancel(f, true) || f.cancels != 2 || f.recognizing {
+		t.Fatalf("kindCancelOCR button click should cancel OCR: cancels=%d recognizing=%v", f.cancels, f.recognizing)
+	}
+
+	// stopOCRWorkers: nil cancel is a no-op; non-nil cancels worker context and waits until workers finish.
+	stopOCRWorkers(nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var workerSawCancel bool
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		close(started)
+		<-ctx.Done()
+		workerSawCancel = true
+		<-release
+	}()
+	<-started
+	done := make(chan struct{})
+	go func() {
+		stopOCRWorkers(cancel, &workers)
+		close(done)
+	}()
+	<-ctx.Done()
+	select {
+	case <-done:
+		t.Fatal("stopOCRWorkers returned before OCR worker exited")
+	default:
+	}
+	close(release)
+	<-done
+	if !workerSawCancel {
+		t.Fatal("stopOCRWorkers did not cancel worker context before returning")
+	}
+}

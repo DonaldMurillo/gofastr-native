@@ -33,3 +33,50 @@ func ocrService(available func() bool, parent context.Context, workers *sync.Wai
 		}()
 	}
 }
+
+type ocrCanceller interface {
+	RecognizingText() bool
+	CancelTextRecognition()
+}
+
+// ocrEscapeKey cancels active OCR on a non-repeating Escape keydown (WM_KEYDOWN 0x1b).
+func ocrEscapeKey(c ocrCanceller, lParam uintptr) bool {
+	if c == nil || !c.RecognizingText() {
+		return false
+	}
+	if lParam&(1<<30) == 0 {
+		c.CancelTextRecognition()
+	}
+	return true
+}
+
+// ocrCommandCancel cancels active OCR on a dialog/window IDCANCEL command.
+func ocrCommandCancel(c ocrCanceller, control uintptr, id, cancelID int) bool {
+	if control != 0 || id != cancelID || c == nil || !c.RecognizingText() {
+		return false
+	}
+	c.CancelTextRecognition()
+	return true
+}
+
+// ocrButtonCancel handles a click on the OCR Cancel button (kindCancelOCR).
+func ocrButtonCancel(c ocrCanceller, isCancelButton bool) bool {
+	if !isCancelButton {
+		return false
+	}
+	if c != nil {
+		c.CancelTextRecognition()
+	}
+	return true
+}
+
+// stopOCRWorkers cancels the window OCR lifetime context and waits for all OCR workers to finish.
+func stopOCRWorkers(cancel context.CancelFunc, workers *sync.WaitGroup) {
+	if cancel == nil {
+		return
+	}
+	cancel()
+	if workers != nil {
+		workers.Wait()
+	}
+}
