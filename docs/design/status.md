@@ -25,6 +25,35 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android offline map tile packs
+
+`extension/offlinemaps` (`gofastr.offlinemaps/v1`) provides a compiled service
+extension (adapter API 2) for bounded offline raster map tile packs on native
+Android (`download`, `list`, `status`, `delete`, `clear`). Go validation and
+`OfflineMapsPolicy.java` enforce opaque pack IDs (`^mappack-[0-9a-f]{32}$`),
+strict credential-free HTTPS `{z}/{x}/{y}` templates, required attribution,
+deterministic Slippy Map tile counts (`<= 512` tiles per pack, zoom `0..18`),
+per-tile (`<= 256 KiB`) and per-pack (`<= 32 MiB`) byte budgets, at most 8
+stored packs, PNG/JPEG/WebP magic-byte checks, unmetered-by-default network
+gating, atomic `.tmp` staging with immediate cleanup on cancellation or failure,
+and orphan `.tmp` sweeping on `clear`. `GofastrOfflineMaps.java` stores packs in
+app-private storage without exposing OS paths and compiles against Android API
+24+ using only `ExtensionHost` and standard SDK APIs. See
+[offline maps](../offline-maps.md).
+
+Go tests cover manifest/lint contracts (`extensiontest.Check`,
+`extensionlint.Static`), Slippy Map `TileCount` bounds, template and attribution
+rules, all five request/result shapes, and `nativeui.NewWithExtensions`
+admission through `nativeuitest`. JVM tests run unmodified
+`OfflineMapsPolicy.java` covering Go/Java tile-count agreement, persistence
+across restart, image and budget rejections, metered refusal, cancellation/pause/
+owner-loss/disposal `.tmp` cleanup, and `clear` orphan sweeping. `javac
+--release 11` and `gofastr-native extension check --pkg ./extension/offlinemaps
+--java` compile `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against
+the Android SDK and bundled renderer. Android emulator runtime, physical-device
+offline map pack downloads over real tile servers, and TalkBack checks are
+**NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
