@@ -15,7 +15,7 @@ public struct GofastrMacFileStreams {
 
     public init(chunkSize: Int, beginImport: @escaping (String, String, String, String) throws -> Void,
                 writeImport: @escaping (String, Data) throws -> Void, finishImport: @escaping (String) throws -> Void,
-                finishMultiImport: @escaping (String) throws -> Void,
+                finishMultiImport: @escaping (String) throws -> Void = { _ in throw CocoaError(.featureUnsupported) },
                 readExport: @escaping (String) throws -> Data, check: @escaping (String) throws -> Void,
                 cancel: @escaping (String) -> Void, release: @escaping (String) -> Void) {
         self.chunkSize = chunkSize
@@ -249,7 +249,7 @@ final class MacFileStreamTask {
         cancel()
         stream.discard()
         picker.sheetParent?.endSheet(picker, returnCode: .cancel)
-        if let progress { progress.sheetParent?.endSheet(progress, returnCode: .cancel) }
+        if let progress { (progress.sheetParent ?? owner)?.endSheet(progress, returnCode: .cancel) }
     }
 
     private func finish(_ outcome: MacFileOutcome) {
@@ -258,7 +258,7 @@ final class MacFileStreamTask {
         let outcome = stream.isCancelled ? .cancelled : outcome
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        if let progress { progress.sheetParent?.endSheet(progress) }
+        if let progress { (progress.sheetParent ?? owner)?.endSheet(progress) }
         done(outcome)
     }
 }
