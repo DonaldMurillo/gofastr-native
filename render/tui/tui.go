@@ -185,6 +185,12 @@ func Run(app App, opts Options) (err error) {
 	runOpts.NoDefaultKeys = true
 	runOpts.Start = func(a *tuiapp.App) {
 		running = a
+		a.Tree().OnCopy = func(text string) {
+			write := session.DesktopServices().WriteClipboard
+			if write != nil && write(text) && runOpts.Copied != nil {
+				runOpts.Copied(a, text)
+			}
+		}
 		if userStart != nil {
 			userStart(a)
 		}
@@ -234,6 +240,10 @@ func Run(app App, opts Options) (err error) {
 			}
 		},
 	})
+
+	if runOpts.Terminal != nil {
+		session.bridge.restoreTerminal = func() { runOpts.Terminal.Close() }
+	}
 
 	defer func() {
 		failure := recover()
