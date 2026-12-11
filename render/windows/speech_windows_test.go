@@ -75,6 +75,11 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 				return nativeui.Result{}, nil
 			},
 		},
+	}, nativeui.Route{
+		Path: "/secondary",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Secondary", Text: "Second window"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -128,8 +133,7 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 			activeCtx, gotReq, done = ctx, req, answer
 		},
 	}
-	w.controller = nativeframe.NewController(renderer, app, w, w.runner)
-	w.controller.Start(t.TempDir())
+	w.start(t.TempDir())
 	pump(t, w)
 	defer func() {
 		if err := w.controller.Shutdown(); err != nil {
@@ -211,5 +215,34 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 	}
 	if proceeded != 0 || cancelled != 1 {
 		t.Fatalf("close after speech cancel expected stay decision: proceeded=%d cancelled=%d", proceeded, cancelled)
+	}
+
+	// With a secondary window open, WM_CLOSE must still cancel primary speech.
+	w.appWindows.openSecondary("/secondary", func(err error) {
+		if err != nil {
+			t.Errorf("open secondary window: %v", err)
+		}
+	})
+	second := w.appWindows.secondary
+	if second == nil {
+		t.Fatal("secondary window did not open")
+	}
+	defer second.close()
+	pumpAppWindows(t, w)
+	if !second.controller.Started() {
+		t.Fatal("secondary window did not connect")
+	}
+	w.ask = func(nativeframe.LeavePrompt) string { return "discard" }
+	click(w, w.hwnd, p.primary)
+	pumpSpeechUntil(t, w, func() bool { return w.controller.SpeakingText() })
+	primaryCtx := activeCtx
+	send(w.hwnd, wmClose, 0, 0)
+	if !w.appWindows.quitting {
+		t.Fatal("primary close was blocked while speaking with a secondary window open")
+	}
+	pumpAppWindows(t, w)
+	if primaryCtx.Err() != context.Canceled || len(outcomes) != 5 || outcomes[4].Status != nativeui.EffectCancelled || !w.closing || !second.closing {
+		t.Fatalf("primary close did not cancel speech and close both windows: err=%v outcomes=%+v primary=%t secondary=%t",
+			primaryCtx.Err(), outcomes, w.closing, second.closing)
 	}
 }

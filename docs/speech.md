@@ -1,10 +1,8 @@
 # Foreground speech
 
-Native iOS, [Android](android.md#speech), and Windows desktop renderers
-(Win32 and Windows GPU) support foreground speech through `device/speech`.
-iOS and Android support `text-to-speech/v1` and `speech-recognition/v1`;
-Windows Win32 and Windows GPU support `text-to-speech/v1` (`speech.Speak`)
-only and leave `speech-recognition/v1` unadvertised. Return a
+[Native Android](android.md#speech) supports `text-to-speech/v1` and
+`speech-recognition/v1` through `device/speech`. Win32 and Windows GPU support
+`text-to-speech/v1` (`speech.Speak`) when a SAPI5 voice is available. Return a
 `nativeui.ServiceRequest` from an explicit action and register a
 `nativeui.ServiceRespond` for its ID.
 
@@ -22,23 +20,10 @@ and `failed` as terminal outcomes. WebView does not expose these services.
 
 ## UIKit
 
-Synthesis is available with no build flags and uses no microphone permission.
-For dictation, build with both `--microphone-usage` and `--speech-usage`.
-Custom apps embedding UIKit supply nonblank `NSMicrophoneUsageDescription` and
-`NSSpeechRecognitionUsageDescription` values in the app target's Info.plist.
-The capability reports configuration without prompting or implying that
-permission has been granted. UIKit advertises the `speak` operation and adds
-`recognize` when both purposes are configured. An explicit Dictate action checks
-or requests microphone and speech recognition access before starting capture. A
-missing purpose string returns `unsupported`, while denied or restricted
-access returns `denied`.
-
-The speech sheet offers Cancel. During dictation, Done ends input early. Input
-also ends after a pause in partial results or 30 seconds of capture. Only the
-provider's final transcription reaches Go. The adapter streams audio to
-Apple's speech framework, which may process it online. The app stops the
-microphone or synthesizer on cancellation, interruption, or backgrounding,
-and dismisses the sheet before delivering the outcome.
+UIKit advertises `speak` and adds `recognize` when both microphone and speech
+recognition purpose strings are configured. The Go screen runtime refuses both
+operations for the `uikit` renderer, so UIKit screens cannot use speech through
+`ServiceRequest.Speech`.
 
 ## Windows (Win32 and GPU)
 
@@ -46,6 +31,8 @@ The Windows Win32 (`render/windows`) and Windows GPU (`render/desktop`)
 renderers implement `text-to-speech/v1` with the `speak` operation through
 pure-Go Windows SAPI5 COM (`ISpVoice`). `speech-recognition/v1`
 (`speech.Recognize`) is not advertised or admitted on Windows.
+Windows playback requires an explicit screen action. A service result handler
+cannot start another utterance.
 
 - **Availability discovery:** At startup, the window probes `ISpVoice` and its
   default voice token without prompting or speaking, handling existing STA and
@@ -64,7 +51,8 @@ pure-Go Windows SAPI5 COM (`ISpVoice`). `speech-recognition/v1`
   window. Cancelling playback (Escape on Win32, the Cancel dialog on Windows
   GPU), navigating away, closing or covering the owning screen with a modal
   sheet, minimizing or hiding the window, closing the window, or shutting down
-  immediately purges SAPI5 playback with `SPF_PURGEBEFORESPEAK`. Stale
+  cancels the worker, which purges SAPI5 playback with `SPF_PURGEBEFORESPEAK`.
+  The next utterance waits for the cancelled worker to release its voice. Stale
   completions from inactive screens settle as `cancelled` without disturbing
   the current screen, draft, selection, or focus.
 
@@ -77,15 +65,10 @@ cancellation. Audible speaker playback and screen-reader coexistence checks are
 
 ## Example and checks
 
-The speech demo uses the same Go dispatch and response handlers on both native
-renderers. Use Speak for synthesis and Dictate for the authorization flow.
+See [the Android speech demo](android.md#speech) for a runnable screen example.
+The UIKit adapter has a separate contract check with a mock provider.
 
 ```sh
-GOWORK=off go run ./cmd/gofastr-native run --platform ios-sim --renderer native \
-  --pkg ./examples/speech/speechnative \
-  --microphone-usage 'Capture an utterance when you tap Dictate.' \
-  --speech-usage 'Transcribe the utterance you dictate.' \
-  --out dist/mobile/speech-ios
 GOWORK=off go test ./render/ios -run TestDeviceSnapshotsAndSpeechSwiftContract
 ```
 
