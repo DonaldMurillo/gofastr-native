@@ -16,11 +16,16 @@ This repository holds two Go modules, tagged separately:
   `deviceinfo/v1` snapshot reads (`info`, `battery`, `locale`). Keep-awake uses
   `SetThreadExecutionState` on the owning UI thread and releases when the
   owning screen leaves the foreground, closes, or the window/app exits.
-  Device-info reads OS version, non-identifying hardware metadata, power/battery
-  status (including no-battery desktops), and locale/time zone. Observation and
-  thermal reads remain unadvertised on Windows. See
-  [device information](docs/deviceinfo.md) and
+  Device-info reads OS version, manufacturer and model (no serial numbers or
+  hardware IDs), power/battery status (including no-battery desktops), and
+  locale/time zone. Observation and thermal reads remain unadvertised on
+  Windows. See [device information](docs/deviceinfo.md) and
   [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Native Android screens can request a [store review handoff](docs/store-review.md)
+  through `device/storereview` and `store-review/v1` (`request`) from an
+  explicit, non-committing foreground screen action when an enabled app store
+  resolves the running app's own `market://details` listing. `HandedOff: true`
+  reports only OS/store handoff acceptance, not prompt display or submission.
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
@@ -301,7 +306,8 @@ This repository holds two Go modules, tagged separately:
   Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
-- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+- Win32 and Windows GPU support `files/v1` multi-file import with the
+  `multi-import` operation.
   Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.
