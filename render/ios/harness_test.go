@@ -26,7 +26,7 @@ func requireSwift(t *testing.T) {
 
 // rendererSourceFiles lists every renderer Swift source compiled by the executable Foundation checks.
 var rendererSourceFiles = []string{
-	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift",
+	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift", "GofastrFileStreams.swift",
 	"GofastrPresentation.swift", "GofastrImages.swift", "GofastrAttachments.swift", "GofastrServices.swift", "GofastrServiceExtensions.swift",
 	"GofastrIncomingShares.swift", "GofastrSecureStorage.swift", "GofastrCalendar.swift", "GofastrWidgets.swift", "GofastrLocation.swift", "GofastrScanner.swift", "GofastrBackgroundRefresh.swift", "GofastrIAPWire.swift",
 	"GofastrDeviceSnapshots.swift", "GofastrSpeechSession.swift",

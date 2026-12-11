@@ -25,6 +25,39 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## UIKit multi-file streamed import
+
+Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`
+when the generated host binds `render/ios/iosfilebind`, with selective legacy
+`hello` downgrade back to `["stream"]` against older Go runtimes. `MultiPick`
+presents `UIDocumentPickerViewController` with `allowsMultipleSelection = true`
+and `UTType` allowlists from `Extensions`, preserves picker selection order,
+pairs `startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` for every selected URL, revalidates
+leaf filenames, lowercase extensions, regular files (`O_NOFOLLOW`, `S_IFREG`),
+file count (`1..MaxFiles`), per-file `MaxBytes`, and combined `MaxTotalBytes`
+before and during 32 KiB chunked streaming, and rejects invalid batches whole
+by cleaning up all scratch files without calling `FinishMultiImport`. User
+cancellation, scene backgrounding, owner loss, and disposal cancel and discard
+transfers with single settlement and zero raw OS paths crossing the wire. See
+[typed file services](../files-services.md#import-multiple-files-on-uikit) and
+[UIKit typed files adapter](../../render/ios/docs/files.md).
+
+Go checks cover `render/ios/iosfilebind` single-file and `FinishMultiImport`
+lifecycles, unfinished-file rejection (`FinishMultiImport` fails while a file
+is open, settlement rejects with `validation` and zero continuation calls, and
+scratch cleanup removes temporary files), per-file/total byte and count limits,
+`nativeui` `"uikit"` admission and forged/unfinished result rejection, CLI
+ObjC binding header checks, and `inspect` profile parity. Executable Swift
+checks cover `hello` advertisement and selective legacy downgrade of
+`multi-import`, ordered chunked multi-file streaming, extension filtering,
+per-file and total byte caps, empty/over-count rejection, symlink/non-regular
+refusal, security-scoped start/stop pairing on success/failure/cancel,
+mid-stream cancellation cleanup, zero OS paths on the wire, and optimized
+UIKit simulator object compilation. Interactive iOS Simulator runs, physical
+iOS device Files app multi-selection, iCloud/File Provider security-scoped
+bookmarks, and VoiceOver checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

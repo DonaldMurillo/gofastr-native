@@ -22,6 +22,21 @@ final class MobileForegroundCoordinator {
         (active as? MobileServiceTask)?.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
     }
 
+    func suspendFileStreams() {
+        (active as? MobileFileTask)?.suspendForBackground()
+    }
+
+    func cancelFileStream(ownedBy source: UIViewController) {
+        guard let task = active as? MobileFileTask, task.isOwned(by: source) else { return }
+        finish(task.identifier, restoreFocus: false) {}
+    }
+
+    private func fileScratchDirectory() -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-file-streams", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return directory.path
+    }
+
     /// Prepares presentation of a foreground task: refuses while another task
     /// is active, for an empty identifier, or over a presented controller, and
     /// returns the retained focus to build the task with.
@@ -48,6 +63,7 @@ final class MobileForegroundCoordinator {
 
     @discardableResult
     func show(_ model: MobileFiles, identifier: String, from source: UIViewController,
+              fileStreams: GofastrIOSFileStreams? = nil,
               respond: @escaping (MobileFileResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         if let operation = model.operation {
@@ -57,7 +73,8 @@ final class MobileForegroundCoordinator {
             }
             return present(adapter, focus: focus)
         }
-        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus, queue: fileQueue, respond: respond), focus: focus)
+        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus, queue: fileQueue,
+                                      fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(), respond: respond), focus: focus)
     }
 
     func reject(_ identifier: String, message: String) {

@@ -2,11 +2,15 @@
 
 `GofastrFiles.swift` contains the optional `files/v1` wire model, bounded file
 access, filename sanitation, result encoding, and one-shot delivery state.
-`GofastrFileController.swift` owns `UIDocumentPickerViewController` delegates.
-`GofastrForeground.swift` coordinates one file task or presentation across every
-controller sharing the host, preserving the originating editor and focus through
-presentation/file chains. Source files remain ordinary embedded Swift library
-code; no gomobile/bootstrap changes or dependencies are required.
+`GofastrFileStreams.swift` contains the Foundation-only `GofastrIOSFileStreams`
+bridge adapter, selective `hello` negotiation downgrade for `multi-import`, and
+bounded chunked streaming (`MobileFileStream`) for `StreamPick`, `MultiPick`,
+and `StreamExport`. `GofastrFileController.swift` owns
+`UIDocumentPickerViewController` delegates. `GofastrForeground.swift`
+coordinates one file task or presentation across every controller sharing the
+host, preserving the originating editor and focus through presentation/file
+chains. Native iOS builds bind `render/ios/iosfilebind` alongside the app
+package; renderer `*.swift` files remain ordinary embedded Swift library code.
 
 ## File cards and editor navigation
 
@@ -27,11 +31,31 @@ Neither path saves the note or discards newer text as a side effect.
 - `MobileResponse.files` and `MobileReply.fileId` are optional. Old responses and
   replies still decode unchanged; a legacy backend gets an explicit unsupported
   error rather than attempting a local continuation.
-- Exactly one `pick`, `export`, or optional `photo` is accepted. Photo acquisition
-  shares the file result/lifecycle; see [photos.md](photos.md) for its bounded JPEG,
-  camera permission, metadata, and device-acceptance contract. Pick uses
-  `forOpeningContentTypes:asCopy:true`; export uses `forExporting:asCopy:true`.
-  Extension filters are normalized and checked again after selection.
+- Exactly one `pick`, `export`, `streamPick`, `multiPick`, `streamExport`,
+  `extension`, or optional `photo` is accepted. Photo acquisition shares the
+  file result/lifecycle; see [photos.md](photos.md) for its bounded JPEG,
+  camera permission, metadata, and device-acceptance contract. Legacy inline
+  `pick` uses `forOpeningContentTypes:asCopy:true`; streamed `streamPick` and
+  `multiPick` use `forOpeningContentTypes:asCopy:false` with
+  `allowsMultipleSelection = true` for `multiPick`; `export` and `streamExport`
+  use `forExporting:asCopy:true`. Extension filters are normalized and checked
+  again after selection.
+- When `GofastrIOSFileStreams` is supplied by the generated host, `hello`
+  advertises `files/v1` operations `["stream", "multi-import"]`. If an older
+  Go runtime rejects `multi-import`, `MobileHelloNegotiation` selectively
+  downgrades `files/v1` back to `["stream"]` without dropping unrelated
+  capabilities or operations.
+- Streamed multi-file import preserves picker selection order, pairs
+  `startAccessingSecurityScopedResource()` /
+  `stopAccessingSecurityScopedResource()` via `defer` for every selected URL,
+  revalidates leaf filenames, lowercase extensions, regular files (`O_NOFOLLOW`
+  + `fstat` `S_IFREG`), file count (`1..MaxFiles`), per-file `MaxBytes`, and
+  combined `MaxTotalBytes` before and during 32 KiB chunked streaming, and
+  rejects invalid batches whole (calling `Release` to discard all scratch files
+  without calling `FinishMultiImport`). User cancellation, scene backgrounding
+  (`didEnterBackgroundNotification`), owner loss, and disposal cancel and
+  discard the active stream with single settlement and zero OS paths on the
+  wire.
 - Only the opaque `fileId` returned by read-only `complete` identifies a task.
   The app-authored `files.id` is not a path, action, or runtime identity.
 - Each delegate/preparation outcome writes `file-result` once with a fresh
@@ -86,9 +110,13 @@ the available accessibility tree. This does not replace the earlier acceptance
 or prove that the current provider UI works.
 
 Next time, exercise a fresh bind/link/launch on simulator or device before
-claiming picker acceptance: test local/iCloud/provider import, export completion
-and cancellation, oversize input, permission failure, presentation/file chains,
-dirty-editor IME/caret retention, and navigation blocking. Automated typechecking
-and Foundation checks do not establish those UIKit/provider behaviors. Never
-assign an adaptive `presentationController.delegate` to `UIAlertController`;
-that runtime assertion remains guarded in the presentation adapter.
+claiming picker acceptance: test local/iCloud/provider import, multi-file
+selection ordering and limits, export completion and cancellation, oversize
+input, permission failure, presentation/file chains, dirty-editor IME/caret
+retention, and navigation blocking. Interactive iOS Simulator runs, physical
+iOS device Files app multi-selection, iCloud/File Provider security-scoped
+bookmarks, and VoiceOver acceptance are **NOT RUN**. Automated typechecking,
+optimized simulator compilation, and Foundation checks do not establish those
+UIKit/provider behaviors. Never assign an adaptive
+`presentationController.delegate` to `UIAlertController`; that runtime
+assertion remains guarded in the presentation adapter.
