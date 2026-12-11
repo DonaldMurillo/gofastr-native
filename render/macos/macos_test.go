@@ -206,6 +206,7 @@ expect(macParseDate(time.value, kind: "time") != nil, "a required time always ha
 ` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + `
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
+try checkPDFMultiPreviewCoordination()
 try checkPDFCancellationAndCleanup()
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()

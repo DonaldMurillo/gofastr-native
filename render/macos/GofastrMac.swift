@@ -564,6 +564,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let services: MacDesktopServices
     private let share: MacShare
     private let pdfWorker: MacPDFWorker
+    private let pdfCoordinator = MacPDFCoordinator()
     private let isForeground: (NSWindow) -> Bool
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
@@ -1131,6 +1132,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func connectMedia(_ pane: MacPaneController) {
         let column = pane.column
         pane.media.pdfWorker = pdfWorker
+        pane.media.pdfCoordinator = pdfCoordinator
         pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
         pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
     }
@@ -2115,6 +2117,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func clearMedia() {
+        pdfCoordinator.clear()
         content.media.clear()
         detail.media.clear()
         for layer in sheets { layer.controller.pane.media.clear() }

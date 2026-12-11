@@ -215,20 +215,54 @@ final class MacPDFWorker {
     }
 }
 
-/// Displays one rasterized PDF page at a time with Previous/Next controls and
-/// keyboard navigation. Cancelling or closing releases retained bytes and bitmaps.
+/// Bounds PDF preview memory per renderer/window so at most one preview holds
+/// decoded PDF bytes, an active render, or a rasterized page bitmap at a time.
+final class MacPDFCoordinator {
+    private weak var activeViewer: MacPDFPreviewView?
+
+    var active: MacPDFPreviewView? { activeViewer }
+
+    func activate(_ viewer: MacPDFPreviewView) {
+        let previous = activeViewer
+        activeViewer = viewer
+        if let previous, previous !== viewer {
+            previous.deactivate()
+        }
+    }
+
+    func deactivate(_ viewer: MacPDFPreviewView) {
+        if activeViewer === viewer {
+            activeViewer = nil
+        }
+    }
+
+    func clear() {
+        let previous = activeViewer
+        activeViewer = nil
+        previous?.deactivate()
+    }
+}
+
+/// Displays an explicit Preview PDF button and, once activated, renders one
+/// rasterized PDF page at a time with Previous/Next controls and viewer-scoped
+/// keyboard navigation. Activating another viewer, cancelling, or closing
+/// releases retained bytes and bitmaps.
 final class MacPDFPreviewView: NSView {
     private let worker: MacPDFWorker
+    private weak var coordinator: MacPDFCoordinator?
+    private var source: (pdf: MacPDFDocument, file: MacAttachment)?
     private var documentData: Data?
     private var activeToken: MacPDFCancelToken?
     private var activeRequestID: UInt64 = 0
     private var timeoutWork: DispatchWorkItem?
     private weak var pendingFocusButton: NSButton?
+    private var focusControlsOnLoad = false
     private(set) var currentPageIndex = 0
     private(set) var pageCount = 0
     private(set) var isLoading = false
 
     private let stack = NSStackView()
+    private let previewButton = NSButton(title: "Preview PDF", target: nil, action: nil)
     private let controls = NSStackView()
     private let previousButton = NSButton(title: "Previous page", target: nil, action: nil)
     private let pageLabel = NSTextField(labelWithString: "")
@@ -241,9 +275,17 @@ final class MacPDFPreviewView: NSView {
         documentData != nil || imageView.image != nil || activeToken != nil || timeoutWork != nil
     }
 
-    init(pdf: MacPDFDocument, matching file: MacAttachment, worker: MacPDFWorker) {
+    init(pdf: MacPDFDocument, matching file: MacAttachment, worker: MacPDFWorker,
+         coordinator: MacPDFCoordinator? = nil) {
         self.worker = worker
+        self.coordinator = coordinator
+        self.source = (pdf, file)
         super.init(frame: .zero)
+
+        previewButton.bezelStyle = .push
+        previewButton.target = self
+        previewButton.action = #selector(startPreview(_:))
+        previewButton.setAccessibilityLabel("Preview PDF")
 
         previousButton.bezelStyle = .push
         previousButton.target = self
@@ -283,6 +325,7 @@ final class MacPDFPreviewView: NSView {
         stack.alignment = .leading
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(previewButton)
         stack.addArrangedSubview(controls)
         stack.addArrangedSubview(statusLabel)
         stack.addArrangedSubview(imageView)
@@ -297,14 +340,6 @@ final class MacPDFPreviewView: NSView {
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             imageView.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
-
-        guard let bytes = pdf.validatedBytes(matching: file) else {
-            statusLabel.stringValue = MacPDFError.invalid.userMessage
-            statusLabel.isHidden = false
-            return
-        }
-        documentData = bytes
-        loadPage(0)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -316,18 +351,21 @@ final class MacPDFPreviewView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window != nil && newWindow == nil {
-            cancelAndClear()
+            deactivate()
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
-    func cancelAndClear() {
+    /// Cancels any in-flight render and clears decoded PDF bytes and bitmaps,
+    /// returning the viewer to its un-rendered Preview PDF state.
+    func deactivate() {
         activeRequestID &+= 1
         timeoutWork?.cancel()
         timeoutWork = nil
         activeToken?.cancel()
         activeToken = nil
         pendingFocusButton = nil
+        focusControlsOnLoad = false
         isLoading = false
         documentData = nil
         imageView.image = nil
@@ -343,6 +381,32 @@ final class MacPDFPreviewView: NSView {
         statusLabel.isHidden = true
         currentPageIndex = 0
         pageCount = 0
+        previewButton.isHidden = (source == nil)
+        previewButton.isEnabled = (source != nil)
+        coordinator?.deactivate(self)
+    }
+
+    func cancelAndClear() {
+        source = nil
+        deactivate()
+    }
+
+    @objc private func startPreview(_ sender: Any?) {
+        guard !isLoading, let source else { return }
+        coordinator?.activate(self)
+        guard let bytes = source.pdf.validatedBytes(matching: source.file) else {
+            coordinator?.deactivate(self)
+            previewButton.isHidden = true
+            controls.isHidden = true
+            imageView.isHidden = true
+            statusLabel.stringValue = MacPDFError.invalid.userMessage
+            statusLabel.isHidden = false
+            return
+        }
+        documentData = bytes
+        let hadButtonFocus = window?.firstResponder === previewButton
+        previewButton.isHidden = true
+        loadPage(0, focusControlsAfterLoad: hadButtonFocus)
     }
 
     @objc private func previousPage(_ sender: Any?) {
@@ -355,8 +419,21 @@ final class MacPDFPreviewView: NSView {
         loadPage(currentPageIndex + 1)
     }
 
+    private var ownsFirstResponder: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if let view = responder as? NSView {
+            if view.isDescendant(of: self) { return true }
+            if let text = view as? NSTextView, text.isFieldEditor,
+               let delegate = text.delegate as? NSView {
+                return delegate.isDescendant(of: self)
+            }
+        }
+        return false
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window != nil, !isHiddenOrHasHiddenAncestor, !controls.isHidden, !isLoading else {
+        guard window != nil, !isHiddenOrHasHiddenAncestor, !controls.isHidden, !isLoading,
+              ownsFirstResponder else {
             return super.performKeyEquivalent(with: event)
         }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -381,12 +458,14 @@ final class MacPDFPreviewView: NSView {
         }
     }
 
-    private func loadPage(_ index: Int) {
+    private func loadPage(_ index: Int, focusControlsAfterLoad: Bool = false) {
         guard let data = documentData, !isLoading else { return }
         if pageCount > 0, !(0..<pageCount).contains(index) { return }
+        coordinator?.activate(self)
         timeoutWork?.cancel()
         activeToken?.cancel()
         isLoading = true
+        focusControlsOnLoad = focusControlsAfterLoad
         activeRequestID &+= 1
         let requestID = activeRequestID
         let token = MacPDFCancelToken()
@@ -423,6 +502,8 @@ final class MacPDFPreviewView: NSView {
         timeoutWork = nil
         activeToken = nil
         isLoading = false
+        let shouldFocusControls = focusControlsOnLoad
+        focusControlsOnLoad = false
 
         switch result {
         case .success(let rendered):
@@ -460,6 +541,12 @@ final class MacPDFPreviewView: NSView {
                 } else if nextButton.isEnabled {
                     window?.makeFirstResponder(nextButton)
                 }
+            } else if shouldFocusControls {
+                if nextButton.isEnabled {
+                    window?.makeFirstResponder(nextButton)
+                } else if previousButton.isEnabled {
+                    window?.makeFirstResponder(previousButton)
+                }
             }
             if window != nil {
                 NSAccessibility.post(
@@ -477,6 +564,10 @@ final class MacPDFPreviewView: NSView {
                 documentData = nil
                 controls.isHidden = true
                 imageView.isHidden = true
+                coordinator?.deactivate(self)
+                let allowRetry = (error == .timedOut && source != nil)
+                previewButton.isHidden = !allowRetry
+                previewButton.isEnabled = allowRetry
                 statusLabel.stringValue = error.userMessage
                 statusLabel.isHidden = false
             } else {
