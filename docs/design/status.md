@@ -1119,14 +1119,19 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
-Win32 uses a report list view and focusable header buttons. Windows GPU uses
-the virtual table and exposes sort buttons and single-row selection through
-its UI Automation provider. The active header shows an arrow and its
-accessible name spells out the direction. Tab reaches the sortable headers
-and the row list. Enter on a selected row opens its detail when declared.
-See the [table contract](component-contracts.md#sortable-tables) and the
-Gallery's **Sortable table**.
+AppKit, Win32 and Windows GPU advertise `table/v1` for the shared screen
+contract. AppKit uses a native `NSScrollView` and `NSTableView` with
+`NSTableHeaderView`, horizontal and vertical scrolling, `↑` / `↓` header
+indicators with accessible direction labels and help text, single-row
+selection, Return/Enter and double-click row activation, and same-route
+preservation of sort order, selection, scroll position and focus. Win32 uses a
+report list view and focusable header buttons. Windows GPU uses the virtual
+table and exposes sort buttons and single-row selection through its UI
+Automation provider. The active header shows an arrow and its accessible name
+spells out the direction. Tab reaches the sortable headers and the row list on
+Windows. Enter on a selected row opens its detail when declared. See the
+[table contract](component-contracts.md#sortable-tables) and the Gallery's
+**Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
 Automation provider publishes the table as a list with one list item per
@@ -1150,6 +1155,20 @@ Windows tests exercise Win32 control messages and the GPU provider
 callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
+
+On macOS, executable AppKit tests in `render/macos` decode real Go-marshaled
+`nativeui.Screen{Table: ...}` replies (including Gallery's `/gallery/table`),
+verify case-sensitive UTF-8 text and signed 64-bit integer sorting with
+source-order tie-breaking in both directions, non-sortable header refusal,
+single-row selection syncing and refresh pruning, disabled-row refusal,
+Return/Enter and double-click activation, empty-state text, accessible header
+labels and help, scroll and focus preservation across same-route refreshes,
+route-change resets, busy and modal sheet gating, and keeping an open detail
+editor's draft intact when a root table sorts or refreshes.
+`gofastr-native inspect` profiles match renderer declarations and open
+`/gallery/table` under `appkit`, `win32` and `windows-gpu` while refusing it on
+other profiles. Interactive macOS AppKit Gallery runs, VoiceOver checks, and
+Intel Mac runtime checks are **NOT RUN**.
 
 ### Numeric form fields
 
@@ -1376,6 +1395,20 @@ An import yields a process-owned Go handle. Save As keeps the draft open
 and replaces the destination after the streamed copy closes successfully.
 The owning window or app sheet holds the cancellable copy sheet. See
 [typed file services](../files-services.md).
+
+AppKit advertises `table/v1` for shared sortable tables (`Screen.Table`), drawn
+with a native `NSScrollView` and `NSTableView` (`NSTableHeaderView`, horizontal
+and vertical scrolling, `↑` / `↓` header indicators, and accessible sort labels
+and help). Local sorting matches `nativeui` for case-sensitive UTF-8 text and
+signed 64-bit integer columns with stable source-order tie-breaking. Single-row
+selection syncs into declared screen action values, Return/Enter or double-click
+opens an enabled row's destination, disabled rows refuse selection and
+activation, and empty tables show the table's empty message (`"No rows."` by
+default). Sort order, selected row ID (pruning removed or disabled rows), scroll
+position and keyboard focus survive same-route refreshes and reset on route
+changes; interactions are gated while requests or modal sheets are active.
+Interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
+checks for sortable tables are **NOT RUN**.
 
 AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
 and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
