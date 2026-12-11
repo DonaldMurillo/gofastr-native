@@ -688,13 +688,11 @@ master-detail in a wide window.
 
 Win32, Windows GPU, and Linux GTK 4 advertise `sectioned-list/v1`. Win32 uses
 native list-view groups. Windows GPU exposes read-only heading nodes and
-scrolls the keyed row controls with their headers. Linux GTK 4 interleaves
-non-activatable, non-selectable, non-focusable section headings (`heading`
-CSS class and heading accessible role) into `GtkListView`, omits empty
-sections, maps visual positions back to real row indices for activation,
-multi-select, search, filters, and Load More, and exposes per-row action
-menus (`Actions for <title>`). All three keep selection and focus aligned
-with row identity when sections reorder. Win32 offers row actions in a
+scrolls the keyed row controls with their headers. Linux GTK 4 uses
+`GtkListView` section headers with the heading accessible role and keeps
+only rows in the selection model. It omits empty sections and exposes
+per-row action menus (`Actions for <title>`). All three keep selection and
+focus aligned with row identity when sections reorder. Win32 offers row actions in a
 context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
 [sectioned list contract](component-contracts.md#sectioned-lists) and the
 Gallery's **Sectioned list**.
@@ -705,15 +703,17 @@ keyboard boundaries, and selection and focus after a reorder. Windows GPU
 reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
 Portable Linux GTK 4 tests cover section grouping, empty-section omission,
-flat-list fallback, non-activatable/non-selectable header guards, multi-select
-and Load More index mapping across sections, row-action dispatch and modal/busy
-gating against Gallery `/lists/sections`, and `CGO_ENABLED=0` Linux `amd64`
+flat-list fallback, multi-select and Load More index mapping across sections,
+row-action dispatch and modal/busy gating against Gallery `/lists/sections`,
+and `CGO_ENABLED=0` Linux `amd64`
 and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
 cover pending opens, duplicate destinations, modal guards, legacy `hello`
 downgrade, and an unsaved detail that stays open when a row action moves its
 row. The all-profile inspection opened the Gallery demo under Win32, Windows
 GPU, and Linux GTK 4 and refused it under the other six profiles. The WebView
-Gallery confirmed the refusal in both phone shapes.
+Gallery confirmed the refusal in both phone shapes. With GTK 4.18 under
+Xvfb, the native selection model selected only the two rows in a range
+that crossed a section header.
 
 Interactive Gallery runs, end-to-end UI Automation, live Linux GTK 4 desktop
 runs on Wayland or X11, Orca, and other screen readers are **NOT RUN** for
@@ -1337,6 +1337,9 @@ Portable Linux GTK 4 tests verified per-row `moveBefore`/`moveAfter` targets,
 boundary and disabled-row gating, busy/modal gating, dispatch through
 `nativeframe.Controller` against Gallery `/lists/reorder`, focus target
 tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
+With GTK 4.18 under Xvfb, a regression test checked that focus restoration
+does not use the borrowed widget after a model splice and that the
+deferred scroll resolves the moved row's position after a second refresh.
 Manual keyboard and pointer checks, external UI Automation clients, live
 Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
 are **NOT RUN**.

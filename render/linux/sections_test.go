@@ -60,15 +60,12 @@ func TestSectionedListGroupingAndFlatFallback(t *testing.T) {
 	if len(sections) != 0 || len(items) != 2 {
 		t.Fatalf("flat list: sections=%+v items=%+v", sections, items)
 	}
-	if items[0].Kind != listItemRow || items[0].RowIndex != 0 || items[1].Kind != listItemRow || items[1].RowIndex != 1 {
+	if items[0].RowIndex != 0 || items[1].RowIndex != 1 {
 		t.Fatalf("flat items: %+v", items)
 	}
-	if pos := firstRowItemPosition(items); pos != 0 {
-		t.Errorf("flat firstRowItemPosition = %d, want 0", pos)
-	}
 
-	// Sectioned list: empty and out-of-range sections are omitted, headers
-	// precede their rows in declared order, and row indices stay flat.
+	// Empty and out-of-range sections are omitted. Rows carry their
+	// section header and display order while keeping their flat indices.
 	sectioned := &nativeframe.ListView{
 		Key:      "1",
 		Multiple: true,
@@ -92,79 +89,64 @@ func TestSectionedListGroupingAndFlatFallback(t *testing.T) {
 	if len(sections) != 2 || sections[0].ID != "s1" || sections[1].ID != "s2" {
 		t.Fatalf("sections = %+v", sections)
 	}
-	// Expected visual order: [Header("Group A"), r0(0), r1(1), Header("Group B"), r2(2)].
-	if len(items) != 5 {
-		t.Fatalf("items len = %d, want 5: %+v", len(items), items)
+	if len(items) != 3 {
+		t.Fatalf("items len = %d, want 3: %+v", len(items), items)
 	}
-	if items[0].Kind != listItemHeader || items[0].Header != "Group A" || items[0].RowIndex != -1 || items[0].interactive() {
-		t.Errorf("header 0: %+v", items[0])
+	if items[0].Section != 0 || items[1].Section != 0 || items[0].Header != "Group A" || items[1].Header != "Group A" {
+		t.Errorf("group A: %+v", items[:2])
 	}
-	if items[3].Kind != listItemHeader || items[3].Header != "Group B" || items[3].RowIndex != -1 || items[3].interactive() {
-		t.Errorf("header 3: %+v", items[3])
+	if items[2].Section != 1 || items[2].Header != "Group B" {
+		t.Errorf("group B: %+v", items[2])
 	}
-	if items[1].RowIndex != 0 || items[2].RowIndex != 1 || items[4].RowIndex != 2 {
-		t.Errorf("row index mapping: %d, %d, %d", items[1].RowIndex, items[2].RowIndex, items[4].RowIndex)
+	if items[0].RowIndex != 0 || items[1].RowIndex != 1 || items[2].RowIndex != 2 {
+		t.Errorf("row index mapping: %d, %d, %d", items[0].RowIndex, items[1].RowIndex, items[2].RowIndex)
 	}
-	if items[2].interactive() {
-		t.Errorf("disabled row should not be interactive: %+v", items[2])
+	if items[1].interactive() {
+		t.Errorf("disabled row should not be interactive: %+v", items[1])
 	}
-	if !items[1].ActionsOK || len(items[1].Actions) != 1 || items[1].Actions[0].ID != "archive" {
-		t.Errorf("row actions on r0: %+v", items[1])
+	if !items[0].ActionsOK || len(items[0].Actions) != 1 || items[0].Actions[0].ID != "archive" {
+		t.Errorf("row actions on r0: %+v", items[0])
 	}
 
-	// Section headers, disabled rows, and stale/out-of-range positions must
-	// never activate or select.
-	for _, pos := range []uint32{0, 2, 3, 5, 99, 0xffffffff} {
+	for _, pos := range []uint32{1, 3, 99, 0xffffffff} {
 		if idx, ok := activatableRowAt(items, pos); ok || idx != -1 {
 			t.Errorf("activatableRowAt(%d) = (%d, %v), want (-1, false)", pos, idx, ok)
 		}
-	}
-	if idx, ok := activatableRowAt(items, 1); !ok || idx != 0 {
-		t.Errorf("activatableRowAt(1) = (%d, %v), want (0, true)", idx, ok)
-	}
-	if idx, ok := activatableRowAt(items, 4); !ok || idx != 2 {
-		t.Errorf("activatableRowAt(4) = (%d, %v), want (2, true)", idx, ok)
-	}
-	for _, pos := range []uint32{0, 2, 3, 5, 0xffffffff} {
 		if selectableItemPosition(items, pos) {
 			t.Errorf("selectableItemPosition(%d) = true, want false", pos)
 		}
 	}
-	if !selectableItemPosition(items, 1) || !selectableItemPosition(items, 4) {
-		t.Error("expected selectable rows at visual positions 1 and 4")
+	for _, pos := range []uint32{0, 2} {
+		if idx, ok := activatableRowAt(items, pos); !ok || idx != int(pos) {
+			t.Errorf("activatableRowAt(%d) = (%d, %v), want (%d, true)", pos, idx, ok, pos)
+		}
+		if !selectableItemPosition(items, pos) {
+			t.Errorf("row %d should be selectable", pos)
+		}
 	}
 
-	// Selection mapping between visual positions and real row indices skips
-	// headers and disabled rows.
-	gotSelected := selectedRowIndices(items, func(pos int) bool {
-		return pos == 0 || pos == 1 || pos == 2 || pos == 3 || pos == 4
-	})
+	gotSelected := selectedRowIndices(items, func(int) bool { return true })
 	if !slices.Equal(gotSelected, []int{0, 2}) {
 		t.Errorf("selectedRowIndices = %v, want [0 2]", gotSelected)
 	}
 	for pos, item := range items {
-		want := pos == 1 || pos == 4
+		want := pos == 0 || pos == 2
 		if got := wantItemSelected(item, []int{0, 2}); got != want {
 			t.Errorf("wantItemSelected(pos=%d) = %v, want %v", pos, got, want)
 		}
 	}
-	if pos := firstRowItemPosition(items); pos != 1 {
-		t.Errorf("sectioned firstRowItemPosition = %d, want 1", pos)
-	}
-	if pos := itemPositionForRow(items, 2); pos != 4 {
-		t.Errorf("itemPositionForRow(2) = %d, want 4", pos)
+	if pos := itemPositionForRow(items, 2); pos != 2 {
+		t.Errorf("itemPositionForRow(2) = %d, want 2", pos)
 	}
 	if pos := itemPositionForRow(items, -1); pos != -1 {
 		t.Errorf("itemPositionForRow(-1) = %d, want -1", pos)
 	}
-	if pos := itemPositionForRowID(items, "r2"); pos != 4 {
-		t.Errorf("itemPositionForRowID(r2) = %d, want 4", pos)
+	if pos := itemPositionForRowID(items, "r2"); pos != 2 {
+		t.Errorf("itemPositionForRowID(r2) = %d, want 2", pos)
 	}
-
-	// Busy gating disables row actions in the mapped view model.
 	_, busyItems := buildListItems(sectioned, true)
-	if busyItems[1].ActionsOK || canRunRowAction(busyItems, "r0", "archive") {
-		t.Errorf("busy sectioned list allowed row action: %+v", busyItems[1])
+	if busyItems[0].ActionsOK || canRunRowAction(busyItems, "r0", "archive") {
+		t.Errorf("busy sectioned list allowed row action: %+v", busyItems[0])
 	}
 	if !canRunRowAction(items, "r0", "archive") || canRunRowAction(items, "r0", "unknown") || canRunRowAction(items, "r1", "archive") {
 		t.Error("canRunRowAction did not match declared actions")
@@ -187,21 +169,19 @@ func TestGallerySectionedListThroughController(t *testing.T) {
 
 	v := mapFrame(c.Frame(false))
 	before := v.Content
-	if !before.List || !before.Multiple || len(before.Sections) != 2 || len(before.Items) != 5 {
+	if !before.List || !before.Multiple || len(before.Sections) != 2 || len(before.Items) != 3 {
 		t.Fatalf("Gallery sectioned list: %+v", before)
 	}
-	// Visual layout: [Header("To do"), budget(0), agenda(1), Header("Done"), venue(2)].
-	if before.Items[0].Kind != listItemHeader || before.Items[0].Header != "To do" ||
-		before.Items[1].RowID != "budget" || before.Items[2].RowID != "agenda" ||
-		before.Items[3].Kind != listItemHeader || before.Items[3].Header != "Done" ||
-		before.Items[4].RowID != "venue" {
+	if before.Items[0].Header != "To do" || before.Items[0].RowID != "budget" ||
+		before.Items[1].Header != "To do" || before.Items[1].RowID != "agenda" ||
+		before.Items[2].Header != "Done" || before.Items[2].RowID != "venue" {
 		t.Fatalf("unexpected visual items: %+v", before.Items)
 	}
-	if len(before.Items[1].Actions) != 1 || before.Items[1].Actions[0].ID != "done" || !before.Items[1].ActionsOK {
-		t.Fatalf("budget row actions: %+v", before.Items[1])
+	if len(before.Items[0].Actions) != 1 || before.Items[0].Actions[0].ID != "done" || !before.Items[0].ActionsOK {
+		t.Fatalf("budget row actions: %+v", before.Items[0])
 	}
-	if rowActionsLabel(before.Items[1].Title) != "Actions for Review budget" {
-		t.Errorf("rowActionsLabel = %q", rowActionsLabel(before.Items[1].Title))
+	if rowActionsLabel(before.Items[0].Title) != "Actions for Review budget" {
+		t.Errorf("rowActionsLabel = %q", rowActionsLabel(before.Items[0].Title))
 	}
 
 	// Select rows across both sections (real indices 0="budget" and 2="venue").
@@ -214,22 +194,22 @@ func TestGallerySectionedListThroughController(t *testing.T) {
 	}
 
 	// Reverse sections: selection must follow stable row IDs to their new
-	// flat indices (0="venue", 1="budget") and visual positions (1 and 3).
+	// flat indices (0="venue", 1="budget").
 	c.Action(before.Level, "reverse")
 	reversed := mapFrame(c.Frame(false)).Content
 	if !sameShape(reversed, before) || !reversed.requeries(before) {
 		t.Fatalf("reverse changed shape or lost requery identity")
 	}
-	if reversed.Items[0].Header != "Done" || reversed.Items[1].RowID != "venue" ||
-		reversed.Items[2].Header != "To do" || reversed.Items[3].RowID != "budget" {
+	if reversed.Items[0].Header != "Done" || reversed.Items[0].RowID != "venue" ||
+		reversed.Items[1].Header != "To do" || reversed.Items[1].RowID != "budget" {
 		t.Fatalf("reversed visual items: %+v", reversed.Items)
 	}
 	if !slices.Equal(reversed.Chosen, []int{0, 1}) {
 		t.Fatalf("selection after reverse = %v, want [0 1]", reversed.Chosen)
 	}
-	if !wantItemSelected(reversed.Items[1], reversed.Chosen) || !wantItemSelected(reversed.Items[3], reversed.Chosen) ||
-		wantItemSelected(reversed.Items[0], reversed.Chosen) || wantItemSelected(reversed.Items[2], reversed.Chosen) {
-		t.Fatal("visual selection mapping included a header or missed a moved row")
+	if !wantItemSelected(reversed.Items[0], reversed.Chosen) || !wantItemSelected(reversed.Items[1], reversed.Chosen) ||
+		wantItemSelected(reversed.Items[2], reversed.Chosen) {
+		t.Fatal("selection did not follow the moved rows")
 	}
 
 	// Invoke row action "done" on "budget" using encoded target.
@@ -247,7 +227,7 @@ func TestGallerySectionedListThroughController(t *testing.T) {
 		t.Errorf("status = %q, want announcement", afterAction.Status)
 	}
 	budgetPos := itemPositionForRowID(afterAction.Content.Items, "budget")
-	if budgetPos != 2 || len(afterAction.Content.Items[budgetPos].Actions) != 0 {
+	if budgetPos != 1 || len(afterAction.Content.Items[budgetPos].Actions) != 0 {
 		t.Fatalf("budget after Mark done: pos=%d item=%+v", budgetPos, afterAction.Content.Items)
 	}
 }
@@ -320,26 +300,25 @@ func TestSectionedListSearchFilterAndLoadMore(t *testing.T) {
 	t.Cleanup(func() { _ = c.Shutdown() })
 
 	initial := mapFrame(c.Frame(false)).Content
-	if len(initial.Sections) != 2 || len(initial.Rows) != 3 || len(initial.Items) != 5 {
+	if len(initial.Sections) != 2 || len(initial.Rows) != 3 || len(initial.Items) != 3 {
 		t.Fatalf("initial sectioned list: %+v", initial)
 	}
 
-	// Load More adds a row into the second section; real row index 3 maps to
-	// visual position 5 (after 2 section headers + 3 prior rows).
+	// Load More adds a row at position 3, at the end of the second section.
 	oldCount := len(initial.Rows)
 	c.LoadMore(initial.Level)
 	paged := mapFrame(c.Frame(false)).Content
 	if !sameShape(paged, initial) || !paged.requeries(initial) {
 		t.Fatal("Load More changed sectioned list shape")
 	}
-	if len(paged.Rows) != 4 || itemPositionForRow(paged.Items, oldCount) != 5 {
+	if len(paged.Rows) != 4 || itemPositionForRow(paged.Items, oldCount) != 3 || paged.Items[3].Section != 1 {
 		t.Fatalf("Load More visual position = %d, items = %+v", itemPositionForRow(paged.Items, oldCount), paged.Items)
 	}
 
 	// Filter to "Open only" omits the Closed section while keeping shape.
 	c.Query(paged.Level, "open", "true")
 	filtered := mapFrame(c.Frame(false)).Content
-	if !sameShape(filtered, paged) || len(filtered.Sections) != 1 || filtered.Sections[0].ID != "open" || len(filtered.Items) != 3 {
+	if !sameShape(filtered, paged) || len(filtered.Sections) != 1 || filtered.Sections[0].ID != "open" || len(filtered.Items) != 2 {
 		t.Fatalf("filtered sectioned list: %+v", filtered)
 	}
 
@@ -350,9 +329,6 @@ func TestSectionedListSearchFilterAndLoadMore(t *testing.T) {
 	empty := mapFrame(c.Frame(false)).Content
 	if !sameShape(empty, filtered) || len(empty.Sections) != 0 || len(empty.Items) != 0 || empty.Empty != "No matching tasks." {
 		t.Fatalf("empty search sectioned list: %+v", empty)
-	}
-	if pos := firstRowItemPosition(empty.Items); pos != -1 {
-		t.Errorf("empty list firstRowItemPosition = %d, want -1", pos)
 	}
 }
 

@@ -214,7 +214,6 @@ var (
 	gtkListItemGetChild               func(item uintptr) uintptr
 	gtkListItemSetChild               func(item, child uintptr)
 	gtkListItemSetActivatable         func(item uintptr, activatable bool)
-	gtkListItemSetFocusable           func(item uintptr, focusable bool)
 
 	gtkShortcutControllerNew              func() uintptr
 	gtkShortcutControllerAddShortcut      func(controller, shortcut uintptr)
@@ -236,6 +235,14 @@ var (
 	gtkSearchEntryNew                func() uintptr
 	gtkSearchEntrySetPlaceholderText func(entry uintptr, text string)
 	gtkStringListSplice              func(list uintptr, position, removals uint32, additions uintptr)
+	gtkStringObjectGetString         func(object uintptr) string
+	gtkSortListModelNew              func(model, sorter uintptr) uintptr
+	gtkSortListModelSetSectionSorter func(model, sorter uintptr)
+	gtkCustomSorterNew               func(compare, data, destroy uintptr) uintptr
+	gtkListViewSetHeaderFactory      func(view, factory uintptr)
+	gtkListHeaderGetChild            func(header uintptr) uintptr
+	gtkListHeaderGetItem             func(header uintptr) uintptr
+	gtkListHeaderSetChild            func(header, child uintptr)
 	gtkMultiSelectionNew             func(model uintptr) uintptr
 	gtkSelectionModelIsSelected      func(model uintptr, position uint32) bool
 	gtkSelectionModelSelectItem      func(model uintptr, position uint32, unselectRest bool) bool
@@ -441,7 +448,6 @@ func loadGTK() error {
 		{&gtkListItemGetChild, "gtk_list_item_get_child"},
 		{&gtkListItemSetChild, "gtk_list_item_set_child"},
 		{&gtkListItemSetActivatable, "gtk_list_item_set_activatable"},
-		{&gtkListItemSetFocusable, "gtk_list_item_set_focusable"},
 		{&gtkShortcutControllerNew, "gtk_shortcut_controller_new"},
 		{&gtkShortcutControllerAddShortcut, "gtk_shortcut_controller_add_shortcut"},
 		{&gtkShortcutTriggerParseString, "gtk_shortcut_trigger_parse_string"},
@@ -458,6 +464,14 @@ func loadGTK() error {
 		{&gtkSearchEntryNew, "gtk_search_entry_new"},
 		{&gtkSearchEntrySetPlaceholderText, "gtk_search_entry_set_placeholder_text"},
 		{&gtkStringListSplice, "gtk_string_list_splice"},
+		{&gtkStringObjectGetString, "gtk_string_object_get_string"},
+		{&gtkSortListModelNew, "gtk_sort_list_model_new"},
+		{&gtkSortListModelSetSectionSorter, "gtk_sort_list_model_set_section_sorter"},
+		{&gtkCustomSorterNew, "gtk_custom_sorter_new"},
+		{&gtkListViewSetHeaderFactory, "gtk_list_view_set_header_factory"},
+		{&gtkListHeaderGetChild, "gtk_list_header_get_child"},
+		{&gtkListHeaderGetItem, "gtk_list_header_get_item"},
+		{&gtkListHeaderSetChild, "gtk_list_header_set_child"},
 		{&gtkMultiSelectionNew, "gtk_multi_selection_new"},
 		{&gtkSelectionModelIsSelected, "gtk_selection_model_is_selected"},
 		{&gtkSelectionModelSelectItem, "gtk_selection_model_select_item"},

@@ -30,24 +30,11 @@ type rowMove struct {
 	Target   nativeframe.RowMoveTarget
 }
 
-// listItemKind distinguishes section headers from real list rows in the
-// visual model shown by GtkListView.
-type listItemKind uint8
-
-const (
-	listItemRow listItemKind = iota
-	listItemHeader
-)
-
-// listItem is one visual entry in a list view: either a non-activatable,
-// non-selectable section header or a real row mapped back to its flat index
-// in content.Rows.
+// listItem is a row in the GTK model, mapped back to its flat index in
+// content.Rows. Section is the section's display order, or -1 in a flat list.
 type listItem struct {
-	Kind listItemKind
-	// Section header fields (Kind == listItemHeader).
-	SectionID string
-	Header    string
-	// Row fields (Kind == listItemRow).
+	Section    int
+	Header     string
 	RowIndex   int
 	RowID      string
 	Title      string
@@ -63,15 +50,7 @@ type listItem struct {
 // interactive reports whether a row has any enabled interaction (opening,
 // multi-select, row actions, or reordering) so its text stays sensitive.
 func (item listItem) interactive() bool {
-	return item.Kind == listItemRow && (item.Enabled || item.Selectable || len(item.Actions) > 0 || item.MoveUp != nil || item.MoveDown != nil)
-}
-
-// modelText is the plain label stored in GtkStringList for item.
-func (item listItem) modelText() string {
-	if item.Kind == listItemHeader {
-		return item.Header
-	}
-	return item.Title
+	return item.Enabled || item.Selectable || len(item.Actions) > 0 || item.MoveUp != nil || item.MoveDown != nil
 }
 
 // buildListItems maps a nativeframe ListView into non-empty sections and
@@ -84,7 +63,7 @@ func buildListItems(list *nativeframe.ListView, busy bool) ([]listSection, []lis
 	}
 	makeRow := func(index int, r nativeframe.RowView) listItem {
 		item := listItem{
-			Kind:       listItemRow,
+			Section:    -1,
 			RowIndex:   index,
 			RowID:      r.ID,
 			Title:      r.Title,
@@ -123,22 +102,19 @@ func buildListItems(list *nativeframe.ListView, busy bool) ([]listSection, []lis
 		return nil, items
 	}
 	var sections []listSection
-	items := make([]listItem, 0, len(list.Rows)+len(list.Sections))
+	items := make([]listItem, 0, len(list.Rows))
 	for _, s := range list.Sections {
 		start := max(0, s.Start)
 		end := min(len(list.Rows), s.End)
 		if start >= end {
 			continue
 		}
+		section := len(sections)
 		sections = append(sections, listSection{ID: s.ID, Header: s.Header, Start: start, End: end})
-		items = append(items, listItem{
-			Kind:      listItemHeader,
-			SectionID: s.ID,
-			Header:    s.Header,
-			RowIndex:  -1,
-		})
 		for i := start; i < end; i++ {
-			items = append(items, makeRow(i, list.Rows[i]))
+			item := makeRow(i, list.Rows[i])
+			item.Section, item.Header = section, s.Header
+			items = append(items, item)
 		}
 	}
 	return sections, items
@@ -152,8 +128,7 @@ func sameRowMove(a, b *rowMove) bool {
 }
 
 func sameListItem(a, b listItem) bool {
-	return a.Kind == b.Kind &&
-		a.SectionID == b.SectionID &&
+	return a.Section == b.Section &&
 		a.Header == b.Header &&
 		a.RowIndex == b.RowIndex &&
 		a.RowID == b.RowID &&
@@ -209,50 +184,37 @@ func listItemAt(items []listItem, pos uint32) (listItem, bool) {
 }
 
 // activatableRowAt returns the real row index at visual position pos when it
-// is an enabled row. Section headers, disabled rows, and stale positions
-// return (-1, false).
+// is an enabled row. Disabled rows and stale positions return (-1, false).
 func activatableRowAt(items []listItem, pos uint32) (int, bool) {
 	item, ok := listItemAt(items, pos)
-	if !ok || item.Kind != listItemRow || !item.Enabled || item.RowIndex < 0 {
+	if !ok || !item.Enabled || item.RowIndex < 0 {
 		return -1, false
 	}
 	return item.RowIndex, true
 }
 
-// selectableItemPosition reports whether visual position pos is a selectable
-// row (never a section header or disabled row).
+// selectableItemPosition reports whether pos is a selectable row.
 func selectableItemPosition(items []listItem, pos uint32) bool {
 	item, ok := listItemAt(items, pos)
-	return ok && item.Kind == listItemRow && item.Selectable && item.RowIndex >= 0
+	return ok && item.Selectable && item.RowIndex >= 0
 }
 
-// selectedRowIndices maps selected visual positions back to real row indices,
-// skipping section headers and non-selectable rows.
+// selectedRowIndices maps selected positions back to flat row indices,
+// skipping non-selectable rows.
 func selectedRowIndices(items []listItem, isSelected func(pos int) bool) []int {
 	var rows []int
 	for pos, item := range items {
-		if item.Kind == listItemRow && item.Selectable && item.RowIndex >= 0 && isSelected(pos) {
+		if item.Selectable && item.RowIndex >= 0 && isSelected(pos) {
 			rows = append(rows, item.RowIndex)
 		}
 	}
 	return rows
 }
 
-// wantItemSelected reports whether visual item at pos should be selected for
-// the controller's chosen real row indices. Section headers are never selected.
+// wantItemSelected reports whether a row should be selected for the
+// controller's chosen row indices.
 func wantItemSelected(item listItem, chosen []int) bool {
-	return item.Kind == listItemRow && item.Selectable && item.RowIndex >= 0 && slices.Contains(chosen, item.RowIndex)
-}
-
-// firstRowItemPosition returns the visual position of the first real row,
-// skipping any leading section header, or -1 if there are no rows.
-func firstRowItemPosition(items []listItem) int {
-	for pos, item := range items {
-		if item.Kind == listItemRow {
-			return pos
-		}
-	}
-	return -1
+	return item.Selectable && item.RowIndex >= 0 && slices.Contains(chosen, item.RowIndex)
 }
 
 // itemPositionForRow returns the visual position of real row index rowIndex,
@@ -262,7 +224,7 @@ func itemPositionForRow(items []listItem, rowIndex int) int {
 		return -1
 	}
 	for pos, item := range items {
-		if item.Kind == listItemRow && item.RowIndex == rowIndex {
+		if item.RowIndex == rowIndex {
 			return pos
 		}
 	}
@@ -276,7 +238,7 @@ func itemPositionForRowID(items []listItem, rowID string) int {
 		return -1
 	}
 	for pos, item := range items {
-		if item.Kind == listItemRow && item.RowID == rowID {
+		if item.RowID == rowID {
 			return pos
 		}
 	}
@@ -321,7 +283,7 @@ func canRunRowAction(items []listItem, rowID, actionID string) bool {
 		return false
 	}
 	for _, item := range items {
-		if item.Kind == listItemRow && item.RowID == rowID && item.ActionsOK {
+		if item.RowID == rowID && item.ActionsOK {
 			return slices.ContainsFunc(item.Actions, func(a rowAction) bool { return a.ID == actionID })
 		}
 	}

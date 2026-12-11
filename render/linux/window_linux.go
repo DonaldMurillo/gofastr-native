@@ -3,6 +3,7 @@ package linux
 import (
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -121,16 +122,18 @@ func (w *window) top() uintptr {
 
 // Signal and source handlers, made once.
 var (
-	handlersOnce sync.Once
-	onActivate   uintptr // GApplication::activate
-	onCloseAsked uintptr // GtkWindow::close-request of the main window
-	onAction     uintptr // GSimpleAction::activate
-	onTabChanged uintptr // notify::visible-child-name
-	onRowOpened  uintptr // GtkListView::activate
-	onItem       uintptr // GtkSignalListItemFactory::setup and ::bind
-	onIdle       uintptr // g_idle_add
-	onTimer      uintptr // g_timeout_add
-	onAnswered   uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
+	handlersOnce        sync.Once
+	onActivate          uintptr // GApplication::activate
+	onCloseAsked        uintptr // GtkWindow::close-request of the main window
+	onAction            uintptr // GSimpleAction::activate
+	onTabChanged        uintptr // notify::visible-child-name
+	onRowOpened         uintptr // GtkListView::activate
+	onItem              uintptr // GtkSignalListItemFactory::setup and ::bind
+	onListHeader        uintptr // GtkSignalListItemFactory for section headers
+	compareListSections uintptr // GtkCustomSorter compares section keys
+	onIdle              uintptr // g_idle_add
+	onTimer             uintptr // g_timeout_add
+	onAnswered          uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
 	// onField handles a form widget's signals with two arguments:
 	// GtkEditable::changed, GtkTextBuffer::changed, GtkCalendar::day-selected,
 	// GtkSpinButton::value-changed, GtkButton::clicked and GtkWidget::show.
@@ -257,6 +260,12 @@ func makeHandlers() {
 		if w := current; w != nil {
 			w.item(item, data)
 		}
+	})
+	onListHeader = purego.NewCallback(func(factory, header, phase uintptr) {
+		listHeader(header, phase)
+	})
+	compareListSections = purego.NewCallback(func(a, b, data uintptr) int32 {
+		return int32(strings.Compare(gtkStringObjectGetString(a), gtkStringObjectGetString(b)))
 	})
 	onField = purego.NewCallback(func(instance, data uintptr) {
 		if w := current; w != nil {
@@ -577,11 +586,9 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	case !fresh && query >= 0 && focusQuery(p, query):
 	case p.form != nil && fresh && w.focusForm(p, c.Form.focusField()):
 	case p.form != nil && focusInside && w.focusForm(p, field):
-	case p.list != nil && len(c.Rows) > 0 && (fresh || focusInside):
-		if pos := firstRowItemPosition(c.Items); pos >= 0 {
-			gtkListViewScrollTo(p.list.view, uint32(pos), listScrollFocus, 0)
-			gtkWidgetGrabFocus(p.list.view)
-		}
+	case p.list != nil && len(p.list.items) > 0 && (fresh || focusInside):
+		gtkListViewScrollTo(p.list.view, 0, listScrollFocus, 0)
+		gtkWidgetGrabFocus(p.list.view)
 	case (focusInside || fresh && p.index == paneSheet) && back != 0:
 		gtkWidgetGrabFocus(back)
 	}
