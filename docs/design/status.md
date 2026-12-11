@@ -25,6 +25,32 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Wallet payments service extension (`gofastr.wallet/v1`)
+
+`extension/wallet` adds a self-contained compiled service extension
+(`gofastr.wallet/v1`, adapter API 2) for bounded Apple Pay and Google Pay flows
+without modifying core packages. Go enforces positive integer minor-unit
+amounts, strict ISO-4217 currency and ISO-3166 country codes, explicit
+`test`/`production` environments, bounded card networks, gateway configuration,
+line items, timeouts, valid JSON-object payment tokens up to 32 KiB, fixed
+non-sensitive errors, and `Redacted()` / `String()` masking. Completing a
+wallet sheet returns an opaque payment token for the application's own backend
+or PSP to authorize and capture, not server-side settlement. On Android,
+`WalletPolicy.java` and `GofastrWallet.java` compile with zero external
+dependencies against Android SDK API 24+ and expose an injectable
+`GofastrWallet.installProvider(...)` seam for Google Play Services Wallet
+(`PaymentsClient`), with no-UI capability discovery, single-settlement guards,
+sensitive buffer zeroing, and pause/owner-loss/dispose teardown. See
+[wallet payments](../wallet-payments.md).
+
+Go tests (`extensiontest.Check`, `extensionlint.Static`, bounds/redaction/error
+leakage checks, and `nativeuitest` end-to-end admission), pure-JVM
+`WalletPolicy.java` checks, and Android SDK `javac --release 11` compilation of
+`GofastrWallet.java` and `WalletPolicy.java` (`extension check --java`) passed.
+Android emulator runs, Google Pay test-environment payment sheet runs, Apple
+Pay simulator/device runs, physical-device checks, and TalkBack checks are
+**NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
