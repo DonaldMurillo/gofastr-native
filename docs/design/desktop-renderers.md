@@ -389,14 +389,17 @@ Platform pieces, against what macOS and Windows have:
 - Typed device services for `clipboard/v1` (`read`, `write`) and
   `open-url/v1` (`open`) run asynchronously through those same resolved
   host tools (`wl-paste`/`wl-copy` when `WAYLAND_DISPLAY` is set, else
-  `xclip` or `xsel` when `DISPLAY` is set; `xdg-open <url>` when a
-  display session is present). Each operation is advertised only when its
+  `xclip` or `xsel` when `DISPLAY` is set; `gio open <url>` when a
+  display session is present). URL handoff settles when GIO launches the
+  default handler. Each operation is advertised only when its
   backing tool resolves without prompting; headless sessions or missing
   tools leave the capability unavailable. Operations require an explicit
   screen action (never a continuation or file-drop reply), a foreground
   window at start (and again right before delivering clipboard reads),
-  a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`,
-  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`),
+  an allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,
+  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+  `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
+  and `XDG_CURRENT_DESKTOP`),
   strict 64 KiB UTF-8 NUL-free clipboard bounds, validated HTTP(S) URLs
   up to 2048 bytes, bounded command timeouts, and cancellation plus worker
   join on window close or controller shutdown.

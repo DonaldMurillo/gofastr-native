@@ -2570,13 +2570,15 @@ only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
 The Linux GPU host also implements typed `clipboard/v1` (`read`, `write`)
 and `open-url/v1` (`open`) services through `nativeframe.Controller`.
 Discovery checks `WAYLAND_DISPLAY` (`wl-paste`, `wl-copy`), `DISPLAY`
-(`xclip`, `xsel`), and `xdg-open` without prompting, advertising only
+(`xclip`, `xsel`), and `gio` without prompting, advertising only
 operations whose backing tools resolve. Helpers run asynchronously with
-a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`,
-`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`),
+a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,
+`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
+and `XDG_CURRENT_DESKTOP`),
 foreground window checks at start (plus delivery-time foreground and
 cancellation checks on clipboard reads), 64 KiB UTF-8 NUL-free bounds,
-validated HTTP(S) URLs passed after `--` to `xdg-open`, bounded timeouts,
+validated HTTP(S) URLs passed as one argument to `gio open`, bounded timeouts,
 and cancellation plus worker join on window close and controller shutdown.
 The shared `nativeui` runtime refuses `clipboard/v1` `read` and
 `open-url/v1` `open` from continuations and file-drop replies.
@@ -2584,13 +2586,15 @@ The shared `nativeui` runtime refuses `clipboard/v1` `read` and
 Portable Go tests cover Wayland, X11, partial-tool, and headless
 discovery and advertisement; start-of-request and delivery-time
 foreground and cancellation gating; 64 KiB + 1 truncation, NUL, invalid
-UTF-8, non-HTTP(S) URL rejection, `--` argument separation, environment
+UTF-8, non-HTTP(S) URL rejection, exact URL argument passing, environment
 sanitization, zero secret or URL leakage in errors, `runWindow` close
 cancellation and worker join, `Controller.Shutdown` cancellation, and
-`nativeui` explicit-action admission. `GOOS=linux CGO_ENABLED=0` vet and
+`nativeui` explicit-action admission. The installed GIO test confirms
+handoff while the configured test handler remains running.
+`GOOS=linux CGO_ENABLED=0` vet and
 test-binary compilation passed. Interactive Linux GPU window runs, live
 Wayland/X11 clipboard round-trips (`wl-copy`/`wl-paste`/`xclip`/`xsel`),
-live `xdg-open` browser handoff, and Orca screen-reader checks are
+live browser handoff, and Orca screen-reader checks are
 **NOT RUN**.
 
 Known gaps on Linux: no dark title bar; copy and paste need one of the

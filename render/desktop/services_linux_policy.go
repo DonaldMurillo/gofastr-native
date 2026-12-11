@@ -127,7 +127,7 @@ func discoverLinuxServiceTools(getenv func(string) string, lookPath func(string)
 		}
 	}
 	if wayland || x11 {
-		if path, err := lookPath("xdg-open"); err == nil && path != "" {
+		if path, err := lookPath("gio"); err == nil && path != "" {
 			tools.openURL = linuxCommand{path: path}
 		}
 	}
@@ -145,6 +145,11 @@ func linuxServiceEnv(getenv func(string) string) []string {
 		"XAUTHORITY",
 		"WAYLAND_DISPLAY",
 		"XDG_RUNTIME_DIR",
+		"XDG_CONFIG_HOME",
+		"XDG_CONFIG_DIRS",
+		"XDG_DATA_HOME",
+		"XDG_DATA_DIRS",
+		"XDG_CURRENT_DESKTOP",
 		"DBUS_SESSION_BUS_ADDRESS",
 	}
 	env := make([]string, 0, len(keys))
@@ -360,7 +365,7 @@ func newLinuxDesktopServices(serviceCtx context.Context, post func(func()), work
 				cmdCtx, cancelTimeout := context.WithTimeout(runCtx, openURLTimeout)
 				_, err := host.run(cmdCtx, linuxCommandRequest{
 					path: openCmd.path,
-					args: []string{rawURL},
+					args: []string{"open", rawURL},
 					env:  env,
 				})
 				cancelTimeout()
