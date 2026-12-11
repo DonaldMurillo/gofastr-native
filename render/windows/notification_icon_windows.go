@@ -35,7 +35,7 @@ func (w *window) notificationIconMessage(msg uint32, lparam uintptr) bool {
 func (w *window) notificationIconMenu(track func(menu, owner, iconWindow uintptr) uintptr) {
 	owner := w.dialogOwner()
 	if !isWindowEnabled(owner) {
-		w.activateFromNotificationIcon()
+		w.activate()
 		return
 	}
 	w.notificationIcon.Popup(owner, winmenu.Pane(w.frame), w.menuState(), track, func(pick wintray.Selection) {
@@ -54,7 +54,7 @@ func (w *window) notificationIconMenu(track func(menu, owner, iconWindow uintptr
 			if currentAction() == "" {
 				return
 			}
-			w.activateFromNotificationIcon()
+			w.activate()
 			if !wintray.Restored(w.hwnd) {
 				return
 			}
@@ -72,7 +72,7 @@ func (w *window) invalidateNotificationMenu() {
 }
 
 func (w *window) notificationIconCommand(command wintray.Command) {
-	w.activateFromNotificationIcon()
+	w.activate()
 	// A native dialog over the main window or a sheet must finish before
 	// another close request.
 	if wintray.CloseAllowed(command, isWindowEnabled(w.dialogOwner())) {
@@ -80,7 +80,9 @@ func (w *window) notificationIconCommand(command wintray.Command) {
 	}
 }
 
-func (w *window) activateFromNotificationIcon() {
+// activate restores the window and focuses it, or the enabled dialog that
+// a native modal window shows over it.
+func (w *window) activate() {
 	wintray.Restore(w.hwnd)
 	wintray.Focus(w.dialogOwner())
 }

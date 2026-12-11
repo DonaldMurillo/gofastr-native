@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
@@ -47,6 +49,13 @@ type gpuWindow struct {
 	appMenu    gpuAppMenu
 	tray       gpuNotificationArea
 	drops      fileDropHost
+	tableClick tableClick
+}
+
+type tableClick struct {
+	key, row string
+	point    image.Point
+	at       time.Time
 }
 
 func run(ctx context.Context, view func() View, updates <-chan struct{}) error {
@@ -493,6 +502,8 @@ func (w *gpuWindow) hit(point image.Point) (placedNode, bool) {
 }
 
 func (w *gpuWindow) click(point image.Point) {
+	previous := w.tableClick
+	w.tableClick = tableClick{}
 	if item, open := w.scene.find(w.openChoice); open {
 		w.openChoice = ""
 		for i := range item.node.value.(Choice).Options {
@@ -537,7 +548,20 @@ func (w *gpuWindow) click(point image.Point) {
 		switch {
 		case point.In(rows):
 			w.scene.focus = item.node.key
-			w.selectRow(item, item.state.viewport.top+(point.Y-rows.Min.Y)/item.node.value.(Table).rowHeight())
+			table := item.node.value.(Table)
+			row := item.state.viewport.top + (point.Y-rows.Min.Y)/table.rowHeight()
+			w.selectRow(item, row)
+			if screen := item.node.table; screen != nil && item.canSelectRow(row) {
+				id := screen.Rows[row].ID
+				now := time.Now()
+				if previous.key == table.Key && previous.row == id && now.Sub(previous.at) <= 500*time.Millisecond &&
+					point.In(image.Rectangle{Min: previous.point.Sub(image.Pt(4, 4)), Max: previous.point.Add(image.Pt(5, 5))}) {
+					screen.activate(id)
+					w.refresh()
+				} else {
+					w.tableClick = tableClick{table.Key, id, point, now}
+				}
+			}
 		case point.In(scroll):
 			w.scene.focus = item.node.key
 			w.drag = item.node.key
@@ -610,7 +634,7 @@ func (w *gpuWindow) scrollTo(item placedNode, y int) {
 
 func (w *gpuWindow) selectRow(item placedNode, row int) {
 	table := item.node.value.(Table)
-	if row >= 0 && row < table.Count && table.Select != nil {
+	if item.canSelectRow(row) {
 		table.Select(row)
 		w.refresh()
 		if next, ok := w.scene.find(item.node.key); ok && next.state == item.state &&
@@ -642,6 +666,7 @@ func (w *gpuWindow) changeChoice(item placedNode, i int) {
 func (w *gpuWindow) press(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
+		item.rememberGridFocus()
 		item.node.value.(Button).Press()
 		if item.node.returnFocus != "" {
 			w.scene.focus = item.node.returnFocus
@@ -712,6 +737,9 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	}
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok {
+		return
+	}
+	if item.grid != nil && w.gridKeys(item, ev) {
 		return
 	}
 	if item.node.listRow && (ev.up || ev.down || ev.home || ev.end) {
@@ -834,15 +862,60 @@ func (w *gpuWindow) dismissDialog(item placedNode) {
 func (w *gpuWindow) pressToggle(item placedNode) {
 	if item.focusable() {
 		w.scene.focus = item.node.key
+		item.rememberGridFocus()
 		toggle := item.node.value.(Toggle)
 		toggle.Change(!toggle.Checked)
 		w.refresh()
 	}
 }
 
+func (w *gpuWindow) gridKeys(item placedNode, ev keyEvents) bool {
+	tile := item.grid
+	var direction nativeframe.GridDirection
+	switch {
+	case ev.left:
+		direction = nativeframe.GridLeft
+	case ev.right:
+		direction = nativeframe.GridRight
+	case ev.up:
+		direction = nativeframe.GridUp
+	case ev.down:
+		direction = nativeframe.GridDown
+	case ev.home:
+		direction = nativeframe.GridFirst
+	case ev.end:
+		direction = nativeframe.GridLast
+	case ev.enter && item.node.kind == checkboxNode && tile.grid.list.Rows[tile.index].Enabled:
+		for _, other := range w.scene.items {
+			if other.grid != nil && other.grid.grid.list == tile.grid.list && other.grid.index == tile.index && other.grid.open {
+				other.node.value.(Button).Press()
+				w.refresh()
+				break
+			}
+		}
+		return true
+	default:
+		return false
+	}
+	index := nativeframe.MoveGridFocus(tile.grid.list.Rows, tile.columns, tile.index, direction)
+	if index >= 0 {
+		for _, other := range w.scene.items {
+			if other.grid != nil && other.grid.grid.list == tile.grid.list && other.grid.index == index && !other.grid.open {
+				w.scene.request(other.node.key)
+				break
+			}
+		}
+	}
+	return true
+}
+
 func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 	table, v := item.node.value.(Table), item.state.viewport
 	row := table.Selected
+	if item.node.table != nil {
+		w.screenTableKeys(item, table, ev)
+		return
+	}
 	if row < 0 {
 		row = v.top - 1
 	}
@@ -864,6 +937,49 @@ func (w *gpuWindow) tableKeys(item placedNode, ev keyEvents) {
 		w.refresh()
 	case ev.controlC:
 		w.copyMessage(table.Copy)
+	}
+}
+
+func (w *gpuWindow) screenTableKeys(item placedNode, table Table, ev keyEvents) {
+	view := item.state.viewport
+	row, step := table.Selected, 1
+	switch {
+	case ev.enter:
+		if item.canSelectRow(row) {
+			item.node.table.activate(item.node.table.Rows[row].ID)
+			w.refresh()
+		}
+		return
+	case ev.up, ev.pageUp:
+		step = -1
+		if row < 0 {
+			row = min(table.Count, view.top+view.page)
+		}
+		jump := 1
+		if ev.pageUp {
+			jump = max(1, view.page)
+		}
+		row = max(0, row-jump)
+	case ev.down, ev.pageDown:
+		if row < 0 {
+			row = view.top
+		} else if ev.pageDown {
+			row = min(table.Count-1, row+max(1, view.page))
+		} else {
+			row = min(table.Count-1, row+1)
+		}
+	case ev.home:
+		row = 0
+	case ev.end:
+		row, step = table.Count-1, -1
+	default:
+		return
+	}
+	for ; row >= 0 && row < table.Count; row += step {
+		if item.canSelectRow(row) {
+			w.selectRow(item, row)
+			return
+		}
 	}
 }
 

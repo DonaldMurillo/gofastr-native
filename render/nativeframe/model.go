@@ -123,6 +123,7 @@ type PaneView struct {
 	// NotificationAreaMenu holds the screen's optional notification-area actions.
 	NotificationAreaMenu []nativeui.MenuEntry
 	List                 *ListView
+	Table                *TableView
 	Form                 *FormView
 	Text                 string
 	RichText             nativeui.RichText
@@ -165,6 +166,7 @@ type ListView struct {
 	Rows       []RowView
 	Sections   []SectionView
 	RowActions map[string][]nativeui.RowAction
+	Grid       *GridView
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
 	// Reorder enables single selection independent of the open detail.
@@ -204,7 +206,7 @@ type SearchView struct {
 
 // RowView is one list row: a title line and a secondary detail line.
 type RowView struct {
-	ID    string
+	ID    string // stable identity for a sectioned, reorderable or grid row
 	Title string
 	// Detail is Subtitle and Metadata on one line, for a renderer that
 	// shows a row as one line of columns.
@@ -261,10 +263,10 @@ type OptionView struct {
 
 // MapScreen maps one screen to a pane.
 func (r Renderer) MapScreen(screen nativeui.Screen) PaneView {
-	return r.mapScreen(screen, r.mapMedia(screen))
+	return r.mapScreen(screen, r.mapMedia(screen), initialTableOrder(screen), initialSelection(screen))
 }
 
-func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView {
+func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia, order nativeui.TableOrder, picked []string) PaneView {
 	pane := PaneView{Route: screen.Route, Heading: screen.Title, Prompt: screen.Prompt, LargeTitle: screen.LargeTitle}
 	if reason := r.blocked(screen); reason != "" {
 		pane.Text = reason
@@ -286,6 +288,9 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 	}
 	if list := screen.List; list != nil {
 		mapped := &ListView{Header: list.Header, Footer: list.Footer, Empty: list.Empty, Selected: -1, Reorder: r.reorders(list)}
+		if list.Grid != nil {
+			mapped.Grid = &GridView{Columns: list.Grid.Columns}
+		}
 		if mapped.Empty == "" {
 			mapped.Empty = "Nothing here yet."
 		}
@@ -339,6 +344,9 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia) PaneView 
 			mapped.Multiple, mapped.Maximum = true, list.Selection.Maximum
 		}
 		pane.List = mapped
+	}
+	if table := screen.Table; table != nil && r.Capabilities[nativeui.CapabilityTable] == nativeui.SupportAvailable {
+		pane.Table = mapTable(*table, order, picked)
 	}
 	pane.Text = screen.Text
 	pane.RichText = screen.RichText

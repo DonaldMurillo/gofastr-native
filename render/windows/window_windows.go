@@ -59,6 +59,7 @@ const (
 	kindLoad    // Load More
 	kindDismiss // a sheet's Cancel or Close
 	kindMedia   // a linked attachment or image preview
+	kindTableSort
 	kindOpenRow
 	kindMoveUp
 	kindMoveDown
@@ -95,6 +96,7 @@ type pane struct {
 	hotRow                                                           int
 	form                                                             *formControls
 	media                                                            *mediaPanel
+	grid                                                             *gridPanel
 	progressLabel, progressBar                                       uintptr
 	// search is a list's search box; cue is its placeholder.
 	search uintptr
@@ -106,7 +108,10 @@ type pane struct {
 	openRow, moveUp, moveDown *button
 	moveTitle                 string
 	// selecting is set while a selection change waits to be read.
-	selecting bool
+	selecting      bool
+	table          uintptr
+	tableHeaders   []tableHeader
+	tableSelecting bool
 	// clicked is when a click last opened a row. The list view follows
 	// a double-click with LVN_ITEMACTIVATE, which must not open a second
 	// row from the screen the click already showed.
@@ -160,6 +165,9 @@ type window struct {
 	divider                      int
 	navWidth                     int
 	closing                      bool
+	checkingClose                bool
+	closeErr                     error
+	appWindows                   *appWindows
 	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
@@ -173,14 +181,15 @@ type window struct {
 
 	work struct {
 		sync.Mutex
-		queue []func()
+		queue  []func()
+		closed bool
 	}
 }
 
-// active is the app's window. Win32 callbacks without a context pointer
-// (subclass procedures) find a window by handle in windowsByHandle: the
-// app's window and the sheet over it.
+// Only one Run owns the UI thread at a time. Win32 callbacks find each
+// top-level window or sheet by HWND on that thread.
 var (
+	windowThread    sync.Mutex
 	active          *window
 	windowsByHandle = map[uintptr]*window{}
 	getAncestor     = user32.NewProc("GetAncestor")
@@ -188,11 +197,11 @@ var (
 
 // windowOf is the top-level window hwnd belongs to.
 func windowOf(hwnd uintptr) *window {
-	root, _, _ := getAncestor.Call(hwnd, 2) // GA_ROOT
-	if w := windowsByHandle[root]; w != nil {
-		return w
+	if hwnd == 0 {
+		return nil
 	}
-	return active
+	root, _, _ := getAncestor.Call(hwnd, 2) // GA_ROOT
+	return windowsByHandle[root]
 }
 
 var initWindowClass = sync.OnceValues(func() (uintptr, error) {
@@ -249,27 +258,31 @@ func moduleHandle() (uintptr, error) {
 
 // newWindow creates the window and its controls, hidden.
 func newWindow(app App) (*window, error) {
-	if active != nil {
-		return nil, errors.New("windows: only one window per process")
+	if !windowThread.TryLock() {
+		return nil, errors.New("windows: an app is already running in this process")
 	}
 	instance, err := initWindowClass()
 	if err != nil {
+		windowThread.Unlock()
 		return nil, err
 	}
-	w, err := newTopLevel(app, nil, instance)
+	w, err := newTopLevel(app, nil, instance, 0)
 	if err != nil {
+		windowThread.Unlock()
 		return nil, err
 	}
+	active = w
 	w.services = w.platformServices()
 	return w, nil
 }
 
 // newTopLevel creates a top-level window of the registered class, hidden:
-// the app's window, or a sheet's dialog window when owner is set.
-func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
+// a regular window or a modal sheet. parent is the native owner HWND of a
+// secondary window. A sheet uses its Go owner's HWND instead.
+func newTopLevel(app App, owner *window, instance, parent uintptr) (*window, error) {
 	class, title := wide(windowClassName), wide(app.Name)
 	const useDefault = 0x80000000
-	style, ex, parent := uintptr(wsOverlapped|wsClipChildren), uintptr(wsExControlParent), uintptr(0)
+	style, ex := uintptr(wsOverlapped|wsClipChildren), uintptr(wsExControlParent)
 	if owner != nil {
 		// A dialog frame: a caption with a close box, resizable, owned
 		// by the app's window so it stays above it.
@@ -287,9 +300,6 @@ func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
 	w := &window{app: app, hwnd: hwnd, buttons: map[int]*button{}, byHandle: map[uintptr]*button{},
 		onBase: map[uintptr]bool{}, secondary: map[uintptr]bool{}, danger: map[uintptr]bool{}, nextID: 100, navHot: -1, divider: -1, owner: owner}
 	windowsByHandle[hwnd] = w
-	if owner == nil {
-		active = w
-	}
 	w.dpi = w.currentDPI()
 	w.fonts = newFonts(w.dpi)
 	if owner != nil {
@@ -302,10 +312,6 @@ func newTopLevel(app App, owner *window, instance uintptr) (*window, error) {
 	w.makeBrushes()
 	if err := w.createControls(); err != nil {
 		w.destroy()
-		// destroy posted WM_QUIT; take it off the queue so the error
-		// message box Main shows next stays open.
-		var msg message
-		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
 		return nil, err
 	}
 	w.applyTheme()
@@ -371,6 +377,9 @@ func (w *window) createControls() error {
 		p.flatList = keep(w.newList(lvsOwnerData))
 		p.groupedList = keep(w.newList(0))
 		p.list = p.flatList
+		p.table = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsNoColumnHeader, ""))
+		send(p.table, lvmSetExtendedStyle, lvsExFullRowSelect|lvsExDoubleBuffer, lvsExFullRowSelect|lvsExDoubleBuffer)
+		keep(w.createGrid(p))
 		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")
 		p.moveUp = w.newButton(kindMoveUp, 0, "Move up", i, "")
 		p.moveDown = w.newButton(kindMoveDown, 0, "Move down", i, "")
@@ -498,7 +507,7 @@ func (w *window) rowHeight() int {
 
 func (w *window) setFonts() {
 	for _, p := range w.panes {
-		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.text, p.empty} {
+		for _, hwnd := range []uintptr{p.flatList, p.groupedList, p.table, p.text, p.empty} {
 			send(hwnd, wmSetFont, w.fonts.body, 1)
 		}
 		if p.richText != 0 {
@@ -514,6 +523,9 @@ func (w *window) setFonts() {
 		send(p.heading, wmSetFont, w.headingFont(p.view), 1)
 		w.formFonts(p)
 		w.mediaFonts(p)
+		for hwnd := range p.grid.controls {
+			send(hwnd, wmSetFont, w.fonts.body, 1)
+		}
 	}
 	send(w.placeholder, wmSetFont, w.fonts.body, 1)
 	send(w.status, wmSetFont, w.fonts.caption, 1)
@@ -558,6 +570,10 @@ func (w *window) applyTheme() {
 			send(list, lvmSetBkColor, 0, uintptr(w.colors.layer))
 			send(list, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
 		}
+		themeControl(p.table, w.colors)
+		send(p.table, lvmSetBkColor, 0, uintptr(w.colors.layer))
+		send(p.table, lvmSetTextBkColor, 0, uintptr(w.colors.layer))
+		send(p.table, lvmSetTextColor, 0, uintptr(w.colors.text))
 		themeControl(p.text, w.colors)
 		if p.richText != 0 {
 			themeControl(p.richText, w.colors)
@@ -576,6 +592,7 @@ func (w *window) applyTheme() {
 			}
 		}
 		w.themeMedia(p)
+		w.themeGrid(p)
 	}
 	redrawWindow.Call(w.hwnd, 0, 0, 0x1|0x4|0x80|0x100) // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
 }
@@ -628,9 +645,11 @@ func (w *window) After(delay time.Duration, run func()) func() {
 // post queues apply to run on the window's thread.
 func (w *window) post(apply func()) {
 	w.work.Lock()
-	w.work.queue = append(w.work.queue, apply)
-	w.work.Unlock()
-	postMessage.Call(w.hwnd, wmWork, 0, 0)
+	defer w.work.Unlock()
+	if !w.work.closed {
+		w.work.queue = append(w.work.queue, apply)
+		postMessage.Call(w.hwnd, wmWork, 0, 0)
+	}
 }
 
 // runner runs backend work on a goroutine and its result on the window's
@@ -691,6 +710,11 @@ func (w *window) update() {
 // show draws frame in this window.
 func (w *window) show(frame nativeframe.Frame) {
 	previousFocus := focused()
+	previousGrid, previousTile := w.gridControl(previousFocus)
+	previousGridKey := 0
+	if previousTile != nil {
+		previousGridKey = previousGrid.grid.key
+	}
 	oldLast := w.frame.Panes
 	w.reconciling = true
 	defer func() { w.reconciling = false }()
@@ -733,7 +757,15 @@ func (w *window) show(frame nativeframe.Frame) {
 	if b := w.byHandle[previousFocus]; b != nil && b.kind == kindPDFPage {
 		lost = lost || !isWindowEnabled(previousFocus)
 	}
-	inMaster := len(frame.Panes) == 2 && previousFocus == w.panes[0].list
+	if previousTile != nil && previousGrid.grid.key == previousGridKey && previousGrid.shown && isVisible(previousGrid.grid.hwnd) {
+		if p, tile := w.gridControl(previousFocus); p != nil && tile.row.GridFocusable() && !lost {
+			return // focus stayed on the same native control
+		}
+		if w.focusGrid(previousGrid) {
+			return
+		}
+	}
+	inMaster := len(frame.Panes) == 2 && (previousFocus == w.panes[0].list || previousFocus == w.panes[0].table)
 	// A search's results replace the list's screen; typing goes on.
 	inSearch := false
 	for _, p := range w.panes {
@@ -769,7 +801,20 @@ func shape(frame nativeframe.Frame) string {
 				copied.Search = &search
 			}
 			copied.Chosen, copied.Loading = nil, false
+			if copied.Grid != nil {
+				grid := *copied.Grid
+				grid.Focused = ""
+				copied.Grid = &grid
+			}
 			frame.Panes[i].List = &copied
+		}
+		if table := frame.Panes[i].Table; table != nil {
+			copied := *table
+			if len(table.Rows) > 0 {
+				copied.Empty = ""
+			}
+			copied.Rows, copied.Order, copied.Selected = nil, nativeui.TableOrder{}, -1
+			frame.Panes[i].Table = &copied
 		}
 		if form := frame.Panes[i].Form; form != nil {
 			copied := *form
@@ -802,10 +847,10 @@ func setIfChanged(hwnd uintptr, text string) {
 }
 
 func (w *window) focusPane(p *pane) {
-	if w.focusForm(p) {
+	if w.focusForm(p) || w.focusGrid(p) {
 		return
 	}
-	for _, hwnd := range []uintptr{p.list, p.text, p.richText} {
+	for _, hwnd := range []uintptr{p.list, p.table, p.text, p.richText} {
 		if isVisible(hwnd) {
 			setFocus.Call(hwnd)
 			return
@@ -878,6 +923,7 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	visible(p.more.hwnd, len(view.More) > 0)
 
 	list := view.List
+	w.updateGrid(p)
 	visible(p.header, list != nil && list.Header != "")
 	visible(p.footer, list != nil && list.Footer != "")
 	activeList := p.flatList
@@ -892,19 +938,25 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 	w.updateListControls(p, list)
 	if list == nil {
 		visible(p.list, false)
-		visible(p.empty, false)
-		for _, hwnd := range []uintptr{p.header, p.footer, p.empty} {
+		if view.Table == nil {
+			visible(p.empty, false)
+			setIfChanged(p.empty, "")
+		}
+		for _, hwnd := range []uintptr{p.header, p.footer} {
 			setIfChanged(hwnd, "")
 		}
 	} else {
 		setIfChanged(p.header, list.Header)
 		setIfChanged(p.footer, list.Footer)
 		setIfChanged(p.empty, list.Empty)
-		visible(p.list, len(list.Rows) > 0)
+		visible(p.list, list.Grid == nil && len(list.Rows) > 0)
 		visible(p.empty, len(list.Rows) == 0)
-		if p.list == p.groupedList {
+		switch {
+		case list.Grid != nil:
+			// updateGrid draws the tiles; the list view stays hidden.
+		case p.list == p.groupedList:
 			w.updateGroupedList(p, old.List, list)
-		} else {
+		default:
 			flags := uintptr(0)
 			if !reset {
 				flags = 0x2 // LVSICF_NOSCROLL
@@ -922,12 +974,13 @@ func (w *window) updatePane(p *pane, view nativeframe.PaneView) bool {
 		}
 		invalidateRect.Call(p.list, 0, 1)
 	}
+	w.updateTable(p, old.Table, reset)
 	setIfChanged(p.text, view.Text)
 	visible(p.text, view.Text != "")
 	w.updateRichText(p, old)
 	w.updateForm(p, view.Form)
 	w.updateProgress(p, old.Progress, view.Progress)
-	return w.updateMedia(p, old)
+	return w.updateMedia(p, old) || view.Table != nil && old.Table != nil && len(old.Table.Rows) != len(view.Table.Rows)
 }
 
 func (w *window) selectRow(p *pane, row int, reset bool) {
@@ -975,7 +1028,10 @@ func (w *window) updateCommands(p *pane, view nativeframe.PaneView) {
 
 func (w *window) hidePane(p *pane) {
 	p.shown = false
-	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
+	for _, header := range p.tableHeaders {
+		visible(header.hwnd, false)
+	}
+	for _, hwnd := range []uintptr{p.back, p.heading, p.prompt, p.header, p.list, p.table, p.empty, p.footer, p.text, p.richText, p.primary.hwnd, p.more.hwnd, p.search, p.filter.hwnd, p.loadMore.hwnd, p.openRow.hwnd, p.moveUp.hwnd, p.moveDown.hwnd} {
 		if hwnd != 0 {
 			visible(hwnd, false)
 		}
@@ -988,6 +1044,7 @@ func (w *window) hidePane(p *pane) {
 	w.removeMedia(p)
 	w.updateProgress(p, p.view.Progress, nil)
 	p.view = nativeframe.PaneView{}
+	w.updateGrid(p)
 }
 
 func (w *window) layout() {
@@ -1107,11 +1164,17 @@ func (w *window) layoutPane(p *pane, b rect) {
 			w.placeText(p, left, y, width, height)
 			y += height + g
 		}
-		// The list spans the pane; rows draw their own 12 px inset.
-		move(p.list, int(b.Left), y, b.width(), bottom-y)
-		send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
+		if list.Grid != nil {
+			w.layoutGrid(p, left, y, width, bottom-y)
+		} else {
+			// The list spans the pane; rows draw their own 12 px inset.
+			move(p.list, int(b.Left), y, b.width(), bottom-y)
+			send(p.list, lvmSetColumnWidth, 0, uintptr(clientRect(p.list).width()))
+		}
 		height := w.textHeight(p.empty, w.fonts.body, width)
 		move(p.empty, left, y+(bottom-y-height)/2, width, height)
+	} else if view.Table != nil {
+		w.layoutTable(p, left, y, width, bottom)
 	} else if view.Form != nil {
 		if view.Text != "" {
 			height := min(w.textHeight(p.text, w.fonts.body, width)+w.px(4), (bottom-y)/3)
@@ -1197,7 +1260,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmDestroy:
 		w.pdf.clear()
 		w.removeNotificationIcon()
-		if w.owner == nil {
+		if w == active {
 			postQuitMessage.Call(0)
 		}
 		return 0
@@ -1372,6 +1435,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 		w.act().CloseSheet()
 	case kindLoad:
 		w.act().LoadMore(p.view.Level)
+	case kindTableSort:
+		if b.hwnd == control {
+			w.act().SortTable(p.view.Level, p.view.Key, b.action)
+		}
 	case kindOpenRow, kindMoveUp, kindMoveDown:
 		if control == b.hwnd && !w.reconciling && w.sheet == nil {
 			w.reorderCommand(p, b.kind)
@@ -1432,6 +1499,9 @@ func (w *window) paneOfList(hwnd uintptr) *pane {
 func (w *window) notify(n *notification, lparam uintptr) uintptr {
 	if result, handled := w.formNotify(n, lparam); handled {
 		return result
+	}
+	if p := w.paneOfTable(n.From); p != nil {
+		return w.tableNotify(p, n.Code, lparam)
 	}
 	p := w.paneOfList(n.From)
 	if p == nil || p.view.List == nil {
@@ -1530,7 +1600,7 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 	case wmKeyDown:
-		if w.mediaKey(msg) {
+		if w.mediaKey(msg) || w.gridKey(msg) {
 			return true
 		}
 		switch msg.WParam {
@@ -1550,9 +1620,15 @@ func (w *window) translate(msg *message) bool {
 			if repeat && w.owner != nil {
 				return true // Held Enter may arrive after focus moves into a sheet.
 			}
-			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage) {
+			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage || b.kind == kindTableSort) {
 				if !repeat {
 					send(b.hwnd, bmClick, 0, 0)
+				}
+				return true
+			}
+			if p := w.paneOfTable(msg.Window); p != nil {
+				if !repeat {
+					w.openTableRow(p, tableRowIndex(p.table, lvisFocused))
 				}
 				return true
 			}
@@ -1668,14 +1744,37 @@ func (w *window) dpiChanged(dpi int, lparam uintptr) {
 // person keeps or discards unsaved changes first, or keeps editing and
 // the window stays open.
 func (w *window) requestClose() {
-	if w.closing {
+	app := w.appWindows
+	if app != nil && app.main == w && app.secondary != nil {
+		app.requestClose()
+		return
+	}
+	w.checkClose(w.close, func() {})
+}
+
+func (w *window) checkClose(proceed, cancelled func()) {
+	app := w.appWindows
+	multiWindowClose := app != nil && (app.quitting || app.secondary == w)
+	if w.closing || w.checkingClose || (multiWindowClose && w.controller.Busy()) {
+		cancelled()
 		return
 	}
 	if w.controller == nil {
-		w.close()
+		proceed()
 		return
 	}
-	w.act().Close(w.close)
+	w.checkingClose = true
+	editor := w
+	if w.sheet != nil {
+		editor = w.sheet
+	}
+	editor.act().CloseWithCancel(func() {
+		w.checkingClose = false
+		proceed()
+	}, func() {
+		w.checkingClose = false
+		cancelled()
+	})
 }
 
 func (w *window) close() {
@@ -1683,16 +1782,29 @@ func (w *window) close() {
 		return
 	}
 	w.closing = true
+	if app := w.appWindows; app != nil && app.main == w && app.secondary != nil {
+		app.secondary.close()
+	}
 	w.pdf.clear()
 	w.removeNotificationIcon()
 	showWindow.Call(w.hwnd, 0)
 	if w.controller != nil {
-		_ = w.controller.Shutdown()
+		w.closeErr = w.controller.Shutdown()
+	}
+	if app := w.appWindows; app != nil && app.secondary == w {
+		app.secondaryErr = errors.Join(app.secondaryErr, w.closeErr)
 	}
 	w.destroy()
 }
 
 func (w *window) destroy() {
+	w.work.Lock()
+	if w.work.closed {
+		w.work.Unlock()
+		return
+	}
+	w.work.closed, w.work.queue = true, nil
+	w.work.Unlock()
 	if w.cancelPrint != nil {
 		w.cancelPrint()
 		w.printWorkers.Wait()
@@ -1702,6 +1814,10 @@ func (w *window) destroy() {
 		if p != nil {
 			w.removeForm(p)
 			w.removeMedia(p)
+			w.clearGrid(p.grid)
+			if p.grid != nil {
+				w.access.clear(p.grid.hwnd)
+			}
 			w.access.clear(p.progressBar)
 		}
 	}
@@ -1741,6 +1857,10 @@ func (w *window) destroy() {
 	}
 	if active == w {
 		active = nil
+		windowThread.Unlock()
+	}
+	if app := w.appWindows; app != nil && app.secondary == w {
+		app.secondary = nil
 	}
 }
 
@@ -1756,19 +1876,24 @@ func (w *window) loop() error {
 		case 0:
 			return nil
 		}
-		// Keys go to the sheet while one is open.
-		target := w
-		if w.sheet != nil {
-			target = w.sheet
-		}
-		if w.closing || !target.translate(&msg) {
-			if handled, _, _ := isDialogMessage.Call(target.hwnd, uintptr(pointer)); handled == 0 {
-				translateMessage.Call(uintptr(pointer))
-				dispatchMessage.Call(uintptr(pointer))
-			}
-		}
+		dispatch(&msg)
 		runtime.KeepAlive(&msg)
 	}
+}
+
+func dispatch(msg *message) {
+	pointer := unsafe.Pointer(msg)
+	if target := windowOf(msg.Window); target != nil && !target.closing && target.sheet == nil && target.controller != nil {
+		if target.translate(msg) {
+			return
+		}
+		if handled, _, _ := isDialogMessage.Call(target.hwnd, uintptr(pointer)); handled != 0 {
+			return
+		}
+	}
+	translateMessage.Call(uintptr(pointer))
+	dispatchMessage.Call(uintptr(pointer))
+	runtime.KeepAlive(msg)
 }
 
 func syscallN(proc uintptr, args ...uintptr) uintptr {

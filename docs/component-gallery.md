@@ -46,6 +46,11 @@ On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
 Progress indicator**. Focus **Advance** and press it to step from zero to
 four files copied. The next press resets the bar. Focus stays on the button.
 
+On Win32, run `gofastr-native run --platform windows --renderer native
+--pkg ./examples/gallery/gallerynative`. In **Controls**, choose **Open
+draft in new window**. Enter text in the second window and close it with
+**Keep draft**. Use the same button to reopen the draft.
+
 Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
 to read the bundled image with the local Windows recognizer. The action appears
 when Windows has a recognizer for a profile language.
@@ -67,12 +72,15 @@ The root has four tabs.
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
 | `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
 | `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (Win32 and Windows GPU) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32 and Windows GPU) |
+| `/gallery/table/{id}` | A stock note with draft recovery | editor |
 | `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (Win32 and Windows GPU) |
 | `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
 | `/lists/browse` | 60 rows with search, a parity filter, refresh and paging by 20; row 7 is disabled | none |
+| `/lists/grid` | Fruit tiles with selection and Reverse order; resize the window or use the arrow keys | grid when advertised, ordinary list otherwise |
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
@@ -95,6 +103,11 @@ The root has four tabs.
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
 
+In **Controls → Sortable table**, use Tab to reach a sortable header, then
+press Enter or Space to change the order. Use the arrow keys in the table to
+select a row. Press Enter to open its stock note. In a wide window, type a
+note, then sort or use **Refresh counts** while the editor is still open.
+
 In **Sectioned list**, pick a task and choose **Reverse sections** to see
 the selection follow it. On Win32, right-click **Review budget** or use
 Shift+F10 on the row to choose **Mark done**. On Windows GPU, use the
@@ -103,9 +116,9 @@ row's **Actions for Review budget** menu.
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
 `/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
-`/gallery/slider`, `/lists/sections`, `/gallery/progress` and `/lists/reorder`
-are refused for privacy, clipboard, sharing, number fields, sliders, sectioned
-lists, progress and list reordering.
+`/gallery/slider`, `/lists/sections`, `/gallery/progress`, `/lists/reorder` and
+`/gallery/table` are refused for privacy, clipboard, sharing, number fields,
+sliders, sectioned lists, progress, list reordering and tables.
 `TestInspectGalleryUnderSyntheticProfiles` checks this.
 
 ## Tests

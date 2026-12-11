@@ -792,7 +792,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 		"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
 		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1",
 		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1",
-		"/gallery/rich-text": "rich-text/v1",
+		"/gallery/rich-text": "rich-text/v1", "/gallery/table": "table/v1",
 	} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
@@ -803,6 +803,22 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 	if _, ok := refused["/feedback/sheet"]; ok {
 		t.Error("sheet screen allows the fallback but was refused")
+	}
+}
+
+func TestInspectTableProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			t.Errorf("%s: unexpected shared table support", profile.Name)
+		}
+	}
+}
+
+func TestInspectGridProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			t.Errorf("%s: unexpected collection grid support", profile.Name)
+		}
 	}
 }
 
@@ -830,9 +846,9 @@ func TestInspectRichTextProfiles(t *testing.T) {
 func TestInspectAppKitSharingProfile(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		if profile.Name == "appkit" {
-			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text"}) ||
+			if profile.Caps["sharing/v1"] != "available" || !slices.Equal(profile.Operations["sharing/v1"], []string{"text", "files"}) ||
 				profile.Caps["share/v1"] == "available" {
-				t.Fatalf("AppKit should advertise only the typed text share: %+v", profile)
+				t.Fatalf("AppKit should advertise typed text and file sharing: %+v", profile)
 			}
 			return
 		}
@@ -843,15 +859,19 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"
+		windowsDesktop := profile.Name == "win32" || profile.Name == "windows-gpu"
 		for capability, available := range map[string]bool{
 			"deviceinfo/v1":         uikit || profile.Name == "android",
-			"network/v1":            uikit,
+			"network/v1":            uikit || windowsDesktop,
 			"text-to-speech/v1":     uikit,
 			"speech-recognition/v1": false,
 		} {
 			if got := profile.Caps[capability]; (got == "available") != available {
 				t.Errorf("%s %s support = %q", profile.Name, capability, got)
 			}
+		}
+		if windowsDesktop && !slices.Equal(profile.Operations["network/v1"], []string{"status"}) {
+			t.Errorf("%s network/v1 operations = %v, want [status]", profile.Name, profile.Operations["network/v1"])
 		}
 	}
 	for _, capability := range []string{"deviceinfo/v1", "network/v1", "text-to-speech/v1", "speech-recognition/v1"} {
