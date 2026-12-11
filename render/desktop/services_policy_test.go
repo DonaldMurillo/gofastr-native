@@ -18,28 +18,14 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-func TestMacClipboardEnvForcesUTF8(t *testing.T) {
-	env := macClipboardEnv([]string{"PATH=/usr/bin", "LANG=C", "LC_ALL=POSIX", "LC_CTYPE=C", "HOME=/Users/example"})
-	if slices.Contains(env, "LANG=C") || slices.Contains(env, "LC_ALL=POSIX") || slices.Contains(env, "LC_CTYPE=C") {
-		t.Fatalf("inherited non-UTF-8 locale survived: %q", env)
-	}
-	if !slices.Contains(env, "PATH=/usr/bin") || !slices.Contains(env, "HOME=/Users/example") {
-		t.Fatalf("non-locale environment variables dropped: %q", env)
-	}
-	if last := env[len(env)-1]; last != macClipboardLocale {
-		t.Fatalf("last env var = %q, want %q", last, macClipboardLocale)
-	}
-}
-
 func TestMacServiceClipboardWritePolicy(t *testing.T) {
 	t.Run("write and clear", func(t *testing.T) {
-		var cmds []macCommand
+		var writes []string
 		host := macServiceHost{
 			isForeground: func() bool { return true },
-			env:          func() []string { return []string{"PATH=/usr/bin", "LC_ALL=C", "LANG=C"} },
-			run: func(_ context.Context, cmd macCommand) macCommandResult {
-				cmds = append(cmds, cmd)
-				return macCommandResult{}
+			writeText: func(_ context.Context, text string) error {
+				writes = append(writes, text)
+				return nil
 			},
 		}
 		svc := host.services()
@@ -61,12 +47,8 @@ func TestMacServiceClipboardWritePolicy(t *testing.T) {
 				if got.Status != nativeui.EffectCompleted || got.Message != tc.message || got.Clipboard != nil {
 					t.Fatalf("got %+v, want completed %q without clipboard payload", got, tc.message)
 				}
-				cmd := cmds[len(cmds)-1]
-				if cmd.Path != macPBCopyPath || len(cmd.Args) != 0 || cmd.Stdin != tc.text {
-					t.Fatalf("unexpected pbcopy command: %+v", cmd)
-				}
-				if len(cmd.Env) == 0 || cmd.Env[len(cmd.Env)-1] != macClipboardLocale || slices.Contains(cmd.Env, "LC_ALL=C") {
-					t.Fatalf("unexpected pbcopy env: %q", cmd.Env)
+				if got := writes[len(writes)-1]; got != tc.text {
+					t.Fatalf("pasteboard received %q, want %q", got, tc.text)
 				}
 			})
 		}
@@ -76,9 +58,9 @@ func TestMacServiceClipboardWritePolicy(t *testing.T) {
 		fgCalls, runCalls := 0, 0
 		host := macServiceHost{
 			isForeground: func() bool { fgCalls++; return true },
-			run: func(context.Context, macCommand) macCommandResult {
+			writeText: func(context.Context, string) error {
 				runCalls++
-				return macCommandResult{}
+				return nil
 			},
 		}
 		svc := host.services()
@@ -111,9 +93,9 @@ func TestMacServiceClipboardWritePolicy(t *testing.T) {
 		runCalls := 0
 		host := macServiceHost{
 			isForeground: func() bool { return false },
-			run: func(context.Context, macCommand) macCommandResult {
+			writeText: func(context.Context, string) error {
 				runCalls++
-				return macCommandResult{}
+				return nil
 			},
 		}
 		got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
@@ -127,8 +109,8 @@ func TestMacServiceClipboardWritePolicy(t *testing.T) {
 	t.Run("runner error redacted", func(t *testing.T) {
 		host := macServiceHost{
 			isForeground: func() bool { return true },
-			run: func(context.Context, macCommand) macCommandResult {
-				return macCommandResult{Err: errors.New("pbcopy failed: raw-secret-payload")}
+			writeText: func(context.Context, string) error {
+				return errors.New("pasteboard write failed: raw-secret-payload")
 			},
 		}
 		got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
@@ -145,14 +127,11 @@ func TestMacServiceClipboardWritePolicy(t *testing.T) {
 
 func TestMacServiceClipboardReadPolicy(t *testing.T) {
 	t.Run("valid and empty reads", func(t *testing.T) {
-		var cmds []macCommand
-		var reply macCommandResult
+		var data []byte
 		host := macServiceHost{
 			isForeground: func() bool { return true },
-			env:          func() []string { return []string{"LANG=C", "LC_CTYPE=C"} },
-			run: func(_ context.Context, cmd macCommand) macCommandResult {
-				cmds = append(cmds, cmd)
-				return reply
+			readText: func(context.Context) ([]byte, error) {
+				return data, nil
 			},
 		}
 		svc := host.services()
@@ -168,7 +147,7 @@ func TestMacServiceClipboardReadPolicy(t *testing.T) {
 			{"empty", nil, "", "The clipboard text is empty."},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				reply = macCommandResult{Stdout: tc.stdout}
+				data = tc.stdout
 				got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
 					svc.ReadClipboardAsync(context.Background(), done)
 				})
@@ -176,13 +155,7 @@ func TestMacServiceClipboardReadPolicy(t *testing.T) {
 					got.Clipboard == nil || got.Clipboard.Text != tc.want {
 					t.Fatalf("got %+v, want %q / %q", got, tc.want, tc.message)
 				}
-				cmd := cmds[len(cmds)-1]
-				if cmd.Path != macPBPastePath || len(cmd.Args) != 0 || cmd.MaxOutput != sharing.MaxTextBytes {
-					t.Fatalf("unexpected pbpaste command: %+v", cmd)
-				}
-				if len(cmd.Env) == 0 || cmd.Env[len(cmd.Env)-1] != macClipboardLocale || slices.Contains(cmd.Env, "LC_CTYPE=C") {
-					t.Fatalf("unexpected pbpaste env: %q", cmd.Env)
-				}
+
 			})
 		}
 	})
@@ -190,18 +163,19 @@ func TestMacServiceClipboardReadPolicy(t *testing.T) {
 	t.Run("invalid oversized and error reads return failed without payload", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
-			res  macCommandResult
+			data []byte
+			err  error
 		}{
-			{"truncated", macCommandResult{Truncated: true}},
-			{"oversized bytes", macCommandResult{Stdout: []byte(strings.Repeat("a", sharing.MaxTextBytes+1))}},
-			{"nul byte", macCommandResult{Stdout: []byte("secret-clip\x00tail")}},
-			{"invalid utf8", macCommandResult{Stdout: []byte("secret-clip\xff\xfe")}},
-			{"command error", macCommandResult{Err: errors.New("pbpaste failed: secret-clip")}},
+			{"truncated", nil, errMacClipboardTooLarge},
+			{"oversized bytes", []byte(strings.Repeat("a", sharing.MaxTextBytes+1)), nil},
+			{"nul byte", []byte("secret-clip\x00tail"), nil},
+			{"invalid utf8", []byte("secret-clip\xff\xfe"), nil},
+			{"command error", nil, errors.New("pasteboard read failed: secret-clip")},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				host := macServiceHost{
 					isForeground: func() bool { return true },
-					run:          func(context.Context, macCommand) macCommandResult { return tc.res },
+					readText:     func(context.Context) ([]byte, error) { return tc.data, tc.err },
 				}
 				got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
 					host.services().ReadClipboardAsync(context.Background(), done)
@@ -220,9 +194,9 @@ func TestMacServiceClipboardReadPolicy(t *testing.T) {
 		runCalls := 0
 		host := macServiceHost{
 			isForeground: func() bool { return false },
-			run: func(context.Context, macCommand) macCommandResult {
+			readText: func(context.Context) ([]byte, error) {
 				runCalls++
-				return macCommandResult{Stdout: []byte("never")}
+				return []byte("never"), nil
 			},
 		}
 		got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
@@ -240,8 +214,8 @@ func TestMacServiceClipboardReadPolicy(t *testing.T) {
 		host := macServiceHost{
 			post:         func(fn func()) { posted <- fn },
 			isForeground: fg.Load,
-			run: func(context.Context, macCommand) macCommandResult {
-				return macCommandResult{Stdout: []byte("sensitive clipboard text")}
+			readText: func(context.Context) ([]byte, error) {
+				return []byte("sensitive clipboard text"), nil
 			},
 		}
 		var got nativeui.ServiceResult
@@ -257,12 +231,12 @@ func TestMacServiceClipboardReadPolicy(t *testing.T) {
 
 func TestMacServiceOpenURLPolicy(t *testing.T) {
 	t.Run("valid urls use double dash separator", func(t *testing.T) {
-		var cmds []macCommand
+		var opened [][]string
 		host := macServiceHost{
 			isForeground: func() bool { return true },
-			run: func(_ context.Context, cmd macCommand) macCommandResult {
-				cmds = append(cmds, cmd)
-				return macCommandResult{}
+			runOpen: func(_ context.Context, args ...string) error {
+				opened = append(opened, args)
+				return nil
 			},
 		}
 		svc := host.services()
@@ -278,9 +252,9 @@ func TestMacServiceOpenURLPolicy(t *testing.T) {
 			if got.Status != nativeui.EffectCompleted || got.Message != "Link handed to the system." || got.Clipboard != nil {
 				t.Fatalf("open %q: got %+v", target, got)
 			}
-			cmd := cmds[len(cmds)-1]
-			if cmd.Path != macOpenPath || !slices.Equal(cmd.Args, []string{"--", target}) {
-				t.Fatalf("open %q command = %+v, want %s -- %s", target, cmd, macOpenPath, target)
+			args := opened[len(opened)-1]
+			if !slices.Equal(args, []string{"--", target}) {
+				t.Fatalf("open %q args = %q, want -- %s", target, args, target)
 			}
 		}
 	})
@@ -289,9 +263,9 @@ func TestMacServiceOpenURLPolicy(t *testing.T) {
 		fgCalls, runCalls := 0, 0
 		host := macServiceHost{
 			isForeground: func() bool { fgCalls++; return true },
-			run: func(context.Context, macCommand) macCommandResult {
+			runOpen: func(context.Context, ...string) error {
 				runCalls++
-				return macCommandResult{}
+				return nil
 			},
 		}
 		svc := host.services()
@@ -334,9 +308,9 @@ func TestMacServiceOpenURLPolicy(t *testing.T) {
 		runCalls := 0
 		host := macServiceHost{
 			isForeground: func() bool { return false },
-			run: func(context.Context, macCommand) macCommandResult {
+			runOpen: func(context.Context, ...string) error {
 				runCalls++
-				return macCommandResult{}
+				return nil
 			},
 		}
 		got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
@@ -351,8 +325,8 @@ func TestMacServiceOpenURLPolicy(t *testing.T) {
 		const secretURL = "https://example.org/auth?token=super-secret-42"
 		host := macServiceHost{
 			isForeground: func() bool { return true },
-			run: func(context.Context, macCommand) macCommandResult {
-				return macCommandResult{Err: errors.New("open failed for " + secretURL)}
+			runOpen: func(context.Context, ...string) error {
+				return errors.New("open failed for " + secretURL)
 			},
 		}
 		got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
@@ -373,7 +347,7 @@ func TestMacServiceOpenURLPolicy(t *testing.T) {
 		host2 := macServiceHost{
 			post:         func(fn func()) { posted <- fn },
 			isForeground: fg.Load,
-			run:          func(context.Context, macCommand) macCommandResult { return macCommandResult{} },
+			runOpen:      func(context.Context, ...string) error { return nil },
 		}
 		var outcome nativeui.ServiceResult
 		host2.services().OpenURLAsync(context.Background(), secretURL, func(res nativeui.ServiceResult) { outcome = res })
@@ -411,15 +385,15 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 				isForeground:     func() bool { return true },
 				clipboardTimeout: 25 * time.Millisecond,
 				openURLTimeout:   25 * time.Millisecond,
-				run: func(ctx context.Context, _ macCommand) macCommandResult {
-					close(started)
-					<-ctx.Done()
-					return macCommandResult{Err: ctx.Err()}
-				},
 			}
+			host = withMacTestWorker(host, func(ctx context.Context) ([]byte, error) {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
 			results := make(chan nativeui.ServiceResult, 1)
 			op.start(host.services(), context.Background(), func(res nativeui.ServiceResult) { results <- res })
-			// Returning before <-started proves the command runs off the UI thread.
+			// Returning before <-started proves the operation runs off the UI thread.
 			select {
 			case <-started:
 			case <-time.After(time.Second):
@@ -436,7 +410,7 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 			workers.Wait()
 		})
 
-		t.Run(op.name+"/owner loss cancels in-flight command", func(t *testing.T) {
+		t.Run(op.name+"/owner loss cancels in-flight work", func(t *testing.T) {
 			started := make(chan struct{})
 			opCtx, cancelOp := context.WithCancel(context.Background())
 			var workers sync.WaitGroup
@@ -445,12 +419,12 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 				isForeground:     func() bool { return true },
 				clipboardTimeout: 5 * time.Second,
 				openURLTimeout:   5 * time.Second,
-				run: func(ctx context.Context, _ macCommand) macCommandResult {
-					close(started)
-					<-ctx.Done()
-					return macCommandResult{Stdout: []byte("must not leak"), Err: ctx.Err()}
-				},
 			}
+			host = withMacTestWorker(host, func(ctx context.Context) ([]byte, error) {
+				close(started)
+				<-ctx.Done()
+				return []byte("must not leak"), ctx.Err()
+			})
 			results := make(chan nativeui.ServiceResult, 1)
 			op.start(host.services(), opCtx, func(res nativeui.ServiceResult) { results <- res })
 			<-started
@@ -466,7 +440,7 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 			workers.Wait()
 		})
 
-		t.Run(op.name+"/window close cancels in-flight command", func(t *testing.T) {
+		t.Run(op.name+"/window close cancels in-flight work", func(t *testing.T) {
 			started := make(chan struct{})
 			winCtx, cancelWin := context.WithCancel(context.Background())
 			var workers sync.WaitGroup
@@ -476,12 +450,12 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 				isForeground:     func() bool { return true },
 				clipboardTimeout: 5 * time.Second,
 				openURLTimeout:   5 * time.Second,
-				run: func(ctx context.Context, _ macCommand) macCommandResult {
-					close(started)
-					<-ctx.Done()
-					return macCommandResult{Stdout: []byte("must not leak"), Err: ctx.Err()}
-				},
 			}
+			host = withMacTestWorker(host, func(ctx context.Context) ([]byte, error) {
+				close(started)
+				<-ctx.Done()
+				return []byte("must not leak"), ctx.Err()
+			})
 			results := make(chan nativeui.ServiceResult, 1)
 			op.start(host.services(), context.Background(), func(res nativeui.ServiceResult) { results <- res })
 			<-started
@@ -503,11 +477,11 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 			cancelOp()
 			host := macServiceHost{
 				isForeground: func() bool { return true },
-				run: func(context.Context, macCommand) macCommandResult {
-					runCalls++
-					return macCommandResult{}
-				},
 			}
+			host = withMacTestWorker(host, func(_ context.Context) ([]byte, error) {
+				runCalls++
+				return nil, nil
+			})
 			got := awaitMacService(t, func(done func(nativeui.ServiceResult)) {
 				op.start(host.services(), opCtx, done)
 			})
@@ -522,10 +496,10 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 			host := macServiceHost{
 				post:         func(fn func()) { posted <- fn },
 				isForeground: func() bool { return true },
-				run: func(context.Context, macCommand) macCommandResult {
-					return macCommandResult{Stdout: []byte("late clipboard text")}
-				},
 			}
+			host = withMacTestWorker(host, func(_ context.Context) ([]byte, error) {
+				return []byte("late clipboard text"), nil
+			})
 			var got nativeui.ServiceResult
 			op.start(host.services(), opCtx, func(res nativeui.ServiceResult) { got = res })
 			deliver := <-posted
@@ -536,6 +510,19 @@ func TestMacServiceOffThreadTimeoutAndCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withMacTestWorker(host macServiceHost, work func(context.Context) ([]byte, error)) macServiceHost {
+	host.readText = work
+	host.writeText = func(ctx context.Context, _ string) error {
+		_, err := work(ctx)
+		return err
+	}
+	host.runOpen = func(ctx context.Context, _ ...string) error {
+		_, err := work(ctx)
+		return err
+	}
+	return host
 }
 
 func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
@@ -577,22 +564,22 @@ func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
 		post:         h.w.post,
 		workers:      &h.w.serviceWorkers,
 		isForeground: fg.Load,
-		env:          func() []string { return []string{"LANG=C"} },
-		run: func(_ context.Context, cmd macCommand) macCommandResult {
+		readText: func(context.Context) ([]byte, error) {
 			mu.Lock()
 			defer mu.Unlock()
-			switch cmd.Path {
-			case macPBCopyPath:
-				clipboard = cmd.Stdin
-				return macCommandResult{}
-			case macPBPastePath:
-				return macCommandResult{Stdout: []byte(clipboard)}
-			case macOpenPath:
-				opened = append(opened, strings.Join(cmd.Args, " "))
-				return macCommandResult{}
-			default:
-				return macCommandResult{Err: errors.New("unexpected command")}
-			}
+			return []byte(clipboard), nil
+		},
+		writeText: func(_ context.Context, text string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			clipboard = text
+			return nil
+		},
+		runOpen: func(_ context.Context, args ...string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			opened = append(opened, strings.Join(args, " "))
+			return nil
 		},
 	}).services()
 
@@ -697,13 +684,12 @@ func TestRunWindowCancelsAndWaitsForMacServices(t *testing.T) {
 		post:         w.post,
 		workers:      &w.serviceWorkers,
 		isForeground: func() bool { return true },
-		env:          func() []string { return []string{"LANG=C"} },
-		run: func(ctx context.Context, _ macCommand) macCommandResult {
+		readText: func(ctx context.Context) ([]byte, error) {
 			close(started)
 			<-ctx.Done()
 			close(cancelled)
 			<-releaseWorker
-			return macCommandResult{Err: ctx.Err()}
+			return nil, ctx.Err()
 		},
 	}).services()
 
@@ -714,7 +700,7 @@ func TestRunWindowCancelsAndWaitsForMacServices(t *testing.T) {
 			view()
 			w.controller.Action(0, "read")
 			<-started
-			// Return immediately to simulate closing the window while pbpaste is in flight.
+			// Return immediately to simulate closing the window while a clipboard read is in flight.
 			return nil
 		})
 	}()
@@ -740,5 +726,89 @@ func TestRunWindowCancelsAndWaitsForMacServices(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for runWindow to finish after releasing worker")
+	}
+}
+
+func TestMacServiceWindowCloseCancelsActiveHandoffAndChecksDraft(t *testing.T) {
+	f := framefixture.NewServices(t)
+	app := nativeframe.App{
+		ID: "service-close-test", Name: "Service Close",
+		Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command,
+	}
+	w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
+	winCtx, cancelWindow := context.WithCancel(context.Background())
+	defer cancelWindow()
+	w.cancelServices = cancelWindow
+	started := make(chan struct{})
+	workerDone := make(chan error, 1)
+	w.services = (macServiceHost{
+		windowCtx: winCtx, post: w.post, workers: &w.serviceWorkers,
+		isForeground:   func() bool { return true },
+		openURLTimeout: 5 * time.Second,
+		runOpen: func(ctx context.Context, _ ...string) error {
+			close(started)
+			<-ctx.Done()
+			workerDone <- ctx.Err()
+			return ctx.Err()
+		},
+	}).services()
+
+	err := w.runWindow(context.Background(), func(_ context.Context, view func() View, updates <-chan struct{}) error {
+		view()
+		w.controller.Edit(0, "body", "unsaved draft")
+		w.controller.Action(0, "open")
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Error("URL handoff did not start")
+			return nil
+		}
+		// Edit during the handoff so the live buffer cannot validate against
+		// the originating action. Cancellation must still release the task.
+		w.controller.Edit(0, "url", "")
+		closed := 0
+		view().Close(func() { closed++ })
+		select {
+		case err := <-workerDone:
+			if !errors.Is(err, context.Canceled) || winCtx.Err() != nil {
+				t.Errorf("handoff ended with %v before window exit", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("ordinary window close did not cancel the handoff")
+			return nil
+		}
+		deadline := time.After(time.Second)
+		for w.asking == nil {
+			select {
+			case <-updates:
+				view()
+			case <-deadline:
+				t.Error("close did not resume the draft check")
+				return nil
+			}
+		}
+		if closed != 0 || len(f.Calls) != 1 || f.Calls[0].Outcome.Status != nativeui.EffectCancelled {
+			t.Errorf("close before draft decision: closed=%d, calls=%+v", closed, f.Calls)
+		}
+		w.askDialog(w.asking).OnCancel()
+		state, _ := w.controller.State(0)
+		if closed != 0 || !state.Dirty || state.Values["body"] != "unsaved draft" || state.Values["url"] != "" {
+			t.Errorf("staying open lost draft: closed=%d, state=%+v", closed, state)
+		}
+		view().Close(func() { closed++ })
+		if w.asking == nil {
+			t.Error("second close skipped the draft decision")
+			return nil
+		}
+		h := &screensHarness{t: t, w: w}
+		h.refresh()
+		h.press("ask-discard")
+		if closed != 1 {
+			t.Errorf("discard closed the window %d times", closed)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

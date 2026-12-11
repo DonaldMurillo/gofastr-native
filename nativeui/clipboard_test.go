@@ -155,7 +155,7 @@ func TestClipboardResultValidation(t *testing.T) {
 	}
 }
 
-func TestClipboardReadAndOpenURLRequireExplicitAction(t *testing.T) {
+func TestClipboardAndOpenURLRequireExplicitAction(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name    string
@@ -164,6 +164,18 @@ func TestClipboardReadAndOpenURLRequireExplicitAction(t *testing.T) {
 		{
 			name:    "clipboard-read",
 			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+		},
+		{
+			name:    "clipboard-write",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite, Text: "replacement"}},
+		},
+		{
+			name:    "clipboard-clear",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite}},
+		},
+		{
+			name:    "legacy-clipboard-write",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Text: "replacement"}},
 		},
 		{
 			name:    "open-url",
@@ -236,7 +248,7 @@ func TestClipboardReadAndOpenURLRequireExplicitAction(t *testing.T) {
 			}
 			settle.Kind = "complete"
 			chainedReply := serviceCommand(t, ctx, runtime, settle)
-			if chainedReply.Error == nil || chainedReply.Error.Code != "invalid_request" || chainedReply.ServiceID != "" {
+			if chainedReply.Error == nil || chainedReply.Error.Code != "invalid_request" || chainedReply.ServiceID != "" || (chainedReply.Response != nil && chainedReply.Response.Service != nil) {
 				t.Fatalf("expected invalid_request for continuation-chained %s, got %+v", tc.name, chainedReply)
 			}
 		})

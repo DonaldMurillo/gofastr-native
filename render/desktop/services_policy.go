@@ -3,9 +3,8 @@ package desktop
 import (
 	"bytes"
 	"context"
-	"io"
+	"errors"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -18,30 +17,13 @@ import (
 )
 
 const (
-	macPBCopyPath       = "/usr/bin/pbcopy"
-	macPBPastePath      = "/usr/bin/pbpaste"
 	macOpenPath         = "/usr/bin/open"
 	macClipboardTimeout = 2 * time.Second
 	macOpenURLTimeout   = 5 * time.Second
-	macClipboardLocale  = "LANG=en_US.UTF-8"
 	msgServiceOwnerLost = "The window that requested the service closed or became unavailable."
 )
 
-// macCommand describes one bounded external command run by the macOS GPU
-// desktop service adapter.
-type macCommand struct {
-	Path      string
-	Args      []string
-	Env       []string
-	Stdin     string
-	MaxOutput int
-}
-
-type macCommandResult struct {
-	Stdout    []byte
-	Truncated bool
-	Err       error
-}
+var errMacClipboardTooLarge = errors.New("clipboard text exceeds 64 KiB")
 
 // macServiceHost wires clipboard/v1 (read, write) and open-url/v1 (open) for
 // the macOS GPU renderer. Keeping the policy in a portable file lets Linux and
@@ -52,8 +34,9 @@ type macServiceHost struct {
 	post             func(func())
 	workers          *sync.WaitGroup
 	isForeground     func() bool
-	run              func(context.Context, macCommand) macCommandResult
-	env              func() []string
+	readText         func(context.Context) ([]byte, error)
+	writeText        func(context.Context, string) error
+	runOpen          func(context.Context, ...string) error
 	clipboardTimeout time.Duration
 	openURLTimeout   time.Duration
 }
@@ -75,16 +58,14 @@ func (h macServiceHost) readClipboard(opCtx context.Context, answer func(nativeu
 		answer(nativeui.ServiceResult{Status: nativeui.EffectDenied, Message: "Activate the app window to read the clipboard."})
 		return
 	}
-	env := h.clipboardEnv()
 	h.launch(func() {
-		cmdCtx, cancel := deriveServiceContext(h.windowCtx, opCtx, h.clipboardLimit())
+		clipboardCtx, cancel := deriveServiceContext(h.windowCtx, opCtx, h.clipboardLimit())
 		defer cancel()
-		res := h.runner()(cmdCtx, macCommand{
-			Path:      macPBPastePath,
-			Env:       env,
-			MaxOutput: sharing.MaxTextBytes,
-		})
-		outcome := interpretMacClipboardRead(h.windowCtx, opCtx, res)
+		data, err := h.readText(clipboardCtx)
+		if err == nil {
+			err = clipboardCtx.Err()
+		}
+		outcome := interpretMacClipboardRead(h.windowCtx, opCtx, data, err)
 		h.deliver(func() {
 			if serviceCancelled(h.windowCtx, opCtx) {
 				answer(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: msgServiceOwnerLost})
@@ -112,16 +93,14 @@ func (h macServiceHost) writeClipboard(opCtx context.Context, text string, answe
 		answer(nativeui.ServiceResult{Status: nativeui.EffectDenied, Message: "Activate the app window to write to the clipboard."})
 		return
 	}
-	env := h.clipboardEnv()
 	h.launch(func() {
-		cmdCtx, cancel := deriveServiceContext(h.windowCtx, opCtx, h.clipboardLimit())
+		clipboardCtx, cancel := deriveServiceContext(h.windowCtx, opCtx, h.clipboardLimit())
 		defer cancel()
-		res := h.runner()(cmdCtx, macCommand{
-			Path:  macPBCopyPath,
-			Env:   env,
-			Stdin: text,
-		})
-		outcome := interpretMacClipboardWrite(h.windowCtx, opCtx, text == "", res)
+		err := h.writeText(clipboardCtx, text)
+		if err == nil {
+			err = clipboardCtx.Err()
+		}
+		outcome := interpretMacClipboardWrite(h.windowCtx, opCtx, text == "", err)
 		h.deliver(func() {
 			if serviceCancelled(h.windowCtx, opCtx) {
 				answer(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: msgServiceOwnerLost})
@@ -148,11 +127,8 @@ func (h macServiceHost) openURL(opCtx context.Context, rawURL string, answer fun
 	h.launch(func() {
 		cmdCtx, cancel := deriveServiceContext(h.windowCtx, opCtx, h.openURLLimit())
 		defer cancel()
-		res := h.runner()(cmdCtx, macCommand{
-			Path: macOpenPath,
-			Args: []string{"--", rawURL},
-		})
-		outcome := interpretMacOpenURL(h.windowCtx, opCtx, res)
+		err := h.runOpen(cmdCtx, "--", rawURL)
+		outcome := interpretMacOpenURL(h.windowCtx, opCtx, err)
 		h.deliver(func() {
 			if serviceCancelled(h.windowCtx, opCtx) {
 				answer(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: msgServiceOwnerLost})
@@ -173,20 +149,20 @@ func validateMacClipboardText(text string) string {
 	return ""
 }
 
-func interpretMacClipboardRead(windowCtx, opCtx context.Context, res macCommandResult) nativeui.ServiceResult {
+func interpretMacClipboardRead(windowCtx, opCtx context.Context, data []byte, err error) nativeui.ServiceResult {
 	if serviceCancelled(windowCtx, opCtx) {
 		return nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: msgServiceOwnerLost}
 	}
-	if res.Truncated || len(res.Stdout) > sharing.MaxTextBytes {
+	if errors.Is(err, errMacClipboardTooLarge) || len(data) > sharing.MaxTextBytes {
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Clipboard text exceeds 64 KiB."}
 	}
-	if res.Err != nil {
+	if err != nil {
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not read text from the clipboard."}
 	}
-	if bytes.IndexByte(res.Stdout, 0) >= 0 || !utf8.Valid(res.Stdout) {
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard contains invalid text."}
 	}
-	text := string(res.Stdout)
+	text := string(data)
 	message := "Read text from the clipboard."
 	if text == "" {
 		message = "The clipboard text is empty."
@@ -198,11 +174,11 @@ func interpretMacClipboardRead(windowCtx, opCtx context.Context, res macCommandR
 	}
 }
 
-func interpretMacClipboardWrite(windowCtx, opCtx context.Context, clear bool, res macCommandResult) nativeui.ServiceResult {
+func interpretMacClipboardWrite(windowCtx, opCtx context.Context, clear bool, err error) nativeui.ServiceResult {
 	if serviceCancelled(windowCtx, opCtx) {
 		return nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: msgServiceOwnerLost}
 	}
-	if res.Err != nil {
+	if err != nil {
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not write to the clipboard."}
 	}
 	message := "Copied to the clipboard."
@@ -212,11 +188,11 @@ func interpretMacClipboardWrite(windowCtx, opCtx context.Context, clear bool, re
 	return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message}
 }
 
-func interpretMacOpenURL(windowCtx, opCtx context.Context, res macCommandResult) nativeui.ServiceResult {
+func interpretMacOpenURL(windowCtx, opCtx context.Context, err error) nativeui.ServiceResult {
 	if serviceCancelled(windowCtx, opCtx) {
 		return nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: msgServiceOwnerLost}
 	}
-	if res.Err != nil {
+	if err != nil {
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."}
 	}
 	return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."}
@@ -224,21 +200,6 @@ func interpretMacOpenURL(windowCtx, opCtx context.Context, res macCommandResult)
 
 func (h macServiceHost) foreground() bool {
 	return h.isForeground != nil && h.isForeground()
-}
-
-func (h macServiceHost) runner() func(context.Context, macCommand) macCommandResult {
-	if h.run != nil {
-		return h.run
-	}
-	return execMacCommand
-}
-
-func (h macServiceHost) clipboardEnv() []string {
-	var base []string
-	if h.env != nil {
-		base = h.env()
-	}
-	return macClipboardEnv(base)
 }
 
 func (h macServiceHost) clipboardLimit() time.Duration {
@@ -275,19 +236,6 @@ func (h macServiceHost) deliver(done func()) {
 	done()
 }
 
-// macClipboardEnv forces UTF-8 locale variables for pbcopy and pbpaste,
-// stripping inherited locale overrides that would switch them away from UTF-8.
-func macClipboardEnv(environ []string) []string {
-	env := make([]string, 0, len(environ)+1)
-	for _, entry := range environ {
-		if strings.HasPrefix(entry, "LANG=") || strings.HasPrefix(entry, "LC_ALL=") || strings.HasPrefix(entry, "LC_CTYPE=") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return append(env, macClipboardLocale)
-}
-
 func serviceCancelled(windowCtx, opCtx context.Context) bool {
 	return (windowCtx != nil && windowCtx.Err() != nil) || (opCtx != nil && opCtx.Err() != nil)
 }
@@ -301,6 +249,9 @@ func deriveServiceContext(windowCtx, opCtx context.Context, timeout time.Duratio
 	var stop func() bool
 	if opCtx != nil {
 		stop = context.AfterFunc(opCtx, cancel)
+		if opCtx.Err() != nil {
+			cancel()
+		}
 	}
 	return ctx, func() {
 		if stop != nil {
@@ -310,40 +261,8 @@ func deriveServiceContext(windowCtx, opCtx context.Context, timeout time.Duratio
 	}
 }
 
-func execMacCommand(ctx context.Context, spec macCommand) macCommandResult {
-	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
+func execMacOpen(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, macOpenPath, args...)
 	cmd.WaitDelay = 250 * time.Millisecond
-	cmd.Stdin = strings.NewReader(spec.Stdin)
-	cmd.Stderr = io.Discard
-	if len(spec.Env) != 0 {
-		cmd.Env = spec.Env
-	}
-	if spec.MaxOutput <= 0 {
-		cmd.Stdout = io.Discard
-		return macCommandResult{Err: cmd.Run()}
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return macCommandResult{Err: err}
-	}
-	if err := cmd.Start(); err != nil {
-		return macCommandResult{Err: err}
-	}
-	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(spec.MaxOutput)+1))
-	if len(data) > spec.MaxOutput {
-		_ = stdout.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-		return macCommandResult{Truncated: true}
-	}
-	waitErr := cmd.Wait()
-	if readErr != nil {
-		return macCommandResult{Err: readErr}
-	}
-	if waitErr != nil {
-		return macCommandResult{Err: waitErr}
-	}
-	return macCommandResult{Stdout: data}
+	return cmd.Run()
 }

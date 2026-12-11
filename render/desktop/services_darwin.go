@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"os"
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -22,16 +21,19 @@ func platformServices(post func(func())) nativeframe.DesktopServices {
 }
 
 func platformServicesContext(ctx context.Context, post func(func()), workers *sync.WaitGroup) nativeframe.DesktopServices {
+	board := darwinPasteboard("com.apple.pasteboard.clipboard")
 	return (macServiceHost{
 		windowCtx:    ctx,
 		post:         post,
 		workers:      workers,
 		isForeground: darwinWindowForeground,
-		run:          execMacCommand,
-		env:          os.Environ,
+		readText:     board.readText,
+		writeText:    board.writeText,
+		runOpen:      execMacOpen,
 	}).services()
 }
 
+// darwinWindowForeground is called from the GPU game thread.
 func darwinWindowForeground() bool {
 	foreground := false
 	ebiten.RunOnMainThread(func() {

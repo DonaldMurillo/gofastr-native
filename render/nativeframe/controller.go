@@ -201,6 +201,8 @@ type Controller struct {
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
+	// A close request takes priority over navigation queued during a service.
+	closeAfterService func()
 	// sheetAt is the stack index of the first screen in the sheet, or -1
 	// when no sheet is open. Screens from sheetAt up are in the sheet.
 	sheetAt int
@@ -359,7 +361,7 @@ func (c *Controller) Shutdown() error {
 			err = errors.New(message)
 		}
 	}
-	c.stack, c.waiting = nil, nil
+	c.stack, c.waiting, c.closeAfterService = nil, nil, nil
 	if c.appStarted {
 		err = errors.Join(err, c.app.Stop())
 	}
@@ -689,12 +691,21 @@ func (c *Controller) Close(proceed func()) {
 }
 
 // CloseWithCancel also reports when the close was blocked or declined.
-// Text recognition in progress is cancelled first and the close resumes
-// when it ends.
+// Text recognition and active async clipboard or URL work are cancelled
+// first. The close resumes once the service settles.
 func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
+		return
+	}
+	if c.closeAfterService != nil {
+		return
+	}
+	if c.cancelService != nil {
+		c.closeAfterService = func() { c.CloseWithCancel(proceed, cancelled) }
+		c.waiting = nil
+		c.cancelService()
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1885,7 +1896,10 @@ func (c *Controller) begin(status string) {
 func (c *Controller) finish(status string) {
 	c.busy, c.status = false, status
 	c.changed()
-	if next := c.waiting; next != nil {
+	if closeWindow := c.closeAfterService; closeWindow != nil {
+		c.closeAfterService, c.waiting = nil, nil
+		closeWindow()
+	} else if next := c.waiting; next != nil {
 		c.waiting = nil
 		next()
 	}

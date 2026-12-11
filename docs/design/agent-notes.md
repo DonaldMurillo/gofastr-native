@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - macOS GPU clipboard types and window close
+- Scope: macOS GPU clipboard and URL services.
+- Trigger: the pasteboard can synthesize UTF-8 from RTF, and returning from the window loop bypasses the normal close request.
+- Approach: use Pasteboard Manager flavor flags to require original plain text, and cancel the active service before resuming the draft check.
+- Evidence: the private pasteboard test covers RTF-only and EPS-only reads and plain-text writes with both headers. The GPU view close test blocks a URL runner and checks cancellation and draft retention.
+- Next time: test the actual pasteboard representation and call the view's close handler while the service is still running.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

@@ -231,15 +231,24 @@ selection. The standard Edit menu continues to use AppKit's responder chain.
 
 The macOS GPU renderer (`render/desktop`) advertises the same `clipboard/v1`
 (`read`, `write`) and `open-url/v1` (`open`) operations over the shared
-`render/nativeframe` controller. Before running a command, it checks that the
-GPU window is active, key, and visible (`EffectDenied` when not foreground).
-Clipboard writes validate bounded UTF-8 without NUL up to 64 KiB and invoke
-`/usr/bin/pbcopy` with `LANG=en_US.UTF-8`; reads invoke `/usr/bin/pbpaste` with
-a 64 KiB output cap and reject oversized, NUL-containing, or non-UTF-8 bytes
-without returning a payload, cancelling if focus is lost before delivery.
-External links validate strictly via `device/links` and invoke
-`/usr/bin/open -- <url>` off the UI thread with bounded timeouts, redacted
-errors, and `EffectCancelled` on window close or owner loss.
+`render/nativeframe` controller. Clipboard reads, writes and clears and
+external URL opens require a direct screen action. Continuations and file
+drops cannot admit these requests. The GPU window must be active, key and
+visible to start an operation.
+
+Clipboard operations use the system pasteboard's `public.utf8-plain-text`
+representation. Reads require an original plain-text representation and
+reject missing, system-translated, oversized, NUL-containing or invalid UTF-8
+text without returning a payload. Reads cancel if focus is lost before
+delivery. Writes validate up to 64 KiB of UTF-8 without NUL and publish that
+type regardless of text prefixes. An empty write clears the pasteboard.
+
+External links validate through `device/links` and invoke
+`/usr/bin/open -- <url>` off the UI thread with a timeout and redacted errors.
+A close request cancels the pending operation and settles the result before
+running the usual keep-or-discard draft checks. Clipboard workers check
+cancellation around synchronous pasteboard calls and suppress a result
+after owner loss.
 
 ### AppKit text sharing
 
