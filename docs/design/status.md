@@ -39,16 +39,20 @@ without prompting, and `Passkeys.java` refuses any request whose `rp.id` or
 Manager. Challenge issuance and WebAuthn verification remain strictly with the
 Go application. Sensitive `RequestJSON` and `ResponseJSON` payloads are
 withheld from unadmitted replies, traces, error messages, and post-settlement
-replay records. See [passkeys](../passkeys.md).
+replay records. Credential Manager receives the original request in the full
+bundle for the selected provider. Its candidate query carries the subtype,
+validated relying party ID, and a fixed placeholder challenge for sign-in.
+See [passkeys](../passkeys.md).
 
 Go tests cover `device/passkeys` validation, `nativeui` request validation
 wiring, discovery, non-committing action and continuation guards, and
 sensitive-payload redaction across first replies and replays (`action`,
 `file-result`, `respond`, and `service-result`). SDK-free CLI tests cover
 `--android-passkeys-rp-id` flag validation, native activity template opt-in,
-and inspect-profile alignment. Controlled JVM tests cover opt-in advertisement
-gating (configured vs unconfigured, API 33 vs API 34+), RP ID mismatch refusal,
-`create` and `sign-in` bundle contracts, error mapping, `CancellationSignal`
+and inspect-profile alignment. Controlled JVM tests cover the activity's hello
+after extension discovery, including absent configuration or Credential Manager,
+API-level gating, RP ID mismatch refusal, redaction in candidate queries and
+exact forwarding in full request bundles, error mapping, `CancellationSignal`
 teardown and stale-callback fencing, `Services` admission gating, and
 legacy-hello fallback. The native Android renderer compiled against the Android
 SDK and generated Go bindings. Android 14+ device/emulator Credential Manager

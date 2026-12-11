@@ -93,6 +93,11 @@ Treat both `RequestJSON` (challenges and user handles) and `ResponseJSON`
   refused. `ServiceResult.Passkey` is fingerprinted by SHA-256 for idempotency
   and never retained in session replay records, trace events, inspect snapshots,
   or validation error messages.
+- Android Credential Manager candidate queries contain the public-key subtype
+  and the validated relying party ID. Sign-in queries also include a fixed
+  placeholder challenge for provider parsers. The original options, including
+  the real challenge, account details, and credential IDs, go in the full
+  request bundle for the selected provider.
 - Native Android maps provider exceptions to generic non-sensitive messages
   (`cancelled` for user cancellation or interruption, `unsupported` when no
   provider or passkey is available, and `failed` for all other errors) without
@@ -163,10 +168,10 @@ the main thread (or drops settlement on teardown).
   across traces, errors, first replies, and replay records.
 - SDK-free CLI tests cover `--android-passkeys-rp-id` flag validation, native
   Android template generation, and inspect-profile alignment.
-- Controlled JVM tests and Android SDK compilation checks cover
-  `Passkeys.java` opt-in advertisement gating (configured vs unconfigured, API
-  33 vs API 34+), RP ID mismatch refusal without calling Credential Manager,
-  `create` and `sign-in` bundle contracts, exception mapping,
+- Controlled JVM tests cover the activity's hello after extension discovery for
+  builds with and without configured RP IDs and with Credential Manager absent.
+  They also cover API-level gating, RP ID mismatch refusal, candidate query
+  redaction, byte-for-byte forwarding in full request bundles, exception mapping,
   `CancellationSignal` lifecycle and stale-callback fencing, `Services`
   admission gating, and legacy-hello compatibility.
 - Android 14+ device/emulator Credential Manager UI, Digital Asset Links

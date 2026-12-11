@@ -97,7 +97,8 @@ final class Passkeys {
         }
         String requestJson = request.optString("requestJSON");
         JSONObject options = parseJsonObject(requestJson, MAX_REQUEST_JSON_BYTES);
-        if (options == null || !matchesAllowedRPID(operation, options)) {
+        String rpId = options == null ? null : relyingPartyID(operation, options);
+        if (rpId == null || !allowedRPIDs.contains(rpId)) {
             callback.accept(Services.outcome("failed", "The passkey request is invalid."));
             return;
         }
@@ -116,11 +117,11 @@ final class Passkeys {
         }
         try {
             if (CREATE.equals(operation)) {
-                Api34.create(host, requestJson, signal, mainExecutor,
+                Api34.create(host, requestJson, rpId, signal, mainExecutor,
                         responseJson -> finish(token, completed(responseJson)),
                         errorOutcome -> finish(token, errorOutcome));
             } else {
-                Api34.signIn(host, requestJson, signal, mainExecutor,
+                Api34.signIn(host, requestJson, rpId, signal, mainExecutor,
                         responseJson -> finish(token, completed(responseJson)),
                         errorOutcome -> finish(token, errorOutcome));
             }
@@ -182,15 +183,11 @@ final class Passkeys {
         return JSON.object("status", "completed", "passkey", JSON.object("responseJSON", responseJson));
     }
 
-    private boolean matchesAllowedRPID(String operation, JSONObject options) {
-        String rpId;
+    private static String relyingPartyID(String operation, JSONObject options) {
         if (CREATE.equals(operation)) {
-            JSONObject rp = options.optJSONObject("rp");
-            rpId = exactString(rp, "id");
-        } else {
-            rpId = exactString(options, "rpId");
+            return exactString(options.optJSONObject("rp"), "id");
         }
-        return rpId != null && allowedRPIDs.contains(rpId);
+        return exactString(options, "rpId");
     }
 
     private static String exactString(JSONObject object, String key) {
@@ -222,11 +219,14 @@ final class Passkeys {
 
     // Keep API 34 CredentialManager and API 31 OutcomeReceiver references behind the SDK check.
     private static final class Api34 {
+        // Some providers parse a challenge during sign-in discovery. Use 16 zero bytes there.
+        private static final String QUERY_CHALLENGE = "AAAAAAAAAAAAAAAAAAAAAA";
+
         static CredentialManager manager(Context context) {
             return context.getSystemService(CredentialManager.class);
         }
 
-        static void create(Activity host, String requestJson, CancellationSignal signal, Executor executor,
+        static void create(Activity host, String requestJson, String rpId, CancellationSignal signal, Executor executor,
                 Consumer<String> onSuccess, Consumer<JSONObject> onError) {
             CredentialManager manager = manager(host);
             if (manager == null) {
@@ -238,7 +238,7 @@ final class Passkeys {
             credentialData.putString(BUNDLE_KEY_REQUEST_JSON, requestJson);
             Bundle candidateQueryData = new Bundle();
             candidateQueryData.putString(BUNDLE_KEY_SUBTYPE, SUBTYPE_CREATE_REQUEST);
-            candidateQueryData.putString(BUNDLE_KEY_REQUEST_JSON, requestJson);
+            candidateQueryData.putString(BUNDLE_KEY_REQUEST_JSON, JSON.object("rp", JSON.object("id", rpId)).toString());
             CreateCredentialRequest request = new CreateCredentialRequest.Builder(
                     TYPE_PUBLIC_KEY_CREDENTIAL, credentialData, candidateQueryData)
                     .setAlwaysSendAppInfoToProvider(true)
@@ -256,7 +256,7 @@ final class Passkeys {
                     });
         }
 
-        static void signIn(Activity host, String requestJson, CancellationSignal signal, Executor executor,
+        static void signIn(Activity host, String requestJson, String rpId, CancellationSignal signal, Executor executor,
                 Consumer<String> onSuccess, Consumer<JSONObject> onError) {
             CredentialManager manager = manager(host);
             if (manager == null) {
@@ -268,7 +268,7 @@ final class Passkeys {
             retrievalData.putString(BUNDLE_KEY_REQUEST_JSON, requestJson);
             Bundle candidateQueryData = new Bundle();
             candidateQueryData.putString(BUNDLE_KEY_SUBTYPE, SUBTYPE_GET_OPTION);
-            candidateQueryData.putString(BUNDLE_KEY_REQUEST_JSON, requestJson);
+            candidateQueryData.putString(BUNDLE_KEY_REQUEST_JSON, JSON.object("rpId", rpId, "challenge", QUERY_CHALLENGE).toString());
             CredentialOption option = new CredentialOption.Builder(
                     TYPE_PUBLIC_KEY_CREDENTIAL, retrievalData, candidateQueryData)
                     .build();
