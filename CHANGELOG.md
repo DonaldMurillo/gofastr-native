@@ -21,11 +21,30 @@ This repository holds two Go modules, tagged separately:
   thermal reads remain unadvertised on Windows. See
   [device information](docs/deviceinfo.md) and
   [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Trusted iOS WKWebView screens now discover per-operation service support
+  through `gofastrServices` and can invoke additional `GofastrServiceRunner`
+  services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
+  (`info`, `battery`), opt-in `calendar/v1` (`status`, `add`, `read`, `edit`,
+  `calendars`, `update`, `delete`), and opt-in `location/v1` (`status`,
+  `authorize`, `current`, `track`), alongside explicit operation lists for
+  `notifications/v1`, `sharing/v1`, `clipboard/v1`, and `contacts/v1`. iOS
+  WebView builds now accept `--calendar --calendar-usage` and
+  `--location --location-usage`. `iap/v1` and UIKit-only services remain
+  explicitly refused. See
+  [iOS WebView native services](docs/webview-hosting.md#ios-native-services).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
   change subscriptions (`observe`) remain native Android only. See
   [network status](docs/network-status.md).
+- Native Android builds can opt into multi-page camera document scanning with
+  `--android-document-scan` (requires `--renderer native` and enabled camera
+  access). Go screens discover `scan-document` under `files/v1`, request up to
+  8 pages and 16 MiB via `files.DocumentScan`, and receive a validated PDF
+  `files.Handle` through the private stream bridge. The Gallery's **Device →
+  Scan document** exercises the workflow. See
+  [document scanning](docs/android.md#document-scanning) and
+  [typed file services](docs/files-services.md#scan-documents-on-android).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
