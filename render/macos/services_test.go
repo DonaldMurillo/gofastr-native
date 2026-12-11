@@ -103,7 +103,7 @@ func checkServiceWiring(in dir: URL) throws {
             let caps = hello["capabilities"] as! [String: String]
             expect(caps["clipboard/v1"] == "available" && caps["open-url/v1"] == "available" && caps["sharing/v1"] == "available",
                    "AppKit advertises text clipboard and external links")
-            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]],
+            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]],
                    "only the supported operations are advertised")
             return try reply(["connection": "conn"])
         case "open":
@@ -311,5 +311,385 @@ func checkServiceHistoryRenewal(in dir: URL) throws {
     let save = log.matching("action").last!
     expect(save["instance"] as? String == "form-2" && save["values"] as? [String: String] == ["body": "Unsaved draft"],
            "Save uses the renewed instance and the current draft")
+}
+
+func makeTestBitmap(width: Int, height: Int, noisy: Bool = false) -> CGImage {
+    let bytesPerRow = width * 4
+    var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+    if noisy {
+        var state: UInt64 = 0x1234_5678_9ABC_DEF0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            pixels[index] = UInt8(truncatingIfNeeded: state >> 56)
+            pixels[index + 1] = UInt8(truncatingIfNeeded: state >> 48)
+            pixels[index + 2] = UInt8(truncatingIfNeeded: state >> 40)
+            pixels[index + 3] = 255
+        }
+    } else {
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = y * bytesPerRow + x * 4
+                pixels[offset] = UInt8((x * 53 + y * 17) & 0xFF)
+                pixels[offset + 1] = UInt8((x * 19 + y * 83) & 0xFF)
+                pixels[offset + 2] = 180
+                pixels[offset + 3] = 255
+            }
+        }
+    }
+    let provider = CGDataProvider(data: Data(pixels) as CFData)!
+    return CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: bytesPerRow,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )!
+}
+
+func encodeTestImage(_ image: CGImage, type: UTType) -> Data {
+    let output = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, image, nil)
+    expect(CGImageDestinationFinalize(destination), "encode test image as \(type.identifier)")
+    return output as Data
+}
+
+func testCRC32(_ slice: ArraySlice<UInt8>) -> UInt32 {
+    var crc: UInt32 = 0xFFFF_FFFF
+    for byte in slice {
+        var value = (crc ^ UInt32(byte)) & 0xFF
+        for _ in 0..<8 {
+            value = (value & 1) != 0 ? (0xEDB88320 ^ (value >> 1)) : (value >> 1)
+        }
+        crc = value ^ (crc >> 8)
+    }
+    return crc ^ 0xFFFF_FFFF
+}
+
+func corruptIDATKeepingCRC(_ png: Data) -> Data {
+    var bytes = [UInt8](png)
+    func uint32BE(_ index: Int) -> UInt32 {
+        (UInt32(bytes[index]) << 24) | (UInt32(bytes[index + 1]) << 16) |
+        (UInt32(bytes[index + 2]) << 8) | UInt32(bytes[index + 3])
+    }
+    var offset = 8
+    while offset + 12 <= bytes.count {
+        let length = Int(uint32BE(offset))
+        let typeStart = offset + 4
+        let dataStart = offset + 8
+        let crcStart = dataStart + length
+        if uint32BE(typeStart) == 0x49444154, length > 4 {
+            bytes[dataStart] ^= 0xFF
+            bytes[dataStart + 1] ^= 0xFF
+            let crc = testCRC32(bytes[typeStart..<crcStart])
+            bytes[crcStart] = UInt8((crc >> 24) & 0xFF)
+            bytes[crcStart + 1] = UInt8((crc >> 16) & 0xFF)
+            bytes[crcStart + 2] = UInt8((crc >> 8) & 0xFF)
+            bytes[crcStart + 3] = UInt8(crc & 0xFF)
+            return Data(bytes)
+        }
+        offset = crcStart + 4
+    }
+    expect(false, "PNG fixture had no IDAT chunk")
+    return Data()
+}
+
+func checkClipboardImageServices() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    var pasteboardRequests = 0
+    let services = MacDesktopServices(pasteboard: { pasteboardRequests += 1; return board }, openURL: { _ in false })
+    func perform(_ object: [String: Any]) throws -> MacServiceOutcome {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return services.perform(try JSONDecoder().decode(MacServiceRequest.self, from: data))
+    }
+    func writeImage(_ data: String, mediaType: String = "image/png") throws -> MacServiceOutcome {
+        try perform(["clipboard": ["operation": "write-image", "image": ["mediaType": mediaType, "data": data]]])
+    }
+    func readImage() throws -> MacServiceOutcome {
+        try perform(["clipboard": ["operation": "read-image"]])
+    }
+
+    let samplePNG = encodeTestImage(makeTestBitmap(width: 2, height: 3), type: .png)
+    let maxSidePNG = encodeTestImage(makeTestBitmap(width: 2048, height: 1), type: .png)
+    let widePNG = encodeTestImage(makeTestBitmap(width: 2049, height: 1), type: .png)
+    let tallPNG = encodeTestImage(makeTestBitmap(width: 1, height: 2049), type: .png)
+    let hugePNG = encodeTestImage(makeTestBitmap(width: 700, height: 700, noisy: true), type: .png)
+    expect(hugePNG.count > (1 << 20), "noisy 700x700 PNG fixture exceeds 1 MiB (\(hugePNG.count) bytes)")
+    let sampleTIFF = encodeTestImage(makeTestBitmap(width: 4, height: 5), type: .tiff)
+    let wideTIFF = encodeTestImage(makeTestBitmap(width: 2049, height: 1), type: .tiff)
+
+    // Empty, text-only, and non-image clipboards return unsupported without payload.
+    board.clearContents()
+    let emptyRead = try readImage()
+    expect(emptyRead.status == .unsupported && emptyRead.wire["clipboard"] == nil, "empty clipboard returns unsupported for read-image")
+    expect(board.setString("only text", forType: .string), "seed text only")
+    let textOnlyRead = try readImage()
+    expect(textOnlyRead.status == .unsupported && textOnlyRead.wire["clipboard"] == nil, "text-only clipboard returns unsupported for read-image")
+    board.clearContents()
+    expect(board.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("dev.gofastr.binary")), "seed non-image custom UTI")
+    let customRead = try readImage()
+    expect(customRead.status == .unsupported && customRead.wire["clipboard"] == nil, "non-image UTI returns unsupported for read-image")
+
+    // Exact PNG round trip (write-image -> read-image) and max dimension boundary.
+    let writeOK = try writeImage(samplePNG.base64EncodedString())
+    expect(writeOK.status == .completed && writeOK.wire["clipboard"] == nil && board.data(forType: .png) == samplePNG,
+           "write-image writes exact PNG bytes to public.png")
+    let readOK = try readImage()
+    let readImageWire = (readOK.wire["clipboard"] as? [String: Any])?["image"] as? [String: String]
+    expect(readOK.status == .completed && readOK.clipboardImage?.data == samplePNG &&
+           readImageWire == ["mediaType": "image/png", "data": samplePNG.base64EncodedString()] &&
+           (readOK.wire["clipboard"] as? [String: Any])?["text"] == nil,
+           "read-image returns exact PNG bytes in typed wire shape")
+
+    expect(try writeImage(maxSidePNG.base64EncodedString()).status == .completed, "2048x1 PNG writes cleanly")
+    expect(try readImage().clipboardImage?.data == maxSidePNG, "2048x1 PNG reads back identically")
+
+    // Padded PNG on pasteboard trims trailing bytes after IEND on read.
+    board.clearContents()
+    var paddedPNG = samplePNG
+    paddedPNG.append(contentsOf: [0, 0, 7])
+    expect(board.setData(paddedPNG, forType: .png), "seed padded PNG")
+    expect(try readImage().clipboardImage?.data == samplePNG, "read-image trims trailing padding after IEND")
+
+    // When both PNG and TIFF are present, PNG takes precedence without re-encoding.
+    board.clearContents()
+    expect(board.setData(samplePNG, forType: .png) && board.setData(sampleTIFF, forType: .tiff), "seed both PNG and TIFF")
+    expect(try readImage().clipboardImage?.data == samplePNG, "PNG takes precedence over TIFF")
+
+    // TIFF-only pasteboard item converts to bounded PNG.
+    board.clearContents()
+    expect(board.setData(sampleTIFF, forType: .tiff), "seed TIFF only")
+    let tiffRead = try readImage()
+    expect(tiffRead.status == .completed && tiffRead.clipboardImage?.mediaType == "image/png", "TIFF converts to PNG")
+    let tiffPNG = tiffRead.clipboardImage!.data
+    let tiffSource = CGImageSourceCreateWithData(tiffPNG as CFData, nil)!
+    let tiffProps = CGImageSourceCopyPropertiesAtIndex(tiffSource, 0, nil) as! [CFString: Any]
+    expect(CGImageSourceGetType(tiffSource) == UTType.png.identifier as CFString &&
+           tiffProps[kCGImagePropertyPixelWidth] as? Int == 4 &&
+           tiffProps[kCGImagePropertyPixelHeight] as? Int == 5,
+           "converted TIFF PNG preserves exact 4x5 dimensions")
+
+    // Oversized or corrupt TIFF is rejected cleanly.
+    board.clearContents()
+    expect(board.setData(wideTIFF, forType: .tiff), "seed oversized TIFF")
+    let wideTIFFRead = try readImage()
+    expect(wideTIFFRead.status == .failed && wideTIFFRead.wire["clipboard"] == nil, "oversized TIFF fails without payload")
+    board.clearContents()
+    expect(board.setData(Data("not a tiff".utf8), forType: .tiff), "seed corrupt TIFF")
+    expect(try readImage().status == .failed, "corrupt TIFF fails")
+
+    // Oversized, corrupt, truncated, or non-PNG data under public.png fails cleanly on read-image.
+    var badCRCPNG = samplePNG
+    badCRCPNG[badCRCPNG.count - 1] ^= 1
+    let corruptZlibPNG = corruptIDATKeepingCRC(samplePNG)
+    let truncatedPNG = samplePNG.prefix(samplePNG.count - 13)
+    for invalidPNG in [hugePNG, widePNG, tallPNG, badCRCPNG, corruptZlibPNG, Data(truncatedPNG), Data("not a png".utf8), Data()] {
+        board.clearContents()
+        expect(board.setData(invalidPNG, forType: .png), "seed invalid PNG on pasteboard")
+        let result = try readImage()
+        expect(result.status == .failed && result.wire["clipboard"] == nil, "invalid/oversized read-image fails cleanly")
+    }
+
+    // Seed sentinel text; every invalid write-image or malformed request must fail WITHOUT touching the pasteboard!
+    board.clearContents()
+    expect(board.setString("sentinel text", forType: .string), "seed sentinel text")
+    let sentinelChangeCount = board.changeCount
+    let requestsBefore = pasteboardRequests
+
+    let invalidWrites: [(String, String)] = [
+        ("image/jpeg", samplePNG.base64EncodedString()),
+        ("image/png", ""),
+        ("image/png", "not!base64=="),
+        ("image/png", "AA"),
+        ("image/png", "AB=="),
+        ("image/png", samplePNG.base64EncodedString() + "\n"),
+        ("image/png", Data("not an image".utf8).base64EncodedString()),
+        ("image/png", Data(truncatedPNG).base64EncodedString()),
+        ("image/png", badCRCPNG.base64EncodedString()),
+        ("image/png", corruptZlibPNG.base64EncodedString()),
+        ("image/png", paddedPNG.base64EncodedString()),
+        ("image/png", widePNG.base64EncodedString()),
+        ("image/png", tallPNG.base64EncodedString()),
+        ("image/png", hugePNG.base64EncodedString()),
+    ]
+    for (mediaType, encoded) in invalidWrites {
+        let outcome = try writeImage(encoded, mediaType: mediaType)
+        expect(outcome.status == .failed && outcome.wire["clipboard"] == nil, "invalid write-image fails cleanly")
+        expect(board.changeCount == sentinelChangeCount && pasteboardRequests == requestsBefore &&
+               board.string(forType: .string) == "sentinel text",
+               "invalid write-image leaves existing clipboard untouched")
+    }
+    let validImageObj: [String: Any] = ["mediaType": "image/png", "data": samplePNG.base64EncodedString()]
+    let malformedRequests: [[String: Any]] = [
+        ["clipboard": ["operation": "write-image"]],
+        ["clipboard": ["operation": "write-image", "text": "nope", "image": validImageObj]],
+        ["clipboard": ["operation": "read-image", "text": "nope"]],
+        ["clipboard": ["operation": "read-image", "image": validImageObj]],
+        ["clipboard": ["operation": "read", "image": validImageObj]],
+        ["clipboard": ["operation": "write", "text": "hi", "image": validImageObj]],
+        ["clipboard": ["image": validImageObj]],
+    ]
+    for request in malformedRequests {
+        let outcome = try perform(request)
+        expect(outcome.status == .failed && outcome.wire["clipboard"] == nil, "malformed clipboard image request fails")
+        expect(board.changeCount == sentinelChangeCount && pasteboardRequests == requestsBefore &&
+               board.string(forType: .string) == "sentinel text",
+               "malformed request never touches pasteboard")
+    }
+}
+
+func checkClipboardImageWiring(in dir: URL) throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let samplePNG = encodeTestImage(makeTestBitmap(width: 3, height: 4), type: .png)
+    let sampleB64 = samplePNG.base64EncodedString()
+    let log = FileWireLog()
+    let releaseLate = DispatchSemaphore(value: 0)
+    let requests: [String: [String: Any]] = [
+        "write-image": ["id": "copy-img", "clipboard": ["operation": "write-image", "image": ["mediaType": "image/png", "data": sampleB64]]],
+        "read-image": ["id": "read-img", "clipboard": ["operation": "read-image"]],
+        "late-image": ["id": "late-img", "clipboard": ["operation": "write-image", "image": ["mediaType": "image/png", "data": sampleB64]]],
+    ]
+    var actions: [String: String] = [:]
+    var outcomes: [String: [String: Any]] = [:]
+    var droppedReadAck = false
+    var pasteboardAccesses = 0
+    var foreground = true
+    let services = MacDesktopServices(pasteboard: { pasteboardAccesses += 1; return board }, openURL: { _ in false })
+    let rootScreen = #"{"route":"/","title":"Image Clipboard","actions":[{"id":"write-image","label":"Copy Image","icon":"photo"},{"id":"read-image","label":"Read Image","primary":true},{"id":"sheet","label":"Open Sheet","icon":"info"}],"form":{"fields":[{"key":"body","label":"Body","kind":"multiline","value":""}]}}"#
+    let sheetScreen = #"{"route":"/sheet","title":"Image Sheet","actions":[{"id":"late-image","label":"Late Copy Image"}]}"#
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        log.record(input)
+        let kind = input["kind"] as! String
+        let request = input["requestId"] as? String ?? ""
+        func reply(_ fields: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+        }
+        switch kind {
+        case "hello":
+            return try reply(["connection": "img-conn"])
+        case "open":
+            let root = input["route"] as? String == "/"
+            let screen = try JSONSerialization.jsonObject(with: Data((root ? rootScreen : sheetScreen).utf8))
+            return try reply(["screen": screen, "instance": root ? "root" : "sheet"])
+        case "action":
+            actions[request] = input["action"] as? String
+            return try reply(["response": ["version": 1]])
+        case "complete":
+            if let action = actions[request] {
+                if action == "sheet" {
+                    return try reply(["response": ["version": 1, "navigation": ["kind": "sheet", "route": "/sheet"]]])
+                }
+                if action == "late-image" {
+                    expect(releaseLate.wait(timeout: .now() + 5) == .success, "late image admission released")
+                }
+                return try reply(["serviceId": "opaque-\(action)-\(request)", "response": ["version": 1, "service": requests[action]!]])
+            }
+            let result = outcomes[request]!
+            let serviceResult = result["serviceResult"] as! [String: Any]
+            let status = serviceResult["status"] as! String
+            let label = (result["serviceId"] as? String ?? "").contains("read-image") ? "Read" : "Write"
+            return try reply(["response": ["version": 1, "announcement": "\(label) settled: \(status)"]])
+        case "service-result":
+            outcomes[request] = input
+            if (input["serviceId"] as? String ?? "").contains("read-image"), !droppedReadAck {
+                droppedReadAck = true
+                throw MacFailure(message: "Simulated lost image read acknowledgement")
+            }
+            return try reply([:])
+        default:
+            return try reply([:])
+        }
+    })
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services,
+                                      isForeground: { _ in foreground })
+    renderer.start(directory: dir.path, title: "Image Clipboard Fixture")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer {
+        if let sheet = host.attachedSheet { host.endSheet(sheet) }
+        host.orderOut(nil)
+        renderer.stop()
+    }
+    func toolbar(_ title: String) -> NSToolbarItem? { host.toolbar?.items.first { $0.label == title } }
+    func click(_ title: String) {
+        let item = toolbar(title)!
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "dispatch \(title)")
+    }
+    func shows(_ title: String, in view: NSView) -> Bool {
+        mediaViews(NSTextField.self, in: view).contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == title }
+    }
+
+    awaitUI("image clipboard controls drawn") { toolbar("Copy Image") != nil && toolbar("Read Image") != nil }
+    let body = mediaViews(MacTextView.self, in: host.contentView!).first!
+    expect(host.makeFirstResponder(body), "focus editor")
+    body.string = "Unsaved image draft"
+    body.didChangeText()
+    let selection = NSRange(location: 2, length: 5)
+    body.setSelectedRange(selection)
+
+    // 1. Copy PNG image while preserving draft, selection, and focus.
+    click("Copy Image")
+    awaitUI("write-image settles") { shows("Write settled: completed", in: host.contentView!) }
+    let writeResult = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(writeResult["status"] as? String == "completed" && writeResult["clipboard"] == nil &&
+           board.data(forType: .png) == samplePNG && pasteboardAccesses == 1,
+           "write-image stored exact PNG and reported no payload")
+    expect(host.firstResponder === body && body.selectedRange() == selection && body.string == "Unsaved image draft",
+           "write-image preserves draft, selection and focus")
+
+    // 2. Read PNG image with lost ack recovery, preserving draft, selection, and focus without re-reading pasteboard.
+    click("Read Image")
+    awaitUI("read-image settles after lost ack") { shows("Read settled: completed", in: host.contentView!) }
+    let readResult = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    let readImage = (readResult["clipboard"] as? [String: Any])?["image"] as? [String: String]
+    expect(readResult["status"] as? String == "completed" &&
+           readImage == ["mediaType": "image/png", "data": sampleB64] &&
+           pasteboardAccesses == 2,
+           "read-image returned exact PNG once across ack recovery")
+    expect(host.firstResponder === body && body.selectedRange() == selection && body.string == "Unsaved image draft",
+           "read-image preserves draft, selection and focus")
+
+    // 3. Background window rejects read-image and write-image with denied and never touches pasteboard.
+    foreground = false
+    let countBeforeBackground = board.changeCount
+    click("Read Image")
+    awaitUI("background read-image denied") { shows("Read settled: denied", in: host.contentView!) }
+    let deniedRead = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(deniedRead["status"] as? String == "denied" && deniedRead["clipboard"] == nil && pasteboardAccesses == 2,
+           "background read-image denied without accessing pasteboard")
+
+    click("Copy Image")
+    awaitUI("background write-image denied") { shows("Write settled: denied", in: host.contentView!) }
+    let deniedWrite = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(deniedWrite["status"] as? String == "denied" && deniedWrite["clipboard"] == nil &&
+           pasteboardAccesses == 2 && board.changeCount == countBeforeBackground,
+           "background write-image denied without altering pasteboard")
+
+    // 4. Dismissed sheet owner cancels in-flight image clipboard action without touching pasteboard.
+    foreground = true
+    click("Open Sheet")
+    awaitUI("sheet opens for owner-loss image test") { host.attachedSheet != nil }
+    let sheet = host.attachedSheet!
+    let controller = sheet.contentViewController as! MacSheetController
+    let completesBefore = log.matching("complete").count
+    controller.onAction?("late-image")
+    awaitUI("wait for late-image admission") { log.matching("complete").count > completesBefore }
+    host.endSheet(sheet)
+    awaitUI("sheet dismissed") { host.attachedSheet == nil }
+    let resultsBefore = log.matching("service-result").count
+    releaseLate.signal()
+    awaitUI("owner-loss image action cancels") { log.matching("service-result").count == resultsBefore + 1 }
+    let cancelled = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(cancelled["status"] as? String == "cancelled" && cancelled["clipboard"] == nil &&
+           pasteboardAccesses == 2 && board.changeCount == countBeforeBackground,
+           "dismissed sheet cancels late image clipboard write without touching pasteboard")
 }
 `

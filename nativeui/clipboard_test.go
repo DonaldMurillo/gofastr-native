@@ -3,9 +3,14 @@ package nativeui
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -151,5 +156,385 @@ func TestClipboardResultValidation(t *testing.T) {
 	}
 	if (ServiceRequest{}).accept(*command.ServiceResult) == nil {
 		t.Fatal("an unrelated service accepted clipboard content")
+	}
+}
+
+func testClipboardPNGWithCanary(t *testing.T, marker string) *sharing.ClipboardImage {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	// Insert a valid tEXt chunk immediately before IEND (the final 12 bytes).
+	if len(raw) < 12 {
+		t.Fatal("unexpected PNG fixture length")
+	}
+	payload := append([]byte("Comment\x00"), []byte(marker)...)
+	var chunk bytes.Buffer
+	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(payload)))
+	chunk.WriteString("tEXt")
+	chunk.Write(payload)
+	crc := crc32.ChecksumIEEE(chunk.Bytes()[4:])
+	_ = binary.Write(&chunk, binary.BigEndian, crc)
+
+	out := make([]byte, 0, len(raw)+chunk.Len())
+	out = append(out, raw[:len(raw)-12]...)
+	out = append(out, chunk.Bytes()...)
+	out = append(out, raw[len(raw)-12:]...)
+	img := &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: out}
+	if err := img.Validate(); err != nil {
+		t.Fatalf("canary PNG fixture failed validation: %v", err)
+	}
+	return img
+}
+
+func TestAppKitClipboardImageAdmissionAndGating(t *testing.T) {
+	sample := testClipboardPNGWithCanary(t, "appkit-png-fixture")
+	t.Run("admitted read-image and write-image", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			operation string
+			image     *sharing.ClipboardImage
+			result    *sharing.ClipboardResult
+		}{
+			{
+				name:      "read-image",
+				operation: sharing.ClipboardReadImage,
+				result:    &sharing.ClipboardResult{Image: sample},
+			},
+			{
+				name:      "write-image",
+				operation: sharing.ClipboardWriteImage,
+				image:     sample,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				const original = "draft at action"
+				const newer = "newer live draft"
+				definition := &ServiceRequest{ID: "clip", Clipboard: &sharing.Clipboard{Operation: tc.operation, Image: tc.image}}
+				calls := 0
+				app, err := New("/", Route{
+					Path: "/",
+					Screen: func(context.Context, Request) (Screen, error) {
+						return Screen{
+							Title:   "Clipboard",
+							Actions: []Action{{ID: "run", Label: "Run"}},
+							Form:    &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Note", Required: true, Value: "saved"}}},
+						}, nil
+					},
+					Actions: map[string]Handle{"run": func(context.Context, Request) (Result, error) {
+						return Result{Service: definition}, nil
+					}},
+					Services: map[string]ServiceRespond{"clip": func(_ context.Context, req Request, outcome ServiceResult) (Result, error) {
+						calls++
+						if outcome.Status != EffectCompleted || req.ServiceValues["body"] != original || req.Values["body"] != newer {
+							t.Fatalf("unexpected continuation state: req=%+v outcome=%+v", req, outcome)
+						}
+						if tc.operation == sharing.ClipboardReadImage {
+							if outcome.Clipboard == nil || outcome.Clipboard.Image == nil || !bytes.Equal(outcome.Clipboard.Image.Data, sample.Data) {
+								t.Fatalf("read-image continuation did not receive exact PNG bytes: %+v", outcome)
+							}
+						} else if outcome.Clipboard != nil {
+							t.Fatalf("write-image continuation received unexpected clipboard content: %+v", outcome)
+						}
+						return Result{Announcement: "Clipboard image settled."}, nil
+					}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtime, err := NewRuntime(app, RuntimeOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				hello := &Hello{
+					Minimum: 1, Maximum: 1, Renderer: "appkit",
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityClipboard: SupportAvailable,
+					},
+					Operations: map[Capability][]string{
+						CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
+					},
+				}
+				connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
+				opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+				start := Command{
+					Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
+					RequestID: "start", Action: "run", Revision: 1, Values: map[string]string{"body": original},
+				}
+				acted := serviceCommand(t, ctx, runtime, start)
+				if acted.Error != nil || acted.ServiceID != "" {
+					t.Fatalf("action failed or admitted early: %+v", acted)
+				}
+				if tc.operation == sharing.ClipboardWriteImage && acted.Response != nil && acted.Response.Service != nil {
+					t.Fatalf("raw action exposed unadmitted image bytes: %+v", acted.Response.Service)
+				}
+				start.Kind = "complete"
+				admitted := serviceCommand(t, ctx, runtime, start)
+				if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil {
+					t.Fatalf("appkit %s was not admitted: %+v", tc.operation, admitted)
+				}
+				if tc.operation == sharing.ClipboardWriteImage && !bytes.Equal(admitted.Response.Service.Clipboard.Image.Data, sample.Data) {
+					t.Fatalf("admitted write-image payload mismatch")
+				}
+				// In-flight complete replay keeps the active admission.
+				again := serviceCommand(t, ctx, runtime, start)
+				if again.Error != nil || again.ServiceID != admitted.ServiceID || again.Response == nil || again.Response.Service == nil {
+					t.Fatalf("in-flight replay lost admission: %+v", again)
+				}
+				// Invalid live form must still fail validation (AppKit share fallback does not apply to clipboard).
+				invalidForm := Command{
+					Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+					RequestID: "bad-form", ServiceID: admitted.ServiceID, Revision: 2,
+					Values:        map[string]string{"body": ""},
+					ServiceResult: &ServiceResult{Status: EffectCompleted, Clipboard: tc.result},
+				}
+				if reply := serviceCommand(t, ctx, runtime, invalidForm); reply.Error == nil || reply.Error.Code != "validation" || calls != 0 {
+					t.Fatalf("invalid live form was accepted on appkit %s: %+v", tc.operation, reply)
+				}
+				// Valid live form settles cleanly.
+				observed := invalidForm
+				observed.RequestID, observed.Values = "observed", map[string]string{"body": newer}
+				if reply := serviceCommand(t, ctx, runtime, observed); reply.Error != nil {
+					t.Fatalf("service-result failed: %+v", reply.Error)
+				}
+				observed.Kind = "complete"
+				settled := serviceCommand(t, ctx, runtime, observed)
+				if settled.Error != nil || calls != 1 || settled.Editor == nil || !settled.Editor.Dirty || settled.Editor.Values["body"] != newer {
+					t.Fatalf("settlement failed: %+v calls=%d", settled, calls)
+				}
+				// Post-settlement replay of action or complete does not re-admit or expose image bytes.
+				start.Revision, start.Values = observed.Revision, observed.Values
+				if replay := serviceCommand(t, ctx, runtime, start); replay.ServiceID != "" || replay.Response.Service != nil {
+					t.Fatalf("post-settlement complete replay exposed service: %+v", replay)
+				}
+				start.Kind = "action"
+				start.Revision, start.Values = 1, map[string]string{"body": original}
+				if replay := serviceCommand(t, ctx, runtime, start); tc.operation == sharing.ClipboardWriteImage && replay.Response != nil && replay.Response.Service != nil {
+					t.Fatalf("post-settlement action replay retained binary image service: %+v", replay.Response.Service)
+				}
+			})
+		}
+	})
+
+	t.Run("refused when unadvertised on appkit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			request    sharing.Clipboard
+			operations []string
+		}{
+			{
+				name:       "read-image without read-image",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardReadImage},
+				operations: []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardWriteImage},
+			},
+			{
+				name:       "write-image without write-image",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: sample},
+				operations: []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage},
+			},
+			{
+				name:       "read-image with no operations",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardReadImage},
+				operations: nil,
+			},
+			{
+				name:       "write-image with no operations",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: sample},
+				operations: nil,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				definition := &ServiceRequest{ID: "device", Clipboard: &tc.request}
+				runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+					t.Fatal("unadvertised appkit image clipboard reached continuation")
+					return Result{}, nil
+				}, nil, "appkit", tc.operations...)
+				command.Kind, command.RequestID, command.Action = "action", "start", "start"
+				acted := serviceCommand(t, ctx, runtime, command)
+				if acted.Error != nil {
+					t.Fatal(acted.Error)
+				}
+				if tc.request.Operation == sharing.ClipboardWriteImage && acted.Response != nil && acted.Response.Service != nil {
+					t.Fatalf("raw action exposed unadmitted image write: %+v", acted.Response.Service)
+				}
+				command.Kind = "complete"
+				for range 2 {
+					reply := serviceCommand(t, ctx, runtime, command)
+					if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" || reply.Response.Service != nil {
+						t.Fatalf("unadvertised %s was not refused cleanly: %+v", tc.request.Operation, reply)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestAppKitClipboardImageStrippedFromTracesErrorsAndReplay(t *testing.T) {
+	ctx := t.Context()
+	const canary = "PNG_CANARY_SECRET_MARKER_98765"
+	img := testClipboardPNGWithCanary(t, canary)
+	b64Canary := base64.StdEncoding.EncodeToString([]byte(canary))
+
+	var mu sync.Mutex
+	var traces []TraceEvent
+	var inspected []string
+	var runtime *Runtime
+	var err error
+
+	app, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Clipboard",
+				Text:  "Image clipboard test screen.",
+				Actions: []Action{
+					{ID: "copy", Label: "Copy Image"},
+					{ID: "read", Label: "Read Image"},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"copy": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "copy", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: img}}}, nil
+			},
+			"read": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}}}, nil
+			},
+		},
+		Services: map[string]ServiceRespond{
+			"copy": func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{Announcement: "Copied image."}, nil
+			},
+			"read": func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{Announcement: "Read image."}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err = NewRuntime(app, RuntimeOptions{Observer: func(event TraceEvent) {
+		snap, _ := json.Marshal(runtime.Inspect())
+		mu.Lock()
+		traces = append(traces, event.Clone())
+		inspected = append(inspected, string(snap))
+		mu.Unlock()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "appkit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityClipboard: SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
+		},
+	}
+	connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
+	if connected.Error != nil {
+		t.Fatalf("hello: %+v", connected.Error)
+	}
+	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+	if opened.Error != nil {
+		t.Fatalf("open: %+v", opened.Error)
+	}
+
+	// 1. Write image lifecycle + replay check.
+	copyCmd := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "copy-1", Action: "copy", Revision: 1}
+	copyActionReply := serviceCommand(t, ctx, runtime, copyCmd)
+	if copyActionReply.Error != nil {
+		t.Fatalf("copy action: %+v", copyActionReply.Error)
+	}
+	copyActionJSON, _ := json.Marshal(copyActionReply)
+	copyCmd.Kind = "complete"
+	copyAdmitted := serviceCommand(t, ctx, runtime, copyCmd)
+	if copyAdmitted.Error != nil || copyAdmitted.ServiceID == "" {
+		t.Fatalf("copy admit: %+v", copyAdmitted)
+	}
+	copyResult := Command{
+		Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+		RequestID: "copy-res-1", ServiceID: copyAdmitted.ServiceID, Revision: 1,
+		ServiceResult: &ServiceResult{Status: EffectCompleted},
+	}
+	if reply := serviceCommand(t, ctx, runtime, copyResult); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	copyResult.Kind = "complete"
+	if reply := serviceCommand(t, ctx, runtime, copyResult); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	// Replaying copy action and complete after settlement must not leak binary image bytes.
+	copyReplayComplete := serviceCommand(t, ctx, runtime, copyCmd)
+	copyCmd.Kind = "action"
+	copyReplayAction := serviceCommand(t, ctx, runtime, copyCmd)
+	replayJSON, _ := json.Marshal([]Reply{copyReplayComplete, copyReplayAction})
+
+	// 2. Read image lifecycle with invalid error case + valid PNG read.
+	readCmd := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "read-1", Action: "read", Revision: 1}
+	if reply := serviceCommand(t, ctx, runtime, readCmd); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	readCmd.Kind = "complete"
+	readAdmitted := serviceCommand(t, ctx, runtime, readCmd)
+	if readAdmitted.Error != nil || readAdmitted.ServiceID == "" {
+		t.Fatalf("read admit: %+v", readAdmitted)
+	}
+	// Send corrupt bytes containing the canary; error reply must not echo it.
+	badRes := Command{
+		Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+		RequestID: "read-bad", ServiceID: readAdmitted.ServiceID, Revision: 1,
+		ServiceResult: &ServiceResult{
+			Status:    EffectCompleted,
+			Clipboard: &sharing.ClipboardResult{Image: &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: []byte(canary)}},
+		},
+	}
+	badReply := serviceCommand(t, ctx, runtime, badRes)
+	if badReply.Error == nil || badReply.Error.Code != "validation" {
+		t.Fatalf("corrupt image result was accepted: %+v", badReply)
+	}
+	badReplyJSON, _ := json.Marshal(badReply)
+
+	// Send valid canary PNG and settle.
+	goodRes := badRes
+	goodRes.RequestID = "read-ok"
+	goodRes.ServiceResult = &ServiceResult{Status: EffectCompleted, Clipboard: &sharing.ClipboardResult{Image: img}}
+	goodReply := serviceCommand(t, ctx, runtime, goodRes)
+	if goodReply.Error != nil {
+		t.Fatal(goodReply.Error)
+	}
+	goodRes.Kind = "complete"
+	settledRead := serviceCommand(t, ctx, runtime, goodRes)
+	if settledRead.Error != nil {
+		t.Fatal(settledRead.Error)
+	}
+	// Replay service-result and complete must not leak the read image bytes.
+	goodRes.Kind = "service-result"
+	readReplayResult := serviceCommand(t, ctx, runtime, goodRes)
+	goodRes.Kind = "complete"
+	readReplayComplete := serviceCommand(t, ctx, runtime, goodRes)
+	readReplayJSON, _ := json.Marshal([]Reply{goodReply, settledRead, readReplayResult, readReplayComplete})
+
+	mu.Lock()
+	tracesJSON, _ := json.Marshal(traces)
+	inspectedJoined := strings.Join(inspected, "\n")
+	mu.Unlock()
+
+	for name, blob := range map[string]string{
+		"action reply":      string(copyActionJSON),
+		"write replay":      string(replayJSON),
+		"validation error":  string(badReplyJSON),
+		"read replay":       string(readReplayJSON),
+		"trace events":      string(tracesJSON),
+		"inspect snapshots": inspectedJoined,
+	} {
+		if strings.Contains(blob, canary) || strings.Contains(blob, b64Canary[:12]) {
+			t.Errorf("%s leaked clipboard PNG canary bytes", name)
+		}
 	}
 }

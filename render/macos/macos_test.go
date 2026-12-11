@@ -16,6 +16,8 @@ import (
 // It prints "ok" when every check passes.
 const checkProgram = `
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
@@ -204,7 +206,9 @@ expect(macParseDate(time.value, kind: "time") != nil, "a required time always ha
 ` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
+try checkClipboardImageServices()
 try checkServiceWiring(in: filesTemp)
+try checkClipboardImageWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
