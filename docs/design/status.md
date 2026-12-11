@@ -30,25 +30,53 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 `extension/geocoding` provides the opt-in `gofastr.geocoding/v1` compiled
 service extension for bounded `forward` and `reverse` geocoding using the
 platform `android.location.Geocoder` without external dependencies or location
-permissions. Discovery checks `Geocoder.isPresent()` without network access and
-reports `available` with `forward` and `reverse`, or `unavailable` on devices
-without a geocoder backend. Lookups use API 33+ `Geocoder.GeocodeListener` on
-Android 13+ and `ExtensionHost.execute` on API 24–32, enforcing bounded queries
-and fields, finite coordinates, single active lookup, single settlement,
-deadline timeouts, late-callback suppression, and cancellation on pause, owner
-loss, or disposal. See [geocoding](../geocoding.md).
+permissions. Forward query text and reverse coordinates are sent to the
+platform geocoder backend (normally off-device over the network), so apps must
+cover this in their privacy disclosures. Discovery checks `Geocoder.isPresent()`
+without network access and reports `available` with `forward` and `reverse`, or
+`unavailable` on devices without a geocoder backend. Lookups use API 33+
+`Geocoder.GeocodeListener` on Android 13+ and `ExtensionHost.execute` on API
+24–32, enforcing bounded queries and fields, finite coordinates, single active
+lookup, single settlement, deadline timeouts, and late-callback suppression.
+Because `Geocoder` has no cancel API, pause, owner loss, and disposal settle
+the task as `cancelled` and discard late replies without recalling an
+already-sent request. See [geocoding](../geocoding.md).
 
 Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
 result bounds, coordinate and bounding-box validation, cross-operation field
 rejection, zero-place completion, and `nativeuitest` admission. Executable JVM
-checks exercise unmodified `GeocodingPolicy.java` across discovery, unavailable
-providers, forward/reverse normalization, truncation, errors, timeouts,
-single-settlement guards, and pause/owner-loss/dispose teardown. Unmodified
-`GofastrGeocoding.java` and `GeocodingPolicy.java` compile against the Android
-SDK and adapter API 2 via `javac --release 11` and `gofastr-native extension
-check --pkg ./extension/geocoding --java`. Android emulator runs,
-physical-device geocoding network/provider runs, and TalkBack checks are
-**NOT RUN**.
+checks (run in CI with JDK 17) exercise unmodified `GeocodingPolicy.java` and
+`GofastrGeocoding.java` across discovery, unavailable providers, request-key
+validation, forward/reverse normalization, truncation, errors, timeouts,
+single-settlement guards, stale-callback token fencing, and
+pause/stop/destroy/activity-switch teardown. Unmodified `GofastrGeocoding.java`
+and `GeocodingPolicy.java` compiled locally against Android SDK 36 and JDK 17
+via `javac --release 11` and `gofastr-native extension check --pkg
+./extension/geocoding --java`; Android SDK compilation in CI is **NOT RUN** (no
+SDK in CI). Android emulator runs, physical-device geocoding network/provider
+runs, and TalkBack checks are **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2206,6 +2234,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

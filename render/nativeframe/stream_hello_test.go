@@ -32,15 +32,17 @@ func (r *streamRecorder) StreamFile(id string, request nativeui.FileRequest, ans
 
 func TestHelloAdvertisesStreamsOnlyWithAChooser(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		surface Surface
-		files   nativeui.Support
-		stream  bool
+		name      string
+		surface   Surface
+		files     nativeui.Support
+		multiPick bool
+		want      []string
 	}{
-		{"stream surface with files", &streamRecorder{}, nativeui.SupportAvailable, true},
-		{"stream surface without files", &streamRecorder{}, nativeui.SupportUnavailable, false},
-		{"stream surface with fallback files", &streamRecorder{}, nativeui.SupportFallback, false},
-		{"plain surface with files", &recorder{}, nativeui.SupportAvailable, false},
+		{"stream surface with files", &streamRecorder{}, nativeui.SupportAvailable, false, []string{nativeui.FileStreamOperation}},
+		{"stream surface with multi-file picker", &streamRecorder{}, nativeui.SupportAvailable, true, []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation}},
+		{"stream surface without files", &streamRecorder{}, nativeui.SupportUnavailable, true, nil},
+		{"stream surface with fallback files", &streamRecorder{}, nativeui.SupportFallback, true, nil},
+		{"plain surface with files", &recorder{}, nativeui.SupportAvailable, true, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := framefixture.New(t)
@@ -57,6 +59,7 @@ func TestHelloAdvertisesStreamsOnlyWithAChooser(t *testing.T) {
 				return f.Command(payload)
 			}
 			renderer := testRenderer
+			renderer.MultiFilePick = test.multiPick
 			renderer.Capabilities = maps.Clone(renderer.Capabilities)
 			if test.files != nativeui.SupportUnavailable {
 				renderer.Capabilities[nativeui.CapabilityFiles] = test.files
@@ -65,9 +68,8 @@ func TestHelloAdvertisesStreamsOnlyWithAChooser(t *testing.T) {
 			if hello == nil {
 				t.Fatal("no hello was sent")
 			}
-			advertised := slices.Contains(hello.Operations[nativeui.CapabilityFiles], nativeui.FileStreamOperation)
-			if advertised != test.stream {
-				t.Fatalf("stream advertised %t, want %t: %+v", advertised, test.stream, hello.Operations)
+			if advertised := hello.Operations[nativeui.CapabilityFiles]; !slices.Equal(advertised, test.want) {
+				t.Fatalf("advertised file operations %v, want %v", advertised, test.want)
 			}
 		})
 	}

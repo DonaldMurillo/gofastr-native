@@ -98,6 +98,7 @@ public final class GeocodingPolicyTest {
         testProviderErrorAndSyncThrow();
         testDeadlineTimeoutAndLateCallbackSuppression();
         testSingleActiveLookupAndSingleSettlement();
+        testStaleCallbackTokensDoNotDisturbNextLookup();
         testPauseOwnerLossAndDispose();
         System.out.println("GeocodingPolicyTest: PASS");
     }
@@ -225,6 +226,9 @@ public final class GeocodingPolicyTest {
         expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", true, new GeocodingPolicy.Bounds(38, -123, 37, -122), false, 0, false, 0, 0, 0));
         expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", true, new GeocodingPolicy.Bounds(Double.NaN, -123, 38, -122), false, 0, false, 0, 0, 0));
         expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", true, new GeocodingPolicy.Bounds(-91, -123, 38, -122), false, 0, false, 0, 0, 0));
+        expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", true, new GeocodingPolicy.Bounds(37, -123, 90.1, -122), false, 0, false, 0, 0, 0));
+        expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", true, new GeocodingPolicy.Bounds(37, -123, 38, 180.1), false, 0, false, 0, 0, 0));
+        expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", true, new GeocodingPolicy.Bounds(37, -123, 38, -180.1), false, 0, false, 0, 0, 0));
         expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", false, null, false, 0, false, 0, 11, 0));
         expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", false, null, false, 0, false, 0, -1, 0));
         expectIllegalArgument(() -> GeocodingPolicy.validateRequest("forward", true, "SF", false, null, false, 0, false, 0, 0, 15001));
@@ -360,6 +364,48 @@ public final class GeocodingPolicyTest {
         scheduler.drainPosted();
         assertEqual(1, firstOutcomes.size(), "single settlement enforced");
         assertEqual("completed", firstOutcomes.get(0).status, "first lookup completed");
+    }
+
+    private static void testStaleCallbackTokensDoNotDisturbNextLookup() {
+        FakeScheduler scheduler = new FakeScheduler();
+        FakeProvider provider = new FakeProvider();
+        GeocodingPolicy.Controller controller = new GeocodingPolicy.Controller(scheduler, provider);
+
+        // Start lookup A, save its provider callback and timeout runnable, then cancel A via pause.
+        List<GeocodingPolicy.Outcome> outcomesA = new ArrayList<>();
+        GeocodingPolicy.Request reqA = GeocodingPolicy.validateRequest("forward", true, "Lookup A", false, null, false, 0, false, 0, 2, 5000);
+        controller.start(reqA, new Object(), outcomesA::add);
+        GeocodingPolicy.Callback callbackA = provider.lastCallback;
+        Runnable timeoutA = scheduler.delayed.get(scheduler.delayed.size() - 1).work;
+        controller.pause();
+        assertEqual(1, outcomesA.size(), "lookup A settled on pause");
+        assertEqual("cancelled", outcomesA.get(0).status, "lookup A cancelled");
+
+        // Start lookup B on the same controller.
+        List<GeocodingPolicy.Outcome> outcomesB = new ArrayList<>();
+        GeocodingPolicy.Request reqB = GeocodingPolicy.validateRequest("forward", true, "Lookup B", false, null, false, 0, false, 0, 2, 5000);
+        controller.start(reqB, new Object(), outcomesB::add);
+        GeocodingPolicy.Callback callbackB = provider.lastCallback;
+        assertTrue(controller.isActive(), "lookup B active");
+
+        // Deliver A's late onResults, onError, and timeout runnable while B is active.
+        callbackA.onResults(Collections.singletonList(
+            new GeocodingPolicy.RawAddress(true, true, 10.0, 20.0, "Stale Place A", null, null, null, null, null, null, null, "US")
+        ));
+        callbackA.onError("stale error from A");
+        timeoutA.run();
+        scheduler.drainPosted();
+        assertTrue(controller.isActive(), "lookup B stays active after stale A callbacks and timeout");
+        assertEqual(0, outcomesB.size(), "stale A callbacks must not settle lookup B");
+
+        // Lookup B settles only from its own callback.
+        callbackB.onResults(Collections.singletonList(
+            new GeocodingPolicy.RawAddress(true, true, 37.7749, -122.4194, "Place B", null, null, null, null, null, null, null, "US")
+        ));
+        scheduler.drainPosted();
+        assertEqual(1, outcomesB.size(), "lookup B settled once");
+        assertEqual("completed", outcomesB.get(0).status, "lookup B completed");
+        assertEqual("Place B", outcomesB.get(0).places.get(0).label, "lookup B received B's place");
     }
 
     private static void testPauseOwnerLossAndDispose() {
