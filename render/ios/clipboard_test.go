@@ -70,12 +70,16 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 			`operations["clipboard/v1"] = ["write", "read-image", "write-image"]`,
 			`MobileHelloDowngrade.Attempt(capabilities: capabilities, operations: operations)`,
 			`MobileHelloDowngrade.next(attempt,`,
-			`if !preservePermissionPrompts { host.foreground.cancelClipboardImage() }`,
+			`if !preservePermissionPrompts { host.foreground.backgroundClipboard() }`,
 			`let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)`,
+			`let clipboardGeneration = host.foreground.clipboardAdmission.generation`,
+			`clipboardAdmission.cancellation(for: service.clipboard, generation: clipboardGeneration,`,
+			`serviceResult(serviceID, result: cancellation, clipboardGeneration: clipboardGeneration)`,
 		},
 		"GofastrForeground.swift": {
 			`GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true)`,
 			`func cancelClipboardImage(from source: UIViewController?) -> Bool`,
+			`clipboardAdmission.invalidate()`,
 			`reported = true
         runner.cancel()`,
 		},
@@ -526,6 +530,29 @@ enum ClipboardChecks {
         foreground = true
         pendingWork?()
         precondition(asyncResult?.status == "cancelled" && asyncResult?.clipboard == nil)
+
+        // A reply admitted before background cannot start a task after resume.
+        var admission = MobileClipboardAdmission()
+        let submitted = admission.generation
+        precondition(admission.cancellation(for: fixture.readRequest.clipboard, generation: submitted,
+                                            foreground: true, sourceAvailable: true) == nil)
+        admission.invalidate()
+        pasteboard.resetCounts()
+        decodeCalls = 0
+        for request in [fixture.readRequest.clipboard!, fixture.writeRequest.clipboard!] {
+            var outcomes: [MobileServiceResult] = []
+            if let cancelled = admission.cancellation(for: request, generation: submitted, foreground: true, sourceAvailable: true) {
+                outcomes.append(cancelled)
+            } else {
+                outcomes.append(adapter.perform(request, admittedAction: true, allowImage: true))
+            }
+            precondition(outcomes.count == 1 && outcomes[0].status == "cancelled" && outcomes[0].clipboard == nil)
+        }
+        precondition(pasteboard.readCalls == 0 && pasteboard.writeDataCalls == 0 && decodeCalls == 0)
+        precondition(admission.cancellation(for: fixture.readRequest.clipboard, generation: admission.generation,
+                                            foreground: true, sourceAvailable: false)?.status == "cancelled")
+        precondition(admission.cancellation(for: fixture.readRequest.clipboard, generation: admission.generation,
+                                            foreground: true, sourceAvailable: true) == nil)
 
         // 4. Text write and clear continue working.
         pasteboard.resetCounts()

@@ -12,6 +12,8 @@ struct MobileClipboardRequest: Codable {
     let text: String?
     let image: MobileClipboardImage?
 
+    var isImageOperation: Bool { operation == "read-image" || operation == "write-image" }
+
     init(operation: String? = nil, text: String? = nil, image: MobileClipboardImage? = nil) {
         self.operation = operation
         self.text = text
@@ -33,6 +35,18 @@ struct MobileClipboardRequest: Codable {
         default:
             throw MobileServiceFailure.invalid
         }
+    }
+}
+
+struct MobileClipboardAdmission {
+    private(set) var generation = 0
+
+    mutating func invalidate() { generation += 1 }
+
+    func cancellation(for request: MobileClipboardRequest?, generation: Int?, foreground: Bool, sourceAvailable: Bool) -> MobileServiceResult? {
+        guard request?.isImageOperation == true else { return nil }
+        if foreground, sourceAvailable, self.generation == generation { return nil }
+        return MobileServiceResult(status: "cancelled")
     }
 }
 

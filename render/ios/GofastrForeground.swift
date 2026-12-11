@@ -9,6 +9,7 @@ protocol MobileForegroundTask: AnyObject {
 final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
     private var focus: MobileForegroundFocus?
+    private(set) var clipboardAdmission = MobileClipboardAdmission()
     private let fileQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated)
 
     var isActive: Bool { active != nil }
@@ -20,6 +21,11 @@ final class MobileForegroundCoordinator {
 
     func suspendAR(preservePermissionPrompt: Bool) {
         (active as? MobileServiceTask)?.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
+    }
+
+    func backgroundClipboard() {
+        clipboardAdmission.invalidate()
+        cancelClipboardImage()
     }
 
     @discardableResult
@@ -149,7 +155,7 @@ final class MobileServiceTask: MobileForegroundTask {
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {
         guard !reported, source == nil || self.source === source,
-              let operation = model.clipboard?.operation, operation == "read-image" || operation == "write-image" else { return false }
+              model.clipboard?.isImageOperation == true else { return false }
         reported = true
         runner.cancel()
         // A removed screen releases its Go service when the session closes.

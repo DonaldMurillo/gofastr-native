@@ -531,7 +531,7 @@ public final class GofastrNativeRenderer {
         }
         host.active = false
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
-        if !preservePermissionPrompts { host.foreground.cancelClipboardImage() }
+        if !preservePermissionPrompts { host.foreground.backgroundClipboard() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -730,6 +730,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
     private var privacyRevoked = false
+    private var clipboardSourceRetired = false
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
     var route: String { screen.route }
@@ -1413,6 +1414,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func closeSession() {
         guard !privacyRevoked else { return }
+        clipboardSourceRetired = true
         componentViews?.dispose()
         let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
         guard !hasUncertainEditor, !busy || cancelledClipboard else { return }
@@ -1957,6 +1959,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if instance != nil {
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
+            let clipboardGeneration = host.foreground.clipboardAdmission.generation
             send("action", extra: ["requestId": request, "action": action]) { [weak self] result in
                 guard let self else { return }
                 if case .success(let reply) = result, let error = reply.error, reply.response == nil {
@@ -1966,7 +1969,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.report(error, editor: reply.editor)
                     return
                 }
-                self.complete(request)
+                self.complete(request, clipboardGeneration: clipboardGeneration)
             }
             return
         }
@@ -2029,6 +2032,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func respond(_ presentationID: String, choice: String, selected: [String]) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
+        let clipboardGeneration = host.foreground.clipboardAdmission.generation
         setBusy(true)
         send("respond", extra: ["requestId": request, "presentationId": presentationID, "choice": choice, "selected": selected]) { [weak self] result in
             guard let self else { return }
@@ -2037,7 +2041,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if error.code == "validation" || error.code == "stale" {
                     self.host.foreground.reject(presentationID, message: self.failureMessage(error, editor: reply.editor))
                 } else if error.code == "unknown" || error.code == "internal" || error.code == "pending" {
-                    self.complete(request, foregroundID: presentationID)
+                    self.complete(request, foregroundID: presentationID, clipboardGeneration: clipboardGeneration)
                 } else {
                     self.finishForeground(presentationID) {
                         self.setBusy(false)
@@ -2046,25 +2050,26 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            self.complete(request, foregroundID: presentationID)
+            self.complete(request, foregroundID: presentationID, clipboardGeneration: clipboardGeneration)
         }
     }
 
     private func fileResult(_ identifier: String, result: MobileFileResult) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
+        let clipboardGeneration = host.foreground.clipboardAdmission.generation
         setBusy(true)
         send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier)
+            self?.complete(request, foregroundID: identifier, clipboardGeneration: clipboardGeneration)
         }
     }
 
-    private func serviceResult(_ identifier: String, result: MobileServiceResult) {
+    private func serviceResult(_ identifier: String, result: MobileServiceResult, clipboardGeneration: Int?) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
         send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier)
+            self?.complete(request, foregroundID: identifier, clipboardGeneration: clipboardGeneration)
         }
     }
 
@@ -2089,7 +2094,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1) {
+    private func complete(_ request: String, foregroundID: String? = nil, clipboardGeneration: Int?, remainingReads: Int = 1) {
         checkpointDeferral.begin()
         send("complete", extra: ["requestId": request]) { [weak self] result in
             guard let self else { return }
@@ -2110,7 +2115,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                     return
                 }
-                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1)
+                self.complete(request, foregroundID: foregroundID, clipboardGeneration: clipboardGeneration, remainingReads: remainingReads - 1)
                 return
             }
             self.editor = reply.editor
@@ -2141,7 +2146,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.updateBack()
                 self.host.navigationChanged?()
                 DispatchQueue.main.async { MobileNotificationRouter.shared.flush() }
-                self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId, fileID: reply.fileId, serviceID: reply.serviceId)
+                self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId,
+                           fileID: reply.fileId, serviceID: reply.serviceId, clipboardGeneration: clipboardGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if self.screen.list != nil { self.refresh() }
@@ -2157,7 +2163,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         send("ack", extra: ["requestId": request, "receipt": ["id": identifier, "capability": capability, "status": outcome]]) { _ in }
     }
 
-    private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil, fileID: String? = nil, serviceID: String? = nil) {
+    private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil,
+                       fileID: String? = nil, serviceID: String? = nil, clipboardGeneration: Int? = nil) {
         if let unsupported = response.unsupportedFailure(legacy: instance == nil || host.backend.command == nil) {
             report(unsupported)
             return
@@ -2213,12 +2220,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             guard observedServices.insert(serviceID).inserted else { return }
+            if let cancellation = host.foreground.clipboardAdmission.cancellation(for: service.clipboard, generation: clipboardGeneration,
+                                                                                 foreground: host.active, sourceAvailable: !clipboardSourceRetired) {
+                serviceResult(serviceID, result: cancellation, clipboardGeneration: clipboardGeneration)
+                return
+            }
             cancelWatch()
             setBusy(true)
             if !host.foreground.show(service, identifier: serviceID, from: self, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
-            }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result) }) {
-                serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."))
+            }, respond: { [weak self] result in
+                self?.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration)
+            }) {
+                serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."),
+                              clipboardGeneration: clipboardGeneration)
             }
             return
         }
