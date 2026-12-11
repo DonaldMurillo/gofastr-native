@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit file-drop admission and stop
+- Scope: AppKit drop callbacks and stream tickets.
+- Trigger: file providers can stall metadata lookups, and a transfer ticket can arrive after the renderer starts stopping.
+- Approach: require both negotiated operations, keep hover on pasteboard shape, validate on the worker, and track tickets on receipt before dispatching the reply to AppKit.
+- Evidence: `GOWORK=off go test ./render/macos/...` checks an omitted contract, a stalled lookup, application-modal admission, and ticket release before backend shutdown. See [AppKit verification](status.md#macos-native-renderer-appkit).
+- Next time: block the backend reply and the copy worker independently. Assert a single release per issued ticket and check that no result command reaches the stopped backend.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

@@ -1431,14 +1431,16 @@ one to the top first.
 The generated AppKit host advertises bounded documents, single-file
 streams (`stream`), and single-file pane drops (`drop`, downgrading cleanly
 on older runtimes) under `files/v1`. Actions open an Open or Save As panel
-on the initiating window or app sheet, and screens that declare
-`Screen.FileDropAction` accept a single local regular file dropped onto the
-active front pane or modal sheet. Drop admission inspects dragged items
-without following symlinks, rejecting multi-file payloads, non-file URLs,
-directories, symlinks, Finder aliases, pipes/sockets, disallowed extensions,
-oversized files, busy state, modal sheet/alert blocks, and stale screen or
-revision targets before opening a stream. File I/O runs off the UI thread
-and paths stay inside the host. Small documents retain the 1 MiB ceiling,
+on the initiating window or app sheet. Screens that declare
+`Screen.FileDropAction` accept a single local file drop on the active
+front pane or app sheet after negotiating both `stream` and `drop`.
+Hover checks the pasteboard and pane eligibility. Busy state, covering
+sheets, standalone application-modal windows, and stale screen or revision
+targets block admission. After a drop, a worker resolves file references
+and rejects directories, symlinks, Finder aliases, pipes and sockets,
+disallowed extensions, and oversized files. The worker checks the opened
+descriptor again before streaming, and paths stay inside the host.
+Small documents retain the 1 MiB ceiling,
 while streams and drops use bounded chunks and enforce the application's
 import limit. An import yields a process-owned Go handle. Save As and file
 drops preserve the live draft, and Save As replaces the destination after
@@ -1587,13 +1589,17 @@ For single-file drag and drop, the AppKit executable fixture and real
 `nativeui.NewRuntime` + `macfilebind` round-trip test ran on Apple silicon
 with macOS 27.2.1 and the macOS 27.2 SDK. They verified `files/v1`
 `["stream", "drop"]` negotiation, legacy runtime downgrade to `["stream"]`,
-end-to-end chunked streaming of an 80 KiB regular file into Go with matching
-SHA-256 and metadata, refusal of multi-file, mixed, non-file URL, directory,
+disabled drops when the hello reply omits the contract, end-to-end chunked
+streaming of an 80 KiB regular file into Go with matching SHA-256 and metadata, refusal of multi-file, mixed, non-file URL, directory,
 symlink, Finder alias, FIFO, disallowed-extension, oversized, busy,
 sheet-blocked, alert-blocked, background-pane, and stale-revision drops,
-highlight clearing, and clean cancellation/teardown on progress Cancel,
-sheet dismissal, and window close while preserving unsaved drafts and
-leaving zero temporary files behind.
+highlight clearing, and cancellation on progress Cancel, sheet dismissal,
+and window close while preserving unsaved drafts. They also verified that
+AppKit stays responsive during a deliberately stalled metadata lookup,
+that a standalone application-modal window blocks drop registration and
+admission, and that Stop releases each outstanding ticket once before
+backend shutdown during both admission and copying. The checks left zero
+temporary files behind.
 NOT RUN for AppKit drag and drop: interactive Finder drag-and-drop runs,
 VoiceOver checks, and Intel Mac runtime checks.
 

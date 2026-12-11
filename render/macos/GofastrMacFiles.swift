@@ -194,17 +194,21 @@ enum MacFileAccess {
 final class MacFilePanel {
     typealias Selection = (NSApplication.ModalResponse, URL?) -> Void
     typealias Present = (NSSavePanel, NSWindow, @escaping Selection) -> Void
+    typealias ValidateDrop = (URL, [String], Int64) throws -> URL
     private let present: Present
+    private let validateDrop: ValidateDrop
     private let worker = DispatchQueue(label: "dev.gofastr.macos.files", qos: .userInitiated)
     private var streamTask: MacFileStreamTask?
     private var panelActive = false
 
     var isBusy: Bool { streamTask != nil || panelActive }
 
-    init(present: @escaping Present = { panel, owner, done in
-        panel.beginSheetModal(for: owner) { done($0, panel.url) }
-    }) {
+    init(validateDrop: @escaping ValidateDrop = MacFileDrop.validatedURL,
+         present: @escaping Present = { panel, owner, done in
+             panel.beginSheetModal(for: owner) { done($0, panel.url) }
+         }) {
         self.present = present
+        self.validateDrop = validateDrop
     }
 
     func ownerLost(_ owner: NSWindow) { streamTask?.ownerLost(owner) }
@@ -216,14 +220,13 @@ final class MacFilePanel {
         guard let owner, owner.attachedSheet == nil, !isBusy else { return done(.failed) }
         guard let stream else { return done(.unsupported) }
         guard let suffixes = try? pick.suffixes(upTo: Int64.max) else { return done(.failed) }
-        do {
-            try MacFileDrop.validate(url, suffixes: suffixes, maxBytes: pick.maxBytes)
-        } catch {
-            return done(MacFileAccess.outcome(for: error))
-        }
         let task = MacFileStreamTask(stream: stream, owner: owner, worker: worker, title: "Importing File…",
-                                     transfer: { source in
-            try stream.read(source, suffixes: suffixes, limit: pick.maxBytes)
+                                     transfer: { [validateDrop] source in
+            guard !stream.isCancelled else { throw CocoaError(.userCancelled) }
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let file = try validateDrop(source, suffixes, pick.maxBytes)
+            return try stream.read(file, suffixes: suffixes, limit: pick.maxBytes)
         }) { [weak self] outcome in
             self?.streamTask = nil
             done(outcome)
