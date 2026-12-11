@@ -7,6 +7,9 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
@@ -87,65 +90,72 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
         return Collections.singletonMap(OfflineMapsPolicy.CAPABILITY, OPERATIONS);
     }
 
-    @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
+    @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
         if (request == null) {
             deliver(host, result, errorJson("failed", "Offline map request is missing."));
             return;
         }
-        Activity activity = host.activity();
-        ensureLifecycleTracker(activity);
-        OfflineMapsPolicy currentPolicy = policyFor(activity, tileFetcher);
-        String operation = request.optString("operation", "");
-        if (OfflineMapsPolicy.OP_DOWNLOAD.equals(operation) && !isActivityResumed(activity)) {
-            deliver(host, result, errorJson("cancelled", "Offline map download requires a resumed foreground activity."));
-            return;
-        }
-        Application application = activity == null ? null : activity.getApplication();
-        Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
-            @Override public void onActivityCreated(Activity a, Bundle savedInstanceState) {}
-            @Override public void onActivityStarted(Activity a) {}
-            @Override public void onActivityResumed(Activity a) {}
-            @Override public void onActivityPaused(Activity a) {
-                if (a == activity) currentPolicy.pause();
-            }
-            @Override public void onActivityStopped(Activity a) {
-                if (a == activity) currentPolicy.cancel();
-            }
-            @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
-            @Override public void onActivityDestroyed(Activity a) {
-                if (a == activity) currentPolicy.ownerLost(activity);
-            }
-        };
-        if (application != null) {
-            application.registerActivityLifecycleCallbacks(lifecycle);
-        }
-        Consumer<OfflineMapsPolicy.Outcome> sink = singleSettleSink(host, application, lifecycle, result);
+        Consumer<OfflineMapsPolicy.Outcome> sink = outcome -> deliver(host, result, toJson(outcome));
         try {
+            Activity activity = host.activity();
+            ensureLifecycleTracker(activity);
+            String operation = request.optString("operation", "");
+            if (OfflineMapsPolicy.OP_DOWNLOAD.equals(operation) && !isActivityResumed(activity)) {
+                sink.accept(OfflineMapsPolicy.Outcome.error(
+                        "cancelled", "Offline map download requires a resumed foreground activity."));
+                return;
+            }
+            OfflineMapsPolicy currentPolicy = policyFor(activity, tileFetcher);
+            Object owner = new Object();
+            Application application = activity.getApplication();
+            Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
+                @Override public void onActivityCreated(Activity a, Bundle savedInstanceState) {}
+                @Override public void onActivityStarted(Activity a) {}
+                @Override public void onActivityResumed(Activity a) {}
+                @Override public void onActivityPaused(Activity a) {
+                    if (a == activity) currentPolicy.cancel(owner, "Offline map operation cancelled while paused.");
+                }
+                @Override public void onActivityStopped(Activity a) {
+                    if (a == activity) currentPolicy.cancel(owner, "Offline map operation cancelled.");
+                }
+                @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
+                @Override public void onActivityDestroyed(Activity a) {
+                    if (a == activity) {
+                        currentPolicy.cancel(owner, "Offline map operation cancelled because the screen closed.");
+                    }
+                }
+            };
+            sink = singleSettleSink(host, application, lifecycle, result);
+            if (application != null) {
+                application.registerActivityLifecycleCallbacks(lifecycle);
+            }
             switch (operation) {
                 case OfflineMapsPolicy.OP_DOWNLOAD:
                     OfflineMapsPolicy.DownloadRequest download = parseDownload(request);
-                    currentPolicy.performDownload(download, activity, host::execute, sink);
+                    currentPolicy.performDownload(download, owner, host::execute, sink);
                     break;
                 case OfflineMapsPolicy.OP_LIST:
-                    currentPolicy.performList(activity, host::execute, sink);
+                    currentPolicy.performList(owner, host::execute, sink);
                     break;
                 case OfflineMapsPolicy.OP_STATUS:
-                    currentPolicy.performStatus(request.optString("packId", ""), activity, host::execute, sink);
+                    currentPolicy.performStatus(request.optString("packId", ""), owner, host::execute, sink);
                     break;
                 case OfflineMapsPolicy.OP_DELETE:
-                    currentPolicy.performDelete(request.optString("packId", ""), activity, host::execute, sink);
+                    currentPolicy.performDelete(request.optString("packId", ""), owner, host::execute, sink);
                     break;
                 case OfflineMapsPolicy.OP_CLEAR:
-                    currentPolicy.performClear(activity, host::execute, sink);
+                    currentPolicy.performClear(owner, host::execute, sink);
                     break;
                 default:
                     sink.accept(OfflineMapsPolicy.Outcome.error("failed", "Unsupported offline maps operation."));
                     break;
             }
-        } catch (IllegalArgumentException | JSONException error) {
-            sink.accept(OfflineMapsPolicy.Outcome.error(
-                    "failed",
-                    OfflineMapsPolicy.safeMessage(error.getMessage(), "Invalid offline maps request.")));
+        } catch (RequestValidationException error) {
+            sink.accept(OfflineMapsPolicy.Outcome.error("failed", error.getMessage()));
+        } catch (JSONException error) {
+            sink.accept(OfflineMapsPolicy.Outcome.error("failed", "Invalid offline maps request."));
+        } catch (RuntimeException error) {
+            sink.accept(OfflineMapsPolicy.Outcome.error("failed", "Could not start offline map operation."));
         }
     }
 
@@ -220,7 +230,8 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
             OfflineMapsPolicy created = new OfflineMapsPolicy(
                     root,
                     fetcher,
-                    new AndroidNetworkPolicy(storageContext));
+                    new AndroidNetworkPolicy(storageContext),
+                    GofastrOfflineMaps::isDirectoryWithoutFollowingLinks);
             POLICIES.put(key, created);
             return created;
         }
@@ -234,14 +245,26 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
         }
     }
 
+    private static boolean isDirectoryWithoutFollowingLinks(File file) {
+        try {
+            return OsConstants.S_ISDIR(Os.lstat(file.getPath()).st_mode);
+        } catch (ErrnoException error) {
+            return false;
+        }
+    }
+
+    private static final class RequestValidationException extends IllegalArgumentException {
+        RequestValidationException(String message) { super(message); }
+    }
+
     private static OfflineMapsPolicy.DownloadRequest parseDownload(JSONObject request) throws JSONException {
         JSONObject boundsObj = request.optJSONObject("bounds");
         if (boundsObj == null) {
-            throw new IllegalArgumentException("Download requires bounds.");
+            throw new RequestValidationException("Download requires bounds.");
         }
         if (!boundsObj.has("south") || !boundsObj.has("west")
                 || !boundsObj.has("north") || !boundsObj.has("east")) {
-            throw new IllegalArgumentException("Bounds require south, west, north, and east.");
+            throw new RequestValidationException("Bounds require south, west, north, and east.");
         }
         OfflineMapsPolicy.Bounds bounds = new OfflineMapsPolicy.Bounds(
                 boundsObj.getDouble("south"),
@@ -249,7 +272,7 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
                 boundsObj.getDouble("north"),
                 boundsObj.getDouble("east"));
         if (!request.has("minZoom") || !request.has("maxZoom") || !request.has("maxBytes")) {
-            throw new IllegalArgumentException("Download requires minZoom, maxZoom, and maxBytes.");
+            throw new RequestValidationException("Download requires minZoom, maxZoom, and maxBytes.");
         }
         return new OfflineMapsPolicy.DownloadRequest(
                 request.optString("name", ""),

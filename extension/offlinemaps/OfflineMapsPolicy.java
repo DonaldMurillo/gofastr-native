@@ -27,6 +27,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -90,7 +91,11 @@ final class OfflineMapsPolicy {
     }
 
     static final class PolicyMessageException extends IOException {
-        PolicyMessageException(String message) { super(message); }
+        private PolicyMessageException(String message) { super(message); }
+    }
+
+    private static final class ValidationException extends IllegalArgumentException {
+        ValidationException(String message) { super(message); }
     }
 
     static final class Bounds {
@@ -109,13 +114,13 @@ final class OfflineMapsPolicy {
         void validate() {
             if (!Double.isFinite(south) || !Double.isFinite(west)
                     || !Double.isFinite(north) || !Double.isFinite(east)) {
-                throw new IllegalArgumentException("Bounds coordinates must be finite.");
+                throw new ValidationException("Bounds coordinates must be finite.");
             }
             if (south < -MAX_LATITUDE || north > MAX_LATITUDE || south > north) {
-                throw new IllegalArgumentException("Latitude bounds must satisfy -85.0511 <= south <= north <= 85.0511.");
+                throw new ValidationException("Latitude bounds must satisfy -85.0511 <= south <= north <= 85.0511.");
             }
             if (west < -180.0 || east > 180.0 || west > east) {
-                throw new IllegalArgumentException("Longitude bounds must satisfy -180 <= west <= east <= 180.");
+                throw new ValidationException("Longitude bounds must satisfy -180 <= west <= east <= 180.");
             }
         }
     }
@@ -170,21 +175,21 @@ final class OfflineMapsPolicy {
 
         void validate() {
             if (!isPlainText(name, MAX_NAME_BYTES)) {
-                throw new IllegalArgumentException("Download requires a plain UTF-8 name of 1 to 96 bytes.");
+                throw new ValidationException("Download requires a plain UTF-8 name of 1 to 96 bytes.");
             }
             validateTileTemplate(tileTemplate);
             if (!isPlainText(attribution, MAX_ATTRIBUTION_BYTES)) {
-                throw new IllegalArgumentException("Download requires plain UTF-8 attribution of 1 to 128 bytes.");
+                throw new ValidationException("Download requires plain UTF-8 attribution of 1 to 128 bytes.");
             }
             if (bounds == null) {
-                throw new IllegalArgumentException("Download requires bounds.");
+                throw new ValidationException("Download requires bounds.");
             }
             long count = tileCount(bounds, minZoom, maxZoom);
             if (count < 1 || count > MAX_TILES_PER_PACK) {
-                throw new IllegalArgumentException("Tile count exceeds the maximum of " + MAX_TILES_PER_PACK + " tiles.");
+                throw new ValidationException("Tile count exceeds the maximum of " + MAX_TILES_PER_PACK + " tiles.");
             }
             if (maxBytes < 1 || maxBytes > MAX_PACK_BYTES) {
-                throw new IllegalArgumentException("maxBytes must be between 1 and " + MAX_PACK_BYTES + ".");
+                throw new ValidationException("maxBytes must be between 1 and " + MAX_PACK_BYTES + ".");
             }
         }
     }
@@ -271,13 +276,18 @@ final class OfflineMapsPolicy {
         }
     }
 
+    private interface TaskWork {
+        Outcome run(ActiveTask task) throws IOException;
+    }
+
     private static final class ActiveTask {
         final Object owner;
         final Consumer<Outcome> sink;
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
         final AtomicBoolean settled = new AtomicBoolean(false);
+        volatile Outcome cancellation;
         boolean committed;
-        volatile Thread workerThread;
+        boolean finished;
+        Thread workerThread;
 
         ActiveTask(Object owner, Consumer<Outcome> sink) {
             this.owner = owner;
@@ -285,23 +295,22 @@ final class OfflineMapsPolicy {
         }
 
         boolean isCancelled() {
-            return cancelled.get();
+            return cancellation != null;
         }
 
         boolean cancel(String message) {
-            boolean newlyCancelled;
             synchronized (this) {
-                if (committed) {
+                if (committed || finished || isCancelled()) {
                     return false;
                 }
-                newlyCancelled = cancelled.compareAndSet(false, true);
+                cancellation = Outcome.error("cancelled", message);
+                Thread worker = workerThread;
+                if (worker != null && worker != Thread.currentThread()) {
+                    worker.interrupt();
+                }
             }
-            Thread worker = workerThread;
-            if (worker != null && worker != Thread.currentThread()) {
-                worker.interrupt();
-            }
-            settle(Outcome.error("cancelled", message));
-            return newlyCancelled;
+            settle(cancellation);
+            return true;
         }
 
         void settle(Outcome outcome) {
@@ -316,22 +325,27 @@ final class OfflineMapsPolicy {
     private final NetworkPolicy networkPolicy;
     private final Clock clock;
     private final IdGenerator idGenerator;
+    private final Predicate<File> isDirectoryWithoutFollowingLinks;
     private final Object stateLock = new Object();
     private final Object storageLock = new Object();
     private ActiveTask activeTask;
     private boolean disposed;
 
-    OfflineMapsPolicy(File rootDir, TileFetcher fetcher, NetworkPolicy networkPolicy) {
-        this(rootDir, fetcher, networkPolicy, System::currentTimeMillis, OfflineMapsPolicy::randomPackId);
+    OfflineMapsPolicy(File rootDir, TileFetcher fetcher, NetworkPolicy networkPolicy,
+            Predicate<File> isDirectoryWithoutFollowingLinks) {
+        this(rootDir, fetcher, networkPolicy, isDirectoryWithoutFollowingLinks,
+                System::currentTimeMillis, OfflineMapsPolicy::randomPackId);
     }
 
     OfflineMapsPolicy(File rootDir, TileFetcher fetcher, NetworkPolicy networkPolicy,
-            Clock clock, IdGenerator idGenerator) {
+            Predicate<File> isDirectoryWithoutFollowingLinks, Clock clock, IdGenerator idGenerator) {
         this.rootDir = Objects.requireNonNull(rootDir, "rootDir");
         this.fetcher = Objects.requireNonNull(fetcher, "fetcher");
         this.networkPolicy = Objects.requireNonNull(networkPolicy, "networkPolicy");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.idGenerator = Objects.requireNonNull(idGenerator, "idGenerator");
+        this.isDirectoryWithoutFollowingLinks = Objects.requireNonNull(
+                isDirectoryWithoutFollowingLinks, "isDirectoryWithoutFollowingLinks");
     }
 
     static String randomPackId() {
@@ -374,20 +388,20 @@ final class OfflineMapsPolicy {
 
     static void validateTileTemplate(String template) {
         if (template == null || template.isEmpty()) {
-            throw new IllegalArgumentException("tileTemplate is required.");
+            throw new ValidationException("tileTemplate is required.");
         }
         if (template.getBytes(StandardCharsets.UTF_8).length > MAX_TEMPLATE_BYTES) {
-            throw new IllegalArgumentException("tileTemplate exceeds 512 bytes.");
+            throw new ValidationException("tileTemplate exceeds 512 bytes.");
         }
         for (int i = 0; i < template.length(); ) {
             int cp = template.codePointAt(i);
             if (Character.isISOControl(cp) || Character.isWhitespace(cp) || cp == '\\' || cp == '#') {
-                throw new IllegalArgumentException("tileTemplate contains disallowed characters.");
+                throw new ValidationException("tileTemplate contains disallowed characters.");
             }
             i += Character.charCount(cp);
         }
         if (!template.startsWith("https://")) {
-            throw new IllegalArgumentException("tileTemplate must use HTTPS.");
+            throw new ValidationException("tileTemplate must use HTTPS.");
         }
         String withoutScheme = template.substring("https://".length());
         int queryIdx = withoutScheme.indexOf('?');
@@ -395,40 +409,40 @@ final class OfflineMapsPolicy {
         String query = queryIdx >= 0 ? withoutScheme.substring(queryIdx + 1) : "";
         int slashIdx = withoutQuery.indexOf('/');
         if (slashIdx <= 0) {
-            throw new IllegalArgumentException("tileTemplate must include a host and path.");
+            throw new ValidationException("tileTemplate must include a host and path.");
         }
         String authority = withoutQuery.substring(0, slashIdx);
         String rawPath = withoutQuery.substring(slashIdx);
         if (authority.indexOf('@') >= 0 || authority.indexOf('{') >= 0 || authority.indexOf('}') >= 0) {
-            throw new IllegalArgumentException("tileTemplate authority must be credential-free and static.");
+            throw new ValidationException("tileTemplate authority must be credential-free and static.");
         }
         if (query.indexOf('{') >= 0 || query.indexOf('}') >= 0) {
-            throw new IllegalArgumentException("tileTemplate placeholders are only allowed in the path.");
+            throw new ValidationException("tileTemplate placeholders are only allowed in the path.");
         }
         for (String segment : rawPath.split("/", -1)) {
             if (".".equals(segment) || "..".equals(segment)) {
-                throw new IllegalArgumentException("tileTemplate path must not contain dot segments.");
+                throw new ValidationException("tileTemplate path must not contain dot segments.");
             }
         }
         if (countOccurrences(rawPath, "{z}") != 1
                 || countOccurrences(rawPath, "{x}") != 1
                 || countOccurrences(rawPath, "{y}") != 1) {
-            throw new IllegalArgumentException("tileTemplate path must contain {z}, {x}, and {y} once each.");
+            throw new ValidationException("tileTemplate path must contain {z}, {x}, and {y} once each.");
         }
         String sample = template.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0");
         if (sample.indexOf('{') >= 0 || sample.indexOf('}') >= 0) {
-            throw new IllegalArgumentException("tileTemplate contains unsupported placeholders.");
+            throw new ValidationException("tileTemplate contains unsupported placeholders.");
         }
         URI uri;
         try {
             uri = URI.create(sample);
         } catch (IllegalArgumentException error) {
-            throw new IllegalArgumentException("tileTemplate is not a valid HTTPS URL.");
+            throw new ValidationException("tileTemplate is not a valid HTTPS URL.");
         }
         if (!"https".equals(uri.getScheme()) || uri.getRawUserInfo() != null
                 || uri.getHost() == null || uri.getHost().isEmpty()
                 || uri.isOpaque() || uri.getFragment() != null) {
-            throw new IllegalArgumentException("tileTemplate must be a valid credential-free HTTPS URL.");
+            throw new ValidationException("tileTemplate must be a valid credential-free HTTPS URL.");
         }
     }
 
@@ -462,11 +476,11 @@ final class OfflineMapsPolicy {
 
     static long tileCount(Bounds bounds, int minZoom, int maxZoom) {
         if (bounds == null) {
-            throw new IllegalArgumentException("Bounds are required.");
+            throw new ValidationException("Bounds are required.");
         }
         bounds.validate();
         if (minZoom < 0 || maxZoom < minZoom || maxZoom > MAX_ZOOM) {
-            throw new IllegalArgumentException("Zoom range must satisfy 0 <= minZoom <= maxZoom <= " + MAX_ZOOM + ".");
+            throw new ValidationException("Zoom range must satisfy 0 <= minZoom <= maxZoom <= " + MAX_ZOOM + ".");
         }
         long total = 0;
         for (int z = minZoom; z <= maxZoom; z++) {
@@ -482,7 +496,7 @@ final class OfflineMapsPolicy {
     static List<TileCoord> enumerateTiles(Bounds bounds, int minZoom, int maxZoom) {
         long count = tileCount(bounds, minZoom, maxZoom);
         if (count < 1 || count > MAX_TILES_PER_PACK) {
-            throw new IllegalArgumentException("Tile count " + count + " exceeds maximum " + MAX_TILES_PER_PACK + ".");
+            throw new ValidationException("Tile count " + count + " exceeds maximum " + MAX_TILES_PER_PACK + ".");
         }
         List<TileCoord> tiles = new ArrayList<>((int) count);
         for (int z = minZoom; z <= maxZoom; z++) {
@@ -578,141 +592,59 @@ final class OfflineMapsPolicy {
     }
 
     void performDownload(DownloadRequest request, Object owner, Executor executor, Consumer<Outcome> sink) {
-        ActiveTask task = beginTask(owner, sink);
-        if (task == null) return;
-        executor.execute(() -> {
-            task.workerThread = Thread.currentThread();
-            Outcome outcome;
-            try {
-                outcome = executeDownload(request, task);
-            } catch (CancelledException cancelled) {
-                outcome = Outcome.error("cancelled", "Offline map download cancelled.");
-            } catch (TileTooLargeException tooLarge) {
-                outcome = Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit.");
-            } catch (PolicyMessageException | IllegalArgumentException error) {
-                if (task.isCancelled()) {
-                    outcome = Outcome.error("cancelled", "Offline map download cancelled.");
-                } else {
-                    outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Offline map download failed."));
-                }
-            } catch (Exception error) {
-                if (task.isCancelled()) {
-                    outcome = Outcome.error("cancelled", "Offline map download cancelled.");
-                } else {
-                    outcome = Outcome.error("failed", "Offline map download failed.");
-                }
-            } finally {
-                task.workerThread = null;
-                finishTask(task);
-            }
-            task.settle(outcome);
-        });
+        perform(owner, executor, sink, task -> executeDownload(request, task), "Offline map download failed.");
     }
 
     void performList(Object owner, Executor executor, Consumer<Outcome> sink) {
-        ActiveTask task = beginTask(owner, sink);
-        if (task == null) return;
-        executor.execute(() -> {
-            task.workerThread = Thread.currentThread();
-            Outcome outcome;
-            try {
-                outcome = executeList();
-            } catch (IllegalArgumentException error) {
-                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not list offline map packs."));
-            } catch (Exception error) {
-                outcome = Outcome.error("failed", "Could not list offline map packs.");
-            } finally {
-                task.workerThread = null;
-                finishTask(task);
-            }
-            task.settle(outcome);
-        });
+        perform(owner, executor, sink, task -> executeList(), "Could not list offline map packs.");
     }
 
     void performStatus(String packId, Object owner, Executor executor, Consumer<Outcome> sink) {
-        ActiveTask task = beginTask(owner, sink);
-        if (task == null) return;
-        executor.execute(() -> {
-            task.workerThread = Thread.currentThread();
-            Outcome outcome;
-            try {
-                outcome = executeStatus(packId);
-            } catch (IllegalArgumentException error) {
-                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not read offline map pack status."));
-            } catch (Exception error) {
-                outcome = Outcome.error("failed", "Could not read offline map pack status.");
-            } finally {
-                task.workerThread = null;
-                finishTask(task);
-            }
-            task.settle(outcome);
-        });
+        perform(owner, executor, sink, task -> executeStatus(packId), "Could not read offline map pack status.");
     }
 
     void performDelete(String packId, Object owner, Executor executor, Consumer<Outcome> sink) {
-        ActiveTask task = beginTask(owner, sink);
-        if (task == null) return;
-        executor.execute(() -> {
-            task.workerThread = Thread.currentThread();
-            Outcome outcome;
-            try {
-                outcome = executeDelete(packId);
-            } catch (IllegalArgumentException error) {
-                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not delete offline map pack."));
-            } catch (Exception error) {
-                outcome = Outcome.error("failed", "Could not delete offline map pack.");
-            } finally {
-                task.workerThread = null;
-                finishTask(task);
-            }
-            task.settle(outcome);
-        });
+        perform(owner, executor, sink, task -> executeDelete(packId), "Could not delete offline map pack.");
     }
 
     void performClear(Object owner, Executor executor, Consumer<Outcome> sink) {
+        perform(owner, executor, sink, task -> executeClear(), "Could not clear offline map packs.");
+    }
+
+    private void perform(Object owner, Executor executor, Consumer<Outcome> sink,
+            TaskWork work, String failureMessage) {
         ActiveTask task = beginTask(owner, sink);
         if (task == null) return;
-        executor.execute(() -> {
-            task.workerThread = Thread.currentThread();
-            Outcome outcome;
-            try {
-                outcome = executeClear();
-            } catch (IllegalArgumentException error) {
-                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not clear offline map packs."));
-            } catch (Exception error) {
-                outcome = Outcome.error("failed", "Could not clear offline map packs.");
-            } finally {
-                task.workerThread = null;
-                finishTask(task);
-            }
-            task.settle(outcome);
-        });
+        try {
+            executor.execute(() -> {
+                synchronized (task) {
+                    task.workerThread = Thread.currentThread();
+                }
+                Outcome outcome;
+                try {
+                    outcome = task.isCancelled() ? task.cancellation : work.run(task);
+                } catch (PolicyMessageException error) {
+                    outcome = Outcome.error("failed", safeMessage(error.getMessage(), failureMessage));
+                } catch (Exception error) {
+                    outcome = Outcome.error("failed", failureMessage);
+                } finally {
+                    finishTask(task);
+                }
+                task.settle(task.isCancelled() ? task.cancellation : outcome);
+            });
+        } catch (RuntimeException error) {
+            finishTask(task);
+            task.settle(task.isCancelled() ? task.cancellation
+                    : Outcome.error("failed", "Could not start offline map operation."));
+        }
     }
 
-    boolean cancel() {
+    boolean cancel(Object owner, String message) {
         ActiveTask current;
         synchronized (stateLock) {
             current = activeTask;
         }
-        return current != null && current.cancel("Offline map operation cancelled.");
-    }
-
-    boolean pause() {
-        ActiveTask current;
-        synchronized (stateLock) {
-            current = activeTask;
-        }
-        return current != null && current.cancel("Offline map operation cancelled while paused.");
-    }
-
-    boolean ownerLost(Object owner) {
-        ActiveTask current;
-        synchronized (stateLock) {
-            current = activeTask;
-        }
-        if (current == null) return false;
-        if (owner != null && current.owner != owner) return false;
-        return current.cancel("Offline map operation cancelled because the screen closed.");
+        return current != null && current.owner == owner && current.cancel(message);
     }
 
     void dispose() {
@@ -743,6 +675,10 @@ final class OfflineMapsPolicy {
     }
 
     private void finishTask(ActiveTask task) {
+        synchronized (task) {
+            task.workerThread = null;
+            task.finished = true;
+        }
         synchronized (stateLock) {
             if (activeTask == task) {
                 activeTask = null;
@@ -756,7 +692,7 @@ final class OfflineMapsPolicy {
         }
         try {
             request.validate();
-        } catch (IllegalArgumentException error) {
+        } catch (ValidationException error) {
             return Outcome.error("failed", safeMessage(error.getMessage(), "Invalid offline map download request."));
         }
         List<TileCoord> tiles = enumerateTiles(request.bounds, request.minZoom, request.maxZoom);
@@ -783,8 +719,9 @@ final class OfflineMapsPolicy {
         File tmpDir = new File(rootDir, packId + TMP_SUFFIX);
         boolean committed = false;
         try {
-            if (tmpDir.exists()) {
-                deleteRecursively(tmpDir);
+            deleteRecursively(tmpDir);
+            if (!tmpDir.mkdir()) {
+                return Outcome.error("failed", "Could not create offline map staging directory.");
             }
             File tilesRoot = new File(tmpDir, "tiles");
             ensureDir(tilesRoot);
@@ -926,8 +863,7 @@ final class OfflineMapsPolicy {
                         deletedCount++;
                     }
                 } else if (name.endsWith(TMP_SUFFIX)) {
-                    deleteRecursively(entry);
-                    if (sweptTempCount < MAX_SWEPT_TEMP_COUNT) {
+                    if (deleteRecursively(entry) && sweptTempCount < MAX_SWEPT_TEMP_COUNT) {
                         sweptTempCount++;
                     }
                 }
@@ -1038,11 +974,8 @@ final class OfflineMapsPolicy {
         }
     }
 
-    private static void deleteRecursively(File target) {
-        if (target == null || !target.exists()) {
-            return;
-        }
-        if (target.isDirectory() && !isSymbolicLink(target)) {
+    private boolean deleteRecursively(File target) {
+        if (isDirectoryWithoutFollowingLinks.test(target)) {
             File[] children = target.listFiles();
             if (children != null) {
                 for (File child : children) {
@@ -1050,21 +983,7 @@ final class OfflineMapsPolicy {
                 }
             }
         }
-        target.delete();
-    }
-
-    static boolean isSymbolicLink(File file) {
-        if (file == null) {
-            return false;
-        }
-        try {
-            File parent = file.getParentFile();
-            File canonicalParent = parent == null ? null : parent.getCanonicalFile();
-            File candidate = canonicalParent == null ? file : new File(canonicalParent, file.getName());
-            return !candidate.getCanonicalFile().equals(candidate.getAbsoluteFile());
-        } catch (IOException error) {
-            return true;
-        }
+        return target.delete();
     }
 
     private static int countOccurrences(String haystack, String needle) {
