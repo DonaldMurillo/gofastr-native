@@ -91,6 +91,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     private var rows: [MacRow] = []
     private var selectedIDs: [String] = []
+    private weak var currentSession: MacSession?
     private var instance: String?
     private var selecting = false
     private let heading = NSTextField(labelWithString: "")
@@ -217,6 +218,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     /// Shows a centered message instead of a screen.
     func placeholder(_ text: String) {
         loadViewIfNeeded()
+        currentSession = nil
         screen = nil
         instance = nil
         clearNote()
@@ -233,6 +235,12 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     func show(_ session: MacSession) {
         loadViewIfNeeded()
+        if let previous = currentSession, previous !== session, let tableState = dataTable.captureState() {
+            previous.tableState = tableState
+        }
+        let restoredTableState = currentSession === session ? nil : session.tableState
+        session.tableState = nil
+        currentSession = session
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
         let sameForm = instance == session.instance && form != nil
@@ -293,7 +301,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             textScroll.isHidden = true
             message.isHidden = true
             dataTable.view.isHidden = false
-            dataTable.show(tableSpec, route: screen.route)
+            view.layoutSubtreeIfNeeded()
+            dataTable.show(tableSpec, route: screen.route, restoredState: restoredTableState)
             if let key = tableSpec.selection?.key, !key.isEmpty {
                 session.values[key] = macSelectionValue(dataTable.selectedRowIDs)
             }

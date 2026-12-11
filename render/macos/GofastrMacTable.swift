@@ -260,6 +260,14 @@ final class MacDataTableCellView: NSTableCellView {
     }
 }
 
+struct MacTableState: Equatable {
+    let route: String
+    let order: MacTableOrder
+    let selectedRowID: String?
+    let scrollOrigin: NSPoint
+    let columnWidths: [String: CGFloat]
+}
+
 // MARK: - Table Controller
 
 /// Renders `nativeui.Table` with a native `NSScrollView` + `NSTableView`,
@@ -357,16 +365,44 @@ final class MacTableController: NSObject, NSTableViewDataSource, NSTableViewDele
         updating = false
     }
 
-    func show(_ nextTable: MacTable, route: String) {
-        let sameRoute = currentRoute == route && table != nil
-        let savedOrigin = sameRoute ? scrollView.contentView.bounds.origin : .zero
+    func captureState() -> MacTableState? {
+        guard let route = currentRoute, table != nil else { return nil }
+        var widths: [String: CGFloat] = [:]
+        for column in tableView.tableColumns {
+            widths[column.identifier.rawValue] = column.width
+        }
+        return MacTableState(
+            route: route,
+            order: order,
+            selectedRowID: selectedRowID,
+            scrollOrigin: scrollView.contentView.bounds.origin,
+            columnWidths: widths
+        )
+    }
+
+    func show(_ nextTable: MacTable, route: String, restoredState: MacTableState? = nil) {
+        let restored = restoredState?.route == route ? restoredState : nil
+        let sameRoute = restored == nil && currentRoute == route && table != nil
+        let savedOrigin: NSPoint? = restored?.scrollOrigin ?? (sameRoute ? scrollView.contentView.bounds.origin : nil)
         let hadFocus = sameRoute && hasFocus(in: scrollView.window)
         let previousSelected = selectedRowID
 
         currentRoute = route
         table = nextTable
 
-        if sameRoute {
+        if let restored {
+            if restored.order.column.isEmpty || nextTable.canSort(restored.order.column) {
+                order = restored.order
+            } else {
+                order = nextTable.effectiveOrder
+            }
+            if let existing = restored.selectedRowID,
+               let row = nextTable.row(id: existing), !row.isDisabled {
+                selectedRowID = existing
+            } else {
+                selectedRowID = nil
+            }
+        } else if sameRoute {
             if order.column.isEmpty || nextTable.canSort(order.column) {
                 // Keep existing local sort order.
             } else {
@@ -384,8 +420,8 @@ final class MacTableController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
 
         displayedRows = nextTable.orderedRows(for: order)
-        syncColumns(for: nextTable, preserveWidths: sameRoute)
-        reloadTable(preservingScroll: sameRoute ? savedOrigin : nil, restoreFocus: hadFocus)
+        syncColumns(for: nextTable, preserveWidths: sameRoute, restoredWidths: restored?.columnWidths)
+        reloadTable(preservingScroll: savedOrigin, restoreFocus: hadFocus)
         updateEmptyState(for: nextTable)
 
         if sameRoute && selectedRowID != previousSelected {
@@ -484,7 +520,7 @@ final class MacTableController: NSObject, NSTableViewDataSource, NSTableViewDele
         selectRow(at: target, userInitiated: true)
     }
 
-    private func syncColumns(for table: MacTable, preserveWidths: Bool) {
+    private func syncColumns(for table: MacTable, preserveWidths: Bool, restoredWidths: [String: CGFloat]? = nil) {
         let existingIDs = tableView.tableColumns.map(\.identifier.rawValue)
         let nextIDs = table.columns.map(\.id)
         if existingIDs != nextIDs || !preserveWidths {
@@ -495,7 +531,7 @@ final class MacTableController: NSObject, NSTableViewDataSource, NSTableViewDele
                 let tc = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.id))
                 tc.minWidth = 80
                 tc.maxWidth = 600
-                tc.width = preferredWidth(for: column, at: index, rows: table.rows)
+                tc.width = restoredWidths?[column.id] ?? preferredWidth(for: column, at: index, rows: table.rows)
                 tc.resizingMask = .userResizingMask
                 tableView.addTableColumn(tc)
             }

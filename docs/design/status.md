@@ -1222,14 +1222,16 @@ On macOS, executable AppKit tests in `render/macos` decode real Go-marshaled
 verify case-sensitive UTF-8 text and signed 64-bit integer sorting with
 source-order tie-breaking in both directions, non-sortable header refusal,
 single-row selection syncing and refresh pruning, disabled-row refusal,
-Return/Enter and double-click activation, empty-state text, accessible header
-labels and help, scroll and focus preservation across same-route refreshes,
-route-change resets, busy and modal sheet gating, and keeping an open detail
-editor's draft intact when a root table sorts or refreshes.
-`gofastr-native inspect` profiles match renderer declarations and open
-`/gallery/table` under `appkit`, `win32` and `windows-gpu` while refusing it on
-other profiles. Interactive macOS AppKit Gallery runs, VoiceOver checks, and
-Intel Mac runtime checks are **NOT RUN**.
+Return/Enter, VoiceOver press and programmatic row activation, empty-state text,
+accessible header labels and help, scroll and focus preservation across
+same-route refreshes, sort/selection/scroll preservation across Back in the
+detail column and app sheets, route-change and fresh-open resets, busy and modal
+sheet gating, and keeping an open detail editor's draft intact when a root table
+sorts or refreshes. `gofastr-native inspect` profiles match renderer declarations
+and open `/gallery/table` under `appkit`, `win32` and `windows-gpu` while
+refusing it on other profiles. Interactive macOS AppKit Gallery runs,
+double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
+**NOT RUN**.
 
 ### Numeric form fields
 
@@ -1466,10 +1468,12 @@ selection syncs into declared screen action values, Return/Enter or double-click
 opens an enabled row's destination, disabled rows refuse selection and
 activation, and empty tables show the table's empty message (`"No rows."` by
 default). Sort order, selected row ID (pruning removed or disabled rows), scroll
-position and keyboard focus survive same-route refreshes and reset on route
-changes; interactions are gated while requests or modal sheets are active.
-Interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
-checks for sortable tables are **NOT RUN**.
+position and keyboard focus survive same-route refreshes; sort order, selected
+row ID and scroll position also survive Back navigation in the detail column and
+app sheets, and reset on route changes or fresh opens; interactions are gated
+while requests or modal sheets are active. Interactive macOS AppKit Gallery
+runs, double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks
+for sortable tables are **NOT RUN**.
 
 AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
 and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for

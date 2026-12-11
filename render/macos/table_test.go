@@ -712,10 +712,294 @@ func checkRootTableKeepsDetailDraft(in dir: URL) throws {
            "sorting and refreshing the table keeps the open detail editor and draft intact")
 }
 
+func checkTableDetailAndSheetBackPreservation(in dir: URL) throws {
+    let log = FileWireLog()
+    var actionKinds: [String: String] = [:]
+    var actionValues: [String: [String: String]] = [:]
+
+    func makeTallTableScreen(route: String, title: String, prefix: String, actionID: String, actionLabel: String, actionIcon: String?, primary: Bool) -> [String: Any] {
+        var rows: [[String: Any]] = []
+        for i in 1...40 {
+            let id = "\(prefix)\(i)"
+            rows.append([
+                "id": id,
+                "cells": ["Item \(i)", "\(i * 3)", "pcs"],
+                "destination": "\(route)/item/\(id)",
+            ])
+        }
+        var action: [String: Any] = ["id": actionID, "label": actionLabel]
+        if let actionIcon { action["icon"] = actionIcon }
+        if primary { action["primary"] = true }
+        return [
+            "route": route,
+            "title": title,
+            "actions": [action],
+            "values": ["item": #"["\#(prefix)5"]"#],
+            "table": [
+                "columns": [
+                    ["id": "name", "label": "Name", "sort": "text"],
+                    ["id": "count", "label": "Count", "sort": "integer"],
+                    ["id": "unit", "label": "Unit"],
+                ],
+                "order": ["column": "name", "descending": false],
+                "selection": ["key": "item", "selected": ["\(prefix)5"], "maximum": 1],
+                "rows": rows,
+            ],
+        ]
+    }
+
+    var openSeq = 0
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { wire in
+        let input = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        log.record(input)
+        func reply(_ fields: [String: Any] = [:]) throws -> String {
+            let data = try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { a, _ in a })
+            return String(decoding: data, as: UTF8.self)
+        }
+        switch input["kind"] as! String {
+        case "hello":
+            return try reply(["connection": "back-tbl"])
+        case "open":
+            openSeq += 1
+            let route = input["route"] as! String
+            switch route {
+            case "/":
+                let root: [String: Any] = [
+                    "route": "/", "title": "Gallery",
+                    "actions": [["id": "open-sheet", "label": "Open Table Sheet", "icon": "compose"]],
+                    "list": ["rows": [
+                        ["id": "tall", "title": "Tall table", "destination": "/tall-table"],
+                        ["id": "other", "title": "Other screen", "destination": "/other"],
+                    ]],
+                ]
+                return try reply(["instance": "root-\(openSeq)", "screen": root])
+            case "/tall-table":
+                return try reply([
+                    "instance": "tall-\(openSeq)",
+                    "screen": makeTallTableScreen(route: "/tall-table", title: "Tall Table", prefix: "r",
+                                                  actionID: "check-detail", actionLabel: "Check Detail",
+                                                  actionIcon: "info", primary: false),
+                ])
+            case "/tall-table/item/r20":
+                let form: [String: Any] = [
+                    "route": route, "title": "Item r20",
+                    "form": ["fields": [["key": "note", "label": "Stock note", "kind": "multiline", "value": ""]]],
+                ]
+                return try reply(["instance": "detail-form-\(openSeq)", "screen": form])
+            case "/other":
+                return try reply(["instance": "other-\(openSeq)", "screen": ["route": "/other", "title": "Other", "text": "Plain text"]])
+            case "/sheet/table":
+                return try reply([
+                    "instance": "sheet-tbl-\(openSeq)",
+                    "screen": makeTallTableScreen(route: "/sheet/table", title: "Sheet Table", prefix: "s",
+                                                  actionID: "check-sheet", actionLabel: "Check Sheet",
+                                                  actionIcon: nil, primary: true),
+                ])
+            case "/sheet/table/item/s20":
+                let form: [String: Any] = [
+                    "route": route, "title": "Sheet Item s20",
+                    "form": ["fields": [["key": "note", "label": "Sheet note", "kind": "multiline", "value": ""]]],
+                ]
+                return try reply(["instance": "sheet-form-\(openSeq)", "screen": form])
+            default:
+                expect(false, "unexpected back-preservation route \(route)")
+                return try reply()
+            }
+        case "action":
+            let req = input["requestId"] as! String
+            let action = input["action"] as! String
+            actionKinds[req] = action
+            if let values = input["values"] as? [String: String] {
+                actionValues[action] = values
+            }
+            return try reply(["response": ["version": 1]])
+        case "complete":
+            let req = input["requestId"] as! String
+            if actionKinds[req] == "open-sheet" {
+                return try reply(["response": ["version": 1, "navigation": ["kind": "sheet", "route": "/sheet/table"]]])
+            }
+            return try reply(["response": ["version": 1]])
+        default:
+            return try reply()
+        }
+    })
+
+    let renderer = GofastrMacRenderer(backend: backend)
+    renderer.start(directory: dir.path, title: "Table Back Fixture")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer {
+        if let sheet = host.attachedSheet { host.endSheet(sheet) }
+        host.orderOut(nil)
+        renderer.stop()
+    }
+
+    func toolbarItem(_ label: String) -> NSToolbarItem? {
+        host.toolbar?.items.first { $0.label == label }
+    }
+    func clickToolbar(_ label: String) {
+        let item = toolbarItem(label)!
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "click toolbar \(label)")
+    }
+    func button(titled title: String, in view: NSView) -> NSButton? {
+        mediaViews(NSButton.self, in: view).first { $0.title == title && !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    // --- Part A: Detail-column push and Back ---
+    awaitUI("root list opens for back test") { log.matching("open").count == 1 }
+    let listView = mediaViews(MacTableView.self, in: host.contentView!).first!
+    listView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    awaitUI("tall table opens in detail column") { toolbarItem("Check Detail") != nil }
+
+    let detailTableView = mediaViews(MacDataTableView.self, in: host.contentView!).first { !$0.isHiddenOrHasHiddenAncestor }!
+    let detailCtrl = detailTableView.delegate as! MacTableController
+    expect(detailCtrl.order == MacTableOrder(column: "name", descending: false), "detail table initial sort order")
+    expect(detailCtrl.selectedRowID == "r5", "detail table initial selection")
+
+    // Sort count descending, select r20, and scroll down.
+    detailCtrl.tableView(detailTableView, didClick: detailTableView.tableColumns[1])
+    detailCtrl.tableView(detailTableView, didClick: detailTableView.tableColumns[1])
+    expect(detailCtrl.order == MacTableOrder(column: "count", descending: true), "detail table sorted count descending")
+    expect(detailCtrl.displayedRows.first?.id == "r40" && detailCtrl.displayedRows.last?.id == "r1", "detail table rows ordered count descending")
+    expect(detailCtrl.selectRow(id: "r20", userInitiated: true), "select r20 in detail table")
+    detailCtrl.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 180))
+    detailCtrl.scrollView.reflectScrolledClipView(detailCtrl.scrollView.contentView)
+    let detailScrolledY = detailCtrl.scrollView.contentView.bounds.origin.y
+    expect(detailScrolledY >= 150, "detail table scrolled down before pushing row detail")
+
+    // Press Return to push /tall-table/item/r20 onto the detail stack.
+    detailTableView.keyDown(with: makeKeyEvent(keyCode: 36, characters: "\r"))
+    awaitUI("detail row form mounts over table") {
+        detailTableView.isHiddenOrHasHiddenAncestor &&
+            mediaViews(MacTextView.self, in: host.contentView!).contains { !$0.isHiddenOrHasHiddenAncestor }
+    }
+    expect(toolbarItem("Back") != nil, "detail toolbar shows Back on pushed form")
+
+    // Call goBack and verify sort order, selection, scroll position, and values[selectionKey] are restored.
+    renderer.goBack(nil)
+    awaitUI("detail table reappears on Back") {
+        !detailTableView.isHiddenOrHasHiddenAncestor && toolbarItem("Check Detail") != nil
+    }
+    expect(detailCtrl.order == MacTableOrder(column: "count", descending: true),
+           "detail Back restores sort order")
+    expect(detailCtrl.displayedRows.first?.id == "r40" && detailCtrl.displayedRows.last?.id == "r1",
+           "detail Back restores sorted row order")
+    expect(detailTableView.tableColumns[1].title == "↓ Count",
+           "detail Back restores column sort indicator")
+    expect(detailCtrl.selectedRowID == "r20",
+           "detail Back restores selected row ID")
+    expect(detailTableView.selectedRow == detailCtrl.displayedRows.firstIndex(where: { $0.id == "r20" }),
+           "detail Back restores NSTableView selected row index")
+    expect(abs(detailCtrl.scrollView.contentView.bounds.origin.y - detailScrolledY) < 1.0,
+           "detail Back restores scroll position")
+
+    clickToolbar("Check Detail")
+    awaitUI("detail action after Back reaches backend and settles") {
+        actionValues["check-detail"] != nil &&
+            log.matching("open").filter { $0["route"] as? String == "/tall-table" }.count == 2
+    }
+    expect(actionValues["check-detail"]?["item"] == #"["r20"]"#,
+           "detail Back preserves values[selectionKey] for screen actions")
+
+    // Navigating away and reopening the table route starts fresh.
+    listView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    awaitUI("navigated away to /other") {
+        log.matching("open").contains { $0["route"] as? String == "/other" } && detailTableView.isHiddenOrHasHiddenAncestor
+    }
+    listView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    awaitUI("reopened fresh /tall-table") {
+        log.matching("open").filter { $0["route"] as? String == "/tall-table" }.count == 3 &&
+            !detailTableView.isHiddenOrHasHiddenAncestor
+    }
+    expect(detailCtrl.order == MacTableOrder(column: "name", descending: false),
+           "fresh detail table open resets sort order")
+    expect(detailCtrl.selectedRowID == "r5",
+           "fresh detail table open resets selection")
+    expect(detailCtrl.scrollView.contentView.bounds.origin == .zero,
+           "fresh detail table open resets scroll position")
+
+    // --- Part B: App-sheet push and Back ---
+    clickToolbar("Open Table Sheet")
+    awaitUI("table sheet opens") {
+        guard let sheetWin = host.attachedSheet, let content = sheetWin.contentView else { return false }
+        return mediaViews(MacDataTableView.self, in: content).contains { !$0.isHiddenOrHasHiddenAncestor }
+    }
+    let sheetWin = host.attachedSheet!
+    let sheetContent = sheetWin.contentView!
+    let sheetTableView = mediaViews(MacDataTableView.self, in: sheetContent).first { !$0.isHiddenOrHasHiddenAncestor }!
+    let sheetCtrl = sheetTableView.delegate as! MacTableController
+    expect(sheetCtrl.order == MacTableOrder(column: "name", descending: false), "sheet table initial sort order")
+    expect(sheetCtrl.selectedRowID == "s5", "sheet table initial selection")
+
+    // Sort count descending, select s20, and scroll down in the sheet.
+    sheetCtrl.tableView(sheetTableView, didClick: sheetTableView.tableColumns[1])
+    sheetCtrl.tableView(sheetTableView, didClick: sheetTableView.tableColumns[1])
+    expect(sheetCtrl.order == MacTableOrder(column: "count", descending: true), "sheet table sorted count descending")
+    expect(sheetCtrl.selectRow(id: "s20", userInitiated: true), "select s20 in sheet table")
+    sheetCtrl.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 180))
+    sheetCtrl.scrollView.reflectScrolledClipView(sheetCtrl.scrollView.contentView)
+    let sheetScrolledY = sheetCtrl.scrollView.contentView.bounds.origin.y
+    expect(sheetScrolledY >= 150, "sheet table scrolled down before pushing row detail")
+
+    // Press Return to push /sheet/table/item/s20 inside the sheet.
+    sheetTableView.keyDown(with: makeKeyEvent(keyCode: 36, characters: "\r"))
+    awaitUI("sheet row form mounts over sheet table") {
+        sheetTableView.isHiddenOrHasHiddenAncestor &&
+            mediaViews(MacTextView.self, in: sheetContent).contains { !$0.isHiddenOrHasHiddenAncestor }
+    }
+    expect(button(titled: "Back", in: sheetContent) != nil, "sheet shows Back button on pushed form")
+
+    // Go back inside the sheet and verify sort order, selection, scroll position, and values[selectionKey].
+    renderer.goBack(nil)
+    awaitUI("sheet table reappears on Back") {
+        !sheetTableView.isHiddenOrHasHiddenAncestor && button(titled: "Check Sheet", in: sheetContent) != nil
+    }
+    expect(sheetCtrl.order == MacTableOrder(column: "count", descending: true),
+           "sheet Back restores sort order")
+    expect(sheetCtrl.displayedRows.first?.id == "s40" && sheetCtrl.displayedRows.last?.id == "s1",
+           "sheet Back restores sorted row order")
+    expect(sheetTableView.tableColumns[1].title == "↓ Count",
+           "sheet Back restores column sort indicator")
+    expect(sheetCtrl.selectedRowID == "s20",
+           "sheet Back restores selected row ID")
+    expect(sheetTableView.selectedRow == sheetCtrl.displayedRows.firstIndex(where: { $0.id == "s20" }),
+           "sheet Back restores NSTableView selected row index")
+    expect(abs(sheetCtrl.scrollView.contentView.bounds.origin.y - sheetScrolledY) < 1.0,
+           "sheet Back restores scroll position")
+
+    let checkSheetBtn = button(titled: "Check Sheet", in: sheetContent)!
+    checkSheetBtn.performClick(nil)
+    awaitUI("sheet action after Back reaches backend and settles") {
+        actionValues["check-sheet"] != nil &&
+            log.matching("open").filter { $0["route"] as? String == "/sheet/table" }.count == 2
+    }
+    expect(actionValues["check-sheet"]?["item"] == #"["s20"]"#,
+           "sheet Back preserves values[selectionKey] for screen actions")
+
+    // Dismissing the sheet and reopening it starts fresh.
+    host.endSheet(sheetWin)
+    awaitUI("sheet dismissed") { host.attachedSheet == nil }
+    clickToolbar("Open Table Sheet")
+    awaitUI("fresh table sheet reopens") {
+        guard let nextSheet = host.attachedSheet, let nextContent = nextSheet.contentView else { return false }
+        return mediaViews(MacDataTableView.self, in: nextContent).contains { !$0.isHiddenOrHasHiddenAncestor }
+    }
+    let freshSheetTable = mediaViews(MacDataTableView.self, in: host.attachedSheet!.contentView!).first { !$0.isHiddenOrHasHiddenAncestor }!
+    let freshSheetCtrl = freshSheetTable.delegate as! MacTableController
+    expect(freshSheetCtrl.order == MacTableOrder(column: "name", descending: false),
+           "fresh sheet table open resets sort order")
+    expect(freshSheetCtrl.selectedRowID == "s5",
+           "fresh sheet table open resets selection")
+    expect(freshSheetCtrl.scrollView.contentView.bounds.origin == .zero,
+           "fresh sheet table open resets scroll position")
+    host.endSheet(host.attachedSheet!)
+    awaitUI("fresh sheet dismissed") { host.attachedSheet == nil }
+}
+
 func checkTables(in dir: URL) throws {
     try checkTableDecodingAndSorting(in: dir)
     try checkTableViewBehavior(in: dir)
     try checkTableRendererWiring(in: dir)
     try checkRootTableKeepsDetailDraft(in: dir)
+    try checkTableDetailAndSheetBackPreservation(in: dir)
 }
 `
