@@ -21,6 +21,14 @@ This repository holds two Go modules, tagged separately:
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
   change subscriptions (`observe`) remain native Android only. See
   [network status](docs/network-status.md).
+- Native Android builds can opt into multi-page camera document scanning with
+  `--android-document-scan` (requires `--renderer native` and enabled camera
+  access). Go screens discover `scan-document` under `files/v1`, request up to
+  8 pages and 16 MiB via `files.DocumentScan`, and receive a validated PDF
+  `files.Handle` through the private stream bridge. The Gallery's **Device →
+  Scan document** exercises the workflow. See
+  [document scanning](docs/android.md#document-scanning) and
+  [typed file services](docs/files-services.md#scan-documents-on-android).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
