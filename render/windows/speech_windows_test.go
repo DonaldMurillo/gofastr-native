@@ -17,7 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-func pumpUntil(t *testing.T, w *window, ready func() bool) {
+func pumpSpeechUntil(t *testing.T, w *window, ready func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -152,12 +152,12 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 
 	// Dispatch Speak from primary button; duplicate click while speaking must be ignored.
 	click(w, w.hwnd, p.primary)
-	pumpUntil(t, w, func() bool { return w.controller.SpeakingText() })
+	pumpSpeechUntil(t, w, func() bool { return w.controller.SpeakingText() })
 	if calls != 1 || !w.controller.SpeakingText() || gotReq.Text != draft || gotReq.Language != "en-US" {
 		t.Fatalf("Win32 speech dispatch failed: calls=%d speaking=%t req=%+v", calls, w.controller.SpeakingText(), gotReq)
 	}
 	click(w, w.hwnd, p.primary)
-	pumpUntil(t, w, func() bool { return true })
+	pumpSpeechUntil(t, w, func() bool { return true })
 	if calls != 1 {
 		t.Fatalf("second click dispatched concurrent speech: calls=%d", calls)
 	}
@@ -176,7 +176,7 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 
 	// Press Escape while speaking -> cancels active speech cleanly.
 	click(w, w.hwnd, p.primary)
-	pumpUntil(t, w, func() bool { return w.controller.SpeakingText() })
+	pumpSpeechUntil(t, w, func() bool { return w.controller.SpeakingText() })
 	escCtx := activeCtx
 	if !w.translate(&message{Window: body, Message: wmKeyDown, WParam: 0x1b}) {
 		t.Fatal("Escape did not handle active speech cancellation")
@@ -189,7 +189,7 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 	// Close request while speaking cancels speech first, then runs draft prompt.
 	w.ask = func(nativeframe.LeavePrompt) string { return "stay" }
 	click(w, w.hwnd, p.primary)
-	pumpUntil(t, w, func() bool { return w.controller.SpeakingText() })
+	pumpSpeechUntil(t, w, func() bool { return w.controller.SpeakingText() })
 	closeCtx := activeCtx
 	proceeded, cancelled := 0, 0
 	w.checkClose(func() { proceeded++ }, func() { cancelled++ })
