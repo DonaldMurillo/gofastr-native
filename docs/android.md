@@ -97,6 +97,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -168,10 +172,22 @@ capture, location and camera direction, with live WHIP streaming.
 Build with `--renderer native --location --location-usage "<purpose>"
 --android-geofences` to enable bounded circular geofences under `location/v1`
 (`register-geofence`, `remove-geofence`, `list-geofences`, and
-`observe-geofences`). Default builds omit `GeofenceReceiver` and location
-permissions; opt-in builds use Android's `LocationManager.addProximityAlert`
-and `removeProximityAlert` with a non-exported `GeofenceReceiver` and no Play
-Services dependency or `ACCESS_BACKGROUND_LOCATION` permission.
+`observe-geofences`). Builds without `--android-geofences` omit
+`GeofenceReceiver` (default builds without `--location` also omit location
+permissions). Opt-in builds use Android's `LocationManager.addProximityAlert`
+and `removeProximityAlert` with a non-exported `GeofenceReceiver`, declare only
+`ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` (never
+`ACCESS_BACKGROUND_LOCATION`), and add no Play Services dependency.
+
+Because `ACCESS_BACKGROUND_LOCATION` is never declared, on Android 10 and later
+proximity alerts should not be expected to fire while the app is in the
+background or closed. `GeofenceReceiver` re-arms stored regions on
+`BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when fine location permission is
+still held, and buffers delivered transitions in private storage (up to 64
+events, expiring after 24 hours) until drained in the foreground. Removing a
+region deletes its queued transitions, and disabling `--android-geofences` or
+`--location` in a later build disarms stored alerts and clears stored
+registrations and queued transitions on startup.
 
 Check `Contract.OperationSupport` before showing geofence actions, require
 fine location permission (`location.Authorize`) before registering regions,
@@ -579,7 +595,8 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
 
 ## Composers and dialer
 

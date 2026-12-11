@@ -31,24 +31,58 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 (`--location --location-usage "<purpose>" --android-geofences`) support bounded
 geofence registration, removal, listing, and entry/exit event delivery under
 `location/v1` (`register-geofence`, `remove-geofence`, `list-geofences`,
-`observe-geofences`). The Android adapter uses `LocationManager` proximity
+`observe-geofences`). Builds without `--android-geofences` omit
+`GeofenceReceiver`. The Android adapter uses `LocationManager` proximity
 alerts with a non-exported `GeofenceReceiver`, enforces a 20-region cap and
 `ACCESS_FINE_LOCATION` without declaring `ACCESS_BACKGROUND_LOCATION` or adding
-external dependencies, persists registrations and a bounded pending event queue
-in private storage for delivery after relaunch, and omits geofences from default
-builds. See [geofences](../location.md#geofences).
+external dependencies; on Android 10 and later proximity alerts should not be
+expected to fire while the app is in the background or closed.
+`GeofenceReceiver` re-arms stored regions on `BOOT_COMPLETED` and
+`MY_PACKAGE_REPLACED` when fine location permission is held and buffers
+delivered transitions in private storage (up to 64 events, 24-hour age limit)
+until drained in the foreground. Removing a region deletes its queued
+transitions, and builds that later disable `--android-geofences` or
+`--location` disarm stored alerts and clear stored registrations and queued
+transitions on startup. See [geofences](../location.md#geofences).
 
 Go checks cover `device/location` geofence bounds and acceptance, `nativeui`
 operation discovery, non-committing action and continuation refusal, renderer
-gating, event delivery, malformed event rejection, and teardown. Controlled
-JDK 17 JVM checks cover `Geofences.java` and `GeofenceReceiver.java` discovery,
-register/list/remove, 20-region limit, fine-location denial, `SecurityException`
-mapping, enter/exit delivery, relaunch queue drain, `admittedAction &&
-foreground` gating, `Services.run` dispatch, and `GofastrActivity.connect`
-legacy-hello downgrade. The renderer compiled against the Android SDK and
-generated Go bindings, and inspect profiles match renderer declarations.
-Android emulator runtime checks, physical-device GPS/geofence transition tests,
-and TalkBack checks are **NOT RUN**.
+gating, event delivery, cancel buffer drain, post-close subscription, malformed
+event rejection, and teardown. Controlled JVM checks cover `Geofences.java` and
+`GeofenceReceiver.java` discovery, register/list/remove, 20-region limit,
+fine-location denial, `SecurityException` mapping, failed-save rollback disarm,
+queued transition purge on remove/expiry/drain, 24-hour queue TTL pruning,
+startup disable cleanup, enter/exit delivery, `admittedAction && foreground`
+gating, extracted `GofastrActivity` hello eligibility, relay lifecycle wiring
+across `GofastrActivity`, `Services`, and `AppEventRelay`, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello downgrade. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime
+checks, physical-device GPS/geofence transition tests, reboot/package-replace
+runtime checks, Android 10+ background delivery tests, and TalkBack checks are
+**NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2206,6 +2240,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

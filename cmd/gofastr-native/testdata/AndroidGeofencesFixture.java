@@ -211,6 +211,7 @@ public class AndroidGeofencesFixture {
         ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>();
         List<JSONObject> delivered = new ArrayList<>();
         long[] generation = {1L};
+        long[] clockNow = {8500L};
         boolean[] wanted = {false};
         boolean[] rejectStale = {false};
 
@@ -232,7 +233,7 @@ public class AndroidGeofencesFixture {
             }
         };
 
-        Geofences.Relay geofenceRelay = new Geofences.Relay(ctx, "conn-1", call, main::post, control::add, waits::add);
+        Geofences.Relay geofenceRelay = new Geofences.Relay(ctx, "conn-1", call, main::post, control::add, waits::add, () -> clockNow[0]);
         AppEventRelay appEvents = new AppEventRelay("conn-1", call, main::post, control::add, waits::add,
                 null, null, null, null, null, geofenceRelay);
         geofenceRelay.foreground(true);
@@ -242,7 +243,7 @@ public class AndroidGeofencesFixture {
         // First interest poll returns active=false -> buffered events stay on disk, no listener attached.
         waits.remove().run();
         main.drain();
-        check(!Geofences.hasActiveListener() && delivered.isEmpty() && Geofences.peekPendingEvent(ctx) != null,
+        check(!Geofences.hasActiveListener() && delivered.isEmpty() && Geofences.peekPendingEvent(ctx, clockNow[0]) != null,
                 "buffered events must stay persisted until Go subscribes");
 
         // Go subscribes -> active=true -> drains all 3 buffered events in order and clears disk buffer.
@@ -256,18 +257,20 @@ public class AndroidGeofencesFixture {
         check("hq".equals(delivered.get(0).optString("geofenceId")) && "enter".equals(delivered.get(0).optString("transition")) && delivered.get(0).optLong("timestampMillis") == 5000L, "event 0 mismatch");
         check("hq".equals(delivered.get(1).optString("geofenceId")) && "exit".equals(delivered.get(1).optString("transition")) && delivered.get(1).optLong("timestampMillis") == 6000L, "event 1 mismatch");
         check("gate".equals(delivered.get(2).optString("geofenceId")) && "enter".equals(delivered.get(2).optString("transition")) && delivered.get(2).optLong("timestampMillis") == 7000L, "event 2 mismatch");
-        check(Geofences.peekPendingEvent(ctx) == null, "persisted buffer must be cleared after delivery");
+        check(Geofences.peekPendingEvent(ctx, clockNow[0]) == null, "persisted buffer must be cleared after delivery");
 
         // Live event while foregrounded delivers immediately.
+        clockNow[0] = 9000L;
         GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", true), 9000L);
         while (!control.isEmpty()) control.remove().run();
-        check(delivered.size() == 4 && Geofences.peekPendingEvent(ctx) == null, "live transition must deliver and clear");
+        check(delivered.size() == 4 && Geofences.peekPendingEvent(ctx, clockNow[0]) == null, "live transition must deliver and clear");
 
         // Stale rejection keeps event persisted for next retry.
         rejectStale[0] = true;
+        clockNow[0] = 9500L;
         GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", false), 9500L);
         while (!control.isEmpty()) control.remove().run();
-        check(delivered.size() == 4 && Geofences.peekPendingEvent(ctx) != null,
+        check(delivered.size() == 4 && Geofences.peekPendingEvent(ctx, clockNow[0]) != null,
                 "stale rejection must keep event persisted");
         rejectStale[0] = false;
 
@@ -279,9 +282,10 @@ public class AndroidGeofencesFixture {
                 "pause must not wipe durable registrations");
 
         // Resume re-attaches listener and drains the retained event.
+        clockNow[0] = 9650L;
         geofenceRelay.foreground(true);
         while (!control.isEmpty()) control.remove().run();
-        check(Geofences.hasActiveListener() && delivered.size() == 5 && Geofences.peekPendingEvent(ctx) == null,
+        check(Geofences.hasActiveListener() && delivered.size() == 5 && Geofences.peekPendingEvent(ctx, clockNow[0]) == null,
                 "resume must re-attach listener and drain retained event");
 
         // Destroy stops relay and unregisters listener without wiping durable registrations.
@@ -291,18 +295,348 @@ public class AndroidGeofencesFixture {
         check(afterDestroy.optJSONObject("location").optJSONArray("geofences").length() == 2,
                 "destroy must not wipe durable registrations");
 
-        // Ring buffer caps at 64 when >64 transitions arrive while closed.
+        // Ring buffer caps at 64 when >64 transitions arrive while no subscriber is attached.
         for (int i = 1; i <= 70; i++) {
             GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", true), 10_000L + i);
         }
-        JSONObject first = Geofences.peekPendingEvent(ctx);
+        JSONObject first = Geofences.peekPendingEvent(ctx, 10_100L);
         check(first != null && first.optLong("timestampMillis") == 10_007L,
                 "ring buffer must drop oldest 6 events, got " + first);
+    }
+
+    private static void testCleanupRetentionTtlAndSaveRollback() {
+        Geofences.clearListenerForTests();
+        Context ctx = new Context();
+        ctx.fineGranted = true;
+        LocationManager lm = new LocationManager();
+        ctx.locationManager = lm;
+
+        // 1. remove-geofence purges all queued transitions for that region while keeping other regions' transitions.
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("hq", 37.3, -122.0, 100.0, 0L, true, true)), true, true, 1000L).optString("status")),
+                "register hq");
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("gate", 37.31, -122.01, 100.0, 0L, true, true)), true, true, 1000L).optString("status")),
+                "register gate");
+
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", true), 2000L);
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", false), 3000L);
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "gate", true), 4000L);
+
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "remove-geofence", "geofenceId", "hq"),
+                true, true, 5000L).optString("status")), "remove hq");
+        JSONObject headAfterRemove = Geofences.peekPendingEvent(ctx, 5000L);
+        check(headAfterRemove != null && "gate".equals(headAfterRemove.optString("geofenceId")) && headAfterRemove.optLong("timestampMillis") == 4000L,
+                "removing hq must purge hq queued transitions and leave gate: " + headAfterRemove);
+
+        // Sign-out pattern: list remaining regions and remove each -> zero regions AND zero queued events in storage.
+        JSONArray listed = Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, true, 5100L)
+                .optJSONObject("location").optJSONArray("geofences");
+        check(listed != null && listed.length() == 1, "expected 1 remaining region");
+        for (int i = 0; i < listed.length(); i++) {
+            String id = listed.optJSONObject(i).optString("id");
+            check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "remove-geofence", "geofenceId", id),
+                    true, true, 5200L).optString("status")), "remove listed region " + id);
+        }
+        check(!Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, true, 5300L)
+                .optJSONObject("location").has("geofences"), "all listed regions removed");
+        check(Geofences.peekPendingEvent(ctx, 5300L) == null, "queue must be empty after removing all regions");
+        check(!ctx.hasPref(Geofences.PREFS, "registrations") && !ctx.hasPref(Geofences.PREFS, "pendingEvents"),
+                "gofastr.geofences prefs must hold zero regions and zero queued events after removing all listed regions");
+
+        // 2. Drain drops queued transitions whose region ID is no longer registered or has expired.
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("short", 37.3, -122.0, 100.0, 60_000L, true, true)), true, true, 1000L).optString("status")),
+                "register short");
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("long", 37.31, -122.01, 100.0, 0L, true, true)), true, true, 1000L).optString("status")),
+                "register long");
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "short", true), 5000L);
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "long", true), 6000L);
+        // Inject an orphaned transition directly into SharedPreferences to prove drain drops unregistered IDs too.
+        JSONArray injected = new JSONArray(ctx.getSharedPreferences(Geofences.PREFS, Context.MODE_PRIVATE).getString("pendingEvents", "[]"));
+        injected.put(JSON.object("geofenceId", "ghost", "transition", "enter", "timestampMillis", 7000L));
+        ctx.getSharedPreferences(Geofences.PREFS, Context.MODE_PRIVATE).edit().putString("pendingEvents", injected.toString()).commit();
+
+        long[] drainClock = {70_000L}; // past "short" expiration (1000 + 60000 = 61000)
+        Handler main = new Handler();
+        ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>();
+        List<JSONObject> drained = new ArrayList<>();
+        AppEventRelay.Call drainCall = req -> {
+            if ("geofence-interest".equals(req.optString("kind"))) {
+                return JSON.object("geofenceWatch", JSON.object("generation", 2L, "active", true));
+            }
+            if ("geofence-event".equals(req.optString("kind"))) {
+                drained.add(req.optJSONObject("geofenceEvent"));
+                return JSON.object();
+            }
+            return JSON.object();
+        };
+        Geofences.Relay drainRelay = new Geofences.Relay(ctx, "conn-drain", drainCall, main::post, control::add, waits::add, () -> drainClock[0]);
+        drainRelay.foreground(true);
+        drainRelay.start();
+        waits.remove().run();
+        main.drain();
+        while (!control.isEmpty()) control.remove().run();
+        drainRelay.stop();
+        check(drained.size() == 1 && "long".equals(drained.get(0).optString("geofenceId")),
+                "drain must drop expired and unregistered region events, delivering only long: " + drained);
+        check(!ctx.hasPref(Geofences.PREFS, "pendingEvents"), "dropped/drained events must clear pendingEvents");
+
+        // 3. Queue age limit (24h TTL): pruned on read (peek), write (recordTransition), and drain.
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "long", true), 100_000L);
+        long justBeforeExpiry = 100_000L + Geofences.MAX_PENDING_EVENT_AGE_MILLIS - 1L;
+        long atExpiry = 100_000L + Geofences.MAX_PENDING_EVENT_AGE_MILLIS;
+        check(Geofences.peekPendingEvent(ctx, justBeforeExpiry) != null, "event before 24h TTL must stay readable");
+        check(Geofences.peekPendingEvent(ctx, atExpiry) == null, "event at 24h TTL must be pruned on read");
+        check(!ctx.hasPref(Geofences.PREFS, "pendingEvents"), "pruned TTL queue must clear pendingEvents");
+
+        // Write-time TTL pruning: recording a fresh event prunes an older expired event first.
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "long", true), 200_000L);
+        long freshTime = 200_000L + Geofences.MAX_PENDING_EVENT_AGE_MILLIS;
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "long", false), freshTime);
+        JSONObject freshHead = Geofences.peekPendingEvent(ctx, freshTime);
+        check(freshHead != null && "exit".equals(freshHead.optString("transition")) && freshHead.optLong("timestampMillis") == freshTime,
+                "write-time TTL pruning must drop expired transition before appending fresh one: " + freshHead);
+
+        // Drain-time TTL pruning: advancing clock past 24h drops queued event without delivering.
+        drained.clear();
+        waits.clear();
+        control.clear();
+        drainClock[0] = freshTime + Geofences.MAX_PENDING_EVENT_AGE_MILLIS;
+        Geofences.Relay ttlRelay = new Geofences.Relay(ctx, "conn-ttl", drainCall, main::post, control::add, waits::add, () -> drainClock[0]);
+        ttlRelay.foreground(true);
+        ttlRelay.start();
+        waits.remove().run();
+        main.drain();
+        while (!control.isEmpty()) control.remove().run();
+        check(Geofences.hasActiveListener(), "ttlRelay must have attached and run drain");
+        ttlRelay.stop();
+        check(drained.isEmpty() && !ctx.hasPref(Geofences.PREFS, "pendingEvents"),
+                "drain must prune stale transitions past 24h TTL without delivering");
+
+        // 4. Startup cleanup (Geofences.clearAll) disarms previously stored alerts and clears registrations + queue.
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("cleanup-a", 37.32, -122.02, 100.0, 0L, true, true)), true, true, 300_000L).optString("status")),
+                "register cleanup-a");
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "cleanup-a", true), 300_500L);
+        check(lm.alerts.size() == 2 && ctx.hasPref(Geofences.PREFS, "registrations") && ctx.hasPref(Geofences.PREFS, "pendingEvents"),
+                "precondition before clearAll");
+        List<PendingIntent> armedBeforeClear = new ArrayList<>(lm.alerts.keySet());
+        Geofences.clearAll(ctx);
+        check(lm.alerts.isEmpty(), "clearAll must disarm all stored alerts");
+        for (PendingIntent pi : armedBeforeClear) {
+            check(pi.cancelled, "clearAll must cancel each PendingIntent");
+        }
+        check(!ctx.hasPref(Geofences.PREFS, "registrations") && !ctx.hasPref(Geofences.PREFS, "pendingEvents"),
+                "clearAll must remove stored registrations and queued transitions");
+
+        // clearAll still cancels PendingIntents and clears prefs even if removeProximityAlert throws SecurityException.
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("cleanup-sec", 37.33, -122.03, 100.0, 0L, true, true)), true, true, 301_000L).optString("status")),
+                "register cleanup-sec");
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "cleanup-sec", true), 301_500L);
+        PendingIntent secPi = lm.lastAlert.pending;
+        lm.throwSecurityOnRemove = true;
+        Geofences.clearAll(ctx);
+        lm.throwSecurityOnRemove = false;
+        check(secPi.cancelled, "clearAll must still cancel PendingIntent after SecurityException");
+        check(!ctx.hasPref(Geofences.PREFS, "registrations") && !ctx.hasPref(Geofences.PREFS, "pendingEvents"),
+                "clearAll must still wipe prefs after SecurityException");
+
+        // clearAll on empty prefs is a no-op that does not touch LocationManager.
+        Context emptyCtx = new Context();
+        emptyCtx.locationManager = new LocationManager();
+        Geofences.clearAll(emptyCtx);
+        check(emptyCtx.serviceLookups == 0, "clearAll on empty prefs must not query LocationManager");
+
+        // 5. saveRegistrations failure in register calls disarm(...) so no orphaned alert remains.
+        Context failCtx = new Context();
+        failCtx.fineGranted = true;
+        LocationManager failLm = new LocationManager();
+        failCtx.locationManager = failLm;
+        failCtx.failPrefsCommit = true;
+        JSONObject failedSave = Geofences.perform(failCtx, JSON.object("operation", "register-geofence",
+                "geofence", fence("orphan", 37.35, -122.05, 100.0, 0L, true, true)), true, true, 1000L);
+        check("failed".equals(failedSave.optString("status")), "failed prefs commit must return failed: " + failedSave);
+        check(failLm.addCalls == 1 && failLm.removals == 1 && failLm.alerts.isEmpty(),
+                "failed saveRegistrations must call disarm to leave zero orphaned alerts");
+        check(failLm.lastAlert != null && failLm.lastAlert.pending.cancelled,
+                "failed saveRegistrations must cancel the armed PendingIntent");
+        failCtx.failPrefsCommit = false;
+        check(!Geofences.perform(failCtx, JSON.object("operation", "list-geofences"), true, true, 2000L)
+                .optJSONObject("location").has("geofences"), "failed register must leave list empty");
+    }
+
+    private static void testRelayLifecycleGuards() {
+        Geofences.clearListenerForTests();
+        Context ctx = new Context();
+        ctx.fineGranted = true;
+        ctx.locationManager = new LocationManager();
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("hq", 37.3, -122.0, 100.0, 0L, true, true)), true, true, 1000L).optString("status")),
+                "register hq");
+
+        // 1. AppEventRelay.visibility(false) calls geofences.stop() immediately.
+        Handler main = new Handler();
+        ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>();
+        int[] spyStarts = {0}, spyStops = {0};
+        AppEventRelay.GeofenceRelay spy = new AppEventRelay.GeofenceRelay() {
+            @Override public void start() { spyStarts[0]++; }
+            @Override public void foreground(boolean resumed) {}
+            @Override public void stop() { spyStops[0]++; }
+        };
+        AppEventRelay spyAppEvents = new AppEventRelay("conn-vis", req -> JSON.object(), main::post, control::add, waits::add,
+                null, null, null, null, null, spy);
+        spyAppEvents.visibility(true);
+        while (!control.isEmpty()) control.remove().run();
+        main.drain();
+        check(spyStarts[0] == 1, "visibility(true) must start geofence relay after lifecycle reply");
+        int stopsBeforeHide = spyStops[0];
+        spyAppEvents.visibility(false);
+        check(spyStops[0] == stopsBeforeHide + 1, "visibility(false) must call geofences.stop() immediately");
+
+        // 2. Geofences.Relay.interest does NOT attach listener when active && !resumed.
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", true), 2000L);
+        List<JSONObject> delivered = new ArrayList<>();
+        long[] clockNow = {2500L};
+        AppEventRelay.Call interestCall = req -> {
+            if ("geofence-interest".equals(req.optString("kind"))) {
+                return JSON.object("geofenceWatch", JSON.object("generation", 2L, "active", true));
+            }
+            if ("geofence-event".equals(req.optString("kind"))) {
+                delivered.add(req.optJSONObject("geofenceEvent"));
+                return JSON.object();
+            }
+            return JSON.object();
+        };
+        Geofences.Relay bgRelay = new Geofences.Relay(ctx, "conn-bg", interestCall, main::post, control::add, waits::add, () -> clockNow[0]);
+        // Notice: foreground(true) NOT called yet (resumed == false).
+        bgRelay.start();
+        waits.remove().run();
+        main.drain();
+        while (!control.isEmpty()) control.remove().run();
+        check(!Geofences.hasActiveListener() && delivered.isEmpty() && Geofences.peekPendingEvent(ctx, clockNow[0]) != null,
+                "Relay.interest must NOT attach listener or drain when active && !resumed");
+
+        // Once foreground(true) is called, listener attaches and drains the queued event.
+        bgRelay.foreground(true);
+        while (!control.isEmpty()) control.remove().run();
+        check(Geofences.hasActiveListener() && delivered.size() == 1 && Geofences.peekPendingEvent(ctx, clockNow[0]) == null,
+                "foreground(true) after active interest must attach listener and drain");
+
+        // AppEventRelay.visibility(false) detaches real Geofences.Relay listener too.
+        bgRelay.stop();
+        waits.clear();
+        control.clear();
+        Geofences.Relay realRelay = new Geofences.Relay(ctx, "conn-vis-real", interestCall, main::post, control::add, waits::add, () -> clockNow[0]);
+        realRelay.foreground(true);
+        AppEventRelay realAppEvents = new AppEventRelay("conn-vis-real", interestCall, main::post, control::add, waits::add,
+                null, null, null, null, null, realRelay);
+        realAppEvents.visibility(true);
+        while (!control.isEmpty()) control.remove().run();
+        main.drain();
+        waits.remove().run();
+        main.drain();
+        check(Geofences.hasActiveListener(), "real relay should be attached when visible + foreground + active");
+        realAppEvents.visibility(false);
+        check(!Geofences.hasActiveListener(), "AppEventRelay.visibility(false) must stop real relay and detach listener");
+
+        // 3. Geofences.Relay.drain stops draining when lease != currentLease (pause during drain).
+        delivered.clear();
+        control.clear();
+        waits.clear();
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", true), 3000L);
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", false), 4000L);
+        GeofenceReceiver.receive(ctx, proximityIntent(ctx, "hq", true), 5000L);
+        clockNow[0] = 5500L;
+
+        Geofences.Relay[] holder = new Geofences.Relay[1];
+        boolean[] pauseOnFirst = {true};
+        AppEventRelay.Call pauseDuringDrainCall = req -> {
+            if ("geofence-interest".equals(req.optString("kind"))) {
+                return JSON.object("geofenceWatch", JSON.object("generation", 3L, "active", true));
+            }
+            if ("geofence-event".equals(req.optString("kind"))) {
+                delivered.add(req.optJSONObject("geofenceEvent"));
+                if (pauseOnFirst[0]) {
+                    pauseOnFirst[0] = false;
+                    holder[0].foreground(false);
+                }
+                return JSON.object();
+            }
+            return JSON.object();
+        };
+        holder[0] = new Geofences.Relay(ctx, "conn-lease", pauseDuringDrainCall, main::post, control::add, waits::add, () -> clockNow[0]);
+        holder[0].foreground(true);
+        holder[0].start();
+        waits.remove().run();
+        main.drain();
+        while (!control.isEmpty()) control.remove().run();
+        check(delivered.size() == 1 && delivered.get(0).optLong("timestampMillis") == 3000L,
+                "drain must stop immediately when lease changes on pause, delivered=" + delivered.size());
+        JSONObject nextQueued = Geofences.peekPendingEvent(ctx, clockNow[0]);
+        check(nextQueued != null && nextQueued.optLong("timestampMillis") == 4000L,
+                "remaining events must stay queued after mid-drain pause: " + nextQueued);
+
+        // Resuming drains the remaining 2 events cleanly.
+        holder[0].foreground(true);
+        while (!control.isEmpty()) control.remove().run();
+        check(delivered.size() == 3 && Geofences.peekPendingEvent(ctx, clockNow[0]) == null,
+                "resuming after mid-drain pause must drain remaining events");
+        holder[0].stop();
+    }
+
+    private static void testValidationAndReceiverGuards() {
+        Geofences.clearListenerForTests();
+        Context ctx = new Context();
+        ctx.fineGranted = true;
+        LocationManager lm = new LocationManager();
+        ctx.locationManager = lm;
+
+        // Radius bounds and extra arguments are validated in Java as well.
+        for (JSONObject bad : new JSONObject[]{
+                JSON.object("operation", "register-geofence", "geofence", fence("r1", 37.3, -122.0, 49.9, 0L, true, false)),
+                JSON.object("operation", "register-geofence", "geofence", fence("r2", 37.3, -122.0, 50000.1, 0L, true, false)),
+                JSON.object("operation", "register-geofence", "geofence", fence("r3", 37.3, -122.0, Double.NaN, 0L, true, false)),
+                JSON.object("operation", "register-geofence", "accuracy", "best", "geofence", fence("r4", 37.3, -122.0, 100.0, 0L, true, false)),
+                JSON.object("operation", "register-geofence", "geofenceId", "r5", "geofence", fence("r5", 37.3, -122.0, 100.0, 0L, true, false)),
+        }) {
+            boolean threw = false;
+            try {
+                Geofences.perform(ctx, bad, true, true, 1000L);
+            } catch (IllegalArgumentException expected) {
+                threw = true;
+            }
+            check(threw, "invalid request must throw IllegalArgumentException: " + bad);
+        }
+
+        // Register one region, then verify receiver rejects wrong action and extra/URI ID mismatch.
+        check("completed".equals(Geofences.perform(ctx, JSON.object("operation", "register-geofence",
+                "geofence", fence("hq", 37.3, -122.0, 100.0, 0L, true, true)), true, true, 1000L).optString("status")),
+                "register hq");
+        Intent wrongAction = proximityIntent(ctx, "hq", true).setAction("dev.gofastr.nativeui.OTHER_ACTION");
+        GeofenceReceiver.receive(ctx, wrongAction, 2000L);
+        Intent mismatchedExtra = proximityIntent(ctx, "hq", true).putExtra(Geofences.EXTRA_GEOFENCE_ID, "other");
+        GeofenceReceiver.receive(ctx, mismatchedExtra, 2100L);
+        check(Geofences.peekPendingEvent(ctx, 2200L) == null,
+                "receiver must ignore wrong action and extra-vs-URI ID mismatch");
+
+        // MY_PACKAGE_REPLACED restores persisted regions when fine location is granted, skips when revoked.
+        int beforeReplace = lm.addCalls;
+        GeofenceReceiver.receive(ctx, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED), 2300L);
+        check(lm.addCalls == beforeReplace + 1, "MY_PACKAGE_REPLACED must re-arm persisted geofences");
+        ctx.fineGranted = false;
+        GeofenceReceiver.receive(ctx, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED), 2400L);
+        check(lm.addCalls == beforeReplace + 1, "restoreAll must not re-arm when fine permission is revoked");
     }
 
     public static void main(String[] args) {
         testDiscoveryAndPermissions();
         testMaxCapAndReplacement();
         testReceiverBufferingBootRestoreAndRelaunchDrain();
+        testCleanupRetentionTtlAndSaveRollback();
+        testRelayLifecycleGuards();
+        testValidationAndReceiverGuards();
     }
 }

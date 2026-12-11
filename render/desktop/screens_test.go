@@ -10,9 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
+
+func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, choose func(nativeui.FileRequest) (string, nativeui.EffectStatus), decodePDF pdfDecoder) *screens {
+	return newScreensWithFileDialogs(app, dir, run, after, fileDialogs{choose: choose}, decodePDF)
+}
 
 // screensHarness drives a screens window over the fixture app without a
 // GPU: it lays the view out in a scene and calls the nodes' callbacks as
