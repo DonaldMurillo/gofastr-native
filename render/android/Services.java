@@ -58,7 +58,7 @@ public final class Services {
     private static final int AR_ACTIVITY=408, MULTI_PICK=409;
     Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.multiImport=new MultiImport(fileBridge,new MultiImport.Host(){
         @Override public void launchPicker(Intent intent){activityCode=MULTI_PICK;host.startActivityForResult(intent,MULTI_PICK);}
-        @Override public boolean owns(Object owner){return host.ownsFileTask(owner);}
+        @Override public boolean canCopyFor(Object owner){return host.ownsForegroundFileTask(owner);}
         @Override public Runnable showProgress(String title,Runnable onCancel){ProgressBar progress=new ProgressBar(host);progress.setIndeterminate(true);AlertDialog dialog=new AlertDialog.Builder(host).setTitle(title).setView(progress).setCancelable(true).setNegativeButton("Cancel",(d,which)->onCancel.run()).setOnCancelListener(d->onCancel.run()).show();return dialog::dismiss;}
         @Override public ContentResolver contentResolver(){return host.getContentResolver();}
         @Override public String cacheDirectory(){return host.getCacheDir().getAbsolutePath();}

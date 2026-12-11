@@ -33,21 +33,22 @@ connecting to older Go bindings. `FileRequest.MultiPick` launches SAF
 multi-selection with `EXTRA_ALLOW_MULTIPLE`, derives advisory `EXTRA_MIME_TYPES`
 from `Extensions`, preserves `ClipData` picker order (with single-URI fallback),
 revalidates leaf display names, extension suffixes, count, per-file byte limits,
-and combined total byte budgets before and during sequential chunked streaming,
-and rejects invalid or unreadable selections whole by cancelling and releasing
-the transfer without calling `FinishMultiImport`. A known provider size
-detects a short read when the descriptor has no length. The copy and its
-cancellable progress dialog wait for the originating screen to resume.
-User cancellation, pause during copy, owner loss, and disposal cancel the
-transfer and release its ticket. See
+and combined total byte budgets before and during sequential chunked streaming.
+Copying starts when the activity resumes with the originating screen still
+current. If the descriptor has no declared length, the importer checks the
+bytes read against the provider's file size when available. An invalid or
+truncated file cancels and releases the whole batch before `FinishMultiImport`.
+The progress dialog supports cancellation during copy. Pausing during copy,
+losing screen ownership, or disposing the activity also releases the batch. See
 [import multiple files](../files-services.md#import-multiple-files).
 
 Go tests cover `streambind.FinishMultiImport`, `nativeui` Android admission,
-manifest queries, and synthetic inspect profile alignment. Controlled JDK 21
-JVM checks exercise unmodified `MultiImport.java`, `StreamFiles.java`, and
-`GofastrActivity.connect` legacy downgrade against stubbed Android APIs.
-Android SDK compilation for these changes, emulator runtime, the physical
-multi-file picker, and TalkBack checks are **NOT RUN**.
+manifest queries, and synthetic inspect profile alignment. Controlled JDK 17
+JVM checks exercise `MultiImport.java` and `StreamFiles.java`, the picker
+result and resume through `Services`, and `GofastrActivity.connect` legacy
+downgrade against stubbed Android APIs. The native Android renderer compiles
+against the Android SDK and generated Go bindings. Android emulator runtime,
+physical-device multi-file picker, and TalkBack checks are **NOT RUN**.
 
 ## Android store review handoff
 

@@ -76,8 +76,8 @@ final class MultiImport {
 
     interface Host {
         void launchPicker(Intent intent) throws Exception;
+        boolean canCopyFor(Object owner);
         Runnable showProgress(String title, Runnable onCancel);
-        boolean owns(Object owner);
         ContentResolver contentResolver();
         String cacheDirectory();
         void runOnWorker(Runnable task);
@@ -133,15 +133,14 @@ final class MultiImport {
     private String activeId;
     private Object activeOwner;
     private Request activeRequest;
-    private List<Uri> selectedUris;
     private Consumer<JSONObject> activeCallback;
+    private List<Uri> selectedUris;
     private BatchTransfer activeTransfer;
     private Runnable dismissDialog;
 
     private String settlingId;
     private Object settlingOwner;
     private boolean disposed;
-    private boolean foreground;
 
     MultiImport(StreamFiles.Bridge bridge, Host host) {
         this(bridge, host, MultiImport::systemMimeType);
@@ -285,7 +284,7 @@ final class MultiImport {
             callback.accept(JSON.object("status", "unsupported"));
             return;
         }
-        if (!admittedForeground || owner == null || !host.owns(owner)) {
+        if (!admittedForeground || owner == null || !host.canCopyFor(owner)) {
             bridge.release(id);
             callback.accept(JSON.object("status", "cancelled"));
             return;
@@ -302,7 +301,6 @@ final class MultiImport {
             callback.accept(JSON.object("status", "failed"));
             return;
         }
-        foreground = true;
         phase = Phase.PICKING;
         activeId = id;
         activeOwner = owner;
@@ -330,24 +328,23 @@ final class MultiImport {
             abortActive("failed");
             return true;
         }
+        // Android delivers the picker result before the activity resumes.
         selectedUris = uris;
         phase = Phase.WAITING_FOR_RESUME;
-        startCopyIfReady();
         return true;
     }
 
-    private void startCopyIfReady() {
-        if (disposed || phase != Phase.WAITING_FOR_RESUME || !foreground) return;
-        final Object owner = activeOwner;
-        if (!host.owns(owner)) {
+    void resume() {
+        if (disposed || phase != Phase.WAITING_FOR_RESUME) return;
+        if (!host.canCopyFor(activeOwner)) {
             abortActive("cancelled");
             return;
         }
         final List<Uri> uris = selectedUris;
         selectedUris = null;
+        phase = Phase.COPYING;
         final String id = activeId;
         final BatchTransfer transfer = new BatchTransfer(bridge, id, activeRequest);
-        phase = Phase.COPYING;
         activeTransfer = transfer;
         try {
             dismissDialog = host.showProgress(PROGRESS_TITLE, this::cancelCopy);
@@ -355,7 +352,7 @@ final class MultiImport {
             final String cacheDir = host.cacheDirectory();
             host.runOnWorker(() -> {
                 String status = transfer.transfer(resolver, uris, cacheDir);
-                host.runOnMain(() -> onWorkerDone(transfer, id, owner, status));
+                host.runOnMain(() -> onWorkerDone(transfer, id, status));
             });
         } catch (RuntimeException ignored) {
             activeTransfer = null;
@@ -363,17 +360,18 @@ final class MultiImport {
         }
     }
 
-    private void onWorkerDone(BatchTransfer transfer, String id, Object owner, String status) {
+    private void onWorkerDone(BatchTransfer transfer, String id, String status) {
         if (disposed || phase != Phase.COPYING || activeTransfer != transfer || !id.equals(activeId)) {
             if (bridge != null && id != null) bridge.release(id);
             return;
         }
-        if (!foreground || activeOwner != owner || !host.owns(owner)) {
+        if (!host.canCopyFor(activeOwner)) {
             abortActive("cancelled");
             return;
         }
         Runnable dismiss = dismissDialog;
         Consumer<JSONObject> callback = activeCallback;
+        Object owner = activeOwner;
         phase = Phase.IDLE;
         activeId = null;
         activeOwner = null;
@@ -399,13 +397,7 @@ final class MultiImport {
         return true;
     }
 
-    void resume() {
-        foreground = true;
-        startCopyIfReady();
-    }
-
     void pause() {
-        foreground = false;
         // Android pauses the activity while the system SAF picker is on screen.
         // Only an active file copy is cancelled on pause.
         if (phase == Phase.COPYING) {
@@ -443,8 +435,8 @@ final class MultiImport {
         activeId = null;
         activeOwner = null;
         activeRequest = null;
-        selectedUris = null;
         activeCallback = null;
+        selectedUris = null;
         activeTransfer = null;
         dismissDialog = null;
         settlingId = null;
@@ -469,8 +461,8 @@ final class MultiImport {
         activeId = null;
         activeOwner = null;
         activeRequest = null;
-        selectedUris = null;
         activeCallback = null;
+        selectedUris = null;
         activeTransfer = null;
         dismissDialog = null;
         if (dismiss != null) dismiss.run();
@@ -603,12 +595,13 @@ final class MultiImport {
                     AssetFileDescriptor asset = resolver.openAssetFileDescriptor(entry.uri, "r", signal);
                     if (asset == null) throw new IOException("No provider input");
                     try {
-                        long declared = asset.getDeclaredLength();
-                        boolean sized = declared != AssetFileDescriptor.UNKNOWN_LENGTH;
-                        if (sized && (declared < 0 || declared > request.maxBytes || declared > request.maxTotalBytes - totalBytes)) {
+                        long descriptorLength = asset.getDeclaredLength();
+                        long expectedBytes = descriptorLength == AssetFileDescriptor.UNKNOWN_LENGTH
+                                ? entry.providerSize : descriptorLength;
+                        if (descriptorLength < AssetFileDescriptor.UNKNOWN_LENGTH
+                                || expectedBytes > request.maxBytes || expectedBytes > request.maxTotalBytes - totalBytes) {
                             throw new IOException("Selected file exceeds byte limit");
                         }
-                        long expectedBytes = sized ? declared : entry.providerSize;
                         long fileBytes = 0;
                         try (InputStream input = asset.createInputStream()) {
                             if (input == null) throw new IOException("No provider input stream");
