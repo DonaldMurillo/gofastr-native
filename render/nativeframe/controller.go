@@ -1822,6 +1822,13 @@ func (c *Controller) command(command nativeui.Command, done func(nativeui.Reply,
 		}
 		c.order.Unlock()
 		reply, err := call(c.app, command)
+		if command.Kind == "hello" && len(command.Hello.Operations) != 0 && err != nil && err.Error() == "nativeui: invalid command" {
+			// Legacy decoders reject the operations field before opening a connection.
+			hello := *command.Hello
+			hello.Operations = nil
+			command.Hello = &hello
+			reply, err = call(c.app, command)
+		}
 		if command.Kind == "hello" && err == nil && reply.Error == nil {
 			c.connected = reply.Connection
 		}

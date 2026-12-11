@@ -14,9 +14,10 @@ This repository holds two Go modules, tagged separately:
 
 - Linux GPU (`render/desktop`) now implements `files/v1` bounded Open and Save,
   single-file `stream`, and `multi-import` through XDG Desktop Portal
-  (`org.freedesktop.portal.FileChooser`) over `godbus` with zero cgo. Startup
-  performs prompt-free session-bus discovery and leaves `files/v1` unavailable
-  when no portal is present. Active portal requests run off the UI thread,
+  (`org.freedesktop.portal.FileChooser`) in pure Go. Startup advertises
+  `files/v1` after a bounded, prompt-free FileChooser version check.
+  The `linux-gpu-portal` inspect profile models a desktop with a FileChooser
+  backend. Active portal requests run off the UI thread,
   subscribe to `org.freedesktop.portal.Request.Response` before opening,
   strictly decode local `file://` URIs without exposing host paths to Go app
   code, and close via `org.freedesktop.portal.Request.Close` on window teardown

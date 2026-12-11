@@ -33,8 +33,9 @@ const (
 	portalFilterGlob uint32 = 0
 	portalFilterMIME uint32 = 1
 
-	portalProbeTimeout = 2 * time.Second
-	portalCloseTimeout = 2 * time.Second
+	portalProbeTimeout   = 2 * time.Second
+	portalConnectTimeout = 2 * time.Second
+	portalCloseTimeout   = 2 * time.Second
 )
 
 // portalFilterRule is one rule in org.freedesktop.portal.FileChooser filters,
@@ -92,9 +93,8 @@ type portalRequestClient interface {
 	Close() error
 }
 
-// portalAvailable checks whether org.freedesktop.portal.Desktop is owned (with
-// FileChooser version >= 1) or activatable on the session bus without opening
-// any dialog or prompting the user.
+// portalAvailable checks the FileChooser version on a running or activatable
+// portal frontend. Reading the property does not open a dialog.
 func portalAvailable(ctx context.Context, connect func(context.Context) (portalProbeClient, error)) bool {
 	if connect == nil || ctx == nil || ctx.Err() != nil {
 		return false
@@ -111,15 +111,14 @@ func portalAvailable(ctx context.Context, connect func(context.Context) (portalP
 	if err != nil {
 		return false
 	}
-	if owned {
-		version, err := client.FileChooserVersion(probeCtx)
-		return err == nil && version >= 1
+	if !owned {
+		names, err := client.ListActivatableNames(probeCtx)
+		if err != nil || !slices.Contains(names, portalBusName) {
+			return false
+		}
 	}
-	names, err := client.ListActivatableNames(probeCtx)
-	if err != nil {
-		return false
-	}
-	return slices.Contains(names, portalBusName)
+	version, err := client.FileChooserVersion(probeCtx)
+	return err == nil && version >= 1 && probeCtx.Err() == nil
 }
 
 func buildPortalFileDialogs(ctx context.Context, available bool, connect func(context.Context) (portalRequestClient, error)) fileDialogs {
@@ -645,14 +644,26 @@ func decodePortalFileURI(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, '\x00') {
 		return "", errors.New("portal: empty or NUL file URI")
 	}
-	if !strings.HasPrefix(raw, "file://") {
+	authorityAndPath, ok := strings.CutPrefix(raw, "file://")
+	if !ok {
 		return "", errors.New("portal: non-file URI")
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return "", errors.New("portal: file URI contains a query or fragment delimiter")
+	}
+	_, rawPath, _ := strings.Cut(authorityAndPath, "/")
+	// RFC 8089 uses RFC 3986 path characters. Parse validates the percent escapes.
+	if strings.ContainsFunc(rawPath, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("-._~!$&'()*+,;=:@/%", r))
+	}) {
+		return "", errors.New("portal: invalid unescaped character in file URI path")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != "file" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+	if u.Scheme != "file" || u.Opaque != "" || u.User != nil {
 		return "", errors.New("portal: unsupported file URI components")
 	}
 	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {

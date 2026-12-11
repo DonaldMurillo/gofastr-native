@@ -3,11 +3,198 @@
 package desktop
 
 import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"os"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"github.com/godbus/dbus/v5"
 )
+
+func TestPortalStartupBoundsStalledAuthentication(t *testing.T) {
+	listener := listenPortalTestBus(t)
+	done := make(chan fileDialogs, 1)
+	go func() { done <- platformFileDialogs(context.Background()) }()
+	peer, reader := acceptPortalTestBus(t, listener)
+	select {
+	case dialogs := <-done:
+		if dialogs.choose != nil {
+			t.Fatal("stalled bus advertised files")
+		}
+	case <-time.After(portalProbeTimeout + time.Second):
+		t.Fatal("startup discovery waited past its deadline")
+	}
+	requirePortalPeerClosed(t, peer, reader)
+}
+
+func TestPortalWindowShutdownCancelsStalledHello(t *testing.T) {
+	listener := listenPortalTestBus(t)
+	window, closeWindow := context.WithCancel(context.Background())
+	defer closeWindow()
+	dialogs := buildPortalFileDialogs(context.Background(), true, connectDBusPortalRequest)
+	w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
+	var result nativeui.FileResult
+	done := make(chan error, 1)
+	go func() {
+		done <- w.runWindow(context.Background(), func(context.Context, func() View, <-chan struct{}) error {
+			w.File(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 16}}, func(reply nativeui.FileResult) { result = reply })
+			<-window.Done()
+			return nil
+		})
+	}()
+	peer, reader := acceptPortalTestBus(t, listener)
+	_ = readPortalTestHello(t, peer, reader)
+	closeWindow()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("window shutdown waited for a stalled D-Bus Hello")
+	}
+	w.drain()
+	if result.Status != nativeui.EffectCancelled {
+		t.Fatalf("file status = %q, want cancellation", result.Status)
+	}
+	requirePortalPeerClosed(t, peer, reader)
+}
+
+func TestPortalRequestConnectionCanCloseAfterCancellation(t *testing.T) {
+	listener := listenPortalTestBus(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := portalRequestPathPrefix + "1_42/token"
+	connected := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		client, err := connectDBusPortalRequest(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer client.Close()
+		close(connected)
+		<-ctx.Done()
+		closeCtx, cancelClose := context.WithTimeout(context.Background(), portalCloseTimeout)
+		defer cancelClose()
+		done <- client.CloseRequest(closeCtx, path)
+	}()
+	peer, reader := acceptPortalTestBus(t, listener)
+	hello := readPortalTestHello(t, peer, reader)
+	replyPortalTestBus(t, peer, hello, ":1.42")
+	select {
+	case <-connected:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("request connection did not finish its handshake")
+	}
+	cancel()
+	message, err := dbus.DecodeMessage(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member := message.Headers[dbus.FieldMember].Value(); member != "Close" {
+		t.Fatalf("D-Bus method = %v, want Close", member)
+	}
+	if got := message.Headers[dbus.FieldPath].Value(); got != dbus.ObjectPath(path) {
+		t.Fatalf("Close request path = %v, want %q", got, path)
+	}
+	replyPortalTestBus(t, peer, message)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	requirePortalPeerClosed(t, peer, reader)
+}
+
+func listenPortalTestBus(t *testing.T) *net.UnixListener {
+	t.Helper()
+	name := fmt.Sprintf("gofastr-portal-%d-%s", os.Getpid(), t.Name())
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@" + name, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract="+dbus.EscapeBusAddressValue(name))
+	return listener
+}
+
+func acceptPortalTestBus(t *testing.T, listener *net.UnixListener) (*net.UnixConn, *bufio.Reader) {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	if err := peer.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(peer)
+	if command, err := reader.ReadString('\n'); err != nil || command != "\x00AUTH\r\n" {
+		t.Fatalf("authentication start = %q, %v", command, err)
+	}
+	return peer, reader
+}
+
+func readPortalTestHello(t *testing.T, peer *net.UnixConn, reader *bufio.Reader) *dbus.Message {
+	t.Helper()
+	for _, step := range []struct{ reply, want string }{
+		{"REJECTED EXTERNAL\r\n", "AUTH EXTERNAL\r\n"},
+		{"OK 12345678901234567890123456789012\r\n", "NEGOTIATE_UNIX_FD\r\n"},
+		{"AGREE_UNIX_FD\r\n", "BEGIN\r\n"},
+	} {
+		if _, err := io.WriteString(peer, step.reply); err != nil {
+			t.Fatal(err)
+		}
+		if command, err := reader.ReadString('\n'); err != nil || command != step.want {
+			t.Fatalf("authentication command = %q, %v, want %q", command, err, step.want)
+		}
+	}
+	message, err := dbus.DecodeMessage(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member := message.Headers[dbus.FieldMember].Value(); member != "Hello" {
+		t.Fatalf("first D-Bus method = %v, want Hello", member)
+	}
+	return message
+}
+
+func replyPortalTestBus(t *testing.T, peer *net.UnixConn, call *dbus.Message, body ...any) {
+	t.Helper()
+	reply := dbus.Message{Type: dbus.TypeMethodReply, Headers: map[dbus.HeaderField]dbus.Variant{
+		dbus.FieldReplySerial: dbus.MakeVariant(call.Serial()),
+	}, Body: body}
+	if len(body) != 0 {
+		reply.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(body...))
+	}
+	if err := reply.EncodeTo(peer, binary.LittleEndian); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requirePortalPeerClosed(t *testing.T, peer *net.UnixConn, reader *bufio.Reader) {
+	t.Helper()
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ReadByte(); err != io.EOF {
+		t.Fatalf("read after cancel = %v, want EOF", err)
+	}
+}
 
 func TestPortalFilterDBusSignature(t *testing.T) {
 	filters := portalFiltersForExtensions([]string{".txt", ".md"})

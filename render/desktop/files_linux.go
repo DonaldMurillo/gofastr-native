@@ -5,6 +5,11 @@ package desktop
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/godbus/dbus/v5"
@@ -17,52 +22,122 @@ func platformFileDialogs(ctx context.Context) fileDialogs {
 
 func platformFileDropsAvailable() bool { return false }
 
-func openPrivateSessionBus() (*dbus.Conn, error) {
-	conn, err := dbus.SessionBusPrivate()
+// dialPortalSessionBus connects to an existing local session bus. It never
+// invokes an autolaunch helper or reads an address from the filesystem.
+func dialPortalSessionBus(ctx context.Context) (*net.UnixConn, error) {
+	address := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
+	if address == "" || address == "autolaunch:" {
+		dir := os.Getenv("XDG_RUNTIME_DIR")
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+		}
+		address = "unix:path=" + dbus.EscapeBusAddressValue(filepath.Join(dir, "bus"))
+	}
+
+	var dialer net.Dialer
+	lastErr := errors.New("portal: no local Unix session bus address")
+	for candidate := range strings.SplitSeq(address, ";") {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		options, ok := strings.CutPrefix(candidate, "unix:")
+		if !ok {
+			continue
+		}
+		var path, abstract string
+		for option := range strings.SplitSeq(options, ",") {
+			key, value, _ := strings.Cut(option, "=")
+			switch key {
+			case "path":
+				path = value
+			case "abstract":
+				abstract = value
+			}
+		}
+		var name string
+		switch {
+		case path != "" && abstract == "":
+			name = path
+		case path == "" && abstract != "":
+			name = "@" + abstract
+		default:
+			continue
+		}
+		name, err := dbus.UnescapeBusAddressValue(name)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if abstract == "" && !filepath.IsAbs(name) {
+			continue
+		}
+		socket, err := dialer.DialContext(ctx, "unix", name)
+		if err == nil {
+			return socket.(*net.UnixConn), nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func openPrivateSessionBus(ctx context.Context, probe bool) (*dbusPortalClient, error) {
+	socket, err := dialPortalSessionBus(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := conn.Auth(nil); err != nil {
+	conn, err := dbus.DialUnix(socket)
+	if err != nil {
+		_ = socket.Close()
+		return nil, err
+	}
+	// Close the socket directly to interrupt reads and writes inside Auth and
+	// Hello. EXTERNAL uses Unix peer credentials without reading a cookie file.
+	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
+	uid := strconv.Itoa(os.Geteuid())
+	if err = conn.Auth([]dbus.Auth{dbus.AuthExternal(uid)}); err == nil {
+		err = conn.Hello()
+	}
+	if !probe {
+		// The request connection must outlive setup and chooser cancellation so
+		// its caller can still send Request.Close with a fresh context.
+		stop()
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		stop()
 		_ = conn.Close()
 		return nil, err
 	}
-	if err := conn.Hello(); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
+	return &dbusPortalClient{conn: conn, stopContext: stop}, nil
 }
 
 type dbusPortalClient struct {
-	conn *dbus.Conn
+	conn        *dbus.Conn
+	stopContext func() bool
 }
 
 func connectDBusPortalProbe(ctx context.Context) (portalProbeClient, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	conn, err := openPrivateSessionBus()
+	client, err := openPrivateSessionBus(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	return &dbusPortalClient{conn: conn}, nil
+	return client, nil
 }
 
 func connectDBusPortalRequest(ctx context.Context) (portalRequestClient, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	conn, err := openPrivateSessionBus()
+	setup, cancel := context.WithTimeout(ctx, portalConnectTimeout)
+	defer cancel()
+	client, err := openPrivateSessionBus(setup, false)
 	if err != nil {
 		return nil, err
 	}
-	return &dbusPortalClient{conn: conn}, nil
+	return client, nil
 }
 
 func (c *dbusPortalClient) Close() error {
-	if c.conn == nil {
-		return nil
-	}
+	c.stopContext()
 	return c.conn.Close()
 }
 

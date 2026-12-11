@@ -204,6 +204,7 @@ The profiles are assumptions taken from renderer source, not device measurements
 | `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, number fields, sliders, file dialogs, clipboard `read` and `write`, external URL `open`, text sharing, and PDF printing with the Windows print and PDF APIs. |
 | `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
 | `windows-gpu` | gpu | The common GPU capabilities plus number fields, sliders, clipboard `read` and `write`, external URL `open`, text sharing, OCR `recognize` with an installed Windows recognizer, and PDF printing with the Windows print and PDF APIs. |
+| `linux-gpu-portal` | gpu | The common GPU capabilities plus bounded Open and Save, `stream`, and `multi-import`, assuming a Linux session bus with an XDG Desktop Portal FileChooser backend. |
 
 `--profile all`, the default, runs every profile.
 
