@@ -56,6 +56,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   content URI. A worker bounds source bytes, samples decoding, applies orientation,
   and reencodes a JPEG without source metadata. Camera access can be disabled with
   `--camera-usage ''`.
+- [Document scanning](#document-scanning) is opt-in via `--android-document-scan`
+  (requires enabled camera access). It captures up to 8 pages through the
+  installed camera app and streams one bounded PDF back to Go through the
+  stream bridge.
 - The [barcode scanner](scanner.md) (`scanner/v1`) is the opt-in
   `extension/barcode` adapter. It reads one code offline from a system camera
   photo or a selected image.
@@ -93,6 +97,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -159,6 +167,56 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Document scanning
+
+Build with `--renderer native --android-document-scan` and camera access
+enabled (the default unless `--camera-usage ''` is passed). Check
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDocumentScanOperation)`
+for `nativeui.SupportAvailable` before offering a scan action. Native Android
+advertises `scan-document` alongside `stream` under `files/v1` when the build
+opts in, file streaming is active, camera access is enabled, and an installed
+camera app resolves `ACTION_IMAGE_CAPTURE`. Discovery does not request
+`CAMERA` permission or open the camera.
+
+Return a `nativeui.FileRequest` with `DocumentScan` from an explicit action
+that preserves the screen and editor, and register its ID in `Route.Files`:
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "scan",
+    DocumentScan: &files.DocumentScan{MaxPages: 4, MaxBytes: files.MaxScanBytes},
+}}, nil
+```
+
+`MaxPages` must be 1 through `files.MaxScanPages` (8). `MaxBytes` must be 1
+through `files.MaxScanBytes` (16 MiB). Each page capture uses a private
+randomly named `TransferProvider` URI with temporary URI grants that are
+revoked and deleted immediately after decoding. When another compiled feature
+declares `android.permission.CAMERA` in the manifest, the renderer requests it
+at runtime before launching the camera; otherwise `ACTION_IMAGE_CAPTURE`
+delegates capture to the system camera app without adding an unsolicited
+`CAMERA` permission.
+
+After each capture, a worker verifies the image is a bounded JPEG (up to
+16 MiB and 100 megapixels), downsamples to at most 1,280 pixels on the long
+edge, applies EXIF orientation, and drops source metadata. A native dialog lets
+the user choose **Add page** (until `MaxPages` is reached), **Use PDF**, or
+**Cancel scan**. Choosing **Use PDF** writes each page onto a white canvas with
+`android.graphics.pdf.PdfDocument` (scaled to 792 points on the long edge) and
+streams `scan.pdf` (`application/pdf`) back through `StreamFiles.Bridge`. Go
+verifies the canonical metadata, byte limit, and `%PDF-` header before invoking
+the continuation with `FileResult.Handle`.
+
+Pausing during page reading, page selection, or PDF writing, pressing Back,
+losing screen ownership, or locking a protected screen cancels the scan,
+dismisses any dialog, recycles bitmaps, removes temporary captures, and
+releases the stream transfer.
+
+In native Android Gallery built with `--android-document-scan`, open
+**Device → Scan document** and choose **Scan first page**. Capture one or more
+pages, choose **Use PDF**, and verify the reported byte count. Emulator
+runtime, physical camera capture, and TalkBack checks are **NOT RUN**.
 
 ## App settings
 
@@ -536,7 +594,8 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
 
 ## Composers and dialer
 

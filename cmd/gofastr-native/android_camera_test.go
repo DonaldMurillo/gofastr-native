@@ -40,6 +40,10 @@ class CameraPermission {
         void setClipData(ClipData clip) {}
     }
     static class MediaStore { static final String ACTION_IMAGE_CAPTURE="capture", EXTRA_OUTPUT="output"; }
+    static class DocumentScan {
+        static Intent cameraIntent(Uri uri) { return new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri); }
+        boolean permissionsResult(int code, int[] grants) { return false; }
+    }
     static class TransferProvider {
         static File create(Host host,String name) { return new File(name); }
         static Uri uri(Host host,File file) { return new Uri(); }
@@ -58,7 +62,7 @@ class CameraPermission {
         void permissionsResult(int code,int[] grants) {}
     }
     static class JSON { static String object(String key,String value) { return value; } }
-    static class Host {
+    static class Context {
         PackageManager manager=new PackageManager();
         boolean granted;
         int requests, launches;
@@ -75,9 +79,11 @@ class CameraPermission {
             launches++;
         }
     }
+    static class Host extends Context {}
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
     final CalendarEvents calendar=new CalendarEvents();
+    final DocumentScan documentScan=new DocumentScan();
     final BluetoothLE bluetoothLE=new BluetoothLE();
     final Host host=new Host();
     Runnable permissionGranted;

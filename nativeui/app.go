@@ -213,6 +213,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: status-bar appearance requires a non-committing action")
 		}
 	}
+	if result.Service != nil && result.Service.StoreReview != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: store review requires a non-committing action")
+		}
+	}
 	if result.Service != nil && result.Service.Orientation != nil {
 		definition, err := availableAction(screen, action, request.Values)
 		if err != nil || definition.Commit {
@@ -291,6 +297,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.StatusBar != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: status-bar appearance requires an explicit action that preserves the editor")
 		}
+		if result.Service.StoreReview != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: store review requires an explicit action that preserves the screen and editor")
+		}
 		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
 		}
@@ -319,6 +328,14 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 		if result.Presentation != nil || result.Navigation != nil || result.Share != "" {
 			return Response{}, errors.New("nativeui: file operations cannot compete with other presentations")
+		}
+		if result.Files.DocumentScan != nil {
+			if !explicitAction || result.Saved != nil || result.ClearDraft {
+				return Response{}, errors.New("nativeui: document scanning requires an explicit action that preserves the screen and editor")
+			}
+			frozen, scan := *result.Files, *result.Files.DocumentScan
+			frozen.DocumentScan = &scan
+			response.Files = &frozen
 		}
 		if result.Files.Extension != nil {
 			frozen, operation := *result.Files, *result.Files.Extension
