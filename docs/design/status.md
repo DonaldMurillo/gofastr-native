@@ -1560,14 +1560,16 @@ NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
 
-The AppKit PDF printing fixtures on Apple silicon with macOS 27.2.1 and the
+Local AppKit PDF printing fixtures on Apple silicon with macOS 27.2.1 and the
 macOS 27.2 SDK exercised `print/v1` `pdf` negotiation, request and `PDFKit`
 document validation (operation, `application/pdf` media type, canonical leaf
 filename, strict base64 and 1 MiB ceiling, `%PDF-` header, encrypted/locked,
 zero-page, page-count and page-dimension bounds), real `NSPrintOperation`
 construction (job title, print/progress panel flags, fit pagination, in-memory
-`PDFDocument`), Obj-C `didRun` bridge callbacks, completion, user cancellation,
-operation failure, non-foreground `denied` rejection, concurrent busy
+`PDFDocument`), and the `didRun` bridge's distinction between confirmed
+cancellation and submission failure. The Go test decoded both outcomes from
+the renderer's `service-result` commands. The fixtures also exercised
+completion, non-foreground `denied` rejection, concurrent busy
 rejection, window and sheet ownership, owner-loss cancellation on sheet
 dismissal, `windowWillClose` and `stop()` cleanup, byte-identical result retry
 after acknowledgement loss, and retention of the live draft, selection and

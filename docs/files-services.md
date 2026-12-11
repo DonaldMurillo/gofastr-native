@@ -257,9 +257,12 @@ builds an `NSPrintOperation` from `PDFDocument` with the filename as
 presents it modally as a sheet attached to that owner. A non-foreground owner
 settles as `EffectDenied`, concurrent print requests fail without disturbing
 the active operation, and loss of the owning window or sheet dismisses the
-print sheet and settles once as `EffectCancelled`. Completion confirms handoff
-to macOS printing; physical printer delivery remains unverified. Outcomes keep
-the mounted editor, live draft, text selection, and pane focus in place.
+print sheet and settles once as `EffectCancelled`. An unsuccessful callback
+settles as `EffectCancelled` when AppKit reports a cancelled job disposition.
+An unsuccessful callback with any other disposition settles as `EffectFailed`.
+Completion confirms handoff to macOS printing. Physical printer delivery remains
+unverified. Outcomes keep the mounted editor, live draft, text selection, and
+pane focus in place.
 
 ### Local text recognition on Windows
 

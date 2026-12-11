@@ -213,7 +213,13 @@ final class MacPrintOperationBridge: NSObject {
         let callback = finish
         finish = nil
         selfRetain = nil
-        callback?(success ? .completed : .cancelled)
+        if success {
+            callback?(.completed)
+        } else {
+            // AppKit also reports false for submission errors. A cancelled
+            // job disposition is the separate signal for an aborted job.
+            callback?(operation.printInfo.jobDisposition == .cancel ? .cancelled : .failed)
+        }
     }
 }
 
