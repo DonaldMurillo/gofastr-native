@@ -42,7 +42,9 @@ Controlled JVM checks cover `NfcReader`, NDEF record decoding (UTF-8 and UTF-16
 Text, URI prefix table, absolute URI, MIME, external, unknown), malformed and
 oversized payload rejection, missing hardware, disabled NFC, tag I/O errors,
 `disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose, and
-legacy-hello fallback in `GofastrActivity.connect`. The native Android renderer
+legacy-hello fallback in `GofastrActivity.connect`. Callbacks from a retired
+request skip tag I/O, even after a new request starts. Cancellation during
+connect closes the connection without reading NDEF. The native Android renderer
 compiled against the Android SDK and generated Go bindings. Physical Android NFC
 hardware, Android emulator runtime, and TalkBack checks are **NOT RUN**.
 

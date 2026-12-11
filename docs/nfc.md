@@ -83,6 +83,7 @@ Android enables foreground reader mode (`NfcAdapter.enableReaderMode`) only whil
 the owning screen and Activity are in the foreground and always calls
 `NfcAdapter.disableReaderMode` on completion, timeout, Back, Cancel, screen
 departure, `onPause`, `onStop`, or `onDestroy`.
+Callbacks delivered after the request ends skip tag I/O.
 
 Outcomes use the standard `nativeui.EffectStatus` values:
 
