@@ -16,6 +16,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/handoff"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
@@ -180,6 +181,9 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 		"clipboard": {ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}},
 		"read":      {ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
 		"open-url":  {ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}},
+		"mail":      {ID: "device", Handoff: &handoff.Request{Operation: handoff.Mail, Recipient: "demo@example.invalid"}},
+		"sms":       {ID: "device", Handoff: &handoff.Request{Operation: handoff.SMS, Number: "+12025550101"}},
+		"dial":      {ID: "device", Handoff: &handoff.Request{Operation: handoff.Dial, Number: "+12025550101"}},
 		"settings":  {ID: "device", AppSettings: &settings.Request{Operation: settings.OpenApp}},
 		"oauth": {ID: "device", Authentication: &authentication.Request{
 			Operation: authentication.OAuth, AuthorizationURL: "https://example.org/authorize", RedirectURI: "dev.example.login://signin/return", State: "fixture-state",
@@ -191,7 +195,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 	for name, definition := range definitions {
 		renderer := "webview"
 		var clipboardOperations []string
-		if definition.Speech != nil || definition.AppSettings != nil || definition.BluetoothLE != nil || definition.Authentication != nil {
+		if definition.Speech != nil || definition.Handoff != nil || definition.AppSettings != nil || definition.BluetoothLE != nil || definition.Authentication != nil {
 			renderer = "android"
 		}
 		if name == "read" {
@@ -543,6 +547,42 @@ func TestSpeechServiceIsNotAdmittedOutsideAndroid(t *testing.T) {
 	}
 }
 
+func TestSystemHandoffRequiresAnAndroidScreenAction(t *testing.T) {
+	definition := &ServiceRequest{ID: "device", Handoff: &handoff.Request{Operation: handoff.Dial, Number: "+12025550101"}}
+	t.Run("webview", func(t *testing.T) {
+		runtime, command := serviceFixture(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+			t.Error("unsupported renderer invoked the handoff continuation")
+			return Result{}, nil
+		}, nil)
+		command.Kind, command.RequestID, command.Action = "action", "start", "start"
+		if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		command.Kind = "complete"
+		reply := serviceCommand(t, context.Background(), runtime, command)
+		if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" || reply.Response.Service != nil {
+			t.Fatalf("handoff task was not refused: %+v", reply)
+		}
+	})
+	t.Run("continuation", func(t *testing.T) {
+		first := &ServiceRequest{ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}}
+		runtime, command := serviceFixtureForRenderer(t, first, func(context.Context, Request, ServiceResult) (Result, error) {
+			return Result{Service: definition}, nil
+		}, nil, "android")
+		shown := admitService(t, runtime, command)
+		command.Kind, command.RequestID, command.ServiceID = "service-result", "observed", shown.ServiceID
+		command.ServiceResult = &ServiceResult{Status: EffectCompleted}
+		if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		command.Kind = "complete"
+		reply := serviceCommand(t, context.Background(), runtime, command)
+		if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
+			t.Fatalf("continuation issued a handoff: %+v", reply)
+		}
+	})
+}
+
 func TestServiceResultRejectsContentIdentityAndTargetDrift(t *testing.T) {
 	var calls atomic.Int32
 	definition := &ServiceRequest{ID: "device", Audio: &audio.Request{Title: "Record", MaxSeconds: 1}, Commit: true}
@@ -594,6 +634,8 @@ func TestServiceRequestAndPlaybackValidationThroughCommands(t *testing.T) {
 		"large clipboard":             {ID: "device", Clipboard: &sharing.Clipboard{Text: strings.Repeat("x", (64<<10)+1)}},
 		"invalid URL":                 {ID: "device", OpenURL: &links.Open{URL: "intent://example.org"}},
 		"competing URL and clipboard": {ID: "device", OpenURL: &links.Open{URL: "https://example.org"}, Clipboard: &sharing.Clipboard{Text: "Copy"}},
+		"handoff commit":              {ID: "device", Handoff: &handoff.Request{Operation: handoff.Mail}, Commit: true},
+		"competing URL and handoff":   {ID: "device", OpenURL: &links.Open{URL: "https://example.org"}, Handoff: &handoff.Request{Operation: handoff.Mail}},
 		"unregistered reminder route": {ID: "device", Notification: &notifications.Request{Operation: "schedule", Identifier: "notes:1", Title: "Reminder", Route: "/foreign", Date: "2028-01-01", Time: "10:00"}},
 	} {
 		t.Run(name, func(t *testing.T) {
