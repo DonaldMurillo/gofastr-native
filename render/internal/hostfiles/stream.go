@@ -40,7 +40,7 @@ func TransferStream(id, path, dir string, pick *files.StreamPick, commit func(fu
 	}
 	var err error
 	if pick != nil {
-		err = importStream(id, path, dir, pick.MaxBytes, os.Open)
+		err = importStream(id, path, dir, pick.MaxBytes, openPickedFile)
 	} else {
 		err = writeFile(path, func(file *os.File) error { return copyExport(id, file) }, func(rename func() error) error {
 			replace := func() error {
@@ -71,7 +71,7 @@ func TransferMultiImport(id string, paths []string, dir string, pick files.Multi
 		if filebridge.Check(id) != nil {
 			return nativeui.EffectCancelled
 		}
-		if err := importStream(id, path, dir, pick.MaxBytes, os.Open); err != nil {
+		if err := importStream(id, path, dir, pick.MaxBytes, openPickedFile); err != nil {
 			return streamStatus(id, err)
 		}
 	}

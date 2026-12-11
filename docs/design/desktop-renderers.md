@@ -397,10 +397,10 @@ Platform pieces, against what macOS and Windows have:
 - File Open, Save, single-file streaming, and multi-file import
   (`files/v1`, operations `stream` and `multi-import`) over XDG Desktop
   Portal (`org.freedesktop.portal.FileChooser`) using `godbus` with no
-  cgo. Startup checks without prompting whether
-  `org.freedesktop.portal.Desktop` is owned (with `FileChooser`
-  `version >= 1`) or activatable on the D-Bus session bus, and leaves
-  `files/v1` unavailable when no session bus or portal is present.
+  cgo. Startup queries the `FileChooser` version on the D-Bus session bus
+  without opening a dialog. A running or activatable
+  `org.freedesktop.portal.Desktop` frontend must return version 1 or higher
+  before the renderer advertises `files/v1`.
   Portal requests run off the Ebitengine UI thread, subscribe to
   `org.freedesktop.portal.Request.Response` before invoking `OpenFile`
   or `SaveFile`, decode only local `file://` URIs while keeping host
