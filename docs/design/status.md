@@ -690,18 +690,18 @@ master-detail in a wide window.
 `render/linux` advertises `number-field/v1`, `secure-text-field/v1`,
 `slider/v1`, and `progress/v1` via purego GTK 4 bindings with zero cgo:
 
-- `number-field/v1` renders as a `GtkEntry` configured with
-  `GTK_INPUT_PURPOSE_DIGITS` for non-negative whole-number bounds and
-  `GTK_INPUT_PURPOSE_NUMBER` for signed or decimal bounds, respecting
-  disabled/read-only states, inline validation errors, and live drafts.
-- `secure-text-field/v1` renders as a masked `GtkEntry`
-  (`GTK_INPUT_PURPOSE_PASSWORD` with private, no-spellcheck, and no-emoji
-  hints) paired with an accessible Show/Hide `GtkToggleButton` (`view-reveal-symbolic`
-  / `view-conceal-symbolic`). It starts masked, disables reveal when disabled
-  or read-only, re-masks on navigation, window hide/deactivation, action
-  submission, and reset, clears the entry buffer on screen leave/close, and
-  keeps values volatile-only outside checkpoints and drafts through
-  `render/nativeframe`.
+- `number-field/v1` renders as a `GtkEntry` with a decimal-capable input
+  purpose, including for ranges such as `[0, 1]`. Only a range fixed to one
+  non-negative whole number requests a digits-only keyboard. Number fields
+  support disabled and read-only states, inline errors, and live drafts.
+- `secure-text-field/v1` uses `GtkPasswordEntry` with private input hints
+  and a Show/Hide toggle. The entry buffer contains only mask characters.
+  Show draws the plaintext without exposing it through AT-SPI or the
+  clipboard. Returning to edit re-masks the value. Navigation, window
+  hide or deactivation, action submission, and reset also re-mask it.
+  Disabled and read-only fields cannot be revealed. Leaving the screen or
+  closing the window clears the field. `render/nativeframe` keeps secure
+  values out of checkpoints and drafts.
 - `slider/v1` renders as a horizontal `GtkScale` (`gtk_scale_new_with_range`)
   paired with a formatted value readout label, deterministically clamping and
   snapping to exact step increments (ties toward Max), respecting disabled,
@@ -723,9 +723,14 @@ Synthetic `inspect` profiles match renderer declarations and open all four
 Gallery control screens under `gtk`. Cross-compiled `GOOS=linux CGO_ENABLED=0`
 `go vet` and `go test -c` pass.
 
+The GTK 4.14 regression test ran under Xvfb with an isolated AT-SPI bus.
+It checked the password role, text queries and events, native copy and cut,
+Unicode editing, focus, and clearing. The AT-SPI test reproduced plaintext
+queries on the previous renderer.
+
 NOT RUN for Linux GTK 4 form and status controls:
 
-- Live Linux GTK 4 desktop runs (Wayland and X11).
+- Interactive Linux desktop runs on Wayland and X11.
 - Input-method (IBus/Fcitx) composition and on-screen keyboard input.
 - Orca screen-reader accessibility checks.
 

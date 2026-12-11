@@ -37,6 +37,7 @@ const (
 	accessibleLabel       = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
 	accessibleModal       = 6          // GTK_ACCESSIBLE_PROPERTY_MODAL
 	accessibleMultiSelect = 8          // GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE
+	accessiblePlaceholder = 10         // GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER
 	accessibleRequired    = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
 	accessibleInvalid     = 5          // GTK_ACCESSIBLE_STATE_INVALID
 	wrapWordChar          = 3          // GTK_WRAP_WORD_CHAR
@@ -56,6 +57,7 @@ var (
 	gApplicationRun          func(app uintptr, argc int32, argv uintptr) int32
 	gSignalConnectData       func(instance uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
 	gSignalHandlerDisconnect func(instance uintptr, handler uint64)
+	gSignalStopEmission      func(instance uintptr, signal string)
 	gtkWidgetGetFrameClock   func(widget uintptr) uintptr
 	gObjectUnref             func(object uintptr)
 	gObjectRefSink           func(object uintptr) uintptr
@@ -147,9 +149,13 @@ var (
 	gtkEntryNew                       func() uintptr
 	gtkEntrySetPlaceholderText        func(entry uintptr, text string)
 	gtkEntrySetActivatesDefault       func(entry uintptr, activates bool)
-	gtkEntrySetVisibility             func(entry uintptr, visible bool)
 	gtkEntrySetInputPurpose           func(entry uintptr, purpose int32)
-	gtkEntrySetInputHints             func(entry uintptr, hints uint32)
+	gtkPasswordEntryNew               func() uintptr
+	gtkTextSetInputHints              func(text uintptr, hints uint32)
+	gtkTextSetPlaceholderText         func(text uintptr, placeholder string)
+	gtkTextSetActivatesDefault        func(text uintptr, activates bool)
+	gtkEditableGetDelegate            func(editable uintptr) uintptr
+	gtkEditableInsertText             func(editable uintptr, text string, length int32, position *int32)
 	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
 	gtkEditableGetText                func(editable uintptr) string
 	gtkEditableSetText                func(editable uintptr, text string)
@@ -213,6 +219,19 @@ var (
 	gtkOverlaySetChild                func(overlay, child uintptr)
 	gtkOverlayAddOverlay              func(overlay, child uintptr)
 	gtkLabelSetMnemonicWidget         func(label, widget uintptr)
+
+	gtkWidgetHasFocus          func(widget uintptr) bool
+	gtkWidgetSetOpacity        func(widget uintptr, opacity float64)
+	gtkWidgetGetColor          func(widget uintptr, color *[4]float32)
+	gtkWidgetCreatePangoLayout func(widget uintptr, text string) uintptr
+	gtkDrawingAreaNew          func() uintptr
+	gtkDrawingAreaSetDrawFunc  func(area, draw, data, destroy uintptr)
+	pangoLayoutSetWidth        func(layout uintptr, width int32)
+	pangoLayoutSetEllipsize    func(layout uintptr, mode int32)
+	pangoLayoutGetPixelSize    func(layout uintptr, width, height *int32)
+	pangoCairoShowLayout       func(cairo, layout uintptr)
+	cairoSetSourceRGBA         func(cairo uintptr, r, g, b, a float64)
+	cairoMoveTo                func(cairo uintptr, x, y float64)
 
 	gtkStackNew                 func() uintptr
 	gtkStackAddTitled           func(stack, child uintptr, name, title string) uintptr
@@ -309,6 +328,7 @@ func loadGTK() error {
 		{&gApplicationRun, "g_application_run"},
 		{&gSignalConnectData, "g_signal_connect_data"},
 		{&gSignalHandlerDisconnect, "g_signal_handler_disconnect"},
+		{&gSignalStopEmission, "g_signal_stop_emission_by_name"},
 		{&gtkWidgetGetFrameClock, "gtk_widget_get_frame_clock"},
 		{&gObjectUnref, "g_object_unref"},
 		{&gObjectRefSink, "g_object_ref_sink"},
@@ -393,14 +413,30 @@ func loadGTK() error {
 		{&gtkEntryNew, "gtk_entry_new"},
 		{&gtkEntrySetPlaceholderText, "gtk_entry_set_placeholder_text"},
 		{&gtkEntrySetActivatesDefault, "gtk_entry_set_activates_default"},
-		{&gtkEntrySetVisibility, "gtk_entry_set_visibility"},
 		{&gtkEntrySetInputPurpose, "gtk_entry_set_input_purpose"},
-		{&gtkEntrySetInputHints, "gtk_entry_set_input_hints"},
+		{&gtkPasswordEntryNew, "gtk_password_entry_new"},
+		{&gtkTextSetInputHints, "gtk_text_set_input_hints"},
+		{&gtkTextSetPlaceholderText, "gtk_text_set_placeholder_text"},
+		{&gtkTextSetActivatesDefault, "gtk_text_set_activates_default"},
+		{&gtkEditableGetDelegate, "gtk_editable_get_delegate"},
+		{&gtkEditableInsertText, "gtk_editable_insert_text"},
 		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
 		{&gtkEditableGetText, "gtk_editable_get_text"},
 		{&gtkEditableSetText, "gtk_editable_set_text"},
 		{&gtkEditableSetEditable, "gtk_editable_set_editable"},
 		{&gtkEditableSetWidthChars, "gtk_editable_set_width_chars"},
+		{&gtkWidgetHasFocus, "gtk_widget_has_focus"},
+		{&gtkWidgetSetOpacity, "gtk_widget_set_opacity"},
+		{&gtkWidgetGetColor, "gtk_widget_get_color"},
+		{&gtkWidgetCreatePangoLayout, "gtk_widget_create_pango_layout"},
+		{&gtkDrawingAreaNew, "gtk_drawing_area_new"},
+		{&gtkDrawingAreaSetDrawFunc, "gtk_drawing_area_set_draw_func"},
+		{&pangoLayoutSetWidth, "pango_layout_set_width"},
+		{&pangoLayoutSetEllipsize, "pango_layout_set_ellipsize"},
+		{&pangoLayoutGetPixelSize, "pango_layout_get_pixel_size"},
+		{&pangoCairoShowLayout, "pango_cairo_show_layout"},
+		{&cairoSetSourceRGBA, "cairo_set_source_rgba"},
+		{&cairoMoveTo, "cairo_move_to"},
 		{&gtkScaleNewWithRange, "gtk_scale_new_with_range"},
 		{&gtkScaleSetDrawValue, "gtk_scale_set_draw_value"},
 		{&gtkScaleSetDigits, "gtk_scale_set_digits"},

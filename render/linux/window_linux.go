@@ -206,6 +206,7 @@ const (
 )
 
 func makeHandlers() {
+	makeSecureHandlers()
 	onActivate = purego.NewCallback(func(app, data uintptr) {
 		if w := current; w != nil {
 			w.activate()

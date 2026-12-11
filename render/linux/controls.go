@@ -11,9 +11,8 @@ import (
 // GTK 4 input-purpose and input-hint constants (gtk/gtkenums.h), kept in
 // portable code so unit tests on every OS verify the mapping directly.
 const (
-	inputPurposeDigits   int32 = 2 // GTK_INPUT_PURPOSE_DIGITS
-	inputPurposeNumber   int32 = 3 // GTK_INPUT_PURPOSE_NUMBER
-	inputPurposePassword int32 = 8 // GTK_INPUT_PURPOSE_PASSWORD
+	inputPurposeDigits int32 = 2 // GTK_INPUT_PURPOSE_DIGITS
+	inputPurposeNumber int32 = 3 // GTK_INPUT_PURPOSE_NUMBER
 
 	inputHintNoSpellcheck uint32 = 1 << 1  // GTK_INPUT_HINT_NO_SPELLCHECK
 	inputHintNoEmoji      uint32 = 1 << 10 // GTK_INPUT_HINT_NO_EMOJI
@@ -23,15 +22,10 @@ const (
 	iconViewConceal = "view-conceal-symbolic"
 )
 
-// numberInputPurpose picks the GTK input purpose for a numeric form field.
-// Non-negative whole-number ranges use GTK_INPUT_PURPOSE_DIGITS; signed or
-// fractional ranges (or fields without explicit bounds) use
-// GTK_INPUT_PURPOSE_NUMBER so minus and decimal separators remain reachable.
+// numberInputPurpose keeps the decimal separator available for ranges that
+// accept fractions, even when both bounds are integers.
 func numberInputPurpose(r *nativeui.NumberRange) int32 {
-	if r == nil || math.IsNaN(r.Min) || math.IsNaN(r.Max) || math.IsInf(r.Min, 0) || math.IsInf(r.Max, 0) || r.Min > r.Max {
-		return inputPurposeNumber
-	}
-	if r.Min >= 0 && isWhole(r.Min) && isWhole(r.Max) {
+	if r != nil && r.Min == r.Max && r.Min >= 0 && isWhole(r.Min) {
 		return inputPurposeDigits
 	}
 	return inputPurposeNumber

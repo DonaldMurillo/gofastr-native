@@ -68,8 +68,8 @@ func TestNumberInputPurposeMapping(t *testing.T) {
 		{name: "signed decimal", r: &nativeui.NumberRange{Min: -10.5, Max: 10.5}, want: inputPurposeNumber},
 		{name: "unsigned decimal max", r: &nativeui.NumberRange{Min: 0, Max: 1.5}, want: inputPurposeNumber},
 		{name: "unsigned decimal min", r: &nativeui.NumberRange{Min: 0.25, Max: 10}, want: inputPurposeNumber},
-		{name: "unsigned integer", r: &nativeui.NumberRange{Min: 0, Max: 100}, want: inputPurposeDigits},
-		{name: "positive integer", r: &nativeui.NumberRange{Min: 1, Max: 999}, want: inputPurposeDigits},
+		{name: "unsigned integral bounds", r: &nativeui.NumberRange{Min: 0, Max: 100}, want: inputPurposeNumber},
+		{name: "positive integral bounds", r: &nativeui.NumberRange{Min: 1, Max: 999}, want: inputPurposeNumber},
 		{name: "zero only", r: &nativeui.NumberRange{Min: 0, Max: 0}, want: inputPurposeDigits},
 		{name: "inverted range falls back to number", r: &nativeui.NumberRange{Min: 5, Max: 1}, want: inputPurposeNumber},
 		{name: "nan falls back to number", r: &nativeui.NumberRange{Min: math.NaN(), Max: 5}, want: inputPurposeNumber},
@@ -79,6 +79,16 @@ func TestNumberInputPurposeMapping(t *testing.T) {
 		if got := numberInputPurpose(tc.r); got != tc.want {
 			t.Errorf("%s: numberInputPurpose(%+v) = %d, want %d", tc.name, tc.r, got, tc.want)
 		}
+	}
+}
+
+func TestNumberFieldAcceptsFractionWithinIntegralBounds(t *testing.T) {
+	bounds := nativeui.NumberRange{Min: 0, Max: 1}
+	if value, present, err := bounds.Parse("0.5"); err != nil || !present || value != 0.5 {
+		t.Fatalf("Parse(0.5) = %v, %t, %v", value, present, err)
+	}
+	if got := numberInputPurpose(&bounds); got != inputPurposeNumber {
+		t.Errorf("input purpose = %d, want decimal-capable purpose %d", got, inputPurposeNumber)
 	}
 }
 
@@ -626,8 +636,8 @@ func TestCustomFormReadOnlyAndFocusGuards(t *testing.T) {
 		t.Errorf("focus = %q, want count", key)
 	}
 	count := fieldOf(v.Content.Form, "count")
-	if numberInputPurpose(count.Number) != inputPurposeDigits {
-		t.Errorf("unsigned integer number field purpose = %d, want %d", numberInputPurpose(count.Number), inputPurposeDigits)
+	if numberInputPurpose(count.Number) != inputPurposeNumber {
+		t.Errorf("number field purpose with integral bounds = %d, want %d", numberInputPurpose(count.Number), inputPurposeNumber)
 	}
 	// Read-only and disabled fields ignore edits.
 	c.Edit(0, "ro_secret", "nope")

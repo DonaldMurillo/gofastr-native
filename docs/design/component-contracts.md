@@ -208,10 +208,12 @@ unavailable, and a read-only field can take focus. Both refuse edits.
 
 Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
 mask committed text, allow keyboard paste and block copy, cut and reveal.
-Linux GTK 4 masks committed text with `GtkEntry` (`GTK_INPUT_PURPOSE_PASSWORD`
-and private input hints) and provides an accessible Show/Hide toggle button
-that starts masked, re-masks on navigation, window hide/deactivation, action
-submission, and reset, and clears the entry buffer on leave or close.
+Linux GTK 4 uses `GtkPasswordEntry` with private input hints and an
+accessible Show/Hide toggle. The entry holds only mask characters and
+blocks native copy and cut. Show draws the value on screen while keeping
+it out of accessibility queries and events. Returning to edit, navigation,
+window hide or deactivation, action submission, and reset re-mask the
+field. Leaving the screen or closing the window clears the value.
 Windows GPU takes direct keyboard characters without opening an input-method
 composition session. Other renderers refuse the form. The accessibility
 element identifies the input as a password field and omits its value.
