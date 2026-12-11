@@ -39,6 +39,7 @@ func TestAppEventsLocaleDiscovery(t *testing.T) {
 		{"no event owner", "android", nil, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
 		{"no lifecycle", "android", events, false, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
 		{"UIKit", "uikit", events, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportUnavailable, SupportUnavailable},
+		{"WebView", "webview", events, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := eventRuntime(t, tc.owner, nil)

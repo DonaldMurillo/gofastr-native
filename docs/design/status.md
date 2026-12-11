@@ -3411,3 +3411,27 @@ the WebView services. Manifest and SDK compilation checks
 cover the Android WebView shell with generated Go bindings. Emulator acceptance,
 notification delivery, restart and tap behavior on Android, physical device
 and accessibility acceptance are **NOT RUN**.
+
+## Android WebView native services
+
+The trusted Android WebView bridge (`WebViewServices`) advertises per-operation
+support without prompting or reading device state during discovery for
+`network/v1` (`status` with `--network-status`), `deviceinfo/v1` (`info`,
+`battery`, `locale`, and API 29+ `thermal`), `contacts/v1` (`single-phone`),
+`notifications/v1` (`status`, `schedule`, `cancel`), `clipboard/v1` (`read`,
+`write`), `sharing/v1` (`text`), `open-url/v1` (`open`), `browser/v1` (`open`),
+and `app-settings/v1` (`open-app`). `iap/v1`, `ar/v1`, `speech-recognition/v1`,
+`bluetooth-le/v1`, `secure-storage/v1`, clipboard image operations, file
+sharing, and unknown operations remain explicitly refused. Every execution is
+bound to a Go-admitted `serviceId` and validated Go payload for the committed
+top-level trusted-origin document, enforces a single active privileged request
+with one-shot settlement, gates clipboard reads on the active focused foreground
+window, and cancels or disposes active work on navigation, origin change, pause,
+retirement, or teardown.
+
+Go bridge/protocol/HTTP tests, controlled JVM `WebViewServices` checks against
+the Android helper classes, Node WebView service tests, manifest query checks,
+and Android SDK `javac` compilation of the generated WebView host with generated
+Go bindings all pass. Android emulator WebView runtime runs, physical-device
+WebView tests, and TalkBack checks are **NOT RUN**. See
+[Android native snapshots](../webview-hosting.md#android-native-snapshots).
