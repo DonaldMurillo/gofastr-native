@@ -22,6 +22,11 @@ This repository holds two Go modules, tagged separately:
   disconnect. Existing `audio/v1` voice-note recording remains opt-in via
   `--microphone-usage` (`audio.Record`). See
   [audio route and interruption observation](docs/android.md#audio-route-and-interruption-observation).
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
