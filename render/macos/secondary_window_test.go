@@ -33,7 +33,7 @@ func checkSecondaryWindowRouteValidation() {
     }
 }
 
-func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bool, quit: Bool) throws {
+func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bool, quit: Bool, multiple: Bool = false) throws {
     let lock = NSLock()
     var hellos: [[String: String]] = []
     var choices: [String] = []
@@ -74,7 +74,9 @@ func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bo
                 }
                 return try reply(["connection": "legacy-conn"])
             case "open":
-                return try reply(["instance": "root-1", "screen": screen])
+                let route = input["route"] as? String ?? "/"
+                let model = screen.merging(["route": route]) { $1 }
+                return try reply(["instance": route, "screen": model])
             case "checkpoint", "leave":
                 let choice = input["choice"] as? String ?? ""
                 if input["kind"] as? String == "leave" { choices.append(choice) }
@@ -133,6 +135,27 @@ func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bo
     field.stringValue = "unsaved text"
     NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
     expect(renderer.hasUnsavedEdits, "legacy primary editor is dirty before close or quit")
+
+    if multiple {
+        var second: GofastrMacRenderer?
+        renderer.openSecondaryWindow(route: "/draft") { result in
+            if case .success(let opened) = result { second = opened }
+        }
+        awaitUI("legacy runtime opens the secondary editor") { second?.isStarted == true }
+        let secondaryField = mediaViews(NSTextField.self, in: second!.hostWindow!.contentView!).first { $0.identifier?.rawValue == "note" }!
+        secondaryField.stringValue = "secondary unsaved text"
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: secondaryField)
+        expect(renderer.shouldTerminate() == .terminateLater, "legacy multi-editor quit asks before discarding")
+        awaitUI("legacy multi-editor quit settles") { !terminateReplies.isEmpty }
+        expect(terminateReplies == [false], "legacy multi-editor discard must cancel quit")
+        lock.lock()
+        let seenChoices = choices
+        lock.unlock()
+        expect(seenChoices == ["", ""], "legacy quit must preserve both drafts before any discard")
+        expect(renderer.hasUnsavedEdits && second!.hasUnsavedEdits, "both legacy editors remain dirty")
+        renderer.stop()
+        return
+    }
 
     if quit {
         expect(renderer.shouldTerminate() == .terminateLater, "dirty legacy primary prompts on quit")

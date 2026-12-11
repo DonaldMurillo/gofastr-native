@@ -177,28 +177,37 @@ final class MacWindowCoordinator {
     }
 
     private func applyCloseDiscards(_ approvals: [MacCloseApproval], in renderers: [GofastrMacRenderer]) -> Bool {
+        let discards = renderers.flatMap { renderer in
+            renderer.approvedCloseDiscards(approvals).map { (renderer: renderer, session: $0) }
+        }
+        // A legacy discard loses its conflict baseline. Keep all drafts if
+        // several discards would need rollback after a later clear failed.
+        if discards.count > 1 && discards.contains(where: { !$0.renderer.recoverableCloseDiscard }) {
+            for (renderer, session) in discards {
+                renderer.notify(session, "This app cannot safely discard several drafts together. Keep or discard each draft separately before closing.")
+            }
+            return false
+        }
         var attempted: [(renderer: GofastrMacRenderer, session: MacSession)] = []
-        for renderer in renderers {
-            for session in renderer.approvedCloseDiscards(approvals) {
-                attempted.append((renderer, session))
-                do {
-                    try renderer.discardForClose(session)
-                } catch {
-                    // A clear can remove the file before returning an error.
-                    // Re-checkpoint every attempted discard before cancelling.
-                    var failures = [(renderer, session, error)]
-                    for (owner, editor) in attempted {
-                        do {
-                            try owner.checkpointAfterFailedClose(editor)
-                        } catch {
-                            failures.append((owner, editor, error))
-                        }
+        for (renderer, session) in discards {
+            attempted.append((renderer, session))
+            do {
+                try renderer.discardForClose(session)
+            } catch {
+                // A clear can remove the file before returning an error.
+                // Re-checkpoint every attempted discard before cancelling.
+                var failures = [(renderer, session, error)]
+                for (owner, editor) in attempted {
+                    do {
+                        try owner.checkpointAfterFailedClose(editor)
+                    } catch {
+                        failures.append((owner, editor, error))
                     }
-                    for (owner, editor, failure) in failures {
-                        owner.notify(editor, failure.localizedDescription)
-                    }
-                    return false
                 }
+                for (owner, editor, failure) in failures {
+                    owner.notify(editor, failure.localizedDescription)
+                }
+                return false
             }
         }
         for (_, session) in attempted {

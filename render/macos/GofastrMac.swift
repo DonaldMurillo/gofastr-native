@@ -589,7 +589,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var tabs: [MacTab] = []
     private var connection = ""
     private(set) var secondaryWindowsEnabled = false
-    private var recoverableCloseDiscard = false
+    private(set) var recoverableCloseDiscard = false
     private var started = false
     private var contentSession: MacSession?
     private var detailStack: [MacSession] = []
