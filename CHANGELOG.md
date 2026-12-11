@@ -17,6 +17,17 @@ This repository holds two Go modules, tagged separately:
   `FileRequest.MultiPick` to stream multiple selected files in picker order
   with bounded per-file and combined byte limits. See
   [import multiple files](docs/files-services.md#import-multiple-files).
+- Trusted iOS WKWebView screens now discover per-operation service support
+  through `gofastrServices` and can invoke additional `GofastrServiceRunner`
+  services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
+  (`info`, `battery`), opt-in `calendar/v1` (`status`, `add`, `read`, `edit`,
+  `calendars`, `update`, `delete`), and opt-in `location/v1` (`status`,
+  `authorize`, `current`, `track`), alongside explicit operation lists for
+  `notifications/v1`, `sharing/v1`, `clipboard/v1`, and `contacts/v1`. iOS
+  WebView builds now accept `--calendar --calendar-usage` and
+  `--location --location-usage`. `iap/v1` and UIKit-only services remain
+  explicitly refused. See
+  [iOS WebView native services](docs/webview-hosting.md#ios-native-services).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
@@ -26,7 +37,7 @@ This repository holds two Go modules, tagged separately:
   `--android-document-scan` (requires `--renderer native` and enabled camera
   access). Go screens discover `scan-document` under `files/v1`, request up to
   8 pages and 16 MiB via `files.DocumentScan`, and receive a validated PDF
-  `files.Handle` through the private stream bridge. The Gallery's **Device →
+  `files.Handle` through the private stream bridge. The Gallery's **Device â†’
   Scan document** exercises the workflow. See
   [document scanning](docs/android.md#document-scanning) and
   [typed file services](docs/files-services.md#scan-documents-on-android).
@@ -38,7 +49,7 @@ This repository holds two Go modules, tagged separately:
   row focus and selection when sections reorder. The Gallery's **Sectioned
   list** shows how a row action can move a task between sections.
 - Native Android supports explicit plain-text clipboard reads up to 64 KiB
-  from a focused screen. Gallery's **Device → Clipboard** demonstrates the
+  from a focused screen. Gallery's **Device â†’ Clipboard** demonstrates the
   typed result. See [Android clipboard access](docs/android.md#clipboard).
 - Native Android screens can request portrait, landscape, or restoration of the
   previous [app orientation preference](docs/android.md#app-orientation).
@@ -341,7 +352,7 @@ This repository holds two Go modules, tagged separately:
 - `cmd/gofastr-devices/devicesnative`, the same companion as a `nativeui`
   app, so each desktop renderer draws it natively. It has Devices and
   Builds tabs, a searchable app list per device, an app screen with
-  Launch, Install, Show Log and Uninstall…, and a dialog that installs a
+  Launch, Install, Show Log and Uninstallâ€¦, and a dialog that installs a
   build on a device it fits, with the devices it does not fit disabled and
   the reason shown. Build it with
   `build --platform macos --renderer native --pkg ./cmd/gofastr-devices/devicesnative`.
@@ -545,7 +556,7 @@ This repository holds two Go modules, tagged separately:
 - A select in the Win32 and GPU windows lists a disabled option only while
   it is the field's value. A form that reopened from a draft on a
   since-disabled option kept offering it after another was picked.
-- On macOS the GPU window could keep showing "Starting…" or an older
+- On macOS the GPU window could keep showing "Startingâ€¦" or an older
   screen when its view changed while it was covered or not yet shown,
   until the next input. It now draws again when it is uncovered.
 - In the Win32 window, a presentation whose choices are all destructive
@@ -672,7 +683,7 @@ This repository holds two Go modules, tagged separately:
   The `--arcore-aar` build flag opts in to the pinned Google ARCore SDK, which
   is subject to the Google APIs and ARCore Additional Terms of Service. See
   [Android AR setup and terms](docs/android-ar.md).
-  **NOT RUN:** Place → Cancel on API 34 (ARCore could not open the emulator
+  **NOT RUN:** Place â†’ Cancel on API 34 (ARCore could not open the emulator
   camera), successful emulator plane detection and anchor placement,
   physical-device AR acceptance, and building a combined Firebase + ARCore APK.
 
@@ -713,7 +724,7 @@ This repository holds two Go modules, tagged separately:
 
 Tested with Go tests, the WebView Node tests, iOS simulator UI tests for the
 ARKit fixture scene, and Android emulator runs where an entry says so. An
-API 30 emulator ran Place → Cancel for Android AR; on API 34 ARCore could not
+API 30 emulator ran Place â†’ Cancel for Android AR; on API 34 ARCore could not
 open the emulator camera. `android-device`, `share` and AR had no physical
 phone run: nothing in this release ran on a physical phone.
 
