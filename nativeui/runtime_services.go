@@ -47,6 +47,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
 		return
 	}
+	if review := definition.StoreReview; review != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
+			return
+		}
+	}
 	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")
@@ -129,7 +139,15 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
+	if definition.OpenURL != nil && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to open an external URL.")
+		return
+	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
+		if clipboard.IsRead() && (record.resolves != "" || record.dropRevision != nil) {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to read the clipboard.")
+			return
+		}
 		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			// Older hosts treat every clipboard request as a text write.
 			message := "This window cannot read the clipboard."

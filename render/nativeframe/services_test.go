@@ -652,11 +652,15 @@ func TestAsyncClipboardAndOpenURLServices(t *testing.T) {
 	}
 
 	c.Action(0, "read")
-	if !c.Busy() || readDone == nil {
+	if !c.Busy() || readDone == nil || readCtx == nil || readCtx.Err() != nil {
 		t.Fatal("read was not dispatched asynchronously")
 	}
+	firstReadCtx := readCtx
 	readDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "bad\x00text"}})
 	readDone = nil
+	if firstReadCtx.Err() == nil || c.serviceOwner != nil || c.cancelService != nil {
+		t.Fatalf("settling async read did not cancel service context and clear owner: err=%v owner=%v", firstReadCtx.Err(), c.serviceOwner)
+	}
 	if c.Busy() || len(f.Calls) != 2 || f.Calls[1].Outcome.Status != nativeui.EffectFailed || f.Calls[1].Outcome.Clipboard != nil {
 		t.Fatalf("invalid async read text was not rejected: %+v", f.Calls)
 	}
@@ -688,5 +692,26 @@ func TestAsyncClipboardAndOpenURLServices(t *testing.T) {
 	readDone(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "cancelled"})
 	if c.Busy() || c.servicePending || len(f.Calls) != 3 {
 		t.Fatalf("late cancelled answer corrupted controller state: busy=%v pending=%v calls=%d", c.Busy(), c.servicePending, len(f.Calls))
+	}
+
+	// Controller.Shutdown must cancel any active async service context even without closing the session first.
+	var openCtx context.Context
+	shutdownSurface := &serviceSurface{services: DesktopServices{
+		OpenURLAsync: func(ctx context.Context, _ string, _ func(nativeui.ServiceResult)) {
+			openCtx = ctx
+		},
+	}}
+	c2 := NewController(testRenderer, app, shutdownSurface, inline)
+	c2.Start(t.TempDir())
+	c2.Edit(0, "url", "https://example.org/shutdown")
+	c2.Action(0, "open")
+	if openCtx == nil || openCtx.Err() != nil {
+		t.Fatal("open-url async service was not active before shutdown")
+	}
+	if err := c2.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if openCtx.Err() == nil {
+		t.Fatal("Controller.Shutdown did not cancel the active async service context")
 	}
 }
