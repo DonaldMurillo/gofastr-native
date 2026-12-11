@@ -1,11 +1,13 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 
@@ -73,6 +75,11 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 			return
 		}
 	}
+	if definition.DocumentScan != nil && session.contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportAvailable {
+		reply.Response.Files = nil
+		reply.Error = commandFailure("unsupported", "Document scanning is unavailable in this renderer or device.")
+		return
+	}
 	if support != SupportAvailable && support != SupportFallback {
 		reply.Response.Files = nil
 		message := "File access is unavailable in this renderer."
@@ -96,6 +103,8 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	session.files = &runtimeFiles{id: identifier, definition: *definition, action: record.sourceAction, values: maps.Clone(record.inputValues), dropRevision: record.dropRevision}
 	if pick := definition.StreamPick; pick != nil {
 		session.files.transfer = filebridge.ClaimImport(identifier, pick.MaxBytes, pick.Accept)
+	} else if scan := definition.DocumentScan; scan != nil {
+		session.files.transfer = filebridge.ClaimImport(identifier, scan.MaxBytes, scan.Accept)
 	} else if pick := definition.MultiPick; pick != nil {
 		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
 	} else if export := definition.StreamExport; export != nil {
@@ -260,7 +269,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			reply.Error, reply.Editor = runtime.fail(ctx, validationErr), runtime.editorState(session)
 			return reply
 		}
-		if outcome.Status == EffectCompleted && (pending.definition.StreamPick != nil || pending.definition.ReopenBookmark != nil) {
+		if outcome.Status == EffectCompleted && (pending.definition.singleStreamImport() || pending.definition.ReopenBookmark != nil) {
 			outcome.Handle = pending.transfer.TakeImport()
 			if outcome.Handle == nil {
 				reply.Error = commandFailure("validation", "The import did not finish reading the file.")
@@ -273,6 +282,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 					reply.Error = commandFailure("validation", "The reopened bookmark metadata did not match the streamed file.")
 					return reply
 				}
+			}
+			if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
+				outcome.Handle.Close()
+				reply.Error = commandFailure("validation", "The scanned document is not a valid PDF.")
+				return reply
 			}
 		}
 		if outcome.Status == EffectCompleted && pending.definition.MultiPick != nil {
@@ -342,7 +356,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		result.Announcement = map[EffectStatus]string{
 			EffectCancelled: "File task cancelled", EffectDenied: "File access was denied", EffectUnsupported: "File access is unavailable", EffectFailed: "File access failed",
 		}[outcome.Status]
-		if definition.StreamExport != nil && outcome.Status == EffectCompleted {
+		if definition.DocumentScan != nil {
+			result.Announcement = map[EffectStatus]string{
+				EffectCancelled: "Scan cancelled", EffectDenied: "Camera access was denied", EffectUnsupported: "No camera app is available for scanning", EffectFailed: "Could not create the scanned PDF",
+			}[outcome.Status]
+		} else if definition.StreamExport != nil && outcome.Status == EffectCompleted {
 			result.Announcement = "File saved"
 		}
 	}
@@ -421,4 +439,20 @@ func validateCompletedBookmarkResult(definition FileRequest, outcome FileResult)
 		}
 	}
 	return nil
+}
+
+func validScannedPDF(handle *filebridge.Handle) bool {
+	if handle == nil || handle.Info().Size < 5 {
+		return false
+	}
+	reader, err := handle.Open()
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	var header [5]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return false
+	}
+	return bytes.Equal(header[:], []byte("%PDF-"))
 }

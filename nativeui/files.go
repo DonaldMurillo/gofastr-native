@@ -15,6 +15,9 @@ const FileStreamOperation = "stream"
 // FileMultiImportOperation is the files/v1 operation for importing multiple files.
 const FileMultiImportOperation = "multi-import"
 
+// FileDocumentScanOperation is the files/v1 operation for camera scans to PDF.
+const FileDocumentScanOperation = "scan-document"
+
 // FileDropOperation is the files/v1 operation for dropping one file onto a pane.
 const FileDropOperation = "drop"
 
@@ -30,6 +33,7 @@ type FileRequest struct {
 	Export         *files.Document          `json:"export,omitempty"`
 	StreamPick     *files.StreamPick        `json:"streamPick,omitempty"`
 	MultiPick      *files.MultiPick         `json:"multiPick,omitempty"`
+	DocumentScan   *files.DocumentScan      `json:"documentScan,omitempty"`
 	StreamExport   *files.StreamExport      `json:"streamExport,omitempty"`
 	PickBookmark   *files.PickBookmark      `json:"pickBookmark,omitempty"`
 	ReopenBookmark *files.ReopenBookmark    `json:"reopenBookmark,omitempty"`
@@ -48,7 +52,7 @@ type FileResult struct {
 	Bookmarks []files.Bookmark `json:"bookmarks,omitempty"`
 	// GrantStatus reports the observed persisted grant state for a bookmark operation.
 	GrantStatus files.BookmarkStatus `json:"grantStatus,omitempty"`
-	// Handle is populated in Go after a successful stream import. A
+	// Handle is populated in Go after a successful stream import or document scan. A
 	// continuation that returns success owns it and must call Close.
 	Handle *files.Handle `json:"-"`
 	// Handles holds a completed MultiPick in picker result order. After
@@ -64,7 +68,7 @@ func validateFiles(request FileRequest, continuations map[string]FileRespond, ex
 	operations := 0
 	for _, present := range []bool{
 		request.Pick != nil, request.Photo != nil, request.Export != nil, request.Extension != nil,
-		request.StreamPick != nil, request.MultiPick != nil, request.StreamExport != nil,
+		request.StreamPick != nil, request.MultiPick != nil, request.DocumentScan != nil, request.StreamExport != nil,
 		request.PickBookmark != nil, request.ReopenBookmark != nil, request.ForgetBookmark != nil, request.ListBookmarks != nil,
 	} {
 		if present {
@@ -103,6 +107,9 @@ func validateFiles(request FileRequest, continuations map[string]FileRespond, ex
 		if request.ListBookmarks != nil {
 			return request.ListBookmarks.Validate()
 		}
+		if request.DocumentScan != nil {
+			return request.DocumentScan.Validate()
+		}
 		return request.Pick.Validate()
 	}
 	if request.StreamExport != nil {
@@ -116,7 +123,11 @@ func (request FileRequest) isBookmark() bool {
 }
 
 func (request FileRequest) acquires() bool {
-	return request.Pick != nil || request.Photo != nil || request.Extension != nil || request.StreamPick != nil || request.MultiPick != nil || request.isBookmark()
+	return request.Pick != nil || request.Photo != nil || request.Extension != nil || request.singleStreamImport() || request.MultiPick != nil || request.isBookmark()
+}
+
+func (request FileRequest) singleStreamImport() bool {
+	return request.StreamPick != nil || request.DocumentScan != nil
 }
 
 func (request FileRequest) capability() Capability {

@@ -322,6 +322,14 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Files.isBookmark() && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: document bookmarks require an explicit action that preserves the editor")
 		}
+		if result.Files.DocumentScan != nil {
+			if !explicitAction || result.Saved != nil || result.ClearDraft {
+				return Response{}, errors.New("nativeui: document scanning requires an explicit action that preserves the screen and editor")
+			}
+			frozen, scan := *result.Files, *result.Files.DocumentScan
+			frozen.DocumentScan = &scan
+			response.Files = &frozen
+		}
 		if result.Files.Extension != nil {
 			frozen, operation := *result.Files, *result.Files.Extension
 			frozen.Extension = &operation
