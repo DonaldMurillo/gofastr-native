@@ -6,7 +6,12 @@ import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.Handler;
+import android.os.PersistableBundle;
+import android.system.Os;
+import android.util.Log;
 import java.io.File;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -30,6 +35,12 @@ public final class NamedBackgroundJobsFixture {
         failureErrorCodeSanitization();
         processRestartAndInterruptedReconciliation();
         simulatedDeviceRebootPersistence();
+        failedStatusWritesPreserveHistory();
+        workerReportsStorageFailures();
+        interruptedScheduleReplacement();
+        interruptedCancellation();
+        cancellationBeforeSchedulerWrite();
+        missingPersistedSchedule();
     }
 
     private static void schedulesAndConstraints() {
@@ -337,7 +348,7 @@ public final class NamedBackgroundJobsFixture {
         state(perform(beforeRestart, "schedule", "sync", periodic(30)), "sync", true);
         JobInfo syncJob = pending(SYNC);
         String syncGen = syncJob.getExtras().getString("generation");
-        check(NamedBackgroundJobs.recordStart(beforeRestart, "sync", syncGen, 1_700_000_001_000L, true),
+        check(NamedBackgroundJobs.recordStart(beforeRestart, "sync", syncGen, 1_700_000_001_000L),
                 "recordStart failed for sync");
         check(NamedBackgroundJobs.recordProgress(beforeRestart, "sync", syncGen, 3, 10, "Syncing"),
                 "recordProgress failed for sync");
@@ -346,7 +357,7 @@ public final class NamedBackgroundJobsFixture {
         state(perform(beforeRestart, "schedule", "upload", oneShot()), "upload", true);
         JobInfo uploadJob = pending(UPLOAD);
         String uploadGen = uploadJob.getExtras().getString("generation");
-        check(NamedBackgroundJobs.recordStart(beforeRestart, "upload", uploadGen, 1_700_000_002_000L, true),
+        check(NamedBackgroundJobs.recordStart(beforeRestart, "upload", uploadGen, 1_700_000_002_000L),
                 "recordStart failed for upload");
         check(NamedBackgroundJobs.recordProgress(beforeRestart, "upload", uploadGen, 4, 4, "Done"),
                 "recordProgress failed for upload");
@@ -371,6 +382,7 @@ public final class NamedBackgroundJobsFixture {
         // Completed one-shot job no longer pending retains succeeded phase, final progress, and metadata.
         JSONObject restoredUpload = state(perform(afterRestart, "status", "upload", null), "upload", false);
         check("succeeded".equals(restoredUpload.getString("phase")), "completed one-shot lost succeeded phase after restart");
+        check(!restoredUpload.optBoolean("persisted", false), "completed one-shot reported boot persistence without a schedule");
         check(restoredUpload.optInt("attemptCount", 0) == 1, "completed one-shot lost attemptCount after restart");
         check(restoredUpload.optLong("lastRunAtMillis", 0) == 1_700_000_003_000L, "completed one-shot lost timestamp");
         JSONObject restoredProgress = restoredUpload.getJSONObject("progress");
@@ -378,9 +390,9 @@ public final class NamedBackgroundJobsFixture {
                 && "Done".equals(restoredProgress.getString("label")), "completed one-shot lost final progress");
 
         // Interrupted running job that is NO LONGER pending reconciles to failed/interrupted.
-        check(NamedBackgroundJobs.recordStart(afterRestart, "upload", null, 1_700_000_004_000L, false),
+        check(NamedBackgroundJobs.recordStart(afterRestart, "upload", uploadGen, 1_700_000_004_000L),
                 "recordStart failed for unscheduled crash test");
-        JSONObject crashedUnpending = NamedBackgroundJobs.reconcileAfterRestart(afterRestart, "upload", null);
+        JSONObject crashedUnpending = state(perform(afterRestart, "status", "upload", null), "upload", false);
         check(!crashedUnpending.getBoolean("scheduled") && "failed".equals(crashedUnpending.getString("phase"))
                 && "interrupted".equals(crashedUnpending.getString("lastErrorCode"))
                 && crashedUnpending.optInt("attemptCount", 0) == 2,
@@ -397,7 +409,7 @@ public final class NamedBackgroundJobsFixture {
         check(persistedSync.optBoolean("persisted", false) && pending(SYNC).isPersisted(),
                 "persisted job did not report persisted=true");
         String syncGen = pending(SYNC).getExtras().getString("generation");
-        NamedBackgroundJobs.recordStart(beforeReboot, "sync", syncGen, 1_700_000_010_000L, true);
+        NamedBackgroundJobs.recordStart(beforeReboot, "sync", syncGen, 1_700_000_010_000L);
         NamedBackgroundJobs.recordProgress(beforeReboot, "sync", syncGen, 10, 10, "Synced");
         NamedBackgroundJobs.recordComplete(beforeReboot, "sync", syncGen, 1_700_000_011_000L);
 
@@ -407,7 +419,7 @@ public final class NamedBackgroundJobsFixture {
         check(!nonPersistedUpload.optBoolean("persisted", false) && !pending(UPLOAD).isPersisted(),
                 "non-persisted job falsely claimed persisted=true");
         String uploadGen = pending(UPLOAD).getExtras().getString("generation");
-        NamedBackgroundJobs.recordStart(beforeReboot, "upload", uploadGen, 1_700_000_012_000L, false);
+        NamedBackgroundJobs.recordStart(beforeReboot, "upload", uploadGen, 1_700_000_012_000L);
         NamedBackgroundJobs.recordProgress(beforeReboot, "upload", uploadGen, 2, 2, "Uploaded");
         NamedBackgroundJobs.recordComplete(beforeReboot, "upload", uploadGen, 1_700_000_013_000L);
 
@@ -459,6 +471,163 @@ public final class NamedBackgroundJobsFixture {
         return new Context(dir);
     }
 
+    private static void failedStatusWritesPreserveHistory() throws Exception {
+        Context store = isolatedContext("failed-writes");
+        Context.jobs = new JobScheduler();
+        Context.bootPermission = true;
+        state(perform(store, "schedule", "sync", periodic(30)), "sync", true);
+        JobInfo job = pending(SYNC);
+        String generation = job.getExtras().getString("generation");
+        check(NamedBackgroundJobs.recordStart(store, "sync", generation, 100L), "start fixture");
+        check(NamedBackgroundJobs.recordProgress(store, "sync", generation, 3, 10, "Saved"), "progress fixture");
+        File target = new File(store.getFilesDir(), "gofastr-jobs/sync.json");
+        byte[] committed = Files.readAllBytes(target.toPath());
+        File blocked = new File(target.getParentFile(), "sync.json.tmp");
+        Files.createDirectory(blocked.toPath());
+        File blocker = new File(blocked, "blocker");
+        Files.createFile(blocker.toPath());
+        try {
+            check(!NamedBackgroundJobs.recordProgress(store, "sync", generation, 4, 10, "New"), "reported a rejected write as saved");
+            check(!NamedBackgroundJobs.recordStart(store, "sync", generation, 200L), "reported a rejected start as saved");
+        } finally {
+            Files.delete(blocker.toPath());
+            Files.delete(blocked.toPath());
+        }
+        check(Arrays.equals(committed, Files.readAllBytes(target.toPath())), "write failure changed committed progress or attempts");
+        Os.rejectRename = true;
+        try {
+            check(!NamedBackgroundJobs.recordComplete(store, "sync", generation, 200L), "reported a rejected completion as saved");
+            check(!NamedBackgroundJobs.recordFailure(store, "sync", generation, "timeout", 200L), "reported a rejected failure as saved");
+            checkStatus(perform(store, "cancel", "sync", null), "failed");
+            check(pending(SYNC) == job, "cancel changed the schedule without a committed intent");
+            checkStatus(perform(store, "schedule", "sync", periodic(45)), "failed");
+        } finally {
+            Os.rejectRename = false;
+        }
+        check(Arrays.equals(committed, Files.readAllBytes(target.toPath())), "replacement failure changed committed progress or attempts");
+    }
+
+    private static void interruptedScheduleReplacement() throws Exception {
+        Context store = isolatedContext("interrupted-replacement");
+        Context.jobs = new JobScheduler();
+        Context.bootPermission = true;
+        state(perform(store, "schedule", "sync", periodic(30)), "sync", true);
+        String generation = pending(SYNC).getExtras().getString("generation");
+        check(NamedBackgroundJobs.recordStart(store, "sync", generation, 100L), "start fixture");
+        check(NamedBackgroundJobs.recordProgress(store, "sync", generation, 3, 10, "Saved"), "progress fixture");
+        check(NamedBackgroundJobs.recordFailure(store, "sync", generation, "timeout", 200L), "failure fixture");
+        // Android accepted the replacement before the process committed its record.
+        PersistableBundle extras = new PersistableBundle();
+        extras.putString("name", "sync");
+        extras.putString("generation", "10ca225e-abab-4220-94aa-dc38b7055034");
+        JobInfo replacement = new JobInfo.Builder(SYNC, pending(SYNC).getService())
+                .setExtras(extras).setPeriodic(45 * 60_000L).build();
+        Context.jobs.schedule(replacement);
+        Context restarted = new Context(store.getFilesDir());
+        JSONObject repaired = state(perform(restarted, "status", "sync", null), "sync", true);
+        check("scheduled".equals(repaired.getString("phase")) && !repaired.has("progress")
+                && !repaired.has("lastErrorCode") && !repaired.optBoolean("persisted", false),
+                "replacement inherited the old generation's phase, progress, error, or persistence");
+        check(repaired.getInt("attemptCount") == 1 && repaired.getLong("lastRunAtMillis") == 200L,
+                "replacement lost run history");
+        check(!NamedBackgroundJobs.recordComplete(restarted, "sync", generation, 300L), "old generation could still record completion");
+    }
+
+    private static void workerReportsStorageFailures() throws Exception {
+        Context store = isolatedContext("worker-storage-failure");
+        Context.jobs = new JobScheduler();
+        Context.bootPermission = true;
+        state(perform(store, "schedule", "upload", oneShot()), "upload", true);
+        JobParameters params = new JobParameters(pending(UPLOAD));
+        Service service = new Service(store.getFilesDir());
+
+        Os.rejectRename = true;
+        try {
+            check(service.onStartJob(params), "job delivery was rejected");
+            Delivery blocked = service.take();
+            Handler.drainOne();
+            check(blocked.started.getCount() == 1 && blocked.cancelled.getCount() == 0,
+                    "handler ran without a committed start");
+            check(pending(UPLOAD) != null, "one-shot admission failure was not retried");
+        } finally {
+            Os.rejectRename = false;
+        }
+
+        check(service.onStartJob(params), "job retry was rejected");
+        Delivery work = service.take();
+        await(work.started, "retry entered handler");
+        check(work.emitProgress(2, 5, "Saved"), "progress write failed");
+        Os.rejectRename = true;
+        try {
+            check(!work.emitProgress(3, 5, "Rejected"), "handler received success for a rejected progress write");
+            int errorsBeforeCompletion = Log.errors;
+            work.release.countDown();
+            Handler.drainOne();
+            check(Log.errors == errorsBeforeCompletion + 1, "failed completion was not logged");
+            check(pending(UPLOAD) == null, "completed handler was retried after a rejected status write");
+        } finally {
+            Os.rejectRename = false;
+        }
+        JSONObject recovered = state(perform(new Context(store.getFilesDir()), "status", "upload", null), "upload", false);
+        check("failed".equals(recovered.getString("phase")) && "interrupted".equals(recovered.getString("lastErrorCode"))
+                && recovered.getInt("attemptCount") == 1 && recovered.getJSONObject("progress").getLong("completed") == 2,
+                "completion failure hid the last committed run history");
+    }
+
+    private static void interruptedCancellation() throws Exception {
+        Context store = isolatedContext("interrupted-cancel");
+        Context.jobs = new JobScheduler();
+        Context.bootPermission = true;
+        state(perform(store, "schedule", "sync", periodic(30)), "sync", true);
+        String generation = pending(SYNC).getExtras().getString("generation");
+        check(NamedBackgroundJobs.recordStart(store, "sync", generation, 100L), "start fixture");
+        check(NamedBackgroundJobs.recordProgress(store, "sync", generation, 3, 10, "Saved"), "progress fixture");
+        File blocked = new File(store.getFilesDir(), "gofastr-jobs/sync.json.tmp");
+        Context.jobs.afterCancel = () -> check(blocked.mkdir(), "block the cancellation status write");
+        JSONObject response;
+        try {
+            response = perform(store, "cancel", "sync", null);
+        } finally {
+            Files.deleteIfExists(blocked.toPath());
+        }
+        Context restarted = new Context(store.getFilesDir());
+        JSONObject repaired = state(perform(restarted, "status", "sync", null), "sync", false);
+        check("cancelled".equals(repaired.getString("phase")) && !repaired.has("progress")
+                && !repaired.optBoolean("persisted", false), "restart lost the cancellation transition");
+        check(repaired.getInt("attemptCount") == 1 && repaired.getLong("lastRunAtMillis") == 100L,
+                "cancellation lost run history");
+        checkStatus(response, "failed");
+    }
+
+    private static void missingPersistedSchedule() {
+        Context store = isolatedContext("missing-persisted-schedule");
+        Context.jobs = new JobScheduler();
+        Context.bootPermission = true;
+        state(perform(store, "schedule", "sync", periodic(30)), "sync", true);
+        Context.jobs = new JobScheduler();
+        JSONObject missing = state(perform(new Context(store.getFilesDir()), "status", "sync", null), "sync", false);
+        check("idle".equals(missing.getString("phase")) && !missing.optBoolean("persisted", false),
+                "missing schedule still reported persisted");
+    }
+
+    private static void cancellationBeforeSchedulerWrite() {
+        Context store = isolatedContext("cancel-before-scheduler");
+        Context.jobs = new JobScheduler() {
+            @Override public synchronized void cancel(int id) {
+                throw new IllegalStateException("scheduler cancellation did not start");
+            }
+        };
+        Context.bootPermission = true;
+        state(perform(store, "schedule", "sync", periodic(30)), "sync", true);
+        checkStatus(perform(store, "cancel", "sync", null), "failed");
+        Context restarted = new Context(store.getFilesDir());
+        JSONObject stillScheduled = state(perform(restarted, "status", "sync", null), "sync", true);
+        check("scheduled".equals(stillScheduled.getString("phase")), "status replayed an unconfirmed cancellation");
+        Context.jobs = new JobScheduler();
+        JSONObject removed = state(perform(restarted, "status", "sync", null), "sync", false);
+        check("idle".equals(removed.getString("phase")), "an abandoned intent turned a later removal into cancellation");
+    }
+
     private static final class Delivery implements NamedBackgroundJobs.Work {
         final CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1),
                 cancelled = new CountDownLatch(1);
@@ -473,9 +642,9 @@ public final class NamedBackgroundJobsFixture {
         public void setProgressListener(NamedBackgroundJobs.ProgressListener listener) {
             this.progressListener = listener;
         }
-        void emitProgress(long completed, long total, String label) {
+        boolean emitProgress(long completed, long total, String label) {
             NamedBackgroundJobs.ProgressListener listener = progressListener;
-            if (listener != null) listener.onProgress(completed, total, label);
+            return listener != null && listener.onProgress(completed, total, label);
         }
         public String lastErrorCode() { return failErrorCode; }
         public void execute() throws Exception {

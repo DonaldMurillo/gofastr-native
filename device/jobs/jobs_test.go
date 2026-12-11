@@ -101,7 +101,7 @@ func TestStateValidationAndAccept(t *testing.T) {
 		{Name: "sync", Scheduled: false, Phase: PhaseIdle},
 		{Name: "sync", Scheduled: true, Phase: PhaseScheduled, Persisted: true},
 		{Name: "sync", Scheduled: true, Phase: PhaseRunning, Progress: &Progress{Completed: 2, Total: 5, Label: "Syncing"}, LastRunAtMillis: 1700000000000, AttemptCount: 3, Persisted: true},
-		{Name: "sync", Scheduled: false, Phase: PhaseSucceeded, Progress: &Progress{Completed: 5, Total: 5, Label: "Done"}, LastRunAtMillis: 1700000005000, AttemptCount: 3, Persisted: true},
+		{Name: "sync", Scheduled: false, Phase: PhaseSucceeded, Progress: &Progress{Completed: 5, Total: 5, Label: "Done"}, LastRunAtMillis: 1700000005000, AttemptCount: 3},
 		{Name: "sync", Scheduled: true, Phase: PhaseSucceeded, LastRunAtMillis: 1700000005000, AttemptCount: 1, Persisted: true},
 		{Name: "sync", Scheduled: false, Phase: PhaseFailed, LastErrorCode: ErrorCodeNetworkUnavailable, LastRunAtMillis: 1700000005000, AttemptCount: 2},
 		{Name: "sync", Scheduled: true, Phase: PhaseFailed, LastErrorCode: ErrorCodeTimeout, LastRunAtMillis: 1700000005000, AttemptCount: 2, Persisted: true},
@@ -120,6 +120,8 @@ func TestStateValidationAndAccept(t *testing.T) {
 		{Name: "sync", Scheduled: false, Phase: PhaseScheduled},
 		{Name: "sync", Scheduled: true, Phase: PhaseIdle},
 		{Name: "sync", Scheduled: true, Phase: PhaseCancelled},
+		{Name: "sync", Scheduled: false, Phase: PhaseIdle, Persisted: true, AttemptCount: 1},
+		{Name: "sync", Scheduled: false, Phase: PhaseSucceeded, Persisted: true, AttemptCount: 1},
 		{Name: "sync", Scheduled: false, LastRunAtMillis: -1},
 		{Name: "sync", Scheduled: false, AttemptCount: -1},
 		{Name: "sync", Scheduled: false, Progress: &Progress{Completed: 5, Total: 4}},
@@ -171,10 +173,15 @@ func TestStateValidationAndAccept(t *testing.T) {
 
 type recordingSink struct {
 	updates []Progress
+	reject  bool
 }
 
-func (sink *recordingSink) OnProgress(completed, total int64, label string) {
+func (sink *recordingSink) OnProgress(completed, total int64, label string) bool {
+	if sink.reject {
+		return false
+	}
 	sink.updates = append(sink.updates, Progress{Completed: completed, Total: total, Label: label})
+	return true
 }
 
 func TestRunnerProgressAndErrorCodes(t *testing.T) {
@@ -217,6 +224,16 @@ func TestRunnerProgressAndErrorCodes(t *testing.T) {
 	}
 	if len(sink.updates) != 2 || sink.updates[0] != (Progress{Completed: 1, Total: 3, Label: "Fetching"}) || sink.updates[1] != (Progress{Completed: 3, Total: 3, Label: "Done"}) {
 		t.Fatalf("unexpected progress updates: %+v", sink.updates)
+	}
+
+	rejectedRun, err := runner.Prepare("sync", 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink.reject = true
+	rejectedRun.SetProgressSink(sink)
+	if err := rejectedRun.Execute(); err == nil || rejectedRun.LastErrorCode() != ErrorCodeFailed {
+		t.Fatalf("rejected host write returned err=%v code=%q", err, rejectedRun.LastErrorCode())
 	}
 
 	codedRun, err := runner.Prepare("coded", 5000)

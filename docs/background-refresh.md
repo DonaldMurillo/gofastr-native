@@ -137,9 +137,8 @@ Hosts that persist status also populate:
 - `LastErrorCode`: fixed lowercase token of at most 64 bytes (for example
   `timeout`, `network_unavailable`, `interrupted`, or `failed`), never raw OS
   error strings, stack traces, or paths.
-- `Persisted`: `true` only when `RECEIVE_BOOT_COMPLETED` is granted and
-  `JobInfo.Builder.setPersisted(true)` succeeded; `false` when the schedule is
-  not boot-persisted or has been cancelled.
+- `Persisted`: `true` only while Android holds a boot-persisted schedule for
+  the job. A completed one-shot can retain its run history after its schedule ends.
 
 Set `Kind: jobs.OneShot` for one execution with a minimum delay of 0 to
 10,080 minutes. Set `Kind: jobs.Periodic` for an interval of 15 to 10,080
@@ -200,11 +199,22 @@ Handler errors finish the attempt with a sanitized `LastErrorCode`. Periodic
 schedules keep their next period. Keep handler effects safe to repeat across
 process interruptions.
 
-Per-job durable status and bounded progress are stored in app-private JSON files
-under `context.getFilesDir()/gofastr-jobs/<name>.json`. On `jobs.Status`, the
-adapter reconciles live `JobScheduler.getPendingJob` state with the persisted
-record:
+The adapter syncs each per-job JSON record and replaces the previous file
+atomically under `context.getFilesDir()/gofastr-jobs/<name>.json`. A failed
+write preserves the previous record. Schedule, cancel, and status return
+`failed` if they cannot commit the status change. Android may already have
+applied the schedule or cancellation when the status write fails.
+`jobs.UpdateProgress` returns an error if the host cannot save the update.
+A one-shot can retry when a start write fails before the handler runs. A
+completion write failure is logged and leaves the last committed history in
+place.
 
+On `jobs.Status`, the adapter reconciles the stored record with the generation
+and boot persistence of the live Android schedule:
+
+- If Android accepted a replacement before the process committed its status,
+  the new generation starts in `scheduled` with fresh progress and error
+  fields. `AttemptCount` and `LastRunAtMillis` carry over.
 - If a previous process exited while `Phase` was `running` and the job is still
   pending in `JobScheduler`, `Status` reconciles `Phase` to `scheduled` while
   retaining `AttemptCount` and `LastRunAtMillis`.
@@ -215,7 +225,10 @@ record:
   terminal `succeeded` or `failed` phase, final `Progress`, `AttemptCount`,
   `LastRunAtMillis`, and `LastErrorCode`.
 - Cancelling one job sets `Phase` to `cancelled`, clears in-flight `Progress`,
-  and leaves sibling jobs untouched.
+  and leaves sibling jobs untouched. A stored cancellation intent restores
+  `cancelled` if the process exits after Android removes the schedule.
+- A missing schedule reports `Scheduled: false` and `Persisted: false`. A
+  previously scheduled job returns to `idle` if it has no cancellation intent.
 
 ### OS-dependent scheduling behavior
 

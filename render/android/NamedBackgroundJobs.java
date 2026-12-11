@@ -10,6 +10,9 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.PersistableBundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -26,7 +29,7 @@ import org.json.JSONObject;
 /** Runs app-declared named jobs independently of the original refresh job. */
 public abstract class NamedBackgroundJobs extends JobService {
     protected interface ProgressListener {
-        void onProgress(long completed, long total, String label);
+        boolean onProgress(long completed, long total, String label);
     }
 
     protected interface Work {
@@ -42,6 +45,7 @@ public abstract class NamedBackgroundJobs extends JobService {
 
     private static final String NAME = "name", GENERATION = "generation";
     private static final String STORE_DIR = "gofastr-jobs";
+    private static final String STORAGE_ERROR = "The background job status could not be saved.";
     private static final int MAX_RECORD_BYTES = 4096;
     static final int MAX_PROGRESS_LABEL_BYTES = 128;
     static final int MAX_ERROR_CODE_BYTES = 64;
@@ -80,8 +84,8 @@ public abstract class NamedBackgroundJobs extends JobService {
         long lastRunAtMillis;
         int attemptCount;
         String lastErrorCode = "";
-        boolean persisted;
         String generation = "";
+        boolean cancelPending;
 
         Record(String name) {
             this.name = name;
@@ -92,6 +96,21 @@ public abstract class NamedBackgroundJobs extends JobService {
             progressCompleted = 0;
             progressTotal = 0;
             progressLabel = "";
+        }
+
+        void schedule(String newGeneration) {
+            phase = PHASE_SCHEDULED;
+            generation = newGeneration;
+            cancelPending = false;
+            lastErrorCode = "";
+            clearProgress();
+        }
+
+        void cancel() {
+            phase = PHASE_CANCELLED;
+            generation = "";
+            cancelPending = false;
+            clearProgress();
         }
     }
 
@@ -140,45 +159,47 @@ public abstract class NamedBackgroundJobs extends JobService {
                 if (existing != null && !name.equals(owner(existing, component))) {
                     return failure("The background job ID is already in use.");
                 }
-                boolean scheduled = existing != null;
                 if (replacement != null) {
                     JobInfo scheduledJob = scheduleWithPersistenceFallback(scheduler, component, id, name, spec, replacement, allowPersist);
                     if (scheduledJob == null) {
                         return failure("Android could not schedule the background job.");
                     }
                     retire(id);
-                    boolean persisted = scheduledJob.isPersisted();
                     Record record = loadRecordOrNew(context, name);
-                    record.phase = PHASE_SCHEDULED;
-                    record.clearProgress();
-                    record.lastErrorCode = "";
-                    record.persisted = persisted;
-                    record.generation = safeGeneration(scheduledJob);
-                    saveRecord(context, record);
-                    return JSON.object("status", "completed", "backgroundJob", stateJson(record, true, persisted));
+                    record.schedule(safeGeneration(scheduledJob));
+                    if (!saveRecord(context, record)) {
+                        return failure("Android scheduled the job. The new job status could not be saved.");
+                    }
+                    return JSON.object("status", "completed", "backgroundJob", stateJson(record, scheduledJob));
                 }
                 if ("cancel".equals(op)) {
-                    if (scheduled) scheduler.cancel(id);
-                    retire(id);
                     Record record = loadRecordOrNew(context, name);
-                    record.phase = PHASE_CANCELLED;
-                    record.clearProgress();
-                    record.persisted = false;
-                    record.generation = "";
-                    saveRecord(context, record);
-                    return JSON.object("status", "completed", "backgroundJob", stateJson(record, false, false));
+                    if (existing != null) {
+                        String generation = safeGeneration(existing);
+                        if (!generation.equals(record.generation)) record.schedule(generation);
+                        // Commit the intent before removing the only OS evidence of the schedule.
+                        record.cancelPending = true;
+                        if (!saveRecord(context, record)) return failure(STORAGE_ERROR);
+                        scheduler.cancel(id);
+                    }
+                    retire(id);
+                    record.cancel();
+                    if (!saveRecord(context, record)) {
+                        return failure("The job has no schedule. The cancellation status could not be saved.");
+                    }
+                    return JSON.object("status", "completed", "backgroundJob", stateJson(record, null));
                 }
-                Record reconciled = reconcileRecord(context, name, existing, isRunningInProcess(id, name));
-                boolean persisted = scheduled ? existing.isPersisted() : reconciled.persisted;
-                return JSON.object("status", "completed", "backgroundJob", stateJson(reconciled, scheduled, persisted));
+                Record reconciled = reconcileRecord(context, name, existing, isRunningInProcess(id, name, existing));
+                if (reconciled == null) return failure(STORAGE_ERROR);
+                return JSON.object("status", "completed", "backgroundJob", stateJson(reconciled, existing));
             }
         } catch (Exception error) {
             return failure("The background job request could not be processed.");
         }
     }
 
-    static boolean recordStart(Context context, String name, String generation, long nowMillis, boolean persisted) {
-        if (!validName(name)) return false;
+    static boolean recordStart(Context context, String name, String generation, long nowMillis) {
+        if (!validName(name) || generation == null || !GENERATION_PATTERN.matcher(generation).matches()) return false;
         synchronized (active) {
             Record record = loadRecordOrNew(context, name);
             record.phase = PHASE_RUNNING;
@@ -186,12 +207,9 @@ public abstract class NamedBackgroundJobs extends JobService {
             record.lastRunAtMillis = Math.max(record.lastRunAtMillis, Math.max(0L, nowMillis));
             record.lastErrorCode = "";
             record.clearProgress();
-            record.persisted = persisted;
-            if (generation != null && GENERATION_PATTERN.matcher(generation).matches()) {
-                record.generation = generation;
-            }
-            saveRecord(context, record);
-            return true;
+            record.cancelPending = false;
+            record.generation = generation;
+            return saveRecord(context, record);
         }
     }
 
@@ -208,22 +226,19 @@ public abstract class NamedBackgroundJobs extends JobService {
             record.progressCompleted = completed;
             record.progressTotal = total;
             record.progressLabel = safeLabel;
-            saveRecord(context, record);
-            return true;
+            return saveRecord(context, record);
         }
     }
 
     static boolean recordComplete(Context context, String name, String generation, long nowMillis) {
         if (!validName(name)) return false;
         synchronized (active) {
-            Record record = loadRecordOrNew(context, name);
-            if (!generationMatches(record, generation)) return false;
-            if (PHASE_CANCELLED.equals(record.phase)) return false;
+            Record record = loadRecord(context, name);
+            if (record == null || !PHASE_RUNNING.equals(record.phase) || !generationMatches(record, generation)) return false;
             record.phase = PHASE_SUCCEEDED;
             record.lastErrorCode = "";
             record.lastRunAtMillis = Math.max(record.lastRunAtMillis, Math.max(0L, nowMillis));
-            saveRecord(context, record);
-            return true;
+            return saveRecord(context, record);
         }
     }
 
@@ -231,98 +246,60 @@ public abstract class NamedBackgroundJobs extends JobService {
         if (!validName(name)) return false;
         String safeCode = safeErrorCode(errorCode);
         synchronized (active) {
-            Record record = loadRecordOrNew(context, name);
-            if (!generationMatches(record, generation)) return false;
-            if (PHASE_CANCELLED.equals(record.phase)) return false;
+            Record record = loadRecord(context, name);
+            if (record == null || !PHASE_RUNNING.equals(record.phase) || !generationMatches(record, generation)) return false;
             record.phase = PHASE_FAILED;
             record.lastErrorCode = safeCode;
             record.lastRunAtMillis = Math.max(record.lastRunAtMillis, Math.max(0L, nowMillis));
-            saveRecord(context, record);
-            return true;
+            return saveRecord(context, record);
         }
     }
 
-    static JSONObject reconcileAfterRestart(Context context, String name, JobInfo pending) {
-        if (!validName(name)) throw new IllegalArgumentException();
-        synchronized (active) {
-            int id = pending != null ? pending.getId() : -1;
-            Record reconciled = reconcileRecord(context, name, pending, id >= 0 && isRunningInProcess(id, name));
-            boolean scheduled = pending != null;
-            boolean persisted = scheduled ? pending.isPersisted() : reconciled.persisted;
-            return stateJson(reconciled, scheduled, persisted);
-        }
-    }
-
-    private static void reconcilePreempted(Context context, String name, String generation, boolean persisted) {
+    private static void reconcilePreempted(Context context, String name, String generation) {
         if (!validName(name)) return;
         Record record = loadRecord(context, name);
         if (record == null || !PHASE_RUNNING.equals(record.phase)) return;
         if (!generationMatches(record, generation)) return;
         record.phase = PHASE_SCHEDULED;
-        record.persisted = persisted;
         saveRecord(context, record);
     }
 
     private static Record reconcileRecord(Context context, String name, JobInfo pending, boolean runningInProcess) {
-        boolean scheduled = pending != null;
-        Record stored = loadRecord(context, name);
-        if (stored == null) {
-            Record fresh = new Record(name);
-            fresh.phase = scheduled ? PHASE_SCHEDULED : PHASE_IDLE;
-            fresh.persisted = scheduled && pending.isPersisted();
-            fresh.generation = scheduled ? safeGeneration(pending) : "";
-            return fresh;
-        }
-        boolean dirty = false;
-        if (PHASE_RUNNING.equals(stored.phase) && !runningInProcess) {
-            if (scheduled) {
-                stored.phase = PHASE_SCHEDULED;
-                stored.persisted = pending.isPersisted();
-                stored.generation = safeGeneration(pending);
+        Record stored = loadRecordOrNew(context, name);
+        boolean interrupted = PHASE_RUNNING.equals(stored.phase) && !runningInProcess;
+        if (pending != null) {
+            String generation = safeGeneration(pending);
+            if (!generation.equals(stored.generation) || PHASE_IDLE.equals(stored.phase) || PHASE_CANCELLED.equals(stored.phase)) {
+                stored.schedule(generation);
+            } else if (interrupted || stored.cancelPending) {
+                if (interrupted) stored.phase = PHASE_SCHEDULED;
+                // Android still holds the same generation. The cancellation did not take effect.
+                stored.cancelPending = false;
             } else {
-                stored.phase = PHASE_FAILED;
-                if (stored.lastErrorCode.isEmpty()) stored.lastErrorCode = ERROR_INTERRUPTED;
+                return stored;
             }
-            dirty = true;
+        } else if (stored.cancelPending) {
+            stored.cancel();
+        } else if (interrupted) {
+            stored.phase = PHASE_FAILED;
+            if (stored.lastErrorCode.isEmpty()) stored.lastErrorCode = ERROR_INTERRUPTED;
         } else if (PHASE_SCHEDULED.equals(stored.phase)) {
-            if (scheduled) {
-                boolean livePersisted = pending.isPersisted();
-                if (stored.persisted != livePersisted) {
-                    stored.persisted = livePersisted;
-                    dirty = true;
-                }
-            } else {
-                stored.phase = PHASE_IDLE;
-                stored.generation = "";
-                dirty = true;
-            }
-        } else if (PHASE_IDLE.equals(stored.phase) || PHASE_CANCELLED.equals(stored.phase)) {
-            if (scheduled) {
-                stored.phase = PHASE_SCHEDULED;
-                stored.persisted = pending.isPersisted();
-                stored.generation = safeGeneration(pending);
-                dirty = true;
-            }
-        } else if (PHASE_SUCCEEDED.equals(stored.phase) || PHASE_FAILED.equals(stored.phase)) {
-            if (scheduled) {
-                boolean livePersisted = pending.isPersisted();
-                if (stored.persisted != livePersisted) {
-                    stored.persisted = livePersisted;
-                    dirty = true;
-                }
-            }
+            stored.phase = PHASE_IDLE;
+            stored.generation = "";
+        } else {
+            return stored;
         }
-        if (dirty) saveRecord(context, stored);
-        return stored;
+        return saveRecord(context, stored) ? stored : null;
     }
 
-    private static boolean isRunningInProcess(int id, String name) {
+    private static boolean isRunningInProcess(int id, String name, JobInfo pending) {
         Slot slot = active.get(id);
-        return slot != null && slot.worker != null && !slot.worker.stopped && name.equals(slot.worker.name);
+        return pending != null && slot != null && slot.worker != null && !slot.worker.stopped && slot.worker.work != null
+                && name.equals(slot.worker.name) && safeGeneration(pending).equals(slot.worker.generation);
     }
 
     private static boolean generationMatches(Record record, String generation) {
-        return generation == null || generation.isEmpty() || record.generation.isEmpty() || generation.equals(record.generation);
+        return generation != null && generation.equals(record.generation);
     }
 
     private static boolean canPersistAcrossBoot(Context context) {
@@ -378,9 +355,9 @@ public abstract class NamedBackgroundJobs extends JobService {
         return builder.build();
     }
 
-    private static JSONObject stateJson(Record record, boolean scheduled, boolean persisted) {
-        JSONObject state = JSON.object(NAME, record.name, "scheduled", scheduled, "phase", record.phase);
-        if (persisted) putJson(state, "persisted", true);
+    private static JSONObject stateJson(Record record, JobInfo pending) {
+        JSONObject state = JSON.object(NAME, record.name, "scheduled", pending != null, "phase", record.phase);
+        if (pending != null && pending.isPersisted()) putJson(state, "persisted", true);
         if (record.hasProgress) {
             JSONObject progress = JSON.object("completed", record.progressCompleted, "total", record.progressTotal);
             if (!record.progressLabel.isEmpty()) putJson(progress, "label", record.progressLabel);
@@ -427,7 +404,7 @@ public abstract class NamedBackgroundJobs extends JobService {
             record.attemptCount = attempts < 0 ? 0 : (int) Math.min(attempts, Integer.MAX_VALUE);
             String errorCode = obj.optString("lastErrorCode");
             record.lastErrorCode = errorCode != null && ERROR_CODE_PATTERN.matcher(errorCode).matches() ? errorCode : "";
-            record.persisted = obj.has("persisted") && Boolean.TRUE.equals(obj.get("persisted"));
+            record.cancelPending = obj.optBoolean("cancelPending", false);
             String generation = obj.optString(GENERATION);
             record.generation = generation != null && GENERATION_PATTERN.matcher(generation).matches() ? generation : "";
             if (obj.has("progress")) {
@@ -449,12 +426,15 @@ public abstract class NamedBackgroundJobs extends JobService {
         }
     }
 
-    private static void saveRecord(Context context, Record record) {
+    private static boolean saveRecord(Context context, Record record) {
         File target = recordFile(context, record.name);
-        if (target == null) return;
+        if (target == null) {
+            Log.e("GofastrJobs", STORAGE_ERROR);
+            return false;
+        }
         File dir = target.getParentFile();
-        if (dir != null && !dir.exists() && !dir.mkdirs() && !dir.isDirectory()) return;
-        JSONObject obj = JSON.object(NAME, record.name, "phase", record.phase, "persisted", record.persisted);
+        JSONObject obj = JSON.object(NAME, record.name, "phase", record.phase);
+        if (record.cancelPending) putJson(obj, "cancelPending", true);
         if (record.hasProgress) {
             JSONObject progress = JSON.object("completed", record.progressCompleted, "total", record.progressTotal);
             if (!record.progressLabel.isEmpty()) putJson(progress, "label", record.progressLabel);
@@ -467,20 +447,18 @@ public abstract class NamedBackgroundJobs extends JobService {
         byte[] bytes = obj.toString().getBytes(StandardCharsets.UTF_8);
         File tmp = new File(dir, record.name + ".json.tmp");
         try {
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException();
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(bytes);
-                out.flush();
-                try { out.getFD().sync(); } catch (IOException ignored) {}
+                out.getFD().sync();
             }
-            if (!tmp.renameTo(target)) {
-                if (target.exists() && !target.delete()) {
-                    tmp.delete();
-                    return;
-                }
-                if (!tmp.renameTo(target)) tmp.delete();
-            }
-        } catch (Exception ignored) {
-            tmp.delete();
+            // A same-directory rename replaces the record atomically on Android API 24 and later.
+            Os.rename(tmp.getPath(), target.getPath());
+            return true;
+        } catch (ErrnoException | IOException | SecurityException error) {
+            Log.e("GofastrJobs", STORAGE_ERROR);
+            if (tmp.isFile()) tmp.delete();
+            return false;
         }
     }
 
@@ -613,7 +591,7 @@ public abstract class NamedBackgroundJobs extends JobService {
             }
             JobInfo job = run.pending();
             if (job != null) {
-                reconcilePreempted(this, run.name, run.generation, job.isPersisted());
+                reconcilePreempted(this, run.name, run.generation);
             }
             // A current one-shot can retry after losing a constraint. Android
             // supplies the next period for periodic work without an early retry.
@@ -626,6 +604,7 @@ public abstract class NamedBackgroundJobs extends JobService {
         final int id;
         final String name, generation;
         boolean stopped;
+        boolean retryStart;
         Work work;
 
         Run(JobParameters parameters) {
@@ -669,24 +648,22 @@ public abstract class NamedBackgroundJobs extends JobService {
                     if (stopped || pending() == null) return;
                 }
                 prepared = prepareJob(name, BackgroundJobs.RUN_MILLIS);
-                boolean shouldRun = false;
                 synchronized (active) {
                     JobInfo live = pending();
                     if (!stopped && live != null) {
-                        work = prepared;
-                        shouldRun = true;
-                        startedRun = true;
-                        recordStart(NamedBackgroundJobs.this, name, generation, System.currentTimeMillis(), live.isPersisted());
+                        startedRun = recordStart(NamedBackgroundJobs.this, name, generation, System.currentTimeMillis());
+                        retryStart = !startedRun && !live.isPeriodic();
+                        if (startedRun) work = prepared;
                     }
                 }
-                if (!shouldRun) {
+                if (!startedRun) {
                     prepared.cancel();
                     return;
                 }
                 prepared.setProgressListener((completed, total, label) -> {
                     synchronized (active) {
-                        if (stopped || pending() == null) return;
-                        recordProgress(NamedBackgroundJobs.this, name, generation, completed, total, label);
+                        return !stopped && pending() != null
+                                && recordProgress(NamedBackgroundJobs.this, name, generation, completed, total, label);
                     }
                 });
                 prepared.execute();
@@ -697,11 +674,11 @@ public abstract class NamedBackgroundJobs extends JobService {
                 }
             } catch (Exception error) {
                 synchronized (active) {
-                    if (!stopped && pending() != null) {
-                        if (!startedRun) {
-                            JobInfo live = pending();
-                            recordStart(NamedBackgroundJobs.this, name, generation, System.currentTimeMillis(),
-                                    live != null && live.isPersisted());
+                    JobInfo live = pending();
+                    if (!stopped && live != null) {
+                        if (!startedRun && !recordStart(NamedBackgroundJobs.this, name, generation, System.currentTimeMillis())) {
+                            retryStart = !live.isPeriodic();
+                            return;
                         }
                         String code = prepared == null ? "" : prepared.lastErrorCode();
                         if (code == null || code.isEmpty()) {
@@ -718,7 +695,8 @@ public abstract class NamedBackgroundJobs extends JobService {
 
         void finish(Slot slot) {
             synchronized (active) {
-                if (!stopped && pending() != null) jobFinished(parameters, false);
+                // Only retry when storage prevented admission. A finished handler may have side effects.
+                if (!stopped && pending() != null) jobFinished(parameters, retryStart);
                 Run waiting = slot.waiting;
                 slot.waiting = null;
                 if (waiting != null) waiting.start(slot);
