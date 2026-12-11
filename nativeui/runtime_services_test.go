@@ -466,35 +466,48 @@ func TestClipboardReadAndOpenURLRequireExplicitScreenAction(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			runtime, direct := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+			respond := func(context.Context, Request, ServiceResult) (Result, error) {
 				return Result{}, nil
-			}, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
-			admitService(t, runtime, direct)
+			}
+			t.Run("direct", func(t *testing.T) {
+				runtime, command := serviceFixtureForRenderer(t, definition, respond, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+				admitService(t, runtime, command)
+			})
 
-			initial := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}}
-			runtime, continued := serviceFixtureForRenderer(t, initial, func(context.Context, Request, ServiceResult) (Result, error) {
-				return Result{Service: definition}, nil
-			}, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
-			shown := admitService(t, runtime, continued)
-			continued.Kind, continued.RequestID, continued.ServiceID = "service-result", "reply", shown.ServiceID
-			continued.ServiceResult = &ServiceResult{Status: EffectCompleted}
-			if reply := serviceCommand(t, ctx, runtime, continued); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			continued.Kind = "complete"
-			reply := serviceCommand(t, ctx, runtime, continued)
-			if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
-				t.Fatal("an indirect continuation was allowed to present the service")
-			}
+			t.Run("continuation", func(t *testing.T) {
+				initial := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}}
+				runtime, command := serviceFixtureForRenderer(t, initial, func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{Service: definition}, nil
+				}, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+				shown := admitService(t, runtime, command)
+				command.Kind, command.RequestID, command.ServiceID = "service-result", "reply", shown.ServiceID
+				command.ServiceResult = &ServiceResult{Status: EffectCompleted}
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				command.Kind = "complete"
+				reply := serviceCommand(t, ctx, runtime, command)
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
+					t.Fatalf("service admission from a continuation returned %+v", reply)
+				}
+			})
 
-			// Exercise the second admission guard with the marker set by file-drop actions.
-			session := runtime.sessions[continued.Instance]
-			record := &runtimeAction{dropRevision: &continued.Revision, response: Response{Service: definition}}
-			reply = Reply{Response: &Response{}}
-			runtime.presentService(ctx, session, record, continued, &reply)
-			if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
-				t.Fatal("a file drop was allowed to present the service")
-			}
+			t.Run("file drop", func(t *testing.T) {
+				runtime, command := serviceFixtureForRenderer(t, definition, respond, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+				command.Kind, command.RequestID, command.Action = "action", "start", "start"
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				// File-drop submission already requires a stream pick. Exercise service
+				// admission with the same record marker and otherwise valid inputs.
+				record := runtime.sessions[command.Instance].actions[command.RequestID]
+				record.dropRevision = &command.Revision
+				command.Kind = "complete"
+				reply := serviceCommand(t, ctx, runtime, command)
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
+					t.Fatalf("service admission from a file-drop record returned %+v", reply)
+				}
+			})
 		})
 	}
 }

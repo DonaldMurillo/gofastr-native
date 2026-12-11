@@ -81,6 +81,7 @@ func TestClipboardReadRequiresAdvertisedOperation(t *testing.T) {
 	}{
 		{name: "android-legacy", renderer: "android"},
 		{name: "android-write", renderer: "android", operations: []string{sharing.ClipboardWrite}},
+		{name: "gtk-legacy", renderer: "gtk"},
 		{renderer: "uikit"},
 		{renderer: "webview", operations: []string{sharing.ClipboardWrite}},
 		{renderer: "win32", operations: []string{sharing.ClipboardWrite}},

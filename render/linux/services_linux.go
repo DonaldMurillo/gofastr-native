@@ -223,7 +223,7 @@ func handleClipboardBytesCallback(stream, result, id uintptr) {
 	var size uintptr
 	data := gBytesGetData(bytes, &size)
 	if size > uintptr(sharing.MaxTextBytes-len(op.text)) {
-		w.releaseClipboardRead(id, false)
+		w.releaseClipboardRead(id, true)
 		op.done(clipboardReadInput{tooLong: true})
 		return
 	}

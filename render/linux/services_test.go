@@ -662,18 +662,29 @@ func TestInstalledXDGOpenAcceptsValidatedURL(t *testing.T) {
 		t.Skip("xdg-open unavailable")
 	}
 	const target = "https://example.org/path?one=1&two=2"
-	stub := filepath.Join(t.TempDir(), "browser")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = '"+target+"' ]\n"), 0700); err != nil {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "browser")
+	if err := os.WriteFile(stub, []byte(`#!/bin/sh
+[ "$#" -eq 1 ] || exit 1
+printf '%s\n' "$1"
+`), 0700); err != nil {
 		t.Fatal(err)
 	}
+	var output []byte
 	result := runXDGOpenCommand(t.Context(), func(string) (string, error) { return installed, nil },
 		func(ctx context.Context, name string, args ...string) error {
 			command := exec.CommandContext(ctx, name, args...)
-			command.Env = []string{"HOME=" + filepath.Dir(stub), "BROWSER=" + stub, "PATH=/usr/bin:/bin"}
-			return command.Run()
+			command.Env = []string{
+				"HOME=" + dir, "DE=generic", "BROWSER=browser", "PATH=" + dir + ":/usr/bin:/bin",
+				"XDG_DATA_HOME=" + dir, "XDG_DATA_DIRS=" + dir,
+				"XDG_CONFIG_HOME=" + dir, "XDG_CONFIG_DIRS=" + dir,
+			}
+			var err error
+			output, err = command.CombinedOutput()
+			return err
 		}, target, 3*time.Second)
-	if result.Status != nativeui.EffectCompleted {
-		t.Fatalf("installed xdg-open rejected the URL: %s", result.Status)
+	if result.Status != nativeui.EffectCompleted || string(output) != target+"\n" {
+		t.Fatalf("installed xdg-open did not pass the URL to the browser: %s, output %q", result.Status, output)
 	}
 }
 
