@@ -17,9 +17,10 @@ This repository holds two Go modules, tagged separately:
   module's retained view tree and widgets, supporting tabs, stack and
   master-detail navigation, lists, search/filters/paging, sectioned lists,
   sortable tables, forms with drafts and masked secure-text fields, modal
-  sheets/presentations/alerts, keyboard navigation, terminal resize, legacy
-  `hello` downgrade, clean `disconnect`, and opt-in foreground-gated clipboard
-  callbacks / bounded OSC 52 writes. See [Terminal renderer](docs/tui-renderer.md).
+  sheets/presentations/alerts, keyboard navigation, terminal resize, clean
+  `disconnect`, and opt-in clipboard callbacks and bounded OSC 52 writes that
+  require terminal focus. Backends must recognize the `"tui"` renderer ID.
+  See [Terminal renderer](docs/tui-renderer.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

@@ -16,11 +16,13 @@ service flows through the versioned `nativeui` JSON command contract
   `editor/v1`, `drafts/v1`, `sheets/v1`, `announcement/v1`, `presentation/v1`,
   `live/v1`, `table/v1`, `sectioned-list/v1`, `number-field/v1`,
   `secure-text-field/v1`, `slider/v1`, `progress/v1` and `rich-text/v1`.
-- Legacy downgrade: if an older peer rejects the `operations` field or newer
-  optional capabilities on `hello`, `render/tui` retries without `operations`
-  (dropping operation-gated capabilities such as `clipboard/v1`) and then with
-  the baseline capability set. Incompatible protocol versions are never
-  silently downgraded.
+- The backend must run a `nativeui` runtime that recognizes renderer `"tui"`.
+  Protocol version 1 predates that renderer ID. If the runtime rejects it,
+  rebuild the app with terminal renderer support.
+- If a runtime that recognizes `"tui"` rejects `operations` or newer optional
+  capabilities on `hello`, `render/tui` retries with fewer capabilities.
+  It drops operation-gated capabilities such as `clipboard/v1` when dropping
+  their operations. An incompatible protocol version ends negotiation.
 - Shutdown drains in-flight commands and sends a clean `disconnect` command
   before stopping the app.
 - Unsupported capabilities and device services are not advertised and settle
@@ -35,8 +37,8 @@ caller explicitly configures `Options.ClipboardWrite`, `Options.OSC52Write`,
 
 - Clipboard writes and OSC 52 sequences are bounded to 64 KiB
   (`MaxOSC52Bytes`), valid UTF-8, with no NUL bytes (`EncodeOSC52`).
-- Both clipboard reads and writes check foreground terminal focus and refuse
-  while the terminal is unfocused.
+- Live clipboard reads and writes require a terminal focus-gain report.
+  Losing focus disables both until the terminal reports focus again.
 
 ## Screen mapping
 
@@ -98,7 +100,9 @@ more, table sorting, sectioned lists, form editing, validation errors, masked
 secure-text fields, dirty-draft leave prompts, draft recovery across reopen,
 sheets, destructive and multi-select presentations, resize relayout, busy
 gating, clipboard/OSC 52 callbacks, background focus refusal, unsupported
-service settlement and clean `disconnect`.
+service settlement and clean `disconnect`. Linux PTY tests verify that a
+consuming input hook cannot block focus updates and that panics restore the
+terminal settings and run app cleanup.
 
 **NOT RUN**:
 

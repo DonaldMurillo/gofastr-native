@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -153,7 +154,7 @@ func Main(app App, opts Options) int {
 
 // Run opens a terminal UI for app, negotiates the nativeui command contract,
 // and runs until the user quits cleanly.
-func Run(app App, opts Options) error {
+func Run(app App, opts Options) (err error) {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("tui: %w", err)
 	}
@@ -190,20 +191,34 @@ func Run(app App, opts Options) error {
 		session.Start(dir)
 	}
 	runOpts.Unhandled = func(a *tuiapp.App, ev input.Event) bool {
+		focus, isFocus := ev.(input.Focus)
+		if isFocus {
+			session.SetFocused(focus.Focused)
+		}
 		if userUnhandled != nil && userUnhandled(a, ev) {
 			return true
 		}
-		return session.handleUnhandled(ev)
+		return isFocus || session.handleUnhandled(ev)
 	}
 
+	var workers sync.WaitGroup
+	failures := make(chan any, 1)
 	session = newSession(app, opts, sessionHooks{
 		run: func(work func() func()) {
-			go func() {
-				done := work()
-				if running != nil {
-					running.Post(done)
-				}
-			}()
+			a := running
+			workers.Go(func() {
+				defer func() {
+					if failure := recover(); failure != nil {
+						select {
+						case failures <- failure:
+							// The loop restores the terminal before propagating the panic.
+							a.Post(func() { panic(<-failures) })
+						default:
+						}
+					}
+				}()
+				a.Post(work())
+			})
 		},
 		changed: func() {
 			if running != nil {
@@ -211,15 +226,7 @@ func Run(app App, opts Options) error {
 			}
 		},
 		after: func(delay time.Duration, fn func()) func() {
-			if running != nil {
-				return running.After(delay, fn)
-			}
-			timer := time.AfterFunc(delay, func() {
-				if running != nil {
-					running.Post(fn)
-				}
-			})
-			return func() { timer.Stop() }
+			return running.After(delay, fn)
 		},
 		quit: func() {
 			if running != nil {
@@ -228,12 +235,29 @@ func Run(app App, opts Options) error {
 		},
 	})
 
-	runErr := tuiapp.Run(func(a *tuiapp.App) view.Element {
-		running = a
+	defer func() {
+		failure := recover()
+		// Shutdown drains backend calls. Wait for the workers to report any
+		// panic that occurred after the loop stopped accepting posts.
+		workers.Wait()
+		if failure == nil {
+			select {
+			case failure = <-failures:
+			default:
+			}
+		}
+		if failure != nil {
+			if runOpts.Terminal != nil {
+				runOpts.Terminal.Close()
+			}
+			panic(failure)
+		}
+	}()
+	defer func() { err = errors.Join(err, session.Shutdown()) }()
+
+	return tuiapp.Run(func(a *tuiapp.App) view.Element {
 		sz := a.Size()
 		session.syncSize(sz.Cols, sz.Rows)
 		return session.Element()
 	}, runOpts)
-
-	return errors.Join(runErr, session.Shutdown())
 }
