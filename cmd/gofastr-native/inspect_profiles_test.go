@@ -89,7 +89,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if len(passkeys) != 2 || !strings.Contains(androidHello, "caps.put(Passkeys.CAPABILITY,") {
 		t.Fatal("could not find the Android passkeys capability declaration")
 	}
-	android[passkeys[1]] = "unavailable" // API 34+ Credential Manager is optional on the baseline profile.
+	android[passkeys[1]] = "unavailable" // The default host has no configured relying party ID.
 	orientationSource := read("render/android/ScreenOrientation.java")
 	orientation := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(orientationSource)
 	if len(orientation) != 2 || !strings.Contains(androidHello, `caps.put(ScreenOrientation.CAPABILITY, "available")`) ||
@@ -112,6 +112,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	storeReview := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/StoreReview.java"))
+	if len(storeReview) != 2 || !strings.Contains(androidHello, "caps.put(StoreReview.CAPABILITY,") {
+		t.Fatal("could not find the Android store-review capability declaration")
+	}
+	android[storeReview[1]] = "unavailable" // The baseline profile assumes no optional store app is installed.
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")

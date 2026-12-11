@@ -60,6 +60,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if review := definition.StoreReview; review != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
+			return
+		}
+	}
 	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")

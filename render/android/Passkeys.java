@@ -17,7 +17,10 @@ import android.os.CancellationSignal;
 import android.os.OutcomeReceiver;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import org.json.JSONException;
@@ -44,14 +47,26 @@ final class Passkeys {
 
     private final Activity host;
     private final Executor mainExecutor;
+    private final Set<String> allowedRPIDs;
     private long generation;
     private Object activeOwner;
     private CancellationSignal cancellation;
     private Consumer<JSONObject> settlement;
 
-    Passkeys(Activity host, Executor mainExecutor) {
+    Passkeys(Activity host, Executor mainExecutor, List<String> configuredRPIDs) {
         this.host = host;
         this.mainExecutor = mainExecutor;
+        Set<String> allowed = new LinkedHashSet<>();
+        if (configuredRPIDs != null) {
+            for (String rpId : configuredRPIDs) {
+                if (rpId != null && !rpId.isEmpty()) allowed.add(rpId);
+            }
+        }
+        this.allowedRPIDs = Collections.unmodifiableSet(allowed);
+    }
+
+    boolean available() {
+        return !allowedRPIDs.isEmpty() && available(host);
     }
 
     static boolean available(Context context) {
@@ -72,7 +87,7 @@ final class Passkeys {
             callback.accept(Services.outcome("unsupported", "This passkey operation is unavailable."));
             return;
         }
-        if (!available(host)) {
+        if (!available()) {
             callback.accept(Services.outcome("unsupported", "Passkeys are unavailable on this device."));
             return;
         }
@@ -81,7 +96,8 @@ final class Passkeys {
             return;
         }
         String requestJson = request.optString("requestJSON");
-        if (!validJsonObject(requestJson, MAX_REQUEST_JSON_BYTES)) {
+        JSONObject options = parseJsonObject(requestJson, MAX_REQUEST_JSON_BYTES);
+        if (options == null || !matchesAllowedRPID(operation, options)) {
             callback.accept(Services.outcome("failed", "The passkey request is invalid."));
             return;
         }
@@ -166,16 +182,38 @@ final class Passkeys {
         return JSON.object("status", "completed", "passkey", JSON.object("responseJSON", responseJson));
     }
 
-    private static boolean validJsonObject(String raw, int maxBytes) {
-        if (raw == null || raw.isEmpty() || raw.indexOf('\0') >= 0) return false;
-        if (raw.getBytes(StandardCharsets.UTF_8).length > maxBytes) return false;
-        String trimmed = raw.trim();
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
-        try {
-            return new JSONObject(trimmed).length() > 0;
-        } catch (JSONException invalid) {
-            return false;
+    private boolean matchesAllowedRPID(String operation, JSONObject options) {
+        String rpId;
+        if (CREATE.equals(operation)) {
+            JSONObject rp = options.optJSONObject("rp");
+            rpId = exactString(rp, "id");
+        } else {
+            rpId = exactString(options, "rpId");
         }
+        return rpId != null && allowedRPIDs.contains(rpId);
+    }
+
+    private static String exactString(JSONObject object, String key) {
+        if (object == null) return null;
+        Object value = object.opt(key);
+        return value instanceof String ? (String) value : null;
+    }
+
+    private static JSONObject parseJsonObject(String raw, int maxBytes) {
+        if (raw == null || raw.isEmpty() || raw.indexOf('\0') >= 0) return null;
+        if (raw.getBytes(StandardCharsets.UTF_8).length > maxBytes) return null;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+        try {
+            JSONObject parsed = new JSONObject(trimmed);
+            return parsed.length() > 0 ? parsed : null;
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean validJsonObject(String raw, int maxBytes) {
+        return parseJsonObject(raw, maxBytes) != null;
     }
 
     private static JSONObject cancelled() {

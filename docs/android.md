@@ -97,6 +97,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -313,16 +317,22 @@ In the Device features example, open **Device and battery** and choose
 
 ## Passkeys
 
-Native Android advertises `passkeys/v1` with `create` and `sign-in` on Android
-14 (API 34) and newer when `android.credentials.CredentialManager` is available.
-Older Android versions report `passkeys/v1` as unavailable. Discovery checks
-only the platform service and never prompts.
+Native Android passkeys are opt-in: build with `--android-passkeys-rp-id` (one
+or more comma-separated lowercase registrable domains, native renderer only).
+When configured on Android 14 (API 34) and newer with
+`android.credentials.CredentialManager` present, the renderer advertises
+`passkeys/v1` with `create` and `sign-in`. Without `--android-passkeys-rp-id`
+or on older Android versions, `passkeys/v1` is reported as `unavailable` with
+no operations. Discovery checks only the build configuration and platform
+service and never prompts.
 
 Return a `device/passkeys.Request` from an explicit, non-committing screen
-action and verify the returned WebAuthn JSON payload on your relying party. The
-relying party domain must publish `/.well-known/assetlinks.json` authorizing
-the Android package and signing certificate. No extra build flag or external
-dependency is required. See [passkeys](passkeys.md).
+action and verify the returned WebAuthn JSON payload on your relying party.
+`Passkeys.java` refuses any `rp.id` / `rpId` that does not match the build-time
+configured domain(s) before calling Credential Manager. Each configured domain
+must publish `/.well-known/assetlinks.json` authorizing the Android package and
+signing certificate. No external Maven dependency is required. See
+[passkeys](passkeys.md).
 
 ## App window brightness
 
@@ -576,7 +586,8 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
 
 ## Composers and dialer
 

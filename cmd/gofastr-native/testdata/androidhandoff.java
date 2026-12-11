@@ -170,6 +170,7 @@ final class WindowBrightness { static final String CAPABILITY = "window-brightne
 final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
 final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
 final class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
+final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
 final class KeepAwake { static final class Scope {} }
 
 class HandoffHostFixture {

@@ -21,9 +21,11 @@ canSignIn := ok && contract.OperationSupport(nativeui.CapabilityPasskeys, string
 ```
 
 Discovery checks OS availability without prompting the user. On native Android,
-`passkeys/v1` is advertised as `available` with `["create", "sign-in"]` on
-Android 14 (API 34) and newer when `android.credentials.CredentialManager` is
-present; older Android versions and other renderers report it as unavailable.
+`passkeys/v1` is opt-in: it is advertised as `available` with `["create",
+"sign-in"]` only when the app is built with `--android-passkeys-rp-id` on
+Android 14 (API 34) and newer with `android.credentials.CredentialManager`
+present. Without `--android-passkeys-rp-id`, on older Android versions, or on
+other renderers, `passkeys/v1` is reported as `unavailable` with no operations.
 
 ## Initiating creation and sign-in
 
@@ -96,15 +98,35 @@ Treat both `RequestJSON` (challenges and user handles) and `ResponseJSON`
   provider or passkey is available, and `failed` for all other errors) without
   echoing provider exception text or credential payloads.
 
-## Android setup (Digital Asset Links)
+## Android setup (`--android-passkeys-rp-id` and Digital Asset Links)
 
 Native Android uses the Android 14+ platform `android.credentials.CredentialManager`
-API directly with no extra build flags or external Maven dependencies.
+API directly with no external Maven dependencies, and enables passkeys only when
+you opt in at build time with `--android-passkeys-rp-id` (one or more
+comma-separated lowercase registrable domains, native renderer only):
 
-Android verifies that your app is authorized for the relying party domain
-(`rp.id` / `rpId`) using Digital Asset Links before creating or asserting a
-passkey. Host `https://<rpId>/.well-known/assetlinks.json` over HTTPS with your
-app's package name (`--id`) and signing certificate SHA-256 fingerprint:
+```sh
+GOWORK=off go run ./cmd/gofastr-native build --platform android-emu --renderer native \
+  --pkg ./examples/devicefeatures/featuresnative --id com.example.myapp \
+  --android-passkeys-rp-id example.com \
+  --out dist/mobile/android-passkeys
+```
+
+The configured relying party ID(s) are embedded in the generated native
+`MainActivity`. Before calling Credential Manager, `Passkeys.java` parses
+`rp.id` (for `create`) or `rpId` (for `sign-in`) from `RequestJSON` and refuses
+any request whose relying party ID does not exactly match one of the build-time
+configured domains. Without `--android-passkeys-rp-id`, the renderer advertises
+`passkeys/v1` as `unavailable` with no operations and refuses execution without
+calling Credential Manager.
+
+Android and third-party credential providers also verify that your app is
+authorized for the configured relying party domain using Digital Asset Links.
+For `--android-passkeys-rp-id example.com`, host
+`https://example.com/.well-known/assetlinks.json` over HTTPS with your app's
+package name (`--id`, here `com.example.myapp`) and signing certificate SHA-256
+fingerprint (and publish the same file for each additional domain if you pass a
+comma-separated list):
 
 ```json
 [
@@ -126,20 +148,26 @@ app's package name (`--id`) and signing certificate SHA-256 fingerprint:
 
 See [Android Digital Asset Links for passkeys](https://developer.android.com/identity/sign-in/credential-manager#add-support-dal).
 
-On Android, execution requires an admitted foreground screen action. Leaving
-the owning screen, locking a protected screen, or destroying the Activity
-cancels the active `CancellationSignal` immediately and settles once on the
-main thread (or drops settlement on teardown).
+On Android, execution requires an admitted foreground screen action. Pausing the
+activity while the system Credential Manager sheet is displayed does not cancel
+the active request because the platform owns the sheet while the activity is
+paused. Leaving the owning screen, locking a protected screen, or destroying the
+Activity cancels the active `CancellationSignal` immediately and settles once on
+the main thread (or drops settlement on teardown).
 
 ## Checks and acceptance
 
 - Go unit tests cover `device/passkeys` request and result validation,
-  `nativeui` capability/operation admission, non-committing action and
-  continuation guards, and sensitive-payload stripping across traces, errors,
-  and replay records.
+  `nativeui` request validation wiring, capability/operation admission,
+  non-committing action and continuation guards, and sensitive-payload stripping
+  across traces, errors, first replies, and replay records.
+- SDK-free CLI tests cover `--android-passkeys-rp-id` flag validation, native
+  Android template generation, and inspect-profile alignment.
 - Controlled JVM tests and Android SDK compilation checks cover
-  `Passkeys.java` discovery (API 33 vs API 34+), `create` and `sign-in` bundle
-  contracts, exception mapping, `CancellationSignal` lifecycle, `Services`
+  `Passkeys.java` opt-in advertisement gating (configured vs unconfigured, API
+  33 vs API 34+), RP ID mismatch refusal without calling Credential Manager,
+  `create` and `sign-in` bundle contracts, exception mapping,
+  `CancellationSignal` lifecycle and stale-callback fencing, `Services`
   admission gating, and legacy-hello compatibility.
 - Android 14+ device/emulator Credential Manager UI, Digital Asset Links
   verification against a live relying party, and TalkBack checks: **NOT RUN**.

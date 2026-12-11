@@ -1,14 +1,96 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
+
+func TestAndroidPasskeysRPIDFlag(t *testing.T) {
+	got, err := parseAndroidPasskeysRPIDs("example.com, auth.example.com, example.com, xn--bcher-kva.example")
+	want := []string{"example.com", "auth.example.com", "xn--bcher-kva.example"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("parseAndroidPasskeysRPIDs valid = %v, %v; want %v", got, err, want)
+	}
+	if empty, err := parseAndroidPasskeysRPIDs(""); err != nil || len(empty) != 0 {
+		t.Fatalf("parseAndroidPasskeysRPIDs empty = %v, %v; want nil, nil", empty, err)
+	}
+	longLabel := strings.Repeat("a", 64) + ".example.com"
+	for _, invalid := range []string{
+		" ", "example.com,", ",example.com", "example.com,,auth.example.com",
+		"localhost", "sub.localhost", "127.0.0.1", "::1",
+		"*.example.com", "https://example.com", "example.com/login", "example.com:443",
+		"user@example.com", "Example.com", ".example.com", "example.com.",
+		"-example.com", "example-.com", "example.com\n", "example.com\x00",
+		"example.123", longLabel,
+	} {
+		if _, err := parseAndroidPasskeysRPIDs(invalid); err == nil {
+			t.Errorf("accepted invalid --android-passkeys-rp-id %q", invalid)
+		}
+	}
+	for _, args := range [][]string{
+		{"doctor", "--platform", "android", "--android-passkeys-rp-id", "example.com"},
+		{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", "example.com"},
+		{"build", "--platform", "android", "--renderer", "webview", "--pkg", "unused", "--android-passkeys-rp-id", "example.com"},
+		{"build", "--platform", "windows", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", "example.com"},
+		{"build", "--platform", "android", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", ""},
+		{"build", "--platform", "android", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", "   "},
+		{"build", "--platform", "android", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", "localhost"},
+		{"build", "--platform", "android", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", "https://example.com"},
+		{"build", "--platform", "android", "--renderer", "native", "--pkg", "unused", "--android-passkeys-rp-id", "*.example.com"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--android-passkeys-rp-id") {
+			t.Errorf("expected flag error for %v, got %d, %s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestAndroidPasskeysActivityOptIn(t *testing.T) {
+	for _, test := range []struct {
+		name, renderer, rpIDs string
+		want                  bool
+	}{
+		{"default", "native", "", false},
+		{"opt-in", "native", "example.com,auth.example.com", true},
+		{"webview", "webview", "example.com", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a := nativeApp(t).forAndroid(34)
+			a.Renderer = test.renderer
+			var err error
+			a.AndroidPasskeysRPIDs, err = parseAndroidPasskeysRPIDs(test.rpIDs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			activity, err := render("templates/android/MainActivity.java.tmpl", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasOverride := bytes.Contains(activity, []byte("passkeyRPIDs()"))
+			if hasOverride != test.want {
+				t.Fatalf("passkeyRPIDs override = %v, want %v:\n%s", hasOverride, test.want, activity)
+			}
+			if test.want {
+				wantList := `java.util.Arrays.asList("example.com", "auth.example.com")`
+				if !bytes.Contains(activity, []byte(wantList)) {
+					t.Fatalf("generated activity missing %s:\n%s", wantList, activity)
+				}
+			}
+			rep := newReleaseReport(a, "android-emu")
+			if slices.Contains(rep.Features, "passkeys") != (test.rpIDs != "") {
+				t.Fatalf("release report features = %v, want passkeys=%v", rep.Features, test.rpIDs != "")
+			}
+		})
+	}
+}
 
 func TestAndroidPasskeysWiring(t *testing.T) {
 	read := func(name string) string {
@@ -20,11 +102,20 @@ func TestAndroidPasskeysWiring(t *testing.T) {
 		return string(raw)
 	}
 	activity, services := read("GofastrActivity.java"), read("Services.java")
+	for _, want := range []string{
+		`protected List<String> passkeyRPIDs() { return Collections.emptyList(); }`,
+		`protected boolean passkeysEnabled() { return !passkeyRPIDs().isEmpty(); }`,
+	} {
+		if !strings.Contains(activity, want) {
+			t.Errorf("GofastrActivity.java is missing %q", want)
+		}
+	}
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
 	for _, want := range []string{
-		`boolean passkeys = Passkeys.available(this);`,
+		`boolean passkeys = passkeysEnabled() && services.supportsPasskeys();`,
 		`caps.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");`,
 		`if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());`,
+		`else operations.remove(Passkeys.CAPABILITY);`,
 	} {
 		if !strings.Contains(hello, want) {
 			t.Errorf("Android hello is missing %q", want)
@@ -37,7 +128,8 @@ func TestAndroidPasskeysWiring(t *testing.T) {
 	}
 	for _, want := range []string{
 		`private final Passkeys passkeys;`,
-		`this.passkeys=new Passkeys(host,host.main::post);`,
+		`this.passkeys=new Passkeys(host,host.main::post,host.passkeyRPIDs());`,
+		`boolean supportsPasskeys() { return passkeys.available(); }`,
 		`else passkeys.run(passkey, admittedAction && foreground, owner, taskCallback(this::finish));`,
 		`passkeys.ownerLost(owner);`,
 		`passkeys.dispose();`,
@@ -61,7 +153,7 @@ func TestAndroidPasskeysAdapterAndDispatch(t *testing.T) {
 		return string(raw)
 	}
 	services := read("Services.java")
-	dispatch := androidJavaSection(t, services, `            else if(request.has("passkey")) {`, `            else if(request.has("statusBar"))`)
+	dispatch := androidJavaSection(t, services, `            else if(request.has("passkey")) {`, `            else if(request.has("storeReview"))`)
 	activity := read("GofastrActivity.java")
 	connect := androidJavaSection(t, activity, "    private JSONObject connect(", "    private JSONObject request(Frame")
 	fixture := strings.NewReplacer(
@@ -301,6 +393,7 @@ public class JSONArray {
 import java.util.LinkedHashMap;
 import java.util.Map;
 public class JSONObject {
+    public static final Object NULL = new Object();
     public final Map<String, Object> fields = new LinkedHashMap<>();
     public JSONObject() {}
     public JSONObject(Map<?, ?> copy) {
@@ -308,16 +401,18 @@ public class JSONObject {
     }
     public JSONObject(String raw) throws JSONException {
         if (raw == null) throw new JSONException("null");
-        String trimmed = raw.trim();
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) throw new JSONException("not an object");
-        if (trimmed.contains("INVALID")) throw new JSONException("syntax error");
-        String body = trimmed.substring(1, trimmed.length() - 1).trim();
-        if (!body.isEmpty()) fields.put("_raw", body);
+        Parser parser = new Parser(raw);
+        parser.skipWS();
+        JSONObject parsed = parser.parseObject();
+        parser.skipWS();
+        if (parser.pos != parser.src.length()) throw new JSONException("trailing content");
+        fields.putAll(parsed.fields);
     }
     public JSONObject put(String key, Object value) { fields.put(key, value); return this; }
     public Object remove(String key) { return fields.remove(key); }
     public boolean has(String key) { return fields.containsKey(key); }
     public int length() { return fields.size(); }
+    public Object opt(String key) { return fields.get(key); }
     public JSONObject optJSONObject(String key) {
         Object value = fields.get(key);
         return value instanceof JSONObject ? (JSONObject) value : null;
@@ -329,7 +424,89 @@ public class JSONObject {
     }
     public String optString(String key) {
         Object value = fields.get(key);
-        return value instanceof String ? (String) value : "";
+        if (value == null || value == NULL) return "";
+        return String.valueOf(value);
+    }
+    private static final class Parser {
+        final String src;
+        int pos;
+        Parser(String src) { this.src = src; }
+        void skipWS() {
+            while (pos < src.length() && Character.isWhitespace(src.charAt(pos))) pos++;
+        }
+        JSONObject parseObject() throws JSONException {
+            if (pos >= src.length() || src.charAt(pos) != '{') throw new JSONException("expected {");
+            pos++;
+            JSONObject obj = new JSONObject();
+            skipWS();
+            if (pos < src.length() && src.charAt(pos) == '}') { pos++; return obj; }
+            for (;;) {
+                skipWS();
+                String key = parseString();
+                skipWS();
+                if (pos >= src.length() || src.charAt(pos) != ':') throw new JSONException("expected :");
+                pos++;
+                skipWS();
+                Object val = parseValue();
+                obj.put(key, val);
+                skipWS();
+                if (pos >= src.length()) throw new JSONException("unterminated object");
+                char c = src.charAt(pos++);
+                if (c == '}') return obj;
+                if (c != ',') throw new JSONException("expected , or }");
+            }
+        }
+        Object parseValue() throws JSONException {
+            if (pos >= src.length()) throw new JSONException("unexpected eof");
+            char c = src.charAt(pos);
+            if (c == '{') return parseObject();
+            if (c == '[') return parseArray();
+            if (c == '"') return parseString();
+            if (src.startsWith("true", pos)) { pos += 4; return Boolean.TRUE; }
+            if (src.startsWith("false", pos)) { pos += 5; return Boolean.FALSE; }
+            if (src.startsWith("null", pos)) { pos += 4; return NULL; }
+            int start = pos;
+            if (c == '-') pos++;
+            while (pos < src.length() && (Character.isDigit(src.charAt(pos)) || src.charAt(pos) == '.')) pos++;
+            if (pos == start) throw new JSONException("invalid token");
+            return Long.valueOf(src.substring(start, pos));
+        }
+        JSONArray parseArray() throws JSONException {
+            pos++;
+            JSONArray arr = new JSONArray();
+            skipWS();
+            if (pos < src.length() && src.charAt(pos) == ']') { pos++; return arr; }
+            for (;;) {
+                skipWS();
+                arr.items.add(parseValue());
+                skipWS();
+                if (pos >= src.length()) throw new JSONException("unterminated array");
+                char c = src.charAt(pos++);
+                if (c == ']') return arr;
+                if (c != ',') throw new JSONException("expected , or ]");
+            }
+        }
+        String parseString() throws JSONException {
+            if (pos >= src.length() || src.charAt(pos) != '"') throw new JSONException("expected string");
+            pos++;
+            StringBuilder out = new StringBuilder();
+            while (pos < src.length()) {
+                char c = src.charAt(pos++);
+                if (c == '"') return out.toString();
+                if (c == '\\') {
+                    if (pos >= src.length()) throw new JSONException("unterminated escape");
+                    char esc = src.charAt(pos++);
+                    if (esc == '"' || esc == '\\' || esc == '/') out.append(esc);
+                    else if (esc == 'n') out.append('\n');
+                    else if (esc == 'r') out.append('\r');
+                    else if (esc == 't') out.append('\t');
+                    else out.append(esc);
+                } else {
+                    out.append(c);
+                }
+            }
+            throw new JSONException("unterminated string");
+        }
     }
 }`,
 		"JSON.java": `package dev.gofastr.nativeui;
@@ -352,6 +529,7 @@ public class Services {
 		"WindowBrightness.java":  `package dev.gofastr.nativeui; class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }`,
 		"ScreenOrientation.java": `package dev.gofastr.nativeui; class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }`,
 		"StatusBar.java":         `package dev.gofastr.nativeui; class StatusBar { static final String CAPABILITY = "status-bar/v1"; }`,
+		"StoreReview.java":       `package dev.gofastr.nativeui; class StoreReview { static final String CAPABILITY = "store-review/v1"; }`,
 		"SystemHandoff.java":     `package dev.gofastr.nativeui; class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }`,
 	}
 	for name, source := range extra {
@@ -404,6 +582,7 @@ import org.json.JSONObject;
 public class PasskeysChecks {
     private static final String CREATE_REQ = "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}";
     private static final String SIGN_IN_REQ = "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":\"example.com\"}";
+    private static final String SIGN_IN_ALT_RP_REQ = "{\"challenge\":\"CCCCCCCCCCCCCCCCCCCCCC\",\"rpId\":\"auth.example.com\"}";
     private static final String REG_RESP = "{\"id\":\"cred-create-1\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"e30\"}}";
     private static final String AUTH_RESP = "{\"id\":\"cred-signin-1\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"e30\"}}";
 
@@ -411,7 +590,7 @@ public class PasskeysChecks {
     final Executor mainExecutor = mainQueue::add;
     final CredentialManager manager = new CredentialManager();
     final Activity host = new Activity();
-    final Passkeys passkeys = new Passkeys(host, mainExecutor);
+    final Passkeys passkeys = new Passkeys(host, mainExecutor, Arrays.asList("example.com", "auth.example.com"));
     final List<JSONObject> results = new ArrayList<>();
 
     static void check(boolean condition, String message) {
@@ -434,24 +613,45 @@ public class PasskeysChecks {
 
     public static void main(String[] args) throws Exception {
         PasskeysChecks suite = new PasskeysChecks();
-        suite.discoveryWithoutPrompting();
+        suite.discoveryAndOptInGating();
+        suite.rpIdEnforcement();
         suite.createHappyPath();
         suite.signInHappyPath();
         suite.errorMappings();
         suite.cancellationAndLifecycle();
+        suite.staleCallbackFence();
         suite.servicesDispatchAndAdmission();
         suite.legacyHelloFallback();
     }
 
-    void discoveryWithoutPrompting() {
+    void discoveryAndOptInGating() {
+        // Without build-time RP ID, passkeys are unavailable even on API 34+ with CredentialManager.
+        Build.VERSION.SDK_INT = 34;
+        host.service = manager;
+        Passkeys unconfigured = new Passkeys(host, mainExecutor, Collections.emptyList());
+        check(!unconfigured.available(), "unconfigured passkeys must report unavailable on API 34+");
+        Map<String, String> defaultCaps = new LinkedHashMap<>();
+        Map<String, List<String>> defaultOps = new LinkedHashMap<>();
+        boolean defaultAdvertised = !Collections.<String>emptyList().isEmpty() && unconfigured.available();
+        defaultCaps.put(Passkeys.CAPABILITY, defaultAdvertised ? "available" : "unavailable");
+        if (defaultAdvertised) defaultOps.put(Passkeys.CAPABILITY, Passkeys.operations());
+        check("unavailable".equals(defaultCaps.get(Passkeys.CAPABILITY)), "default build must advertise passkeys/v1 unavailable");
+        check(!defaultOps.containsKey(Passkeys.CAPABILITY), "default build must not advertise passkeys/v1 operations");
+        unconfigured.run(JSON.object("operation", "create", "requestJSON", CREATE_REQ), true, new Object(), results::add);
+        expectSingle("unsupported");
+        unconfigured.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_REQ), true, new Object(), results::add);
+        expectSingle("unsupported");
+        check(manager.createCalls == 0 && manager.getCalls == 0, "unconfigured passkeys must not call CredentialManager");
+
+        // With build-time RP ID, discovery still respects API level and CredentialManager presence.
         Build.VERSION.SDK_INT = 33;
         host.service = manager;
-        check(!Passkeys.available(host), "API 33 must report passkeys unavailable");
+        check(!Passkeys.available(host) && !passkeys.available(), "API 33 must report passkeys unavailable");
         Build.VERSION.SDK_INT = 34;
         host.service = null;
-        check(!Passkeys.available(host), "null CredentialManager must report unavailable");
+        check(!Passkeys.available(host) && !passkeys.available(), "null CredentialManager must report unavailable");
         host.service = manager;
-        check(Passkeys.available(host), "API 34 with CredentialManager must report available");
+        check(Passkeys.available(host) && passkeys.available(), "API 34 with RP ID and CredentialManager must report available");
         check(Passkeys.operations().equals(Arrays.asList("create", "sign-in")), "operations list");
         check(manager.createCalls == 0 && manager.getCalls == 0, "discovery must not prompt");
 
@@ -463,10 +663,60 @@ public class PasskeysChecks {
         Build.VERSION.SDK_INT = 34;
     }
 
+    void rpIdEnforcement() {
+        Object owner = new Object();
+        int createBefore = manager.createCalls;
+        int getBefore = manager.getCalls;
+
+        // Mismatched, missing, non-string, or wrong-shape RP IDs on create must be refused before CredentialManager.
+        for (String badCreate : new String[]{
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":\"evil.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":\"sub.example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":\"Example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":null},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":123},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":\"example.com\",\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+                "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rpId\":\"example.com\",\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+        }) {
+            passkeys.run(JSON.object("operation", "create", "requestJSON", badCreate), true, owner, results::add);
+            JSONObject out = expectSingle("failed");
+            check(!out.optString("message").contains("evil.com") && !out.optString("message").contains("sub.example.com"),
+                    "RP mismatch error leaked domain");
+        }
+        check(manager.createCalls == createBefore, "mismatched create RP ID called CredentialManager");
+
+        // Mismatched, missing, non-string, or wrong-shape RP IDs on sign-in must be refused before CredentialManager.
+        for (String badSignIn : new String[]{
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":\"evil.com\"}",
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":\"sub.example.com\"}",
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":\"Example.com\"}",
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":null}",
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":123}",
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\"}",
+                "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rp\":{\"id\":\"example.com\"}}",
+        }) {
+            passkeys.run(JSON.object("operation", "sign-in", "requestJSON", badSignIn), true, owner, results::add);
+            JSONObject out = expectSingle("failed");
+            check(!out.optString("message").contains("evil.com") && !out.optString("message").contains("sub.example.com"),
+                    "RP mismatch error leaked domain");
+        }
+        check(manager.getCalls == getBefore, "mismatched sign-in RP ID called CredentialManager");
+
+        // Second configured RP ID is accepted and settled cleanly.
+        passkeys.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_ALT_RP_REQ), true, owner, results::add);
+        check(manager.getCalls == getBefore + 1, "second configured RP ID was not dispatched");
+        Bundle ok = new Bundle();
+        ok.putString(Passkeys.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON, AUTH_RESP);
+        manager.lastGetReceiver.onResult(new GetCredentialResponse(new Credential(Passkeys.TYPE_PUBLIC_KEY_CREDENTIAL, ok)));
+        expectSingle("completed");
+    }
+
     void createHappyPath() {
         Object owner = new Object();
+        int before = manager.createCalls;
         passkeys.run(JSON.object("operation", "create", "requestJSON", CREATE_REQ), true, owner, results::add);
-        check(manager.createCalls == 1 && manager.lastCreate != null, "createCredential not called");
+        check(manager.createCalls == before + 1 && manager.lastCreate != null, "createCredential not called");
         CreateCredentialRequest req = manager.lastCreate;
         check(Passkeys.TYPE_PUBLIC_KEY_CREDENTIAL.equals(req.getType()), "create type");
         check(req.alwaysSendAppInfoToProvider(), "alwaysSendAppInfoToProvider");
@@ -496,8 +746,9 @@ public class PasskeysChecks {
 
     void signInHappyPath() {
         Object owner = new Object();
+        int before = manager.getCalls;
         passkeys.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_REQ), true, owner, results::add);
-        check(manager.getCalls == 1 && manager.lastGet != null, "getCredential not called");
+        check(manager.getCalls == before + 1 && manager.lastGet != null, "getCredential not called");
         List<CredentialOption> options = manager.lastGet.getCredentialOptions();
         check(options.size() == 1, "expected one credential option");
         CredentialOption option = options.get(0);
@@ -594,6 +845,68 @@ public class PasskeysChecks {
         check(results.isEmpty(), "dispose must not invoke settlement");
         manager.lastCreateReceiver.onError(new CreateCredentialException(CreateCredentialException.TYPE_USER_CANCELED, "late"));
         check(results.isEmpty(), "late callback after dispose must be ignored");
+    }
+
+    void staleCallbackFence() {
+        Object ownerA = new Object();
+        Object ownerB = new Object();
+        List<JSONObject> resultsA = new ArrayList<>();
+        List<JSONObject> resultsB = new ArrayList<>();
+
+        // Request A (create) is cancelled by ownerLost; Request B (sign-in) then starts.
+        // Late onResult and onError from A must NOT settle B.
+        passkeys.run(JSON.object("operation", "create", "requestJSON", CREATE_REQ), true, ownerA, resultsA::add);
+        var receiverA = manager.lastCreateReceiver;
+        CancellationSignal signalA = manager.lastSignal;
+        passkeys.ownerLost(ownerA);
+        check(signalA.isCanceled() && resultsA.size() == 1 && "cancelled".equals(resultsA.remove(0).optString("status")),
+                "ownerLost must cancel request A");
+
+        passkeys.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_REQ), true, ownerB, resultsB::add);
+        var receiverB = manager.lastGetReceiver;
+
+        Bundle lateReg = new Bundle();
+        lateReg.putString(Passkeys.BUNDLE_KEY_REGISTRATION_RESPONSE_JSON, REG_RESP);
+        receiverA.onResult(new CreateCredentialResponse(lateReg));
+        check(resultsB.isEmpty(), "stale create onResult must not settle active sign-in B");
+
+        receiverA.onError(new CreateCredentialException(CreateCredentialException.TYPE_UNKNOWN, "late-create-error"));
+        check(resultsB.isEmpty(), "stale create onError must not settle active sign-in B");
+
+        // Request B must still settle cleanly from its own callback.
+        Bundle authOk = new Bundle();
+        authOk.putString(Passkeys.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON, AUTH_RESP);
+        receiverB.onResult(new GetCredentialResponse(new Credential(Passkeys.TYPE_PUBLIC_KEY_CREDENTIAL, authOk)));
+        check(resultsB.size() == 1, "active sign-in B did not settle from its own callback");
+        JSONObject settledB = resultsB.remove(0);
+        check("completed".equals(settledB.optString("status"))
+                && settledB.optJSONObject("passkey") != null
+                && AUTH_RESP.equals(settledB.optJSONObject("passkey").optString("responseJSON")),
+                "active sign-in B settled with wrong payload");
+
+        // Reverse direction: sign-in A cancelled by ownerLost -> create B starts -> late sign-in onResult/onError ignored.
+        passkeys.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_REQ), true, ownerA, resultsA::add);
+        var signInReceiverA = manager.lastGetReceiver;
+        passkeys.ownerLost(ownerA);
+        check(resultsA.size() == 1 && "cancelled".equals(resultsA.remove(0).optString("status")),
+                "ownerLost must cancel sign-in A");
+
+        passkeys.run(JSON.object("operation", "create", "requestJSON", CREATE_REQ), true, ownerB, resultsB::add);
+        var createReceiverB = manager.lastCreateReceiver;
+
+        signInReceiverA.onResult(new GetCredentialResponse(new Credential(Passkeys.TYPE_PUBLIC_KEY_CREDENTIAL, authOk)));
+        check(resultsB.isEmpty(), "stale sign-in onResult must not settle active create B");
+
+        signInReceiverA.onError(new GetCredentialException(GetCredentialException.TYPE_UNKNOWN, "late-signin-error"));
+        check(resultsB.isEmpty(), "stale sign-in onError must not settle active create B");
+
+        createReceiverB.onResult(new CreateCredentialResponse(lateReg));
+        check(resultsB.size() == 1, "active create B did not settle from its own callback");
+        JSONObject settledCreateB = resultsB.remove(0);
+        check("completed".equals(settledCreateB.optString("status"))
+                && settledCreateB.optJSONObject("passkey") != null
+                && REG_RESP.equals(settledCreateB.optJSONObject("passkey").optString("responseJSON")),
+                "active create B settled with wrong payload");
     }
 
     final class ServicesDispatchHarness {

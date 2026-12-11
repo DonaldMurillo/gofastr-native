@@ -94,6 +94,40 @@ func TestPasskeyServiceValidationAndOutcomes(t *testing.T) {
 	if unrelated.accept(ServiceResult{Status: EffectCompleted, Passkey: validResponse}) == nil {
 		t.Fatal("accepted passkey result for unrelated service")
 	}
+
+	// Verify ServiceRequest.Validate delegates to passkeys.Request.Validate.
+	for _, invalid := range []struct {
+		name string
+		req  *passkeys.Request
+	}{
+		{"short challenge", &passkeys.Request{Operation: passkeys.SignIn, RequestJSON: `{"challenge":"c2hvcnQ","rpId":"example.com"}`}},
+		{"localhost rpId", &passkeys.Request{Operation: passkeys.SignIn, RequestJSON: `{"challenge":"` + challenge + `","rpId":"localhost"}`}},
+		{"create bad rp.id", &passkeys.Request{Operation: passkeys.Create, RequestJSON: `{"challenge":"` + challenge + `","rp":{"id":"localhost"},"user":{"id":"dTE","name":"alice"}}`}},
+	} {
+		t.Run("validate "+invalid.name, func(t *testing.T) {
+			if (ServiceRequest{ID: "passkey", Passkey: invalid.req}).Validate() == nil {
+				t.Fatalf("ServiceRequest.Validate accepted invalid passkey request (%s)", invalid.name)
+			}
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Auth", Text: "Sign in", Actions: []Action{{ID: "go", Label: "Go"}}}, nil
+				},
+				Actions: map[string]Handle{"go": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "passkey", Passkey: invalid.req}}, nil
+				}},
+				Services: map[string]ServiceRespond{"passkey": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.Dispatch(context.Background(), "/", "go", nil); err == nil {
+				t.Fatalf("app.Dispatch accepted invalid passkey request (%s)", invalid.name)
+			}
+		})
+	}
 }
 
 func TestPasskeyDiscoveryAndOperationAdmission(t *testing.T) {
@@ -315,10 +349,164 @@ func TestPasskeyRequiresExplicitNonCommittingActionAndRefusesContinuations(t *te
 		if chainReply.Error != nil || chainReply.Response == nil || chainReply.Response.Service != nil {
 			t.Fatalf("service-result exposed chained passkey request: %+v", chainReply)
 		}
+		chainReplay := serviceCommand(t, ctx, runtime, chain)
+		if chainReplay.Error != nil || chainReplay.Response == nil || chainReplay.Response.Service != nil {
+			t.Fatalf("service-result replay exposed chained passkey request: %+v", chainReplay)
+		}
 		chain.Kind = "complete"
 		refused := serviceCommand(t, ctx, runtime, chain)
 		if refused.Error == nil || refused.Error.Code != "invalid_request" || refused.ServiceID != "" || refused.Response.Service != nil {
 			t.Fatalf("chained passkey continuation was not refused with invalid_request: %+v", refused)
+		}
+	})
+
+	t.Run("withholds chained passkey request on file-result first reply and replay", func(t *testing.T) {
+		app, err := New("/", Route{
+			Path: "/",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Auth", Text: "File chain", Actions: []Action{{ID: "pick", Label: "Pick"}}}, nil
+			},
+			Actions: map[string]Handle{"pick": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "pick", Pick: &files.Pick{Title: "Choose", Extensions: []string{".txt"}, MaxBytes: 1024}}}, nil
+			}},
+			Files: map[string]FileRespond{"pick": func(context.Context, Request, FileResult) (Result, error) {
+				return Result{Service: req}, nil
+			}},
+			Services: map[string]ServiceRespond{"passkey": func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{}, nil
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable,
+				CapabilityEditor:     SupportAvailable,
+				CapabilityFiles:      SupportAvailable,
+				CapabilityPasskeys:   SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityPasskeys: {string(passkeys.Create), string(passkeys.SignIn)},
+			},
+		}})
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+		start := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, RequestID: "pick-1", Action: "pick"}
+		if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		start.Kind = "complete"
+		picked := serviceCommand(t, ctx, runtime, start)
+		if picked.Error != nil || picked.FileID == "" {
+			t.Fatalf("file task was not admitted: %+v", picked)
+		}
+		fileRes := Command{
+			Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+			Revision: 2, RequestID: "file-chain-1", FileID: picked.FileID,
+			FileResult: &FileResult{
+				Status: EffectCompleted,
+				File:   &files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("hi")},
+			},
+		}
+		first := serviceCommand(t, ctx, runtime, fileRes)
+		if first.Error != nil || first.Response == nil || first.Response.Service != nil {
+			t.Fatalf("file-result first reply exposed chained passkey request: %+v", first)
+		}
+		if raw, _ := json.Marshal(first); strings.Contains(string(raw), challenge) {
+			t.Fatalf("file-result first reply leaked challenge: %s", raw)
+		}
+		replay := serviceCommand(t, ctx, runtime, fileRes)
+		if replay.Error != nil || replay.Response == nil || replay.Response.Service != nil {
+			t.Fatalf("file-result replay exposed chained passkey request: %+v", replay)
+		}
+		if raw, _ := json.Marshal(replay); strings.Contains(string(raw), challenge) {
+			t.Fatalf("file-result replay leaked challenge: %s", raw)
+		}
+		fileRes.Kind = "complete"
+		refused := serviceCommand(t, ctx, runtime, fileRes)
+		if refused.Error == nil || refused.Error.Code != "invalid_request" || refused.ServiceID != "" || refused.Response.Service != nil {
+			t.Fatalf("file-result chained passkey was not refused with invalid_request: %+v", refused)
+		}
+	})
+
+	t.Run("withholds chained passkey request on presentation respond first reply and replay", func(t *testing.T) {
+		app, err := New("/", Route{
+			Path: "/",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Auth", Text: "Respond chain", Actions: []Action{{ID: "ask", Label: "Ask"}}}, nil
+			},
+			Actions: map[string]Handle{"ask": func(context.Context, Request) (Result, error) {
+				return Result{Presentation: &Presentation{
+					ID:      "confirm",
+					Kind:    PresentationAlert,
+					Title:   "Confirm",
+					Choices: []PresentationChoice{{ID: "ok", Label: "Continue"}},
+				}}, nil
+			}},
+			Presentations: map[string]Respond{"confirm": func(context.Context, Request, PresentationResult) (Result, error) {
+				return Result{Service: req}, nil
+			}},
+			Services: map[string]ServiceRespond{"passkey": func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{}, nil
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityPresentation: SupportAvailable,
+				CapabilityPasskeys:     SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityPasskeys: {string(passkeys.Create), string(passkeys.SignIn)},
+			},
+		}})
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+		start := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, RequestID: "ask-1", Action: "ask"}
+		if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		start.Kind = "complete"
+		presented := serviceCommand(t, ctx, runtime, start)
+		if presented.Error != nil || presented.PresentationID == "" {
+			t.Fatalf("presentation was not admitted: %+v", presented)
+		}
+		respondCmd := Command{
+			Kind: "respond", Connection: hello.Connection, Instance: opened.Instance,
+			Revision: 2, RequestID: "respond-chain-1", PresentationID: presented.PresentationID,
+			Choice: "ok",
+		}
+		first := serviceCommand(t, ctx, runtime, respondCmd)
+		if first.Error != nil || first.Response == nil || first.Response.Service != nil {
+			t.Fatalf("respond first reply exposed chained passkey request: %+v", first)
+		}
+		if raw, _ := json.Marshal(first); strings.Contains(string(raw), challenge) {
+			t.Fatalf("respond first reply leaked challenge: %s", raw)
+		}
+		replay := serviceCommand(t, ctx, runtime, respondCmd)
+		if replay.Error != nil || replay.Response == nil || replay.Response.Service != nil {
+			t.Fatalf("respond replay exposed chained passkey request: %+v", replay)
+		}
+		if raw, _ := json.Marshal(replay); strings.Contains(string(raw), challenge) {
+			t.Fatalf("respond replay leaked challenge: %s", raw)
+		}
+		respondCmd.Kind = "complete"
+		refused := serviceCommand(t, ctx, runtime, respondCmd)
+		if refused.Error == nil || refused.Error.Code != "invalid_request" || refused.ServiceID != "" || refused.Response.Service != nil {
+			t.Fatalf("respond chained passkey was not refused with invalid_request: %+v", refused)
 		}
 	})
 }
