@@ -77,6 +77,7 @@ func TestAndroidMapComponentOperations(t *testing.T) {
 	fixtures := []struct{ name, source string }{
 		{"Extensions.java", string(source)},
 		{"ExtensionHost.java", "package dev.gofastr.nativeui; final class ExtensionHost {}"},
+		{"Log.java", "package android.util; public final class Log { public static int w(String tag, String message, Throwable error) { return 0; } }"},
 		{"View.java", "package android.view; public class View {}"},
 		{"JSONObject.java", "package org.json; public class JSONObject {}"},
 	}
