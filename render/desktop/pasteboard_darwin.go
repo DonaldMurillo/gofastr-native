@@ -24,6 +24,9 @@ var (
 	selDataWithBytes      = objc.RegisterName("dataWithBytes:length:")
 	selNewAutoreleasePool = objc.RegisterName("new")
 	selDrainPool          = objc.RegisterName("drain")
+	selPasteboardWithName = objc.RegisterName("pasteboardWithName:")
+	selPasteboardChange   = objc.RegisterName("changeCount")
+	selPasteboardClear    = objc.RegisterName("clearContents")
 
 	// The system Pasteboard Manager API is not thread safe.
 	darwinPasteboardMu sync.Mutex
@@ -129,11 +132,20 @@ func (name darwinPasteboard) writeText(ctx context.Context, text string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if text == "" {
+			// AppKit's clear removes the published items and their declared types.
+			pasteboard := objc.ID(objc.GetClass("NSPasteboard")).Send(selPasteboardWithName, axString(string(name)))
+			if pasteboard == 0 {
+				return errors.New("could not open the pasteboard")
+			}
+			before := objc.Send[int](pasteboard, selPasteboardChange)
+			if objc.Send[int](pasteboard, selPasteboardClear) == before {
+				return errors.New("could not clear the pasteboard")
+			}
+			return nil
+		}
 		if api.clear(board) != 0 {
 			return errors.New("could not clear the pasteboard")
-		}
-		if text == "" {
-			return nil
 		}
 		data := objc.ID(objc.GetClass("NSData")).Send(selDataWithBytes, unsafe.StringData(text), len(text))
 		runtime.KeepAlive(text)

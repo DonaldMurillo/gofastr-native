@@ -153,7 +153,14 @@ func TestDarwinMacServiceClipboardNeverInfersPasteboardType(t *testing.T) {
 		}
 	}
 
-	if got := write(""); got.Status != nativeui.EffectCompleted || board.Send(objc.RegisterName("types")).Send(selCount) != 0 {
-		t.Fatalf("clear did not leave the pasteboard empty: %+v", got)
+	if got := write(""); got.Status != nativeui.EffectCompleted {
+		t.Fatalf("clear did not complete: %s", got.Status)
+	}
+	items := board.Send(objc.RegisterName("pasteboardItems"))
+	if count := objc.Send[uint](items, selCount); count != 0 {
+		t.Fatalf("clear left %d pasteboard items", count)
+	}
+	if got := read(); got.Status != nativeui.EffectFailed || got.Clipboard != nil {
+		t.Fatalf("clear left readable clipboard text: status=%s, payload=%t", got.Status, got.Clipboard != nil)
 	}
 }
