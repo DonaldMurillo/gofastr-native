@@ -380,7 +380,6 @@ final class MobileProgressView: UIStackView {
     private let titleLabel = UILabel()
     private let detailLabel = UILabel()
     private let progressBar = UIProgressView(progressViewStyle: .default)
-    private let spinner = UIActivityIndicatorView(style: .medium)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -410,13 +409,8 @@ final class MobileProgressView: UIStackView {
         detailLabel.setContentHuggingPriority(.required, for: .horizontal)
         detailLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        spinner.hidesWhenStopped = true
-        spinner.isAccessibilityElement = false
-        spinner.isHidden = true
-
         headerRow.addArrangedSubview(titleLabel)
         headerRow.addArrangedSubview(detailLabel)
-        headerRow.addArrangedSubview(spinner)
         addArrangedSubview(headerRow)
 
         progressBar.isAccessibilityElement = false
@@ -425,16 +419,11 @@ final class MobileProgressView: UIStackView {
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    deinit {
-        spinner.stopAnimating()
-    }
-
     var currentProgress: MobileProgress? { model }
 
     func update(_ progress: MobileProgress?, animated: Bool = false) {
         model = progress
         guard let progress else {
-            stop()
             isHidden = true
             accessibilityLabel = nil
             accessibilityValue = nil
@@ -445,19 +434,6 @@ final class MobileProgressView: UIStackView {
         detailLabel.text = progress.detailText
         accessibilityLabel = progress.label
         accessibilityValue = progress.accessibilityValueText
-        if progress.isIndeterminate {
-            progressBar.isHidden = true
-            spinner.isHidden = false
-            if !spinner.isAnimating { spinner.startAnimating() }
-        } else {
-            spinner.stopAnimating()
-            spinner.isHidden = true
-            progressBar.isHidden = false
-            progressBar.setProgress(progress.clampedFraction, animated: animated)
-        }
-    }
-
-    func stop() {
-        spinner.stopAnimating()
+        progressBar.setProgress(progress.clampedFraction, animated: animated)
     }
 }

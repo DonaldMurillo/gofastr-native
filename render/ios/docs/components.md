@@ -22,9 +22,8 @@ automatic re-masking on resign-active/background/leave, clearing on accepted
 action or leave/unmount, and nil accessibility value/hint), `slider/v1`
 (stepped `UISlider` with exact integer snapping, live value readout, VoiceOver
 increment/decrement by `step`, and disabled/busy/modal gating), and
-`progress/v1` (`UIProgressView` clamped `0.0...1.0` and `UIActivityIndicatorView`
-for indeterminate state, updated in place across refreshes without rebuilding
-unchanged navigation actions or leaking spinner animations on unmount).
+`progress/v1` (`UIProgressView` clamped to `0.0...1.0` and updated in place
+across refreshes while retaining unchanged navigation actions).
 Date/time use a POSIX locale, Gregorian calendar, and fixed GMT formatter solely
 to encode calendar strings (`yyyy-MM-dd` / `HH:mm`), not timestamps, timezones,
 or notifications. Empty dates/times have explicit Set and optional Clear buttons;

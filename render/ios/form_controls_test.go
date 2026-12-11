@@ -210,7 +210,9 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`MobileNumberTextField(field`, `MobileSecureTextControl(field)`, `MobileSliderControl(field)`, `MobileProgressView()`,
 			`slider.configure(field, enabled: field.disabled != true && !modalOrBusy)`,
 			`else if self.screen.progress != nil { self.refreshProgress() }`,
-			`progressView?.stop()`, `progressView?.update(model.progress, animated: true)`,
+			`progressView?.update(model.progress, animated: true)`,
+			`reply.error == nil || reply.response != nil`,
+			`host.negotiatedCapabilities ?? Set`,
 		},
 		"GofastrFormControls.swift": {
 			`final class MobileNumberTextField: UITextField`,
@@ -228,8 +230,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`override func accessibilityIncrement()`, `override func accessibilityDecrement()`,
 			`final class MobileSliderControl: UIStackView`,
 			`final class MobileProgressView: UIStackView`,
-			`UIProgressView(progressViewStyle: .default)`, `UIActivityIndicatorView(style: .medium)`,
-			`spinner.stopAnimating()`, `"native.progress"`,
+			`UIProgressView(progressViewStyle: .default)`, `"native.progress"`,
 		},
 	}, "%s lost form/progress control contract")
 }
@@ -266,10 +267,8 @@ func exerciseUIKitFormAndProgressControls() throws {
     progressView.update(MobileProgress(label: "Files copied", value: 2, max: 4), animated: false)
     precondition(progressView.accessibilityLabel == "Files copied")
     precondition(progressView.accessibilityValue == "50%, 2 of 4")
-    progressView.update(MobileProgress(label: "Working", value: 0, max: 0, indeterminate: true), animated: false)
-    precondition(progressView.accessibilityValue == "In progress")
     progressView.update(nil, animated: false)
-    progressView.stop()
+    precondition(progressView.isHidden)
 }
 `
 
@@ -368,6 +367,14 @@ enum FormControlsChecks {
         precondition(secureStore.clearAccepted(firstSnapshot).isEmpty)
         precondition(secureStore.value(for: "token") == "second secret")
 
+        let composed = "\u{00E9}", decomposed = "e\u{0301}"
+        secureStore.setValue(composed, for: "token")
+        let composedSnapshot = secureStore.snapshotForAction()
+        secureStore.setValue(decomposed, for: "token")
+        let decomposedInput = secureStore.actionValues(merging: [:], snapshot: secureStore.snapshotForAction())
+        precondition(Array(decomposedInput["token"]!.utf8) == Array(decomposed.utf8))
+        precondition(secureStore.clearAccepted(composedSnapshot).isEmpty)
+
         // Screen leave/unmount clears all volatile secrets and re-masks
         _ = secureStore.toggleMask(for: "token")
         secureStore.clearAll()
@@ -410,11 +417,11 @@ enum FormControlsChecks {
         precondition(wideRange.incremented(from: -32768) == 32767)
         precondition(wideRange.decremented(from: 32767) == -32768)
 
-        // 4. Real Go-marshaled Gallery progress screen + clamping & indeterminate transitions
+        // 4. Real Go-marshaled Gallery progress screen + clamping
         let initialProgress = fixtures.progressInitial.screen!.progress!
         let advancedProgress = fixtures.progressAdvanced.screen!.progress!
         precondition(initialProgress == MobileProgress(label: "Files copied", value: 0, max: 4))
-        precondition(!initialProgress.isIndeterminate && initialProgress.clampedFraction == 0.0 && initialProgress.percentage == 0)
+        precondition(initialProgress.clampedFraction == 0.0 && initialProgress.percentage == 0)
         precondition(advancedProgress == MobileProgress(label: "Files copied", value: 1, max: 4))
         precondition(advancedProgress.clampedFraction == 0.25 && advancedProgress.percentage == 25)
         precondition(advancedProgress.accessibilityValueText == "25%, 1 of 4")
@@ -423,10 +430,6 @@ enum FormControlsChecks {
         precondition(belowZero.clampedValue == 0 && belowZero.clampedFraction == 0.0)
         let aboveMax = MobileProgress(label: "Copy", value: 9, max: 4)
         precondition(aboveMax.clampedValue == 4 && aboveMax.clampedFraction == 1.0 && aboveMax.percentage == 100)
-        let indeterminateFlag = MobileProgress(label: "Syncing", value: 2, max: 4, indeterminate: true)
-        precondition(indeterminateFlag.isIndeterminate && indeterminateFlag.clampedFraction == 0.0 && indeterminateFlag.accessibilityValueText == "In progress")
-        let zeroMax = MobileProgress(label: "Waiting", value: 0, max: 0)
-        precondition(zeroMax.isIndeterminate && zeroMax.detailText == "In progress")
 
         // 5. Legacy hello capability downgrade
         let baseCaps = [
@@ -459,3 +462,101 @@ enum FormControlsChecks {
     }
 }
 `
+
+func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
+	runUIKitCatalystChecks(t, `
+import UIKit
+
+private final class FormBackend {
+    let rejectsAction: Bool
+    private let lock = NSLock()
+    private var submitted: String?
+    private var completed = false
+
+    init(rejectsAction: Bool) { self.rejectsAction = rejectsAction }
+    var token: String? { lock.withLock { submitted } }
+    var readOutcome: Bool { lock.withLock { completed } }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        switch request["kind"] as? String {
+        case "action":
+            lock.withLock { submitted = (request["values"] as? [String: String])?["token"] }
+            if rejectsAction {
+                return #"{"version":1,"error":{"code":"validation","message":"Choose an allowed value."}}"#
+            }
+            return #"{"version":1,"response":{"version":1},"error":{"code":"unknown","message":"The outcome is unconfirmed."}}"#
+        case "complete":
+            lock.withLock { completed = true }
+            return #"{"version":1,"response":{"version":1},"error":{"code":"unknown","message":"The outcome is unconfirmed."}}"#
+        default:
+            return #"{"version":1}"#
+        }
+    }
+}
+
+@main
+enum FormSettlementChecks {
+    static func wait(_ message: String, for ready: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !ready() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(ready(), message)
+    }
+
+    static func secureControl(in view: UIView) -> MobileSecureTextControl? {
+        if let match = view as? MobileSecureTextControl { return match }
+        return view.subviews.lazy.compactMap { secureControl(in: $0) }.first
+    }
+
+    static func main() throws {
+        for rejects in [false, true] {
+            let wire = FormBackend(rejectsAction: rejects)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/editor" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: wire.command))
+            let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+                {"version":1,"instance":"editor","screen":{"route":"/editor","title":"Editor",
+                "form":{"fields":[{"key":"token","label":"Token","kind":"secure-text","value":""}]},
+                "actions":[{"id":"save","label":"Save","primary":true,"commit":true}]}}
+                """#.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            controller.loadViewIfNeeded()
+            let control = secureControl(in: controller.view)!
+            let secret = "e\u{0301}"
+            control.inputField.text = secret
+            control.inputField.sendActions(for: .editingChanged)
+            controller.perform("save")
+            wait("Action did not send the entered bytes") { wire.token?.utf8.elementsEqual(secret.utf8) == true }
+            if rejects {
+                wait("A rejected action did not return to editing") { !controller.navigationBlocked }
+                precondition(control.inputField.text?.utf8.elementsEqual(secret.utf8) == true)
+                precondition(!wire.readOutcome)
+            } else {
+                wait("An admitted unknown outcome did not clear the secret") {
+                    wire.readOutcome && control.inputField.text?.isEmpty == true
+                }
+            }
+        }
+
+        let target = #"{"version":1,"screen":{"route":"/progress","title":"Progress","requires":[{"capability":"progress/v1"}]}}"#
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in target }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                let hello = request["hello"] as! [String: Any]
+                let capabilities = hello["capabilities"] as! [String: String]
+                if capabilities["progress/v1"] != nil {
+                    return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid capability \"progress/v1\""}}"#
+                }
+                return #"{"version":1,"connection":"accepted"}"#
+            }))
+        var connected = false
+        host.connect { result in
+            if case .success(let reply) = result, reply.connection == "accepted" { connected = true }
+        }
+        wait("Legacy hello did not settle") { connected }
+        precondition(MobileResponse.routeScreen(from: target, available: ["progress/v1"]) != nil)
+        precondition(MobileResponse.routeScreen(from: target, available: host.negotiatedCapabilities!) == nil)
+    }
+}
+`)
+}

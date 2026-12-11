@@ -758,9 +758,8 @@ The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
 UIKit renders determinate progress with `UIProgressView` (clamped `0.0...1.0`)
-and indeterminate state with `UIActivityIndicatorView`, updating in place across
-action refreshes without replacing unchanged toolbar buttons or leaking spinner
-animations on unmount.
+and updates in place across action refreshes while retaining unchanged
+toolbar buttons.
 The Win32 private-desktop fixture checked keyboard focus and read the bar's
 name, control type, current value, range and read-only state through Windows
 UI Automation at zero, after an action and at completion. The Win32 bar skips
