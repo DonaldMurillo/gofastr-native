@@ -87,10 +87,10 @@ selected item beside the list rather than pushed over it.
 | Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
 | `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
-| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. |
+| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. With `List.Grid` (`grid/v1`), up to 128 equal-width tiles lay out in row-major order, clamping columns to the pane width on resize, with single/multi selection, arrow-key and Home/End focus movement, Return/click activation, explicit tile actions, and stable-ID focus preservation. |
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
-| `Text` | Read-only `NSTextView` |
+| `Text`, `RichText` | Read-only `NSTextView`. `Screen.RichText` (`rich-text/v1`) renders literal UTF-8 spans with bold system font runs, automatic link detection disabled, unchanged re-bind skipping, and clamped selection preserved across in-place refreshes. |
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
@@ -278,7 +278,7 @@ Bindings live inside the app window.
 
 ### Opt-in collection grids
 
-Win32 and Windows GPU advertise `grid/v1`. Set
+AppKit, Win32 and Windows GPU advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile

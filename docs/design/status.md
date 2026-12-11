@@ -1190,9 +1190,11 @@ under them.
 
 ### Read-only rich text
 
-Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
-optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
-reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+AppKit, Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text
+with optional bold spans. In the Gallery, **Controls → Rich text → Switch
+hours** reloads the notice in place. See the
+[rich text contract](component-contracts.md#read-only-rich-text) and
+[AppKit status](#macos-native-renderer-appkit).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -1560,6 +1562,27 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+AppKit also advertises `grid/v1` and `rich-text/v1`. Opt-in collection grids
+(`List.Grid`, `GofastrMacGrid.swift`) lay out up to 128 equal-width tiles in
+row-major order inside a scrollable container, clamping columns (1–6) to pane
+width on resize, with title/subtitle/badge content, header/footer and empty
+states, single and multi selection synced into screen action values, removed
+and disabled ID pruning on refresh, arrow-key and Home/End focus movement
+skipping disabled tiles, click/Return activation, explicit tile actions,
+accessible tile labels and descriptions, stable-ID focus restoration across
+refreshes and reflows, and busy/modal interaction gating. Read-only rich text
+(`Screen.RichText`, `GofastrMacRichText.swift`) decodes literal UTF-8 spans
+safely (skipping malformed entries), applies bold system font runs across
+coalesced UTF-16 ranges without interpreting HTML or Markdown, mounts a
+read-only selectable `NSTextView` with automatic link and data detection
+disabled, skips redundant re-binds on unchanged spans, and restores clamped
+selection across in-place refreshes.
+Checked in `TestRendererCompilesAndDecides`, `TestAppKitGalleryGridAndRichTextNegotiation`,
+and `cmd/gofastr-native` `TestInspect*` against Go-marshaled Gallery
+`/lists/grid` and `/gallery/rich-text` screens on Apple silicon macOS.
+NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
+Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

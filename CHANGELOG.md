@@ -12,6 +12,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- AppKit (`render/macos`) advertises `grid/v1` and `rich-text/v1`. Opt-in
+  collection grids (`List.Grid`) render up to 128 equal-width tiles in
+  row-major order with responsive column clamping, single/multi selection
+  synced to screen actions, keyboard arrow navigation, tile actions, and
+  stable-ID focus preservation across refreshes and reflows. Read-only rich
+  text (`Screen.RichText`) renders literal UTF-8 spans with bold system font
+  runs in a selectable `NSTextView` with automatic link detection disabled and
+  clamped selection preserved across in-place refreshes. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit) and
+  [component contracts](docs/design/component-contracts.md#read-only-rich-text).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
