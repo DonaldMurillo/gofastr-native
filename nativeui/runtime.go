@@ -163,24 +163,33 @@ func NewRuntime(app *App, options RuntimeOptions) (*Runtime, error) {
 
 // CommandJSON is the bounded gomobile boundary for built-in screen services.
 func (runtime *Runtime) CommandJSON(ctx context.Context, encoded string) (string, error) {
+	reply, err := runtime.HandleJSON(ctx, encoded)
+	if err != nil {
+		return "", err
+	}
+	result, err := json.Marshal(reply)
+	return string(result), err
+}
+
+// HandleJSON validates and executes a wire command for adapters that compose
+// their own presentation with the reply.
+func (runtime *Runtime) HandleJSON(ctx context.Context, encoded string) (Reply, error) {
 	if len(encoded) > 8<<20 {
 		runtime.emitInvalid(time.Now())
-		return "", errors.New("nativeui: command is too large")
+		return Reply{}, errors.New("nativeui: command is too large")
 	}
 	var command Command
 	decoder := json.NewDecoder(strings.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&command); err != nil {
 		runtime.emitInvalid(time.Now())
-		return "", errors.New("nativeui: invalid command")
+		return Reply{}, errors.New("nativeui: invalid command")
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		runtime.emitInvalid(time.Now())
-		return "", errors.New("nativeui: expected one command")
+		return Reply{}, errors.New("nativeui: expected one command")
 	}
-	reply := runtime.Handle(ctx, command)
-	result, err := json.Marshal(reply)
-	return string(result), err
+	return runtime.Handle(ctx, command), nil
 }
 
 // Handle executes one local command. Repeated action IDs never execute twice
@@ -296,7 +305,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		runtime.lockConnection(command.Connection)
 		return reply
 	}
-	if command.Kind == "open" {
+	if command.Kind == "open" || command.Kind == "open-collection" {
 		return runtime.open(ctx, command, connection.contract, reply)
 	}
 	if command.Kind == "disconnect" {
@@ -438,6 +447,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 }
 
 func (runtime *Runtime) open(ctx context.Context, command Command, contract Contract, reply Reply) Reply {
+	collectionOnly := command.Kind == "open-collection"
 	runtime.mu.Lock()
 	privacyGeneration := runtime.privacyGeneration
 	runtime.mu.Unlock()
@@ -449,6 +459,16 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	if err := contract.Check(screen.Requires); err != nil {
 		runtime.noteRefused(ctx, contract, screen.Requires)
 		reply.Error = commandFailure("unsupported", err.Error())
+		return reply
+	}
+	if collectionOnly && (screen.List == nil || screen.Form != nil) {
+		// The renderer can navigate to the route after accepting the read.
+		// A collection read never creates an editor or claims its draft.
+		reply.Instance = ""
+		reply.Screen = &Screen{Route: screen.Route}
+		if screen.Form != nil {
+			reply.Screen.Form = &Form{}
+		}
 		return reply
 	}
 	reply.Instance = runtimeID()
@@ -491,6 +511,15 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		}
 	}
 	runtime.sessions[reply.Instance] = session
+	reply.Screen, reply.Editor = &screen, runtime.editorState(session)
+	if screen.Live != nil {
+		reply.DataVersion = screen.Live.Version
+	}
+	if collectionOnly {
+		// A pending collection read leaves other sessions active. The client
+		// closes either the old instance on commit or the unused replacement.
+		return reply
+	}
 	for id, previous := range runtime.sessions {
 		if previous == session {
 			continue
@@ -504,10 +533,6 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 			previous.watchRetired = true
 		}
 		previous.mu.Unlock()
-	}
-	reply.Screen, reply.Editor = &screen, runtime.editorState(session)
-	if screen.Live != nil {
-		reply.DataVersion = screen.Live.Version
 	}
 	return reply
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
+	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -17,6 +19,11 @@ type actionRequest struct {
 	Route  string            `json:"route"`
 	Action string            `json:"action"`
 	Values map[string]string `json:"values"`
+}
+
+type collectionActions struct {
+	HTML          render.HTML `json:"html"`
+	DefaultAction string      `json:"defaultAction,omitempty"`
 }
 
 func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.Request) {
@@ -42,13 +49,29 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 			writeFailure(writer, http.StatusRequestEntityTooLarge, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid or oversized mobile command."})
 			return
 		}
-		response, err := renderer.runtime.CommandJSON(request.Context(), string(encoded))
+		reply, err := renderer.runtime.HandleJSON(request.Context(), string(encoded))
+		if err != nil {
+			writeFailure(writer, http.StatusBadRequest, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid mobile command."})
+			return
+		}
+		response := struct {
+			nativeui.Reply
+			CollectionActions *collectionActions `json:"collectionActions,omitempty"`
+		}{Reply: reply}
+		if screen := reply.Screen; screen != nil && screen.List != nil {
+			page, overflow, defaultAction := renderer.pageActions(*screen)
+			response.CollectionActions = &collectionActions{
+				HTML:          mobileui.NavigationBar(page, headerOverflow(*screen, overflow)) + mobileui.FloatingAction(page),
+				DefaultAction: defaultAction,
+			}
+		}
+		body, err := json.Marshal(response)
 		if err != nil {
 			writeFailure(writer, http.StatusBadRequest, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid mobile command."})
 			return
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(writer, response)
+		_, _ = writer.Write(body)
 		return
 	}
 	input, err := readAction(request)

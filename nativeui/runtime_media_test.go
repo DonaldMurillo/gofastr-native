@@ -8,6 +8,15 @@ import (
 )
 
 func TestRuntimeScreenRefreshLeavesDestinationDraftOwnerIntact(t *testing.T) {
+	for _, command := range []string{"render-screen", "open-collection"} {
+		t.Run(command, func(t *testing.T) {
+			testRuntimeRefreshLeavesDestinationDraftOwnerIntact(t, command)
+		})
+	}
+}
+
+func testRuntimeRefreshLeavesDestinationDraftOwnerIntact(t *testing.T, kind string) {
+	t.Helper()
 	store, err := behavior.NewFileDraftStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -20,6 +29,9 @@ func TestRuntimeScreenRefreshLeavesDestinationDraftOwnerIntact(t *testing.T) {
 	app, err := New("/source",
 		Route{Path: "/source", Screen: func(ctx context.Context, request Request) (Screen, error) {
 			if openDestination == nil {
+				if kind == "open-collection" {
+					return Screen{Title: "Source", List: &List{Rows: []Row{{ID: "note", Title: "Note", Destination: "/destination"}}}}, nil
+				}
 				return Screen{Title: "Source", Text: "Read only"}, nil
 			}
 			openDestination()
@@ -51,15 +63,21 @@ func TestRuntimeScreenRefreshLeavesDestinationDraftOwnerIntact(t *testing.T) {
 		// The destination wins while the source refresh is still rendering.
 		destination = call(Command{Kind: "open", Connection: connected.Connection, Route: "/destination"})
 	}
-	refreshed := call(Command{Kind: "render-screen", Connection: connected.Connection, Instance: source.Instance})
-	if refreshed.Instance != source.Instance || refreshed.Editor != nil || refreshed.Screen == nil ||
-		refreshed.Screen.Form == nil || refreshed.Screen.Form.Draft != nil || len(refreshed.Screen.Form.Fields) != 0 {
-		t.Fatalf("refresh must identify the editor without opening or exposing it: %+v", refreshed)
+	refresh := Command{Kind: kind, Connection: connected.Connection, Instance: source.Instance}
+	wantInstance := source.Instance
+	if kind == "open-collection" {
+		refresh.Instance, refresh.Route = "", "/source"
+		wantInstance = ""
 	}
+	refreshed := call(refresh)
 	shot := call(Command{Kind: "checkpoint", Connection: connected.Connection, Instance: destination.Instance,
 		Revision: 1, Values: map[string]string{"title": "New draft"}})
 	if shot.Editor == nil || !shot.Editor.DraftStored || shot.Editor.Values["title"] != "New draft" {
 		t.Fatalf("destination retained its draft ownership but could not store its draft: %+v", shot.Editor)
+	}
+	if refreshed.Instance != wantInstance || refreshed.Editor != nil || refreshed.Screen == nil ||
+		refreshed.Screen.Form == nil || refreshed.Screen.Form.Draft != nil || len(refreshed.Screen.Form.Fields) != 0 {
+		t.Fatalf("refresh must identify the editor without opening or exposing it: %+v", refreshed)
 	}
 }
 
