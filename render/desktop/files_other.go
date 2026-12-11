@@ -2,6 +2,6 @@
 
 package desktop
 
-func platformFileDialog() fileDialog { return nil }
+func platformFileDialogs() fileDialogs { return fileDialogs{} }
 
 func platformFileDropsAvailable() bool { return false }
