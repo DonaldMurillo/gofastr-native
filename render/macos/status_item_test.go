@@ -72,6 +72,7 @@ final class FakeStatusBarHost: MacStatusBarHost {
     }
 
     func removeStatusItem(_ item: MacStatusItemHandle) {
+        expect(Thread.isMainThread, "status item removal runs on the main thread")
         guard let fake = item as? FakeStatusItemHandle else { return }
         fake.removed = true
         removed.append(fake)
@@ -194,16 +195,25 @@ func checkStatusItemLifecycle(in dir: URL) throws {
     blankController.install(appName: "Bad\u{0}Title")
     expect(invalidHost.created.isEmpty, "blank or control-character app names do not install a status item")
 
-    // Stop removes the status item cleanly and is idempotent.
+    // The host can wait on a worker running stop without servicing AppKit.
     let stopHost = FakeStatusBarHost()
-    let simpleBackend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+    let log = FileWireLog()
+    let simpleBackend = GofastrMacBackend(start: { _ in }, stop: { log.record(["kind": "stop"]) }, root: { "/" }, command: { raw in
         let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        log.record(input)
         func reply(_ fields: [String: Any]) throws -> String {
             String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
         }
         switch input["kind"] as? String {
         case "hello": return try reply(["connection": "c1"])
-        case "open": return try reply(["instance": "i1", "screen": ["route": "/", "title": "Home"]])
+        case "open":
+            return try reply(["instance": "i1", "screen": [
+                "route": "/", "title": "Home", "actions": [["id": "run", "label": "Run"]],
+                "form": ["fields": [
+                    ["key": "pinned", "label": "Pinned", "value": "", "kind": "toggle"],
+                    ["key": "locked", "label": "Locked", "value": "", "kind": "toggle", "disabled": true],
+                ]],
+            ]])
         default: return try reply([:])
         }
     })
@@ -223,14 +233,28 @@ func checkStatusItemLifecycle(in dir: URL) throws {
            "status item sets plain title, tooltip and accessibility label")
     expect(handle.menu?.autoenablesItems == false, "status item menu manages enabled state explicitly")
     let heldShow = statusMenuItem(handle.menu!, title: "Show GoFastr Notes")!
-    stopWindow.orderOut(nil)
-    stopRenderer.stop()
-    stopRenderer.stop()
-    expect(stopHost.removed.count == 1 && handle.removed && handle.menu == nil,
-           "stop removes status item cleanly once")
+    let heldAction = statusMenuItem(handle.menu!, title: "Run")!
+    let heldClose = statusMenuItem(handle.menu!, title: "Close GoFastr Notes")!
+    expect(heldShow.isEnabled && heldAction.isEnabled && heldClose.isEnabled, "menu is ready before stop")
+    let stopped = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        stopRenderer.stop()
+        stopped.signal()
+    }
+    expect(stopped.wait(timeout: .now() + 3) == .success, "worker stop returns while the main thread waits")
+    expect(log.matching("stop").count == 1, "worker stop shuts down the backend before returning")
+    expect(!handle.removed && handle.menu != nil, "AppKit cleanup waits for the main thread")
     let activatesBefore = stopHost.activateCount
     invokeStatusMenuItem(heldShow)
-    expect(stopHost.activateCount == activatesBefore, "held menu item after uninstall does nothing")
+    invokeStatusMenuItem(heldAction)
+    invokeStatusMenuItem(heldClose)
+    expect(stopHost.activateCount == activatesBefore && stopWindow.isVisible,
+           "held Show, screen action and Close are refused before queued cleanup")
+    awaitUI("worker stop removes the status item on the main thread") { handle.removed && handle.menu == nil }
+    expect(log.matching("action").isEmpty, "held action does not reach the backend after stop")
+    stopRenderer.stop()
+    expect(stopHost.removed.count == 1, "repeated stop removes the status item only once")
+    stopWindow.orderOut(nil)
 
     // Deinit removes the status item cleanly even if stop() was not called.
     let deinitHost = FakeStatusBarHost()
@@ -257,6 +281,7 @@ func checkStatusItemLifecycle(in dir: URL) throws {
     awaitUI("clean close removes status item and terminates") {
         closeHost.removed.count == 1 && terminated == 1 && !closeWindow.isVisible
     }
+    expect(log.matching("leave").isEmpty, "untouched empty toggles do not make Close check for a draft")
     closeRenderer.stop()
 }
 
@@ -265,7 +290,6 @@ func checkStatusItemMenuSyncAndGating(in dir: URL) throws {
     let releaseSlow = DispatchSemaphore(value: 0)
     let host = FakeStatusBarHost()
     var actionsByRequest: [String: String] = [:]
-    var savedPayloads: [[String: String]] = []
     var slowReleased = false
     func json(_ object: [String: Any]) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
@@ -307,6 +331,8 @@ func checkStatusItemMenuSyncAndGating(in dir: URL) throws {
             "fields": [
                 ["key": "title", "label": "Title", "value": "Initial Title", "kind": "text", "style": "title"],
                 ["key": "body", "label": "Body", "value": "Initial Body", "kind": "multiline"],
+                ["key": "pinned", "label": "Pinned", "value": "", "kind": "toggle", "style": "detail"],
+                ["key": "locked", "label": "Locked", "value": "", "kind": "toggle", "style": "detail", "disabled": true],
             ],
         ],
     ]
@@ -348,9 +374,6 @@ func checkStatusItemMenuSyncAndGating(in dir: URL) throws {
         case "action":
             let action = input["action"] as! String
             actionsByRequest[request] = action
-            if action == "save", let values = input["values"] as? [String: String] {
-                savedPayloads.append(values)
-            }
             return try reply()
         case "complete":
             guard let action = actionsByRequest[request] else {
@@ -433,6 +456,11 @@ func checkStatusItemMenuSyncAndGating(in dir: URL) throws {
     // Draft preservation + hidden window restore on eligible screen action.
     let titleField = mediaViews(NSTextField.self, in: detailPane.view).first { $0.identifier?.rawValue == "title" }!
     let bodyView = mediaViews(MacTextView.self, in: detailPane.view).first!
+    let toggles = mediaViews(NSSwitch.self, in: detailPane.view)
+    let pinned = toggles.first { $0.identifier?.rawValue == "pinned" }!
+    let locked = toggles.first { $0.identifier?.rawValue == "locked" }!
+    expect(pinned.state == .off && pinned.isEnabled && locked.state == .off && !locked.isEnabled,
+           "empty toggles display off")
     // Update control values directly (without firing change notifications) to verify
     // live form control reads happen before activation/dispatch.
     titleField.stringValue = "Edited Title Before Save"
@@ -460,15 +488,20 @@ func checkStatusItemMenuSyncAndGating(in dir: URL) throws {
     let activatesBeforeSave = host.activateCount
     invokeStatusMenuItem(statusMenuItem(menu, title: "Save Note")!)
     awaitUI("status-item Save Note dispatches with live form values and settles") {
-        savedPayloads.count == 1 && statusMenuItem(menu, title: "Slow Action")?.isEnabled == true
+        log.matching("action").count == 1 && statusMenuItem(menu, title: "Slow Action")?.isEnabled == true
     }
     expect(host.activateCount == activatesBeforeSave + 1 && window.isVisible,
            "eligible screen action restores and activates the window")
-    expect(savedPayloads[0]["title"] == "Edited Title Before Save" &&
-           savedPayloads[0]["body"] == "Edited Body Line 1\nLine 2",
+    let savedValues = log.matching("action").first?["values"] as? [String: String]
+    expect(savedValues?["title"] == "Edited Title Before Save" &&
+           savedValues?["body"] == "Edited Body Line 1\nLine 2",
            "status-item action reads current form control values before dispatch")
+    expect(savedValues?["pinned"] == "" && savedValues?["locked"] == "",
+           "status-item action preserves the wire values of untouched enabled and disabled toggles")
 
     // Busy gating: trigger Slow Action and verify menu items disable & refuse clicks while busy.
+    pinned.state = .on
+    expect(NSApp.sendAction(pinned.action!, to: pinned.target, from: pinned), "toggle reports an actual edit")
     let saveItemBeforeBusy = statusMenuItem(menu, title: "Save Note")!
     let actionsBeforeSlow = log.matching("action").count
     invokeStatusMenuItem(statusMenuItem(menu, title: "Slow Action")!)
@@ -478,6 +511,9 @@ func checkStatusItemMenuSyncAndGating(in dir: URL) throws {
             statusMenuItem(menu, title: "Close Notes")?.isEnabled == false &&
             statusMenuItem(menu, title: "Show Notes")?.isEnabled == true
     }
+    let slowValues = log.matching("action").last?["values"] as? [String: String]
+    expect(slowValues?["pinned"] == "true" && slowValues?["locked"] == "",
+           "status-item action sends an edited toggle and preserves the disabled toggle")
     let actionsBeforeBusyClick = log.matching("action").count
     invokeStatusMenuItem(statusMenuItem(menu, title: "Save Note")!)
     invokeStatusMenuItem(saveItemBeforeBusy)
@@ -702,6 +738,8 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
             "fields": [
                 ["key": "title", "label": "Title", "value": "", "kind": "text"],
                 ["key": "body", "label": "Body", "value": "", "kind": "multiline"],
+                ["key": "pinned", "label": "Pinned", "value": "", "kind": "toggle"],
+                ["key": "locked", "label": "Locked", "value": "", "kind": "toggle", "disabled": true],
             ],
             "draft": [
                 "key": "draft-main",
@@ -791,8 +829,9 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
 
     let titleField = mediaViews(NSTextField.self, in: window.contentView!).first { $0.identifier?.rawValue == "title" }!
     let bodyView = mediaViews(MacTextView.self, in: window.contentView!).first!
-    // Edit directly without change notifications to confirm Close reads live controls before windowShouldClose.
-    titleField.stringValue = "Important Unsaved Title"
+    // Change the active field editor and multiline view without sending notifications.
+    expect(window.makeFirstResponder(titleField), "title accepts the field editor")
+    titleField.currentEditor()!.string = "Important Unsaved Title"
     bodyView.string = "Do not silently discard"
 
     invokeStatusMenuItem(statusMenuItem(menu, title: "Close Drafts")!)
@@ -802,6 +841,9 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
             statusMenuItem(menu, title: "Close Drafts")?.isEnabled == false
     }
     expect(terminated == 0 && host.removed.isEmpty, "unsaved draft is not silently discarded on Close")
+    let leaveValues = log.matching("leave").first?["values"] as? [String: String]
+    expect(leaveValues == ["title": "Important Unsaved Title", "body": "Do not silently discard", "pinned": "", "locked": ""],
+           "status-item Close sends live text and preserves the wire values of untouched enabled and disabled toggles")
 
     // Clicking Keep Editing cancels close and keeps draft and status item intact.
     clickAlertButton("Keep Editing", in: window.attachedSheet!)
@@ -809,7 +851,8 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
         window.attachedSheet == nil && statusMenuItem(menu, title: "Close Drafts")?.isEnabled == true
     }
     expect(terminated == 0 && host.removed.isEmpty && window.isVisible &&
-           titleField.stringValue == "Important Unsaved Title" && bodyView.string == "Do not silently discard",
+           (titleField.currentEditor()?.string ?? titleField.stringValue) == "Important Unsaved Title" &&
+           bodyView.string == "Do not silently discard",
            "Keep Editing preserves draft, window and status item")
 
     // 2. Open a sheet with its own dirty draft and verify Close routes through sheet leave prompt too.
@@ -846,11 +889,4 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
     expect(leaveChoices == ["discard", "discard"], "both sheet and main drafts were explicitly confirmed before closing")
 }
 
-func checkStatusItem(in dir: URL) throws {
-    try checkStatusItemProjection()
-    try checkStatusItemLifecycle(in: dir)
-    try checkStatusItemMenuSyncAndGating(in: dir)
-    try checkStatusItemDynamicReplaceAndStale(in: dir)
-    try checkStatusItemCloseGuardsDrafts(in: dir)
-}
 `

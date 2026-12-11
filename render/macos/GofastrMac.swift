@@ -569,6 +569,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let isForeground: (NSWindow) -> Bool
     private let terminate: () -> Void
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
+    private let stopLock = NSLock()
+    private var stopping = false
+    private var stopRequested: Bool { stopLock.withLock { stopping } }
     private var window: NSWindow!
     private let split = NSSplitViewController()
     private let sidebar = MacSidebarController()
@@ -716,17 +719,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
-    /// Stops the backend. The host calls it when the app terminates.
+    /// Stops menu dispatch immediately and waits for the backend to stop.
+    /// A worker schedules AppKit cleanup on the main queue before it waits.
     public func stop() {
-        if Thread.isMainThread {
-            cancelWindowShare()
-            statusItem.uninstall()
-        } else {
-            DispatchQueue.main.sync {
-                self.cancelWindowShare()
-                self.statusItem.uninstall()
-            }
+        stopLock.withLock { stopping = true }
+        let cleanUp = {
+            self.cancelWindowShare()
+            self.statusItem.uninstall()
         }
+        // A host can wait for this worker on the main thread.
+        if Thread.isMainThread { cleanUp() } else { DispatchQueue.main.async { cleanUp() } }
         queue.sync { try? backend.stop() }
     }
 
@@ -2155,7 +2157,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private var canCloseWindow: Bool {
-        window != nil && !windowClosed && !closing && !busy && !previewActive && !hasModalPresentation
+        !stopRequested && window != nil && !windowClosed && !closing && !busy && !previewActive && !hasModalPresentation
     }
 
     private var canDispatchStatusItemActions: Bool {
@@ -2170,6 +2172,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func statusItemState() -> MacStatusItemState {
+        guard !stopRequested else { return .unavailable }
         let available = window != nil && !windowClosed && !closing
         let target = activeStatusItemTarget()
         let pane = target.map {
@@ -2189,9 +2192,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         statusItem.sync()
     }
 
-    private func syncLiveFormValues(in column: MacColumn) {
+    private func syncLiveFormTextEdits(in column: MacColumn) {
         guard let session = session(column), session.isForm,
-              let live = pane(session)?.currentFormValues() else { return }
+              let live = pane(session)?.takeLiveFormTextEdits() else { return }
         var updated = false
         for (key, value) in live where session.values[key] != value {
             session.values[key] = value
@@ -2213,15 +2216,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func showWindowFromStatusItem() {
-        guard window != nil, !windowClosed, !closing else { return }
+        guard !stopRequested, window != nil, !windowClosed, !closing else { return }
         activateWindowForStatusItem()
     }
 
     private func performStatusItemAction(_ token: MacStatusItemActionToken) {
         guard statusItem.isActionStillEligible(token), let window, !windowClosed else { return }
-        // Read live form control values before restoring or activating so
+        // Reconcile live text edits before restoring or activating so
         // unsaved edits in active controls are never lost.
-        syncLiveFormValues(in: token.pane.column)
+        syncLiveFormTextEdits(in: token.pane.column)
         guard statusItem.isActionStillEligible(token) else { return }
         activateWindowForStatusItem()
         guard !windowClosed, !window.isMiniaturized, window.isVisible,
@@ -2230,10 +2233,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func closeWindowFromStatusItem() {
-        guard let window, !windowClosed, !closing else { return }
-        syncLiveFormValues(in: .sheet)
-        syncLiveFormValues(in: .detail)
-        syncLiveFormValues(in: .content)
+        guard let window, canCloseWindow else { return }
+        syncLiveFormTextEdits(in: .sheet)
+        syncLiveFormTextEdits(in: .detail)
+        syncLiveFormTextEdits(in: .content)
         activateWindowForStatusItem()
         guard canCloseWindow else { return }
         if sheets.isEmpty {

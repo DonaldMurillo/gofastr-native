@@ -143,16 +143,20 @@ The AppKit renderer also registers a menu-bar item (`NSStatusItem`) through
 an injectable `MacStatusBarHost` seam (backed by `NSStatusBar.system` in
 production builds) using the app's plain title as its button title, tooltip
 and accessibility label, and removes it on renderer stop, main window close
-and teardown. **Show** deminiaturizes or unhides the main window, activates
+and teardown. `GofastrMacRenderer.stop()` disables menu dispatch immediately
+and waits for the backend to stop. When called from a worker, it queues
+AppKit cleanup on the main thread so a host can wait for the worker.
+**Show** deminiaturizes or unhides the main window, activates
 the app and focuses the frontmost window or active sheet/modal without
 discarding focus or drafts. Screen actions reflect the active front pane in
 the main window (the detail column when open, otherwise the content column),
 disable and refuse dispatch whenever the renderer is busy or a sheet,
 modal alert or leave prompt owns the window, re-validate route, pane identity
 and eligibility before activation and dispatch so stale menu clicks are
-refused, and read current form control values before dispatch. **Close**
-activates the window and routes through `performClose` / `windowShouldClose`
-so unsaved-draft leave prompts are always honored.
+refused, and reconcile in-progress text edits before dispatch. **Close**
+reconciles text edits before activating the window and routing through
+`performClose` / `windowShouldClose` so unsaved-draft leave prompts are honored.
+Both paths preserve untouched and disabled fields' wire values.
 
 ## Windows: Win32 controls
 
