@@ -10,28 +10,28 @@ import (
 // Command is a local renderer request. Connection and instance IDs are issued
 // by Runtime; caller revisions order buffer checkpoints, not repository writes.
 type Command struct {
-	Version         int                 `json:"version"`
-	Kind            string              `json:"kind"`
-	Connection      string              `json:"connection,omitempty"`
-	Instance        string              `json:"instance,omitempty"`
-	RequestID       string              `json:"requestId,omitempty"`
-	Route           string              `json:"route,omitempty"`
-	Action          string              `json:"action,omitempty"`
-	Values          map[string]string   `json:"values,omitempty"`
-	Revision        uint64              `json:"revision"`
-	Choice          string              `json:"choice,omitempty"`
-	Hello           *Hello              `json:"hello,omitempty"`
-	Receipt         *EffectReceipt      `json:"receipt,omitempty"`
-	PresentationID  string              `json:"presentationId,omitempty"`
-	Selected        []string            `json:"selected,omitempty"`
-	FileID          string              `json:"fileId,omitempty"`
-	FileResult      *FileResult         `json:"fileResult,omitempty"`
-	ServiceID       string              `json:"serviceId,omitempty"`
-	ServiceResult   *ServiceResult      `json:"serviceResult,omitempty"`
-	DataVersion     string              `json:"dataVersion,omitempty"`
-	Lifecycle       LifecycleState      `json:"lifecycle,omitempty"`
-	NetworkChange   *network.Result     `json:"networkChange,omitempty"`
-	BatteryChange   *deviceinfo.Battery `json:"batteryChange,omitempty"`
+	Version         int                     `json:"version"`
+	Kind            string                  `json:"kind"`
+	Connection      string                  `json:"connection,omitempty"`
+	Instance        string                  `json:"instance,omitempty"`
+	RequestID       string                  `json:"requestId,omitempty"`
+	Route           string                  `json:"route,omitempty"`
+	Action          string                  `json:"action,omitempty"`
+	Values          map[string]string       `json:"values,omitempty"`
+	Revision        uint64                  `json:"revision"`
+	Choice          string                  `json:"choice,omitempty"`
+	Hello           *Hello                  `json:"hello,omitempty"`
+	Receipt         *EffectReceipt          `json:"receipt,omitempty"`
+	PresentationID  string                  `json:"presentationId,omitempty"`
+	Selected        []string                `json:"selected,omitempty"`
+	FileID          string                  `json:"fileId,omitempty"`
+	FileResult      *FileResult             `json:"fileResult,omitempty"`
+	ServiceID       string                  `json:"serviceId,omitempty"`
+	ServiceResult   *ServiceResult          `json:"serviceResult,omitempty"`
+	DataVersion     string                  `json:"dataVersion,omitempty"`
+	Lifecycle       LifecycleState          `json:"lifecycle,omitempty"`
+	NetworkChange   *network.Result         `json:"networkChange,omitempty"`
+	BatteryChange   *deviceinfo.Battery     `json:"batteryChange,omitempty"`
 	LocaleChange    *deviceinfo.Locale      `json:"localeChange,omitempty"`
 	ThermalChange   *deviceinfo.Thermal     `json:"thermalChange,omitempty"`
 	GeofenceEvent   *location.GeofenceEvent `json:"geofenceEvent,omitempty"`

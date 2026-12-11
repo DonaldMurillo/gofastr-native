@@ -13,14 +13,14 @@ import (
 // buildFlags is the one parser for the flags doctor, build, run, and dev
 // share. Build, run, and dev use the same app and feature validation.
 type buildFlags struct {
-	fs            *flag.FlagSet
-	networkStatus *bool
-	bluetoothLE   *bool
+	fs               *flag.FlagSet
+	networkStatus    *bool
+	bluetoothLE      *bool
 	location         *bool
 	locationUsage    *string
 	androidGeofences *bool
 	calendar         *bool
-	calendarUsage *string
+	calendarUsage    *string
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
