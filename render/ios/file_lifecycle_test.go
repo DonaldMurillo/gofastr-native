@@ -1,0 +1,207 @@
+package ios
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestStreamedFilePickerLifecycle(t *testing.T) {
+	requireSwift(t)
+	controller := readSource(t, Sources, "GofastrFileController.swift")
+	controller = strings.Replace(controller, "import UIKit", "import Foundation\nimport UniformTypeIdentifiers", 1)
+	foreground := readSource(t, Sources, "GofastrForeground.swift")
+	before, _, found := strings.Cut(foreground, "final class MobileServiceTask")
+	if !found {
+		t.Fatal("missing foreground coordinator boundary")
+	}
+	coordinator := strings.TrimPrefix(before, "import UIKit\n")
+	directory := t.TempDir()
+	sources := swiftSources(t, directory, Sources, "GofastrFiles.swift", "GofastrFileStreams.swift")
+	checks := controller + "\n" + coordinator + "\n" + filePickerLifecycleChecks
+	executable := compileRunChecks(t, directory, "file-lifecycle-checks", checks,
+		"file lifecycle checks do not compile", "", sources, nil)
+	for _, scenario := range []string{"suspend", "owner", "export"} {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.CommandContext(t.Context(), executable, scenario).CombinedOutput(); err != nil {
+				t.Fatalf("file picker command lifetime regression: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+const filePickerLifecycleChecks = `
+// The picker stand-in delivers delegates without a simulator or file provider.
+class UIView {
+    var window: NSObject? = NSObject()
+    var accessibilityIdentifier: String?
+    var accessibilityViewIsModal = false
+}
+class UIViewController: NSObject {
+    let view = UIView()
+    var viewIfLoaded: UIView? { view }
+    var presentedViewController: UIViewController?
+    var isModalInPresentation = false
+    var title: String?
+    func present(_ controller: UIViewController, animated: Bool, completion: () -> Void) {
+        presentedViewController = controller
+        completion()
+    }
+}
+protocol UIDocumentPickerDelegate: AnyObject {}
+protocol UIAdaptivePresentationControllerDelegate: AnyObject {}
+class UIPresentationController {
+    weak var delegate: UIAdaptivePresentationControllerDelegate?
+}
+final class UIDocumentPickerViewController: UIViewController {
+    let contentTypes: [UTType]
+    let presentationController: UIPresentationController? = UIPresentationController()
+    weak var delegate: UIDocumentPickerDelegate?
+    var allowsMultipleSelection = false
+    init(forOpeningContentTypes types: [UTType], asCopy: Bool) { contentTypes = types }
+    init(forExporting: [URL], asCopy: Bool) { contentTypes = [] }
+}
+struct MobileForegroundFocus {
+    init(_ controller: UIViewController) {}
+    func restore(_ controller: UIViewController?) {}
+}
+enum MobileForegroundDismissal {
+    static func dismiss(_ controller: UIViewController?, completion: () -> Void) { completion() }
+}
+
+struct MobilePresentation { var kind: String }
+class MobilePresentationTask: MobileForegroundTask {
+    let identifier: String
+    init(_ model: MobilePresentation, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
+         respond: @escaping (String, [String]) -> Void) { self.identifier = identifier }
+    func show() {}
+    func reject(_ message: String) {}
+    func finish(restoreFocus: Bool, completion: () -> Void) { completion() }
+}
+struct MobileServiceRequest {}
+struct MobileServiceResult {}
+class MobileServiceTask: MobileForegroundTask {
+    let identifier: String
+    init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
+         openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) { self.identifier = identifier }
+    func show() {}
+    func suspendAR(preservePermissionPrompt: Bool) {}
+    func finish(restoreFocus: Bool, completion: () -> Void) { completion() }
+}
+enum MobileFileExtensions {
+    static func make(_ operation: MobileFileExtension, identifier: String, source: UIViewController,
+                     focus: MobileForegroundFocus, queue: DispatchQueue,
+                     respond: @escaping (MobileFileResult) -> Void) -> MobileForegroundTask? { nil }
+}
+
+final class FileTicket {
+    private let lock = NSLock()
+    private var reads = 0
+    private var events: [String] = []
+    var readCount: Int { lock.withLock { reads } }
+    var lifecycle: [String] { lock.withLock { events } }
+
+    var bridge: GofastrIOSFileStreams {
+        GofastrIOSFileStreams(chunkSize: 16, beginImport: { _, _, _, _ in }, writeImport: { _, _ in },
+            finishImport: { _ in }, finishMultiImport: { _ in },
+            readExport: { _ in
+                self.lock.withLock {
+                    self.reads += 1
+                    return self.reads == 1 ? Data("exported".utf8) : Data()
+                }
+            },
+            check: { _ in },
+            cancel: { _ in self.lock.withLock { self.events.append("cancel") } },
+            release: { _ in self.lock.withLock { self.events.append("release") } })
+    }
+}
+
+@main
+enum FilePickerLifecycleChecks {
+    static func waitFor(_ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(condition(), "missing picker callback")
+    }
+
+    static func export(to folder: URL, cancelled: Bool) throws {
+        let ticket = FileTicket()
+        let source = UIViewController()
+        let queue = DispatchQueue(label: "files.export.check")
+        let export = MobileStreamExport(name: "saved.txt", mediaType: "text/plain")
+        var statuses: [MobileFileStatus] = []
+        let task = MobileFileTask(MobileFiles(id: "export", streamExport: export), identifier: "export-ticket",
+                                  source: source, focus: MobileForegroundFocus(source), queue: queue,
+                                  fileStreams: ticket.bridge) { statuses.append($0.status) }
+        task.show()
+        queue.sync {}
+        precondition(ticket.readCount == 0, "the source opened before a destination was chosen")
+        guard let picker = source.presentedViewController as? UIDocumentPickerViewController else {
+            preconditionFailure("missing export folder picker")
+        }
+        precondition(picker.contentTypes == [.folder])
+        if cancelled { task.documentPickerWasCancelled(picker) }
+        else { task.documentPicker(picker, didPickDocumentsAt: [folder]) }
+        waitFor { !statuses.isEmpty }
+        let saved = folder.appendingPathComponent(export.name)
+        if cancelled {
+            precondition(statuses == [.cancelled] && ticket.readCount == 0)
+            precondition(!FileManager.default.fileExists(atPath: saved.path))
+        } else {
+            precondition(statuses == [.completed] && ticket.readCount == 2)
+            let content = try Data(contentsOf: saved)
+            precondition(content == Data("exported".utf8))
+        }
+        task.finish(restoreFocus: false) {}
+    }
+
+    static func importBatch(_ file: URL, loseOwner: Bool) {
+        let source = UIViewController()
+        let foreground = MobileForegroundCoordinator()
+        let ticket = FileTicket()
+        let request = MobileFiles(id: "import", multiPick: MobileMultiPick(title: "Pick", extensions: [".txt"],
+            maxFiles: 2, maxBytes: 16, maxTotalBytes: 32))
+        var statuses: [MobileFileStatus] = []
+        precondition(foreground.show(request, identifier: "import-ticket", from: source, fileStreams: ticket.bridge) {
+            statuses.append($0.status)
+        })
+        let picker = source.presentedViewController as! UIDocumentPickerViewController
+        let task = picker.delegate as! MobileFileTask
+        if loseOwner {
+            precondition(foreground.isActive)
+            foreground.cancelFileStream(ownedBy: source)
+            task.documentPicker(picker, didPickDocumentsAt: [file])
+            precondition(statuses == [.cancelled], "owner loss suppressed the terminal result")
+            precondition(ticket.lifecycle == ["cancel", "release"])
+        } else {
+            task.documentPicker(picker, didPickDocumentsAt: [file])
+            waitFor { statuses == [.completed] }
+            // Submission has happened. Go has yet to read the ticket.
+            foreground.suspendFileStreams()
+            precondition(ticket.lifecycle.isEmpty, "suspension revoked a submitted successful import")
+            precondition(statuses == [.completed])
+        }
+        foreground.finish("import-ticket") {}
+        precondition(!foreground.isActive)
+        precondition(ticket.lifecycle == ["cancel", "release"])
+    }
+
+    static func main() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("import.txt")
+        try Data("imported".utf8).write(to: input)
+        switch CommandLine.arguments[1] {
+        case "suspend": importBatch(input, loseOwner: false)
+        case "owner": importBatch(input, loseOwner: true)
+        case "export":
+            try export(to: directory, cancelled: true)
+            try export(to: directory, cancelled: false)
+        default: preconditionFailure("unknown file lifecycle case")
+        }
+    }
+}
+`

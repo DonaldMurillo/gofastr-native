@@ -257,36 +257,52 @@ final class MobileFileStream {
         }
     }
 
-    func prepareStreamExport(_ export: MobileStreamExport) throws -> URL {
+    func writeExport(_ export: MobileStreamExport, to folder: URL) throws {
         precondition(!Thread.isMainThread)
-        guard (1...(32 << 10)).contains(bridge.chunkSize), export.isValid else { throw MobileFileAccess.Failure.invalid }
-        try check()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-file-export-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        do {
-            let url = directory.appendingPathComponent(export.name, isDirectory: false)
-            guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-                throw MobileFileAccess.Failure.invalid
-            }
-            let output = try FileHandle(forWritingTo: url)
-            do {
-                while true {
-                    try check()
-                    let chunk = try bridge.readExport(id)
-                    if chunk.isEmpty { break }
-                    guard chunk.count <= bridge.chunkSize else { throw MobileFileAccess.Failure.invalid }
-                    try output.write(contentsOf: chunk)
-                }
-                try output.close()
-                try check()
-                return url
-            } catch {
-                try? output.close()
-                throw error
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
+        guard (1...(32 << 10)).contains(bridge.chunkSize), export.isValid, folder.isFileURL else {
+            throw MobileFileAccess.Failure.invalid
         }
+        try check()
+        let stopScope = scopeAccess(folder)
+        defer { stopScope() }
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        coordinator.coordinate(writingItemAt: folder, options: [], error: &coordinationError) { coordinated in
+            result = Result { try writeCoordinatedExport(export, to: coordinated) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw MobileFileAccess.Failure.invalid }
+        try result.get()
+    }
+
+    private func writeCoordinatedExport(_ export: MobileStreamExport, to folder: URL) throws {
+        try check()
+        let metadata = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard metadata.isDirectory == true, metadata.isSymbolicLink != true else {
+            throw MobileFileAccess.Failure.unsupported
+        }
+        let manager = FileManager.default
+        let destination = folder.appendingPathComponent(export.name, isDirectory: false)
+        // The folder picker does not confirm replacements.
+        guard !manager.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
+        let staging = folder.appendingPathComponent(".gofastr-export-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: staging) }
+        let temporary = staging.appendingPathComponent(export.name, isDirectory: false)
+        guard manager.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw MobileFileAccess.Failure.invalid
+        }
+        let output = try FileHandle(forWritingTo: temporary)
+        defer { try? output.close() }
+        while true {
+            try check()
+            let chunk = try bridge.readExport(id)
+            if chunk.isEmpty { break }
+            guard chunk.count <= bridge.chunkSize else { throw MobileFileAccess.Failure.invalid }
+            try output.write(contentsOf: chunk)
+        }
+        try output.close()
+        try check()
+        try manager.moveItem(at: temporary, to: destination)
     }
 }

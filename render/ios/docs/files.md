@@ -37,9 +37,10 @@ Neither path saves the note or discards newer text as a side effect.
   camera permission, metadata, and device-acceptance contract. Legacy inline
   `pick` uses `forOpeningContentTypes:asCopy:true`; streamed `streamPick` and
   `multiPick` use `forOpeningContentTypes:asCopy:false` with
-  `allowsMultipleSelection = true` for `multiPick`; `export` and `streamExport`
-  use `forExporting:asCopy:true`. Extension filters are normalized and checked
-  again after selection.
+  `allowsMultipleSelection = true` for `multiPick`. Inline `export` uses
+  `forExporting:asCopy:true`. Streamed export opens a folder picker in place
+  and starts reading the source only after a folder is selected. Extension
+  filters are normalized and checked again after selection.
 - When `GofastrIOSFileStreams` is supplied by the generated host, `hello`
   advertises `files/v1` operations `["stream", "multi-import"]`. If an older
   Go runtime rejects `multi-import`, `MobileHelloNegotiation` selectively
@@ -52,19 +53,27 @@ Neither path saves the note or discards newer text as a side effect.
   + `fstat` `S_IFREG`), file count (`1..MaxFiles`), per-file `MaxBytes`, and
   combined `MaxTotalBytes` before and during 32 KiB chunked streaming, and
   rejects invalid batches whole (calling `Release` to discard all scratch files
-  without calling `FinishMultiImport`). User cancellation, scene backgrounding
-  (`didEnterBackgroundNotification`), owner loss, and disposal cancel and
-  discard the active stream with single settlement and zero OS paths on the
-  wire.
+  without calling `FinishMultiImport`). Backgrounding cancels a transfer
+  before its result is submitted. A submitted result keeps its ticket until Go
+  can admit it. If the ticket is revoked before admission, Go settles the
+  queued completion as cancellation without invoking the app continuation.
+- A picker refused by the foreground coordinator sends a failed result. A
+  streamed picker reply that crosses a suspension or comes from an unattached
+  screen sends cancellation without presenting. A removed owner cancels its
+  active file task and closes the Go screen after the in-flight command
+  settles, including any file task admitted by a late `complete` reply.
 - Only the opaque `fileId` returned by read-only `complete` identifies a task.
   The app-authored `files.id` is not a path, action, or runtime identity.
 - Each delegate/preparation outcome writes `file-result` once with a fresh
   request ID, that opaque `fileId`, `fileResult`, and current values/revision.
   Outcomes are `completed`, `cancelled`, `denied`, `unsupported`, or `failed`.
-  Import completion contains only `{name,mediaType,data}`. Export completion
-  returns no bytes, URLs, or destination paths.
-- Writes are never retried, even after uncertain transport failure. The existing
-  read-only `complete` settlement handles results and continuation effects.
+  Inline import completion contains `{name,mediaType,data}`. Streamed
+  outcomes contain only the status. Export completion returns no bytes, URLs,
+  or destination paths.
+- A submitted outcome is never retried. A streamed completion explicitly
+  rejected before admission can be followed by a cancellation with a fresh
+  request ID. The read-only `complete` settlement handles results and
+  continuation effects, including after an uncertain transport failure.
   Picker dismissal/transition completion precedes continuation application and
   focus restoration. Foreground work blocks leaving and new actions, without
   rebuilding fields, replacing marked text, or clearing local editing buffers.
@@ -75,10 +84,19 @@ Neither path saves the note or discards newer text as a side effect.
   provider failure callback: provider errors handled inside its UI cannot be
   independently classified by this adapter.
 
-## Bounded prototype handoff
+## Streamed export
 
-Imports and exports are capped at **1 MiB (1,048,576 bytes)**. This prototype
-hands the entire bounded buffer to Go as base64, not chunks; base64 adds roughly
+The worker pairs security-scoped access for the selected folder and coordinates
+the write. It stages chunks in a temporary directory inside that folder and
+moves the completed file into place after the source reaches EOF and the
+destination handle closes. An existing filename fails the export and is
+preserved. The adapter removes staging files after failure or cancellation.
+Cancelling the folder picker leaves the source unopened.
+
+## Bounded inline handoff
+
+Inline imports and exports are capped at **1 MiB (1,048,576 bytes)**. The
+adapter hands the entire bounded buffer to Go as base64, not chunks; base64 adds roughly
 one third to the payload size. A pick's smaller `maxBytes` is also enforced
 (zero allows only empty files). Invalid limits/requests fail locally.
 
@@ -93,12 +111,15 @@ removes the directory after picker settlement/dismissal or preparation failure.
 
 ## Verification and next time
 
-Run `go test ./cmd/gofastr-native ./render/ios`
-and `go vet ./cmd/gofastr-native ./render/ios`.
+Run `GOWORK=off go test ./cmd/gofastr-native ./render/ios/... ./nativeui`
+and `GOWORK=off go vet ./...`.
 The command package typechecks all bundled UIKit sources without Go bindings;
 the renderer package executes actual Swift DTO, bounded I/O, filename, export,
-permission mapping, and duplicate-callback state regressions on macOS. Source
-contract checks guard shared foreground ownership, one-write/read-only-settle
+permission mapping, and duplicate-callback state regressions on macOS.
+Picker delegate checks exercise suspension after a successful submission,
+owner loss before selection, and export cancellation without a source read.
+Go checks cover revocation before result admission and reuse of the window's
+foreground slot. Source contract checks guard shared foreground ownership, one-write/read-only-settle
 ordering, optional DTOs, and the existing system-alert delegate fix.
 
 On November 5, 2026, a fresh bound simulator build displayed the synthetic private

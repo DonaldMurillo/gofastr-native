@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     let identifier: String
@@ -34,12 +35,18 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
         stream?.discard()
     }
 
-    func isOwned(by controller: UIViewController) -> Bool {
-        source === controller
+    func isStreamOwned(by controller: UIViewController) -> Bool {
+        model.isStream && source === controller
     }
 
     func suspendForBackground() {
-        guard let stream else { return }
+        // Once submitted, completion needs the live transfer until Go admits it.
+        guard state.phase != .reported else { return }
+        cancelStream()
+    }
+
+    func cancelStream() {
+        guard let stream, state.phase != .finished else { return }
         stream.cancel()
         stream.discard()
         report(MobileFileResult(status: .cancelled))
@@ -95,27 +102,9 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
                     }
                 }
             }
-        } else if let streamExport = model.streamExport, let stream {
-            queue.async { [self] in
-                let result = Result { try stream.prepareStreamExport(streamExport) }
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success(let url):
-                        self.exportDirectory = url.deletingLastPathComponent()
-                        guard self.state.phase != .finished, !stream.isCancelled else {
-                            self.cleanExport()
-                            stream.discard()
-                            self.report(MobileFileResult(status: .cancelled))
-                            return
-                        }
-                        self.present(UIDocumentPickerViewController(forExporting: [url], asCopy: true))
-                    case .failure(let error):
-                        stream.discard()
-                        let status: MobileFileStatus = stream.isCancelled ? .cancelled : MobileFileAccess.status(for: error)
-                        self.report(MobileFileResult(status: status))
-                    }
-                }
-            }
+        } else if model.streamExport != nil {
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+            present(picker)
         }
     }
 
@@ -184,12 +173,23 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
                     self.report(MobileFileResult(status: status))
                 }
             }
-        } else if model.streamExport != nil {
-            if stream?.isCancelled == true {
-                stream?.discard()
-                report(MobileFileResult(status: .cancelled))
-            } else {
-                report(MobileFileResult(status: .completed))
+        } else if let streamExport = model.streamExport, let stream {
+            guard source?.viewIfLoaded?.window != nil else {
+                cancelStream()
+                return
+            }
+            queue.async { [self] in
+                let result = Result { try stream.writeExport(streamExport, to: url) }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success:
+                        self.report(MobileFileResult(status: .completed))
+                    case .failure(let error):
+                        stream.discard()
+                        let status: MobileFileStatus = stream.isCancelled ? .cancelled : MobileFileAccess.status(for: error)
+                        self.report(MobileFileResult(status: status))
+                    }
+                }
             }
         } else { report(MobileFileResult(status: .completed)) }
     }

@@ -99,6 +99,11 @@ the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
 
+UIKit uses a Files folder picker for streamed exports. Dismissing it leaves
+the source unopened. After selection, UIKit stages the copy in the chosen
+folder and publishes it under `Name` after a clean copy and close. An existing
+file with the same name is preserved and the export fails.
+
 AppKit and Windows write to a temporary file beside the destination and
 replace it after a clean copy and close. In AppKit and Win32, the active
 window or sheet owns both the chooser and the copy dialog. Use Cancel in
@@ -163,11 +168,12 @@ leaf names, lowercase extensions, regular-file status (`O_NOFOLLOW`,
 `MaxTotalBytes` before and during chunked streaming, and rejects invalid,
 oversized, symlink, non-regular, or unreadable batches whole by releasing
 the transfer and cleaning up all scratch files without calling
-`FinishMultiImport`. User cancellation, scene backgrounding, owner loss, and
-disposal cancel and discard the transfer with single settlement and zero raw
-OS paths crossing the wire. See [UIKit typed files adapter](../render/ios/docs/files.md).
+`FinishMultiImport`. Backgrounding stops in-progress transfers. A completed
+batch awaiting admission can settle successfully if the ticket remains live,
+or as cancelled if revocation wins. Selected paths stay in UIKit.
+See [UIKit typed files adapter](../render/ios/docs/files.md).
 
-Folder selection, multi-file selection on remaining renderers, restart-persistent
+Folder imports, multi-file selection on remaining renderers, restart-persistent
 grants and their expiration or revocation, outgoing shares, byte progress
 reporting, and recovery after process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
