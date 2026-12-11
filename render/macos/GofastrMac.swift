@@ -710,7 +710,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
                             "sharing/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
-        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
+        if let streams = backend.fileStreams {
+            operations["files/v1"] = ["stream"]
+            if streams.finishMultiImport != nil {
+                operations["files/v1"]?.append("multi-import")
+            }
+        }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
         command(["kind": "hello", "hello": hello]) { result in
