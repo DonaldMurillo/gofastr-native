@@ -108,3 +108,110 @@ func TestAndroidM4AExtendedSizeMediaBox(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteValidation(t *testing.T) {
+	valid := []Route{
+		{},
+		{Outputs: []OutputKind{OutputSpeaker}},
+		{Outputs: []OutputKind{OutputSpeaker, OutputEarpiece, OutputOther}},
+		{Outputs: []OutputKind{OutputSpeaker, OutputWiredHeadset}, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputWiredHeadphones}, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputUSB}, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputHDMI}, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputSpeaker, OutputBluetoothA2DP}, BluetoothActive: true, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputBluetoothSCO}, BluetoothActive: true, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputBluetoothLE}, BluetoothActive: true, HasExternalOutput: true},
+		{
+			Outputs: []OutputKind{
+				OutputSpeaker, OutputEarpiece, OutputWiredHeadset, OutputWiredHeadphones,
+				OutputBluetoothA2DP, OutputBluetoothSCO, OutputBluetoothLE,
+				OutputUSB, OutputHDMI, OutputOther,
+			},
+			BluetoothActive:   true,
+			HasExternalOutput: true,
+		},
+	}
+	for _, route := range valid {
+		if err := route.Validate(); err != nil {
+			t.Fatalf("valid route %+v rejected: %v", route, err)
+		}
+		cloned := route.Clone()
+		if !route.Equal(cloned) {
+			t.Fatalf("cloned route %+v != %+v", cloned, route)
+		}
+		if len(cloned.Outputs) > 0 {
+			cloned.Outputs[0] = OutputOther
+			if route.Outputs[0] != OutputOther && route.Equal(cloned) {
+				t.Fatal("Clone aliased Outputs slice")
+			}
+		}
+	}
+
+	oversized := make([]OutputKind, MaxRouteOutputs+1)
+	for i := range oversized {
+		oversized[i] = OutputSpeaker
+	}
+	invalid := []Route{
+		{Outputs: []OutputKind{""}},
+		{Outputs: []OutputKind{"airpods-pro"}},
+		{Outputs: []OutputKind{"00:11:22:33:44:55"}},
+		{Outputs: []OutputKind{OutputSpeaker, OutputSpeaker}},
+		{Outputs: oversized},
+		{Outputs: []OutputKind{OutputSpeaker}, BluetoothActive: true},
+		{Outputs: []OutputKind{OutputSpeaker}, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputWiredHeadphones}, HasExternalOutput: false},
+		{Outputs: []OutputKind{OutputWiredHeadphones}, BluetoothActive: true, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputBluetoothA2DP}, BluetoothActive: false, HasExternalOutput: true},
+		{Outputs: []OutputKind{OutputBluetoothA2DP}, BluetoothActive: true, HasExternalOutput: false},
+	}
+	for _, route := range invalid {
+		if route.Validate() == nil {
+			t.Fatalf("accepted invalid route %+v", route)
+		}
+	}
+}
+
+func TestInterruptionValidation(t *testing.T) {
+	valid := []Interruption{
+		{Kind: InterruptionBegan, Reason: InterruptionReasonLoss},
+		{Kind: InterruptionBegan, Reason: InterruptionReasonTransient},
+		{Kind: InterruptionBegan, Reason: InterruptionReasonUnknown},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonRegained, ShouldResume: false},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonRegained, ShouldResume: true},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonUnknown},
+		{Kind: InterruptionDuck, Reason: InterruptionReasonDuck},
+		{Kind: InterruptionDuck, Reason: InterruptionReasonUnknown},
+		{Kind: InterruptionUnduck, Reason: InterruptionReasonRegained},
+		{Kind: InterruptionUnduck, Reason: InterruptionReasonUnknown},
+	}
+	for _, event := range valid {
+		if err := event.Validate(); err != nil {
+			t.Fatalf("valid interruption %+v rejected: %v", event, err)
+		}
+	}
+
+	invalid := []Interruption{
+		{},
+		{Kind: "pause", Reason: InterruptionReasonLoss},
+		{Kind: InterruptionBegan, Reason: ""},
+		{Kind: InterruptionBegan, Reason: "phone-call"},
+		{Kind: InterruptionBegan, Reason: InterruptionReasonRegained},
+		{Kind: InterruptionBegan, Reason: InterruptionReasonDuck},
+		{Kind: InterruptionBegan, Reason: InterruptionReasonTransient, ShouldResume: true},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonLoss},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonTransient},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonDuck},
+		{Kind: InterruptionEnded, Reason: InterruptionReasonUnknown, ShouldResume: true},
+		{Kind: InterruptionDuck, Reason: InterruptionReasonLoss},
+		{Kind: InterruptionDuck, Reason: InterruptionReasonRegained},
+		{Kind: InterruptionDuck, Reason: InterruptionReasonDuck, ShouldResume: true},
+		{Kind: InterruptionUnduck, Reason: InterruptionReasonDuck},
+		{Kind: InterruptionUnduck, Reason: InterruptionReasonLoss},
+		{Kind: InterruptionUnduck, Reason: InterruptionReasonRegained, ShouldResume: true},
+	}
+	for _, event := range invalid {
+		if event.Validate() == nil {
+			t.Fatalf("accepted invalid interruption %+v", event)
+		}
+	}
+}

@@ -25,6 +25,32 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android audio route and interruption observation
+
+Native Android advertises `observe-route` and `observe-interruptions` under
+`audio/v1` without extra permissions or build flags, while keeping opt-in
+voice-note recording (`--microphone-usage`, `record`) backward compatible.
+Apps subscribe through `nativeui.AppEvents.SubscribeAudioRoute` and
+`SubscribeAudioInterruptions` and discover each operation independently via
+`Contract.OperationSupport`. `AudioObserver` reports only coarse output
+categories without Bluetooth MAC addresses or user-assigned device names,
+registers `AudioDeviceCallback` and requests audio focus (`AudioFocusRequest`
+on API 26+, legacy focus listener on API 24-25) only while subscribed and
+resumed, and immediately unregisters callbacks and abandons focus on
+unsubscribe, `onPause`, `onStop`, `onDestroy`, or disconnect. See
+[audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
+
+Go checks cover `device/audio` route and interruption validation, independent
+capability/operation discovery, typed event delivery, malformed payload
+rejection, voice-note recording compatibility, and unsubscribe/background/close
+teardown. Controlled JVM fixture checks cover `AudioObserver` discovery, route
+add/remove deduplication, focus loss/transient/duck/gain transitions, API 24
+legacy focus fallback, cleanup on pause/stop/destroy/unsubscribe/host loss, and
+`GofastrActivity.connect` legacy-hello downgrade. The renderer compiled against
+the Android SDK and generated Go bindings, and inspect profiles match renderer
+declarations. Physical Android headset, Bluetooth, and call-interruption tests,
+Android emulator runs, and TalkBack checks are **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
@@ -252,9 +253,25 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityDeviceInfo] = operations
 				}
 			}
+			if operations := contract.Operations[CapabilityAudio]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == audio.ObserveRoute || operation == audio.ObserveInterruptions
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityAudio)
+					if contract.Capabilities[CapabilityAudio] == SupportAvailable {
+						contract.Capabilities[CapabilityAudio] = SupportUnavailable
+					}
+				} else {
+					contract.Operations[CapabilityAudio] = operations
+				}
+			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
+		reply.AudioEvents = reply.AppEvents && android &&
+			(contract.OperationSupport(CapabilityAudio, audio.ObserveRoute) == SupportAvailable ||
+				contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable)
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
@@ -276,7 +293,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
-		"thermal-interest", "thermal-change", "locale-interest", "locale-change", "events-close":
+		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
+		"audio-route-interest", "audio-route-change",
+		"audio-interruption-interest", "audio-interruption-change",
+		"events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)

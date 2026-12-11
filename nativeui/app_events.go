@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
@@ -20,15 +21,17 @@ const (
 // Pass its address in RuntimeOptions.Events and call Close from the binding's
 // Stop. The zero value is ready to use.
 type AppEvents struct {
-	mu        sync.Mutex
-	closed    bool
-	sources   map[string]*appEventSource
-	lifecycle latestEvent[LifecycleState]
-	network   latestEvent[network.Result]
-	battery   latestEvent[deviceinfo.Battery]
-	locale    latestEvent[deviceinfo.Locale]
-	thermal   latestEvent[deviceinfo.Thermal]
-	motion    motionEvents
+	mu                sync.Mutex
+	closed            bool
+	sources           map[string]*appEventSource
+	lifecycle         latestEvent[LifecycleState]
+	network           latestEvent[network.Result]
+	battery           latestEvent[deviceinfo.Battery]
+	locale            latestEvent[deviceinfo.Locale]
+	thermal           latestEvent[deviceinfo.Thermal]
+	audioRoute        audioRouteStream
+	audioInterruption audioInterruptionStream
+	motion            motionEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -124,6 +127,12 @@ func (events *AppEvents) Close() {
 	for ch := range events.thermal.subscribers {
 		events.thermal.cancel(ch)
 	}
+	for ch := range events.audioRoute.subscribers {
+		events.audioRoute.cancel(ch)
+	}
+	for ch := range events.audioInterruption.subscribers {
+		events.audioInterruption.cancel(ch)
+	}
 	events.motion.close()
 	for _, source := range events.sources {
 		source.close()
@@ -196,12 +205,14 @@ func (event *latestEvent[T]) clearPending() {
 }
 
 type appEventSource struct {
-	phase   LifecycleState
-	network *appEventWatch
-	battery *appEventWatch
-	locale  *appEventWatch
-	thermal *appEventWatch
-	motion  *motionSource
+	phase             LifecycleState
+	network           *appEventWatch
+	battery           *appEventWatch
+	locale            *appEventWatch
+	thermal           *appEventWatch
+	audioRoute        *appEventWatch
+	audioInterruption *appEventWatch
+	motion            *motionSource
 }
 
 type appEventWatch struct {
@@ -226,6 +237,12 @@ func (source *appEventSource) close() {
 	}
 	if source.thermal != nil {
 		close(source.thermal.changed)
+	}
+	if source.audioRoute != nil {
+		close(source.audioRoute.changed)
+	}
+	if source.audioInterruption != nil {
+		close(source.audioInterruption.changed)
 	}
 }
 
@@ -255,6 +272,12 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable {
 			source.thermal = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityAudio, audio.ObserveRoute) == SupportAvailable {
+			source.audioRoute = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable {
+			source.audioInterruption = newAppEventWatch()
 		}
 	}
 	events.sources[id] = source
@@ -294,13 +317,15 @@ func (events *AppEvents) updateLifecycle() {
 }
 
 func (events *AppEvents) updateDemand(transition *appEventSource) {
-	var observingNetwork, observingBattery, observingThermal, observingLocale bool
+	var observingNetwork, observingBattery, observingThermal, observingLocale, observingAudioRoute, observingAudioInterruption bool
 	for _, source := range events.sources {
 		visible := source.phase == Foreground
 		observingNetwork = source.network.update(visible && len(events.network.subscribers) > 0, source == transition) || observingNetwork
 		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
 		observingThermal = source.thermal.update(visible && len(events.thermal.subscribers) > 0, source == transition) || observingThermal
 		observingLocale = source.locale.update(visible && len(events.locale.subscribers) > 0, source == transition) || observingLocale
+		observingAudioRoute = source.audioRoute.update(visible && len(events.audioRoute.subscribers) > 0, source == transition) || observingAudioRoute
+		observingAudioInterruption = source.audioInterruption.update(visible && len(events.audioInterruption.subscribers) > 0, source == transition) || observingAudioInterruption
 	}
 	if !observingNetwork {
 		events.network.known = false
@@ -313,6 +338,12 @@ func (events *AppEvents) updateDemand(transition *appEventSource) {
 	}
 	if !observingLocale {
 		events.locale.clearPending()
+	}
+	if !observingAudioRoute {
+		events.audioRoute.clearPending()
+	}
+	if !observingAudioInterruption {
+		events.audioInterruption.clearPending()
 	}
 }
 
@@ -334,7 +365,8 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 		return reply
 	}
 	switch command.Kind {
-	case "network-interest", "battery-interest", "thermal-interest", "locale-interest":
+	case "network-interest", "battery-interest", "thermal-interest", "locale-interest",
+		"audio-route-interest", "audio-interruption-interest":
 		return events.interest(ctx, command, reply)
 	}
 	events.mu.Lock()
@@ -401,6 +433,26 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		events.locale.publish(*command.LocaleChange)
+	case "audio-route-change":
+		if !source.audioRoute.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This audio route observation has ended.")
+			return reply
+		}
+		if command.AudioRouteChange == nil || command.AudioRouteChange.Validate() != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid audio route snapshot.")
+			return reply
+		}
+		events.audioRoute.publish(*command.AudioRouteChange)
+	case "audio-interruption-change":
+		if !source.audioInterruption.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This audio interruption observation has ended.")
+			return reply
+		}
+		if command.AudioInterruptionChange == nil || command.AudioInterruptionChange.Validate() != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid audio interruption.")
+			return reply
+		}
+		events.audioInterruption.publish(*command.AudioInterruptionChange)
 	case "events-close":
 		events.removeSource(command.Connection)
 	}
@@ -427,6 +479,10 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 		observation, name, unavailable = source.thermal, "thermal", "Thermal changes are unavailable."
 	case "locale-interest":
 		observation, name, unavailable = source.locale, "locale", "Locale changes are unavailable."
+	case "audio-route-interest":
+		observation, name, unavailable = source.audioRoute, "audio route", "Audio route observation is unavailable."
+	case "audio-interruption-interest":
+		observation, name, unavailable = source.audioInterruption, "audio interruption", "Audio interruption observation is unavailable."
 	}
 	if observation == nil {
 		reply.Error = commandFailure("unsupported", unavailable)
@@ -463,6 +519,12 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 	case "locale-interest":
 		watch := LocaleWatch(observation.watch)
 		reply.LocaleWatch = &watch
+	case "audio-route-interest":
+		watch := AudioRouteWatch(observation.watch)
+		reply.AudioRouteWatch = &watch
+	case "audio-interruption-interest":
+		watch := AudioInterruptionWatch(observation.watch)
+		reply.AudioInterruptionWatch = &watch
 	default:
 		watch := observation.watch
 		reply.NetworkWatch = &watch

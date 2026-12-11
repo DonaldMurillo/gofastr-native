@@ -108,6 +108,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled
   or backgrounded recordings do not become attachments.
+- [Audio route and interruption observation](#audio-route-and-interruption-observation)
+  advertises `observe-route` and `observe-interruptions` under `audio/v1` on
+  native Android without extra permissions or build flags. Subscriptions run
+  through `nativeui.AppEvents` only while resumed in the foreground.
 - [Speech services](#speech) speak text and transcribe one utterance using
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
@@ -576,6 +580,53 @@ retain private file modes and directory sync. Windows tests also caught two
 non-Android assumptions: timestamp ties in undo eviction and teardown running
 after temporary-directory removal. Undo now uses insertion order; lifecycle test
 teardown runs before directory cleanup.
+
+## Audio route and interruption observation
+
+Native Android advertises `observe-route` (`audio.ObserveRoute`) and
+`observe-interruptions` (`audio.ObserveInterruptions`) under
+`nativeui.CapabilityAudio` (`audio/v1`) whenever Android's `AudioManager`
+service is present. When `--microphone-usage` is also enabled, `audio/v1`
+includes `record` (`audio.Record`) alongside the two observation operations.
+Discovery checks `AudioManager` availability without prompting, registering
+device callbacks, or requesting audio focus. No build flag or manifest
+permission is required for observation.
+
+Check each operation independently from a screen or action using
+`nativeui.RendererContract(ctx)`:
+
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.ObserveRoute)`
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.ObserveInterruptions)`
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.Record)`
+
+Both observation operations also require the app to pass a `nativeui.AppEvents`
+owner in `RuntimeOptions.Events`.
+
+Use the [app's event owner](mobile-lifecycle.md#foreground-and-background-events)
+to subscribe:
+
+- `routes, cancel := events.SubscribeAudioRoute()` delivers an initial
+  `audio.Route` snapshot and distinct route changes while the activity is
+  resumed in the foreground. `Route.Outputs` contains bounded, deduplicated
+  coarse categories (`speaker`, `earpiece`, `wired-headset`,
+  `wired-headphones`, `bluetooth-a2dp`, `bluetooth-sco`, `bluetooth-le`, `usb`,
+  `hdmi`, `other`) along with `BluetoothActive` and `HasExternalOutput` flags.
+  Hardware addresses, device IDs, and user-assigned Bluetooth device names are
+  never read or reported. A slow reader receives the newest pending snapshot.
+- `interruptions, cancel := events.SubscribeAudioInterruptions()` delivers
+  typed `audio.Interruption` focus transitions (`began`, `ended`, `duck`,
+  `unduck`) with bounded reasons (`loss`, `transient`, `duck`, `regained`,
+  `unknown`) and `ShouldResume` set only on `ended` after a transient focus
+  loss clears cleanly.
+
+Registration is strictly foreground-only: Android registers
+`AudioDeviceCallback` only while at least one Go route subscriber exists and
+the activity is resumed, and requests `AudioFocusRequest` (API 26+) or legacy
+`requestAudioFocus` (API 24-25) only while at least one Go interruption
+subscriber exists and the activity is resumed. Unsubscribe, `onPause`,
+`onStop`, `onDestroy`, or host disconnect immediately unregisters the device
+callback and abandons audio focus so the app never holds focus in the
+background.
 
 ## Release builds
 
