@@ -47,7 +47,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     static func nativeCapabilities() -> [String: String] {
-        capabilities().merging(["network/v1": "available", "deviceinfo/v1": "available", "open-url/v1": "available", "ar/v1": "available"]) { _, native in native }
+        capabilities().merging(["open-url/v1": "available", "ar/v1": "available"]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
 
@@ -63,6 +63,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         let iap: String
         if #available(iOS 15.0, *) { iap = "available" } else { iap = "unavailable" }
         return ["browser/v1": "available", "contacts/v1": "available", "notifications/v1": "available", "sharing/v1": "available", "clipboard/v1": "available",
+                "network/v1": "available", "deviceinfo/v1": "available",
                 "iap/v1": iap,
                 "scanner/v1": MobileScannerController.operations.isEmpty ? "unavailable" : "available",
                 "calendar/v1": GofastrCalendar.enabled ? "available" : "unavailable",
@@ -134,7 +135,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil || request.openURL != nil || request.ar != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
