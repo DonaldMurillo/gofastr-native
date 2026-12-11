@@ -35,18 +35,19 @@ from `Extensions`, preserves `ClipData` picker order (with single-URI fallback),
 revalidates leaf display names, extension suffixes, count, per-file byte limits,
 and combined total byte budgets before and during sequential chunked streaming,
 and rejects invalid or unreadable selections whole by cancelling and releasing
-the transfer without calling `FinishMultiImport`. A cancellable progress dialog
-(`"Importing files…"`) handles user cancellation, activity pause during copy,
-owner loss across picker/copy/settlement phases, and activity disposal. See
+the transfer without calling `FinishMultiImport`. A known provider size
+detects a short read when the descriptor has no length. The copy and its
+cancellable progress dialog wait for the originating screen to resume.
+User cancellation, pause during copy, owner loss, and disposal cancel the
+transfer and release its ticket. See
 [import multiple files](../files-services.md#import-multiple-files).
 
 Go tests cover `streambind.FinishMultiImport`, `nativeui` Android admission,
-manifest queries, and synthetic inspect profile alignment. Controlled JDK 17
+manifest queries, and synthetic inspect profile alignment. Controlled JDK 21
 JVM checks exercise unmodified `MultiImport.java`, `StreamFiles.java`, and
-`GofastrActivity.connect` legacy downgrade against stubbed Android APIs. The
-native Android renderer compiles against the Android SDK and generated Go
-bindings. Android emulator runtime, physical-device multi-file picker, and
-TalkBack checks are **NOT RUN**.
+`GofastrActivity.connect` legacy downgrade against stubbed Android APIs.
+Android SDK compilation for these changes, emulator runtime, the physical
+multi-file picker, and TalkBack checks are **NOT RUN**.
 
 ## Android store review handoff
 
