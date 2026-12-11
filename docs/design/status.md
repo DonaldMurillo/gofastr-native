@@ -25,6 +25,33 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android watch companion extension (`gofastr.watch/v1`)
+
+`extension/watch` provides an opt-in, zero-dependency compiled service
+extension (`gofastr.watch/v1`, adapter API 2) for bounded watch companion
+status, monotonic state-snapshot persistence, foreground messaging, and an
+at-least-once 32-entry FIFO inbound inbox (`status`, `update-state`,
+`send-message`, `next-message`, `acknowledge`). On Android, `GofastrWatch.java`
+uses API 26+/33+-guarded `CompanionDeviceManager` read-only association checks
+without prompting, persists state and inbox entries in app-private
+`SharedPreferences`, exposes an injectable `WatchCompanionPolicy.Transport`
+seam for Wear OS Data Layer bridges, and cancels pending foreground sends on
+pause, owner loss, and disposal with single-settlement guarantees. See
+[watch companion](../watch-companion.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, all five
+operations, payload/state/token/ID bounds, cross-operation field rejection, and
+end-to-end `nativeui.NewWithExtensions` admission through `nativeuitest`.
+Controlled JVM tests compile and run unmodified `WatchCompanionPolicy.java`
+for status, monotonic state persistence and restart reload, stale-revision
+rejection, reachable vs unreachable sends, timeout and single-settlement
+guards, inbox peek/acknowledge/32-entry FIFO eviction, and pause/owner-loss/
+dispose cancellation. Unmodified `GofastrWatch.java` and
+`WatchCompanionPolicy.java` compile with `javac --release 11` against the real
+Android SDK and bundled renderer, and `gofastr-native extension check --pkg ./extension/watch --java`
+passes. Android emulator runs, physical Wear OS / watch pairing, Wear Data
+Layer transport delivery, and TalkBack checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
