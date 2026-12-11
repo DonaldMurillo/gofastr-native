@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit PDF request lifetime
+
+PDFKit can hold the renderer's worker past the preview deadline. Keep waiting
+bytes in one replaceable slot and release the matching slot on cancellation.
+In `GOWORK=off go test ./render/macos`, gate the running render and check
+that the waiting payload's deallocator fires before opening the gate.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

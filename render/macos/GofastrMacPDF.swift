@@ -192,11 +192,22 @@ enum MacPDFRasterizer {
     }
 }
 
-/// Serializes bounded PDF page renders off the main thread.
+/// Runs one PDF render at a time and retains only the latest waiting request.
 final class MacPDFWorker {
     typealias Decode = (Data, Int, Double, MacPDFCancelToken) -> Result<MacPDFPageBitmap, MacPDFError>
+    private struct Request {
+        let data: Data
+        let pageIndex: Int
+        let backingScale: Double
+        let token: MacPDFCancelToken
+        let done: (Result<MacPDFPageBitmap, MacPDFError>) -> Void
+    }
+
     private let queue = DispatchQueue(label: "dev.gofastr.macos.pdf", qos: .userInitiated)
     private let decode: Decode
+    private let lock = NSLock()
+    private var pending: Request?
+    private var isDraining = false
     let timeout: TimeInterval
 
     init(timeout: TimeInterval = MacPDFBounds.timeoutSeconds, decode: @escaping Decode = MacPDFRasterizer.render) {
@@ -204,19 +215,61 @@ final class MacPDFWorker {
         self.decode = decode
     }
 
+    var pendingByteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending?.data.count ?? 0
+    }
+
     func render(data: Data, pageIndex: Int, backingScale: Double, cancel: MacPDFCancelToken,
                 done: @escaping (Result<MacPDFPageBitmap, MacPDFError>) -> Void) {
-        queue.async { [decode] in
-            let result = cancel.isCancelled ? .failure(.cancelled) : decode(data, pageIndex, backingScale, cancel)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancel.isCancelled else { return }
+        pending?.token.cancel()
+        pending = Request(data: data, pageIndex: pageIndex, backingScale: backingScale, token: cancel, done: done)
+        guard !isDraining else { return }
+        isDraining = true
+        // The queue closure owns no payload. Cancellation can empty the
+        // waiting slot even when PDFKit keeps the queue occupied.
+        queue.async { self.drain() }
+    }
+
+    func cancel(_ token: MacPDFCancelToken) {
+        lock.lock()
+        defer { lock.unlock() }
+        token.cancel()
+        if pending?.token === token {
+            pending = nil
+        }
+    }
+
+    private func takePending() -> Request? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let request = pending else {
+            isDraining = false
+            return nil
+        }
+        pending = nil
+        return request
+    }
+
+    private func drain() {
+        while let request = takePending() {
+            let token = request.token
+            let done = request.done
+            let result: Result<MacPDFPageBitmap, MacPDFError> = token.isCancelled
+                ? .failure(.cancelled)
+                : decode(request.data, request.pageIndex, request.backingScale, token)
             DispatchQueue.main.async {
-                done(cancel.isCancelled ? .failure(.cancelled) : result)
+                done(token.isCancelled ? .failure(.cancelled) : result)
             }
         }
     }
 }
 
-/// Bounds PDF preview memory per renderer/window so at most one preview holds
-/// decoded PDF bytes, an active render, or a rasterized page bitmap at a time.
+/// Keeps decoded bytes and a page bitmap in at most one viewer per window.
 final class MacPDFCoordinator {
     private weak var activeViewer: MacPDFPreviewView?
 
@@ -346,7 +399,7 @@ final class MacPDFPreviewView: NSView {
 
     deinit {
         timeoutWork?.cancel()
-        activeToken?.cancel()
+        if let activeToken { worker.cancel(activeToken) }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -362,7 +415,7 @@ final class MacPDFPreviewView: NSView {
         activeRequestID &+= 1
         timeoutWork?.cancel()
         timeoutWork = nil
-        activeToken?.cancel()
+        if let activeToken { worker.cancel(activeToken) }
         activeToken = nil
         pendingFocusButton = nil
         focusControlsOnLoad = false
@@ -463,7 +516,7 @@ final class MacPDFPreviewView: NSView {
         if pageCount > 0, !(0..<pageCount).contains(index) { return }
         coordinator?.activate(self)
         timeoutWork?.cancel()
-        activeToken?.cancel()
+        if let activeToken { worker.cancel(activeToken) }
         isLoading = true
         focusControlsOnLoad = focusControlsAfterLoad
         activeRequestID &+= 1
@@ -485,7 +538,7 @@ final class MacPDFPreviewView: NSView {
         let backingScale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let deadline = DispatchWorkItem { [weak self] in
             guard let self, self.activeRequestID == requestID, self.isLoading else { return }
-            token.cancel()
+            self.worker.cancel(token)
             self.finish(requestID: requestID, result: .failure(.timedOut))
         }
         timeoutWork = deadline

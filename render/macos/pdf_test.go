@@ -638,6 +638,61 @@ func checkPDFWiring() throws {
     }
 }
 
+func checkPDFWorkerPendingPayload() {
+    let started = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    let worker = MacPDFWorker { data, index, _, _ in
+        if index == 0 {
+            started.signal()
+            expect(resume.wait(timeout: .now() + 10) == .success, "release stalled PDF render")
+        } else {
+            expect(index == 6, "only the latest pending PDF reaches the decoder")
+        }
+        expect(data.count == MacPDFBounds.maxBytes, "decoder receives the submitted PDF payload")
+        return .failure(.invalid)
+    }
+
+    func submit(_ index: Int, token: MacPDFCancelToken = MacPDFCancelToken(),
+                done: @escaping (Result<MacPDFPageBitmap, MacPDFError>) -> Void = { _ in }) -> DispatchSemaphore {
+        let released = DispatchSemaphore(value: 0)
+        let count = MacPDFBounds.maxBytes
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 1)
+        storage.initializeMemory(as: UInt8.self, repeating: 0, count: count)
+        let data = Data(bytesNoCopy: storage, count: count, deallocator: .custom { bytes, _ in
+            bytes.deallocate()
+            released.signal()
+        })
+        worker.render(data: data, pageIndex: index, backingScale: 1, cancel: token, done: done)
+        return released
+    }
+
+    let running = submit(0)
+    expect(started.wait(timeout: .now() + 5) == .success, "stall the first PDF render")
+    var pending = submit(1)
+    for index in 2...4 {
+        let latest = submit(index)
+        expect(pending.wait(timeout: .now()) == .success,
+               "replacing a queued PDF releases its payload before the stalled render resumes")
+        pending = latest
+    }
+    expect(pending.wait(timeout: .now()) == .timedOut && running.wait(timeout: .now()) == .timedOut,
+           "worker retains only the running and latest pending PDF payloads")
+    let cancelled = MacPDFCancelToken()
+    let cancelledPayload = submit(5, token: cancelled)
+    expect(pending.wait(timeout: .now()) == .success, "newly queued PDF replaces the previous payload")
+    worker.cancel(cancelled)
+    expect(cancelledPayload.wait(timeout: .now()) == .success,
+           "cancelling pending PDF work releases its payload before the stalled render resumes")
+    var finished = false
+    let latest = submit(6) { result in
+        if case .failure(.invalid) = result { finished = true }
+    }
+    worker.cancel(cancelled)
+    expect(latest.wait(timeout: .now()) == .timedOut, "stale cancellation leaves the current pending payload intact")
+    resume.signal()
+    awaitUI("latest pending PDF finishes after the stalled render resumes") { finished }
+}
+
 func checkPDFMultiPreviewCoordination() throws {
     let pdfA = makeTestPDF(width: 300, height: 200, pages: [(1, 0, 0), (0, 0, 1)])
     let pdfB = makeTestPDF(width: 400, height: 200, pages: [(0, 1, 0), (1, 0, 0)])
@@ -650,7 +705,7 @@ func checkPDFMultiPreviewCoordination() throws {
     var renderStarted = DispatchSemaphore(value: 0)
     var releaseRender = DispatchSemaphore(value: 0)
 
-    let worker = MacPDFWorker(timeout: 10.0) { data, index, scale, cancel in
+    let worker = MacPDFWorker(timeout: 30.0) { data, index, scale, cancel in
         lock.lock()
         renderCount += 1
         lastToken = cancel
@@ -658,7 +713,7 @@ func checkPDFMultiPreviewCoordination() throws {
         lock.unlock()
         if shouldGate {
             renderStarted.signal()
-            _ = releaseRender.wait(timeout: .now() + 10)
+            expect(releaseRender.wait(timeout: .now() + 20) == .success, "release the stalled multi-preview render")
         }
         return MacPDFRasterizer.render(data: data, pageIndex: index, backingScale: scale, cancel: cancel)
     }
@@ -692,7 +747,10 @@ func checkPDFMultiPreviewCoordination() throws {
             switch route {
             case "/":
                 screen["title"] = "Multi PDF List"
-                screen["list"] = ["rows": [["id": "multi", "title": "Several PDFs", "destination": "/multi"]]]
+                screen["list"] = ["rows": [
+                    ["id": "multi", "title": "Several PDFs", "destination": "/multi"],
+                    ["id": "other", "title": "No PDFs", "destination": "/other"],
+                ]]
             case "/multi":
                 screen["title"] = "Several PDFs"
                 screen["form"] = ["fields": [["key": "due", "label": "Due", "value": "2026-01-15", "kind": "date"]]]
@@ -703,6 +761,8 @@ func checkPDFMultiPreviewCoordination() throws {
                     ["id": "media-b", "name": "gofastr.media/v1", "payload": payloadB, "destinations": ["preview": "/multi"]],
                     ["id": "media-c", "name": "gofastr.media/v1", "payload": payloadC, "destinations": ["preview": "/multi"]],
                 ]
+            case "/other":
+                screen["title"] = "No PDFs"
             default:
                 expect(false, "unexpected multi-PDF route: " + route)
             }
@@ -742,7 +802,7 @@ func checkPDFMultiPreviewCoordination() throws {
         return window.contentView?.performKeyEquivalent(with: event) == true
     }
 
-    awaitUI("multi-PDF list ready") { mediaViews(MacTableView.self, in: list.view).first?.numberOfRows == 1 }
+    awaitUI("multi-PDF list ready") { mediaViews(MacTableView.self, in: list.view).first?.numberOfRows == 2 }
     let table = mediaViews(MacTableView.self, in: list.view).first!
     table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     awaitUI("three PDF viewers mounted on one screen") {
@@ -821,7 +881,7 @@ func checkPDFMultiPreviewCoordination() throws {
         expect(false, "viewer B should hold a rasterized page 1 image")
     }
 
-    // 5. Switching to viewer A while viewer C's render is in flight cancels viewer C and leaves only viewer A active.
+    // 5. Repeatedly switch previews behind a stalled render, then leave the screen before it resumes.
     renderStarted = DispatchSemaphore(value: 0)
     releaseRender = DispatchSemaphore(value: 0)
     lock.lock()
@@ -832,18 +892,28 @@ func checkPDFMultiPreviewCoordination() throws {
     expect(renderStarted.wait(timeout: .now() + 5) == .success, "viewer C in-flight render started")
     lock.lock()
     let tokenC = lastToken
+    let rendersWhileStalled = renderCount
     gateActive = false
     lock.unlock()
-    button("Preview PDF", in: viewerA)!.performClick(nil)
-    expect(tokenC?.isCancelled == true, "activating viewer A cancels viewer C's in-flight render")
-    expect(!viewerC.hasRetainedState, "viewer C retains no state after cancellation")
-    releaseRender.signal()
-    awaitUI("viewer A finishes loading after cancelling viewer C") {
-        visibleLabels(in: viewerA).contains("Page 1 of 2") && !viewerA.isLoading
+    for (viewer, byteCount) in [(viewerA, pdfA.count), (viewerC, pdfC.count), (viewerB, pdfB.count),
+                                (viewerC, pdfC.count), (viewerA, pdfA.count), (viewerB, pdfB.count)] {
+        button("Preview PDF", in: viewer)!.performClick(nil)
+        expect(tokenC?.isCancelled == true, "switching viewers cancels the stalled render")
+        expect(viewer.isLoading && viewers.filter(\.hasRetainedState) == [viewer],
+               "only the newly selected viewer retains state")
+        expect(worker.pendingByteCount == byteCount, "only the newly selected PDF waits behind the stalled render")
     }
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-    expect(viewerA.hasRetainedState && !viewerB.hasRetainedState && !viewerC.hasRetainedState,
-           "only viewer A retains active state after in-flight switch")
+    table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    awaitUI("leaving the screen dismisses the PDF viewers") {
+        mediaViews(MacPDFPreviewView.self, in: detail.view).isEmpty
+    }
+    expect(!viewers.contains(where: \.hasRetainedState), "dismissal clears all PDF viewer state")
+    expect(worker.pendingByteCount == 0, "dismissal releases the waiting payload before PDFKit resumes")
+    lock.lock()
+    let rendersAtDismissal = renderCount
+    lock.unlock()
+    expect(rendersAtDismissal == rendersWhileStalled, "no waiting PDF rendered before dismissal")
+    releaseRender.signal()
 }
 
 func checkPDFCancellationAndCleanup() throws {
@@ -1051,6 +1121,26 @@ func checkPDFCancellationAndCleanup() throws {
     let timedOut = timeoutToken?.isCancelled == true
     lock.unlock()
     expect(timedOut, "timeout cancels the active token")
+    let retry = button("Preview PDF", in: timeoutPreview)!
+    for _ in 0..<3 {
+        expect(NSApp.sendAction(retry.action!, to: retry.target, from: retry), "retry a stalled PDF render")
+        expect(slowWorker.pendingByteCount == validPDF.count, "retry occupies the waiting slot")
+        awaitUI("queued retry times out and releases its payload before PDFKit resumes") {
+            !timeoutPreview.hasRetainedState && slowWorker.pendingByteCount == 0
+                && visibleLabels(in: timeoutPreview).contains("Could not preview this PDF page.")
+        }
+    }
+    weak var releasedPreview: MacPDFPreviewView?
+    autoreleasepool {
+        let detached = MacPDFPreviewView(pdf: doc, matching: attachment, worker: slowWorker)
+        releasedPreview = detached
+        let previewButton = button("Preview PDF", in: detached)!
+        expect(NSApp.sendAction(previewButton.action!, to: previewButton.target, from: previewButton),
+               "queue a PDF render for a detached viewer")
+        expect(slowWorker.pendingByteCount == validPDF.count, "detached viewer occupies the waiting slot")
+    }
+    expect(releasedPreview == nil && slowWorker.pendingByteCount == 0,
+           "losing a detached viewer releases its queued payload before PDFKit resumes")
     timeoutRelease.signal()
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     expect(!timeoutPreview.hasRetainedState, "timed-out initial load retains no PDF state")
