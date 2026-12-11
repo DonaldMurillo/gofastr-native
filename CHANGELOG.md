@@ -12,12 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
-- Linux GTK 4 (`render/linux`) now supports bounded and streamed file Open and
-  Save (`files/v1`, operation `stream`) via `purego` without cgo, using
-  `GtkFileDialog` (with XDG Desktop Portal support on GTK 4.10+) and falling
-  back to `GtkFileChooserNative`, parented to the active window or modal sheet,
-  with symlink/non-regular file refusal, atomic exports, owner-loss
-  cancellation, and legacy `hello` downgrade. See
+- The Linux renderer (`render/linux`) supports bounded and streamed file Open
+  and Save (`files/v1`, operation `stream`) on GTK 4.12 or later via `purego`
+  without cgo. It uses the portal-capable `GtkFileDialog` and falls back to
+  `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing. The
+  active window or modal sheet owns the dialogs. The renderer refuses symlinks
+  and non-regular files, writes exports atomically, cancels when the owner
+  closes, and supports legacy `hello` negotiation. See
   [typed file services](docs/files-services.md#stream-a-file).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

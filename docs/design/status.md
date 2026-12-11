@@ -689,10 +689,10 @@ master-detail in a wide window.
 `StreamExport`) file operations through `render/internal/hostfiles` and
 `internal/filebridge`, using `purego` without cgo:
 
-- Native dialogs bind `GtkFileDialog` (GTK 4.10+, with XDG Desktop Portal
-  support) and fall back to `GtkFileChooserNative` when `GtkFileDialog`
-  symbols are absent. If neither binding is available, `files/v1` and its
-  `stream` operation are omitted from `hello`.
+- The renderer requires GTK 4.12 or later. It binds the portal-capable
+  `GtkFileDialog` and falls back to `GtkFileChooserNative` when the
+  `GtkFileDialog` symbols are absent. If neither binding is available,
+  `files/v1` and its `stream` operation are omitted from `hello`.
 - Dialogs and the modal cancellable copy dialog attach to the active owning
   `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
   lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
@@ -706,13 +706,14 @@ master-detail in a wide window.
   paths preserve the destination if cancellation wins before the final rename.
   Teardown releases the chooser references and joins the file workers. A late
   chooser callback cannot deliver an answer to a later window.
-- `render/nativeframe` downgrades `hello` cleanly without `operations` if an
-  older Go runtime rejects the `operations` field.
+- `render/nativeframe` retries `hello` without `operations` only when the app
+  rejects the command during decoding.
 
 Portable tests in `render/linux`, `render/nativeframe`,
 `render/internal/hostfiles` and `nativeui` cover file transfers and controller
-close requests. A Linux test replaces the GTK bindings with test functions
-and checks reference release and callbacks delivered after teardown.
+close requests. Handshake tests cover legacy rejection and replies lost or
+malformed after admission. A Linux test replaces the GTK bindings with test
+functions and checks reference release and callbacks delivered after teardown.
 `cmd/gofastr-native` checks the `gtk` synthetic profile against the renderer
 declaration. Linux vet and test builds use `CGO_ENABLED=0`.
 
@@ -721,7 +722,7 @@ NOT RUN for Linux GTK 4 streamed files:
 - Live Linux GTK 4 desktop runs (Wayland and X11, including XDG Desktop Portal
   Open and Save dialogs).
 - Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
-  lacks the newer chooser symbols. The renderer requires GTK 4.12 or later.
+  lacks the `GtkFileDialog` symbols.
 - Orca screen-reader checks on the file dialogs and copy progress dialog.
 
 ### Sectioned lists

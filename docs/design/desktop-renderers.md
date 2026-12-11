@@ -335,11 +335,11 @@ dynamically and is not redistributed.
 | `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
-| File actions | `GtkFileDialog` (GTK 4.10+, portal-capable) with fallback to `GtkFileChooserNative`, plus a modal cancellable copy dialog attached to the owning window or sheet |
+| File actions | Portal-capable `GtkFileDialog`, with `GtkFileChooserNative` when `GtkFileDialog` symbols are missing, plus a modal cancellable copy dialog attached to the owning window or sheet |
 
-The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
-`dlopen` at startup and binds the functions it calls. Signal handlers
-are `purego` callbacks, made once for each kind of handler because
+The renderer requires GTK 4.12 or later. It uses `purego` without cgo to open
+`libgtk-4.so.1` with `dlopen` at startup and bind the functions it calls. Signal
+handlers are `purego` callbacks, made once for each kind of handler because
 `purego` can make only a fixed number. `GtkStackSidebar` rather than
 `GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
 title and fits only a few short labels.

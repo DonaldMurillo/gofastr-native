@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -106,46 +107,62 @@ func TestHelloDowngradesLegacyRuntimeRejectingOperations(t *testing.T) {
 	}
 }
 
-func TestHelloDoesNotDowngradeAfterLosingReply(t *testing.T) {
-	f := framefixture.New(t)
-	app := appOf(f)
-	var hellos, opens int
+func TestHelloDoesNotDowngradeAfterUnusableReply(t *testing.T) {
 	lostReply := errors.New("hello reply was lost")
-	app.Command = func(payload string) (string, error) {
-		var command nativeui.Command
-		if err := json.Unmarshal([]byte(payload), &command); err != nil {
-			t.Fatal(err)
-		}
-		switch command.Kind {
-		case "hello":
-			hellos++
-			if hellos == 1 {
+	for _, test := range []struct {
+		name    string
+		reply   string
+		err     error
+		message string
+	}{
+		{name: "lost reply", err: lostReply, message: lostReply.Error()},
+		{name: "truncated reply", reply: `{"connection":`, message: "the app's reply is not valid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := framefixture.New(t)
+			app := appOf(f)
+			var hellos, opens int
+			app.Command = func(payload string) (string, error) {
+				var command nativeui.Command
+				if err := json.Unmarshal([]byte(payload), &command); err != nil {
+					t.Fatal(err)
+				}
+				switch command.Kind {
+				case "hello":
+					hellos++
+				case "open":
+					opens++
+				}
 				raw, err := f.Command(payload)
+				if command.Kind != "hello" || hellos != 1 {
+					return raw, err
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
 				var admitted nativeui.Reply
-				if err != nil || json.Unmarshal([]byte(raw), &admitted) != nil || admitted.Connection == "" || admitted.Error != nil {
-					t.Fatalf("runtime did not accept the first hello: %v %s", err, raw)
+				if err := json.Unmarshal([]byte(raw), &admitted); err != nil {
+					t.Fatal(err)
 				}
-				if len(command.Hello.Operations) == 0 {
-					t.Fatal("the first hello omitted operations")
+				if admitted.Connection == "" || admitted.Error != nil || admitted.Contract == nil ||
+					admitted.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation) != nativeui.SupportAvailable {
+					t.Fatalf("runtime did not admit the first hello with streaming: %s", raw)
 				}
-				return "", lostReply
+				return test.reply, test.err
 			}
-		case "open":
-			opens++
-		}
-		return f.Command(payload)
-	}
-	renderer := testRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
-	if err := app.Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = app.Stop() })
-	c := NewController(renderer, app, &streamRecorder{}, inline)
-	var readyErr error
-	c.Connect(app.Root(), func(err error) { readyErr = err })
-	if readyErr == nil || readyErr.Error() != lostReply.Error() || hellos != 1 || opens != 0 || c.Started() {
-		t.Fatalf("lost hello reply: error=%v, hellos=%d, opens=%d, started=%t", readyErr, hellos, opens, c.Started())
+			renderer := testRenderer
+			renderer.Capabilities = maps.Clone(renderer.Capabilities)
+			renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+			if err := app.Start(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = app.Stop() })
+			c := NewController(renderer, app, &streamRecorder{}, inline)
+			var readyErr error
+			c.Connect(app.Root(), func(err error) { readyErr = err })
+			if readyErr == nil || !strings.Contains(readyErr.Error(), test.message) || hellos != 1 || opens != 0 || c.Started() {
+				t.Fatalf("hello error=%v, hellos=%d, opens=%d, started=%t", readyErr, hellos, opens, c.Started())
+			}
+		})
 	}
 }

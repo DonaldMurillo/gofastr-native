@@ -106,9 +106,10 @@ copy dialog. Use Cancel or Escape in the copy dialog to stop the transfer.
 AppKit and Linux GTK 4 cancel if the owner closes or the owning sheet ends
 before the export starts its final rename, and refuse symlinks and
 non-regular files on Open. Open rechecks the selected file's extension and
-byte limit before streaming it. On Linux GTK 4, dialogs use `GtkFileDialog`
-(with XDG Desktop Portal support on GTK 4.10+) via `purego` and fall back
-to `GtkFileChooserNative`, filtering extensions in the dialog.
+byte limit before streaming it. The Linux renderer requires GTK 4.12 or
+later. It uses the portal-capable `GtkFileDialog` via `purego` and falls back
+to `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing.
+Both choosers filter extensions in the dialog.
 Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy
