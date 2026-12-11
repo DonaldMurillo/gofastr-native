@@ -42,9 +42,10 @@ In a Windows native or GPU window, drop the exported file from Explorer onto
 the Files pane to run the same import and check the digest again. The pane
 accepts one file up to 64 MiB.
 
-On Windows with `--renderer native` or `--renderer gpu`, open **Controls →
-Progress indicator**. Focus **Advance** and press it to step from zero to
-four files copied. The next press resets the bar. Focus stays on the button.
+On macOS (`--renderer native`) and Windows (`--renderer native` or
+`--renderer gpu`), open **Controls → Progress indicator**. Focus **Advance**
+and press it to step from zero to four files copied. The next press resets the
+bar. Focus stays on the button.
 
 On Win32, run `gofastr-native run --platform windows --renderer native
 --pkg ./examples/gallery/gallerynative`. In **Controls**, choose **Open
@@ -69,13 +70,13 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
-| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
-| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (AppKit, Win32 and Windows GPU) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (AppKit, Win32 and Windows GPU) |
 | `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (Win32 and Windows GPU) |
 | `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32 and Windows GPU) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
-| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (Win32 and Windows GPU) |
-| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
+| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (AppKit, Win32 and Windows GPU) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (AppKit, Win32 and Windows GPU) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |

@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- macOS AppKit (`render/macos`) advertises and renders `number-field/v1`,
+  `secure-text-field/v1`, `slider/v1`, and `progress/v1` for shared form and
+  status screens. Secure text fields stay masked by default with an optional
+  Show/Hide toggle that re-masks on focus loss or screen leave, remain volatile
+  outside drafts and checkpoints, and clear once an explicit action succeeds.
+  See [AppKit controls](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).

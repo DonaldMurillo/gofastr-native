@@ -1328,10 +1328,13 @@ context menu. Text screens are read-only text views.
 
 Every screen is opened through the runtime's command protocol as the
 `appkit` renderer, so forms get the same editor and draft policy as on
-iOS. Field kinds text, multiline, toggle, select, date and time are drawn
-as Mac controls, with labels in a trailing-aligned column; a document
-form (a note) shows its title and text full width and its other fields in
-a disclosure section. Edits are checkpointed to Go 250 ms after typing
+iOS. Field kinds text, multiline, toggle, select, date, time, number
+(`number-field/v1`), secure-text (`secure-text-field/v1`) and slider
+(`slider/v1`) are drawn as Mac controls, with labels in a trailing-aligned
+column; a document form (a note) shows its title and text full width and its
+other fields in a disclosure section. `Screen.Progress` (`progress/v1`) draws a
+horizontal `NSProgressIndicator` with its label and status/percentage text
+above the pane's content. Edits are checkpointed to Go 250 ms after typing
 stops. Leaving a form with unsaved changes (choosing another row or tab,
 Back, closing the window, quitting) asks with the form's own Keep Draft,
 Keep Editing and Discard words, as a window sheet; a form without a draft
@@ -1546,6 +1549,22 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+AppKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+`progress/v1`. Executable Swift checks in `render/macos` decode real
+Go-marshaled Gallery screens (`/gallery/number`, `/gallery/secure-text`,
+`/gallery/slider`, and `/gallery/progress`) and exercise raw numeric edits,
+disabled controls, validation errors, masked secure text with Show/Hide toggle
+preserving selection, re-masking on window/app resign and screen leave,
+volatile-only exclusion from drafts/checkpoints/completions, clearing after
+accepted actions, absence of secrets in accessibility strings, slider
+min/max/step snapping and clamping, disabled and busy gating, live action
+submission, determinate (0%, partial, 100%, clamped) and indeterminate progress
+states, in-place refresh updates, and animation cleanup on unmount. Synthetic
+`gofastr-native inspect` checks confirm the `appkit` profile matches renderer
+declarations and opens all four Gallery demos.
+NOT RUN for AppKit form and status controls: interactive macOS AppKit Gallery
+runs, VoiceOver checks, and Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
