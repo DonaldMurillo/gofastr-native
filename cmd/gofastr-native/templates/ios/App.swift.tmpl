@@ -59,8 +59,9 @@ final class GoWebViewController: UIViewController, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(GoSchemeHandler(), forURLScheme: appScheme)
         let bridge = GoBridge()
-        config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "gofastr")
         services = GofastrWebViewServices(presenter: self, origin: URL(string: appOrigin)!)
+        bridge.services = services
+        config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "gofastr")
         config.userContentController.addScriptMessageHandler(services, contentWorld: .page, name: "gofastrServices")
         webView = WKWebView(frame: view.bounds, configuration: config)
         bridge.webView = webView
@@ -122,6 +123,7 @@ extension GoWebViewController {
 /// (navigate) is shown as the page's next document instead.
 final class GoBridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var webView: WKWebView?
+    weak var services: GofastrWebViewServices?
     private let queue = DispatchQueue(label: "gofastr.bridge", attributes: .concurrent)
 
     private struct Reply: Decodable {
@@ -143,15 +145,20 @@ final class GoBridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(nil, "gofastr-native: refused")
             return
         }
+        let generation = services?.currentGeneration
         queue.async { [weak self] in
             let raw = {{.Prefix}}Bridge(msg)
             guard let data = raw.data(using: .utf8),
                   let reply = try? JSONDecoder().decode(Reply.self, from: data),
                   reply.navigate == true, reply.error == nil else {
-                DispatchQueue.main.async { replyHandler(raw, nil) }
+                DispatchQueue.main.async {
+                    let answer = self?.services?.observeGoReply(raw, generation: generation) ?? raw
+                    replyHandler(answer, nil)
+                }
                 return
             }
             DispatchQueue.main.async {
+                self?.services?.navigationStarted()
                 let shown = self?.show(reply) ?? false
                 replyHandler(shown ? #"{"navigate":true}"# : #"{"error":"could not show the answer"}"#, nil)
             }
