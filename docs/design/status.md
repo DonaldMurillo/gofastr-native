@@ -37,8 +37,10 @@ serial numbers or system device paths, with bounded filters (1 to 8), devices
 (up to 16), concurrent sessions (up to 4), bulk transfers (1 to 4096 bytes),
 and timeouts (1 to 5000 ms, default 2000 ms). Opening requires a current
 foreground action. Permission replies are tied to one request and device.
-Pause closes established sessions, and a grant received while paused waits for
-the requesting Activity to resume. See
+Pause closes established sessions. If pause cancels an open while Android is
+opening the device, the worker closes any returned connection and skips the
+interface claim. A grant received while paused waits for the requesting Activity
+to resume. See
 [USB and serial accessories](../usb-accessories.md).
 
 Go tests verify the extension contract (`extensiontest.Check`,
