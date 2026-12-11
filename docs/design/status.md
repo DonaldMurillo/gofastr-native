@@ -701,18 +701,20 @@ master-detail in a wide window.
 - Open checks `os.Lstat` and `O_NOFOLLOW | O_NONBLOCK` on Unix, refusing
   symlinks, non-regular files and oversized inputs before streaming; raw OS
   paths never cross command JSON or errors.
-- Closing the window, dismissing the owning sheet, navigating away or
-  cancelling the progress dialog cancels in-flight dialogs/transfers, cleans
-  up scratch files, discards late callbacks and joins background workers on
-  teardown.
+- A main window close or sheet dismissal cancels the active chooser or copy
+  and settles the file result before checking for unsaved drafts. Both Save
+  paths preserve the destination if cancellation wins before the final rename.
+  Teardown releases the chooser references and joins the file workers. A late
+  chooser callback cannot deliver an answer to a later window.
 - `render/nativeframe` downgrades `hello` cleanly without `operations` if an
   older Go runtime rejects the `operations` field.
 
-Portable unit tests in `render/linux`, `render/nativeframe`,
-`render/internal/hostfiles` and `nativeui` cover these paths on every OS,
+Portable tests in `render/linux`, `render/nativeframe`,
+`render/internal/hostfiles` and `nativeui` cover file transfers and controller
+close requests. A Linux test replaces the GTK bindings with test functions
+and checks reference release and callbacks delivered after teardown.
 `cmd/gofastr-native` checks the `gtk` synthetic profile against the renderer
-declaration, and `GOOS=linux CGO_ENABLED=0` `go vet` and `go test -c` compile
-cleanly.
+declaration. Linux vet and test builds use `CGO_ENABLED=0`.
 
 NOT RUN for Linux GTK 4 streamed files:
 

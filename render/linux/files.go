@@ -17,6 +17,7 @@ import (
 var (
 	_ nativeframe.FileSurface       = (*fileSurface)(nil)
 	_ nativeframe.StreamFileSurface = (*fileSurface)(nil)
+	_ nativeframe.FileCancelSurface = (*fileSurface)(nil)
 )
 
 // fileOwner identifies the top-level GTK window (main window or a specific
@@ -91,6 +92,10 @@ func (s *fileSurface) File(request nativeui.FileRequest, answer func(nativeui.Fi
 
 func (s *fileSurface) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 	s.files.StreamFile(id, request, answer)
+}
+
+func (s *fileSurface) CancelFile() {
+	s.files.cancelTask(s.files.active)
 }
 
 // fileManager coordinates foreground Open and Save dialogs, worker transfers,
@@ -257,7 +262,7 @@ func (m *fileManager) onDialogResult(task *fileTask, request nativeui.FileReques
 				Status: hostfiles.TransferStream(task.id, path, m.host.dir, request.StreamPick, commit),
 			}
 		} else {
-			outcome = hostfiles.TransferDocument(path, request)
+			outcome = hostfiles.TransferDocumentWithCommit(path, request, task.commitRename)
 		}
 		if m.closed.Load() {
 			return
@@ -279,7 +284,7 @@ func (m *fileManager) onWorkerResult(task *fileTask, outcome nativeui.FileResult
 			Cancelled:     task.isCancelled() || filebridge.Check(task.id) != nil,
 		}).Status(outcome.Status)
 		outcome = nativeui.FileResult{Status: status}
-	} else if task.ownerLost || task.isCancelled() || task.ctx.Err() != nil {
+	} else if !task.isCommitted() && (task.ownerLost || task.isCancelled() || task.ctx.Err() != nil) {
 		outcome = nativeui.FileResult{Status: nativeui.EffectCancelled}
 	}
 	m.finishTask(task, outcome)
@@ -399,7 +404,7 @@ func (t *fileTask) isCommitted() bool {
 // owner loss without blocking the UI thread on filesystem I/O.
 func (t *fileTask) commitRename(rename func() error) error {
 	t.stateMu.Lock()
-	if t.copyState != copyStateActive || t.ctx.Err() != nil || filebridge.Check(t.id) != nil {
+	if t.copyState != copyStateActive || t.ctx.Err() != nil || (t.isStream && filebridge.Check(t.id) != nil) {
 		t.stateMu.Unlock()
 		return context.Canceled
 	}

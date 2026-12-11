@@ -50,6 +50,12 @@ type StreamFileSurface interface {
 	StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult))
 }
 
+// FileCancelSurface lets a close request cancel the active file operation.
+// The file adapter still answers through its original completion callback.
+type FileCancelSurface interface {
+	CancelFile()
+}
+
 // WindowSurface opens a declared route in a secondary top-level window.
 type WindowSurface interface {
 	OpenWindow(route string)
@@ -198,6 +204,8 @@ type Controller struct {
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
+	// fileClose resumes a close after the pending file outcome settles.
+	fileClose func()
 	// sheetAt is the stack index of the first screen in the sheet, or -1
 	// when no sheet is open. Screens from sheetAt up are in the sheet.
 	sheetAt int
@@ -362,7 +370,7 @@ func (c *Controller) Shutdown() error {
 			err = errors.New(message)
 		}
 	}
-	c.stack, c.waiting = nil, nil
+	c.stack, c.waiting, c.fileClose = nil, nil, nil
 	if c.appStarted {
 		err = errors.Join(err, c.app.Stop())
 	}
@@ -692,12 +700,16 @@ func (c *Controller) Close(proceed func()) {
 }
 
 // CloseWithCancel also reports when the close was blocked or declined.
-// Text recognition in progress is cancelled first and the close resumes
-// when it ends.
+// Cancellable file operations and text recognition settle before closing.
 func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
+		return
+	}
+	if surface, ok := c.surface.(FileCancelSurface); ok && c.filePending {
+		c.fileClose = func() { c.CloseWithCancel(proceed, cancelled) }
+		surface.CancelFile()
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1354,7 +1366,22 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
-	if c.busy || c.sheetAt < 0 {
+	at := c.sheetAt
+	if at < 0 || c.asking {
+		return
+	}
+	if surface, ok := c.surface.(FileCancelSurface); ok && c.filePending {
+		if c.fileClose == nil {
+			c.fileClose = func() {
+				if c.sheetAt == at {
+					c.CloseSheet()
+				}
+			}
+			surface.CancelFile()
+		}
+		return
+	}
+	if c.busy {
 		return
 	}
 	c.endSheet(c.changed)
@@ -1884,6 +1911,11 @@ func (c *Controller) begin(status string) {
 func (c *Controller) finish(status string) {
 	c.busy, c.status = false, status
 	c.changed()
+	if close := c.fileClose; close != nil && !c.filePending {
+		c.fileClose, c.waiting = nil, nil
+		close()
+		return
+	}
 	if next := c.waiting; next != nil {
 		c.waiting = nil
 		next()

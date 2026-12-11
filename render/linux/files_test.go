@@ -501,6 +501,215 @@ func TestStreamImportRejectsOversizedNonRegularSymlinkAndMissing(t *testing.T) {
 	}
 }
 
+func TestControllerCloseSettlesFileBeforeLeaving(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sheet       bool
+		copying     bool
+		keepEditing bool
+	}{
+		{name: "window chooser"},
+		{name: "window copy", copying: true, keepEditing: true},
+		{name: "sheet chooser", sheet: true, keepEditing: true},
+		{name: "sheet copy", sheet: true, copying: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			form := &nativeui.Form{Fields: []nativeui.Field{{Key: "body", Label: "Body", Kind: "text"}}}
+			fileScreen := func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Editor", Form: form, Actions: []nativeui.Action{
+					{ID: "sheet", Label: "Open sheet"}, {ID: "save", Label: "Save file"},
+				}}, nil
+			}
+			actions := map[string]nativeui.Handle{
+				"sheet": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "sheet", Route: "/sheet"}}, nil
+				},
+				"save": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{Files: &nativeui.FileRequest{
+						ID: "save",
+						StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain",
+							Open: func(context.Context) (io.ReadCloser, error) {
+								return io.NopCloser(strings.NewReader("replacement")), nil
+							}},
+					}}, nil
+				},
+			}
+			app, err := nativeui.New("/",
+				nativeui.Route{Path: "/", Screen: fileScreen, Actions: actions},
+				nativeui.Route{Path: "/sheet", Screen: fileScreen, Actions: actions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var steps []string
+			var outcome nativeui.EffectStatus
+			bound := nativeframe.App{Name: "Files", Root: app.Root, Start: func(string) error { return nil }, Stop: func() error { return nil },
+				Command: func(payload string) (string, error) {
+					var cmd nativeui.Command
+					if err := json.Unmarshal([]byte(payload), &cmd); err != nil {
+						t.Fatal(err)
+					}
+					steps = append(steps, cmd.Kind)
+					if cmd.FileResult != nil {
+						outcome = cmd.FileResult.Status
+					}
+					return rt.CommandJSON(t.Context(), payload)
+				}}
+			dialog := &fakeDialogHandle{}
+			var choose func(string, nativeui.EffectStatus)
+			var worker func()
+			progress := &fakeProgressHandle{}
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "out.txt")
+			if err := os.WriteFile(dest, []byte("original"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mgr := newFileManager(fileHost{
+				dir:         dir,
+				activeOwner: func() (fileOwner, bool) { return fileOwner{sheet: tc.sheet, id: 1}, true },
+				openDialog: func(_ fileOwner, _ fileDialogSpec, done func(string, nativeui.EffectStatus)) fileDialogHandle {
+					choose = done
+					return dialog
+				},
+				showProgress: func(fileOwner, string, func()) fileProgressHandle { return progress },
+				run:          func(fn func()) { worker = fn },
+			})
+			surf := &recorder{keep: "discard"}
+			if tc.keepEditing {
+				surf.keep = ""
+			}
+			c := nativeframe.NewController(rendererFor(true), bound, newFileSurface(surf, mgr), func(work func() func()) { work()() })
+			c.Start(dir)
+			t.Cleanup(func() { c.Shutdown() })
+			level := 0
+			if tc.sheet {
+				c.Action(0, "sheet")
+				level = 1
+			}
+			c.Edit(level, "body", "unsaved")
+			c.Action(level, "save")
+			if choose == nil || !c.Busy() {
+				t.Fatalf("file chooser did not open: %v", surf.alerts)
+			}
+			id := mgr.active.id
+			t.Cleanup(func() { filebridge.Release(id) })
+			if tc.copying {
+				choose(dest, nativeui.EffectCompleted)
+				if worker == nil {
+					t.Fatal("copy did not start")
+				}
+			}
+			steps = nil
+			closed, declined := false, false
+			if tc.sheet {
+				c.CloseSheet()
+			} else {
+				c.CloseWithCancel(func() { closed = true }, func() { declined = true })
+			}
+			if tc.copying {
+				sheetOpen := c.Frame(false).Sheet != nil
+				if progress.stopping != 1 || closed || declined || sheetOpen != tc.sheet || len(steps) != 0 {
+					t.Errorf("close before copy settled: stopping=%d closed=%t declined=%t commands=%v", progress.stopping, closed, declined, steps)
+				}
+				worker()
+			} else {
+				if !dialog.cancelled.Load() {
+					t.Error("close did not cancel chooser")
+				}
+				choose(dest, nativeui.EffectCompleted)
+				if worker != nil {
+					t.Fatal("late chooser result started a copy")
+				}
+			}
+			wantSteps := []string{"file-result", "complete", "leave"}
+			if !tc.keepEditing {
+				wantSteps = append(wantSteps, "leave")
+			}
+			if len(steps) < len(wantSteps) || !slices.Equal(steps[:len(wantSteps)], wantSteps) {
+				t.Errorf("commands %v, want prefix %v", steps, wantSteps)
+			}
+			wantClosed := !tc.sheet && !tc.keepEditing
+			wantDeclined := !tc.sheet && tc.keepEditing
+			wantSheet := tc.sheet && tc.keepEditing
+			sheetOpen := c.Frame(false).Sheet != nil
+			if outcome != nativeui.EffectCancelled || surf.asked != 1 || declined != wantDeclined || closed != wantClosed ||
+				sheetOpen != wantSheet || c.Busy() || filebridge.Check(id) == nil {
+				t.Errorf("close after settlement: outcome=%q prompts=%d closed=%t declined=%t busy=%t", outcome, surf.asked, closed, declined, c.Busy())
+			}
+			if tc.keepEditing {
+				state, ok := c.State(level)
+				if !ok || !state.Dirty || state.Values["body"] != "unsaved" {
+					t.Errorf("draft after keeping the window open: %+v", state)
+				}
+			}
+			if got, err := os.ReadFile(dest); err != nil || string(got) != "original" {
+				t.Fatalf("destination = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestBoundedSaveOwnerLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		commit     bool
+		wantStatus nativeui.EffectStatus
+		wantData   string
+	}{
+		{name: "before commit", wantStatus: nativeui.EffectCancelled, wantData: "original"},
+		{name: "after commit", commit: true, wantStatus: nativeui.EffectCompleted, wantData: "replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "out.txt")
+			if err := os.WriteFile(dest, []byte("original"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			owner := fileOwner{sheet: true, id: 1}
+			var worker, posted func()
+			mgr := newFileManager(fileHost{
+				activeOwner: func() (fileOwner, bool) { return owner, true },
+				openDialog: func(_ fileOwner, _ fileDialogSpec, done func(string, nativeui.EffectStatus)) fileDialogHandle {
+					done(dest, nativeui.EffectCompleted)
+					return &fakeDialogHandle{}
+				},
+				run:  func(fn func()) { worker = fn },
+				post: func(fn func()) { posted = fn },
+			})
+			var outcome nativeui.FileResult
+			mgr.File(nativeui.FileRequest{Export: &files.Document{Name: "out.txt", MediaType: "text/plain", Data: []byte("replacement")}},
+				func(result nativeui.FileResult) { outcome = result })
+			if worker == nil {
+				t.Fatal("copy did not start")
+			}
+			if tc.commit {
+				worker()
+			}
+			mgr.ownerLost(owner)
+			if !tc.commit {
+				worker()
+			}
+			if posted == nil {
+				t.Fatal("worker did not post a result")
+			}
+			posted()
+			if outcome.Status != tc.wantStatus {
+				t.Errorf("save outcome = %q, want %q", outcome.Status, tc.wantStatus)
+			}
+			if got, err := os.ReadFile(dest); err != nil || string(got) != tc.wantData {
+				t.Errorf("destination = %q, %v, want %q", got, err, tc.wantData)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Errorf("destination directory = %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 func TestStreamCancelViaProgressWindowCloseAndSheetCloseJoinsWorkers(t *testing.T) {
 	t.Run("progress cancel stops export and preserves destination", func(t *testing.T) {
 		dir := t.TempDir()
