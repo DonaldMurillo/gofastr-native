@@ -23,7 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-func pumpUntil(t *testing.T, w *window, done func() bool) {
+func pumpOCRUntil(t *testing.T, w *window, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -252,7 +252,7 @@ func TestWindowOCRControlled(t *testing.T) {
 
 		// 1. Cancel via button while window stays responsive; discard late result.
 		click(w, w.hwnd, p.primary)
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job1 := <-started
 		// A second click while OCR is running must not start another worker.
 		click(w, w.hwnd, p.primary)
@@ -281,7 +281,7 @@ func TestWindowOCRControlled(t *testing.T) {
 
 		// 2. Cancel via Escape restores focus and selection.
 		click(w, w.hwnd, p.primary)
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job2 := <-started
 		if !w.translate(&message{Window: w.ocrCancel.hwnd, Message: wmKeyDown, WParam: 0x1b}) {
 			t.Fatal("Escape was not handled during OCR")
@@ -298,7 +298,7 @@ func TestWindowOCRControlled(t *testing.T) {
 
 		// 3. Normal completion settles recognized text, preserves draft, focus and selection.
 		click(w, w.hwnd, p.primary)
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job3 := <-started
 		job3.result = ocr.Result{Text: "SAMPLE TEXT"}
 		close(job3.release)
@@ -314,7 +314,7 @@ func TestWindowOCRControlled(t *testing.T) {
 
 		// 4. Provider unavailable settles as unsupported.
 		click(w, w.hwnd, p.primary)
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job4 := <-started
 		job4.err = ocr.ErrUnavailable
 		close(job4.release)
@@ -334,7 +334,7 @@ func TestWindowOCRControlled(t *testing.T) {
 			return ""
 		}
 		click(w, w.hwnd, p.primary)
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job5 := <-started
 		w.requestClose()
 		pump(t, w)
@@ -357,7 +357,7 @@ func TestWindowOCRControlled(t *testing.T) {
 			t.Fatal("Recognize text button missing from sheet")
 		}
 		click(sheet, sheet.hwnd, sheet.sheetButtons[idx])
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job6 := <-started
 		if !shown(sheet.ocrCancel.hwnd) || windowText(sheet.status) != "Recognizing text…" || focused() != sheet.ocrCancel.hwnd {
 			t.Fatalf("sheet OCR UI: cancel=%t status=%q focus=%#x", shown(sheet.ocrCancel.hwnd), windowText(sheet.status), focused())
@@ -373,7 +373,7 @@ func TestWindowOCRControlled(t *testing.T) {
 
 		// 7. Shutdown revokes in-flight OCR and discards its late completion.
 		click(w, w.hwnd, p.primary)
-		pumpUntil(t, w, func() bool { return w.controller.RecognizingText() })
+		pumpOCRUntil(t, w, func() bool { return w.controller.RecognizingText() })
 		job7 := <-started
 		if err := w.controller.Shutdown(); err != nil {
 			t.Fatal(err)
