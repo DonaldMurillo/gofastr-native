@@ -25,6 +25,34 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Health data service extension (`extension/health`)
+
+`extension/health` provides the opt-in compiled `gofastr.health/v1` service
+extension (adapter API 2) with per-type authorization (`status`, `authorize`),
+bounded reads (`read`, <= 31 days, 1..64 records), and validated writes
+(`write`) for `steps`, `heart-rate`, `weight`, and `sleep`, backed by a
+zero-dependency native Android 14+ (API 34+) Health Connect adapter
+(`GofastrHealth.java` and `HealthConnectPolicy.java`). Core `nativeui/` and
+`render/*` packages are unchanged; `extension/extension.go` accepts
+`android.permission.health.*` manifest permissions. Capability discovery never
+prompts for permissions and reports `unavailable` (with `unsupported` outcomes)
+on Android < 14 or when `HealthConnectManager` is absent. See
+[health data service extension](../health.md).
+
+Go tests verify extension contract registration (`extensiontest.Check` and
+`extensionlint`), request and result validation across all four operations and
+invalid bounds, and end-to-end `nativeui.NewWithExtensions` command admission.
+The controlled JVM fixture (`HealthConnectPolicyTest.java`) exercises
+unmodified `HealthConnectPolicy.java` across discovery, scope-to-permission
+mapping, per-type status/authorize/read/write, denied/revoked refusal,
+64-record capping, opaque ID sanitization, API < 34 refusal, and
+single-settlement pause/owner-loss/dispose cleanup. Unmodified
+`GofastrHealth.java` and `HealthConnectPolicy.java` compile with
+`javac --release 11` against the real Android SDK (`android.jar`, API 34 and
+API 36) and `gofastr-native extension check --pkg ./extension/health --java`.
+Android emulator runs, physical-device Health Connect permission dialogs and
+record read/write runs, and TalkBack checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
