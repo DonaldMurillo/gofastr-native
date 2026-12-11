@@ -12,6 +12,18 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Trusted Android WebView screens now advertise and execute additional native
+  Android services through the origin- and document-scoped `WebViewServices`
+  channel: `deviceinfo/v1` (`locale`, plus API 29+ `thermal`), `clipboard/v1`
+  (`read` gated on the focused foreground window, and bounded UTF-8 `write` up
+  to 64 KiB), `sharing/v1` (`text` via `ACTION_SEND` `text/plain` chooser),
+  `open-url/v1` (`open` for validated `http://`/`https://` links), `browser/v1`
+  (`open` via Custom Tabs with lifecycle teardown), and `app-settings/v1`
+  (`open-app` when an exported system settings handler resolves). `iap/v1`,
+  `ar/v1`, `speech-recognition/v1`, `bluetooth-le/v1`, `secure-storage/v1`,
+  clipboard image operations, file sharing, and unknown operations remain
+  explicitly refused. See
+  [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`

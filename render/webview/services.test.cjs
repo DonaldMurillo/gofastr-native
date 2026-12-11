@@ -1303,3 +1303,312 @@ test('snapshot native operation gate only dispatches operations advertised by th
   assert.equal(snapshotMessages.some(([, , op, sid]) => op === 'battery' && sid === 'snap-gate-1'), true);
   assert.deepEqual(observed, { status: 'completed', deviceInfo: { battery } });
 });
+
+test('Android WebView negotiates expanded native operations and filters disallowed or empty capabilities', async () => {
+  const full = harness({ setup({ window }) {
+    window.top = window;
+    window.__gofastrAndroidSnapshotDocument = 'android-expanded-doc';
+    window.__gofastrAndroidSnapshots = {
+      postMessage(wire) {
+        const [, id, op] = JSON.parse(wire);
+        assert.equal(op, 'capabilities');
+        queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id, result: {
+          'network/v1': ['status', 'observe'],
+          'deviceinfo/v1': ['info', 'battery', 'locale', 'thermal', 'observe-thermal'],
+          'contacts/v1': ['single-phone', 'session'],
+          'notifications/v1': ['status', 'schedule', 'cancel', 'repeat'],
+          'clipboard/v1': ['read', 'write', 'read-image', 'write-image'],
+          'sharing/v1': ['text', 'files'],
+          'open-url/v1': ['open', 'extra'],
+          'browser/v1': ['open', 'extra'],
+          'app-settings/v1': ['open-app', 'extra'],
+          'iap/v1': ['purchase'],
+          'ar/v1': ['place'],
+          'speech-recognition/v1': ['recognize'],
+          'bluetooth-le/v1': ['scan'],
+          'secure-storage/v1': ['get'],
+        } }) }));
+      },
+    };
+  } });
+  const negotiated = plain(await full.adapter.negotiate());
+  assert.deepEqual(negotiated.operations, {
+    'network/v1': ['status'],
+    'deviceinfo/v1': ['info', 'battery', 'locale', 'thermal'],
+    'contacts/v1': ['single-phone'],
+    'notifications/v1': ['status', 'schedule', 'cancel'],
+    'clipboard/v1': ['read', 'write'],
+    'sharing/v1': ['text'],
+    'open-url/v1': ['open'],
+    'browser/v1': ['open'],
+    'app-settings/v1': ['open-app'],
+  });
+  for (const cap of Object.keys(negotiated.operations)) {
+    assert.equal(negotiated.capabilities[cap], 'available', cap + ' should be available');
+  }
+  assert.equal(negotiated.capabilities['iap/v1'], 'unavailable');
+  for (const disallowed of ['ar/v1', 'speech-recognition/v1', 'bluetooth-le/v1', 'secure-storage/v1']) {
+    assert.equal(negotiated.capabilities[disallowed], undefined, disallowed + ' must not be advertised');
+    assert.equal(negotiated.operations[disallowed], undefined, disallowed + ' operations must not be advertised');
+  }
+
+  const empty = harness({ setup({ window }) {
+    window.top = window;
+    window.__gofastrAndroidSnapshotDocument = 'android-empty-doc';
+    window.__gofastrAndroidSnapshots = {
+      postMessage(wire) {
+        const [, id] = JSON.parse(wire);
+        queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id, result: {
+          'clipboard/v1': [],
+          'sharing/v1': [],
+          'open-url/v1': [],
+          'browser/v1': [],
+          'app-settings/v1': [],
+        } }) }));
+      },
+    };
+  } });
+  const emptyNegotiated = plain(await empty.adapter.negotiate());
+  assert.deepEqual(emptyNegotiated.operations, {});
+  for (const cap of ['clipboard/v1', 'sharing/v1', 'open-url/v1', 'browser/v1', 'app-settings/v1']) {
+    assert.equal(emptyNegotiated.capabilities[cap], 'unavailable', cap + ' empty array should be unavailable');
+  }
+});
+
+test('Android WebView dispatches locale, thermal, clipboard, share-text, open-url, browser, and app-settings once', async () => {
+  const cases = [
+    {
+      name: 'locale',
+      service: request('deviceInfo', { operation: 'locale' }),
+      wireOp: 'locale',
+      reply: { status: 'completed', deviceInfo: { locale: { languageTag: 'fr-CA', timeZone: 'America/New_York' } } },
+    },
+    {
+      name: 'thermal',
+      service: request('deviceInfo', { operation: 'thermal' }),
+      wireOp: 'thermal',
+      reply: { status: 'completed', deviceInfo: { thermal: { pressure: 'moderate' } } },
+    },
+    {
+      name: 'clipboard read',
+      service: request('clipboard', { operation: 'read' }),
+      wireOp: 'clipboard-read',
+      reply: { status: 'completed', clipboard: { text: 'copied note' } },
+    },
+    {
+      name: 'clipboard write',
+      service: request('clipboard', { operation: 'write', text: 'hello' }),
+      wireOp: 'clipboard-write',
+      reply: { status: 'completed', message: 'Copied to clipboard.' },
+    },
+    {
+      name: 'clipboard legacy write',
+      service: request('clipboard', { text: 'legacy hello' }),
+      wireOp: 'clipboard-write',
+      reply: { status: 'completed', message: 'Copied to clipboard.' },
+    },
+    {
+      name: 'share text',
+      service: request('share', { title: 'Note', text: 'Share body' }),
+      wireOp: 'share-text',
+      interactive: true,
+      reply: { status: 'completed', message: 'Share sheet closed.' },
+    },
+    {
+      name: 'open url',
+      service: request('openURL', { url: 'https://example.com/docs' }),
+      wireOp: 'open-url',
+      reply: { status: 'completed', message: 'Link handed off to Android.' },
+    },
+    {
+      name: 'browser open',
+      service: request('browser', { url: 'https://example.com/read', dismissLabel: 'done' }),
+      wireOp: 'browser-open',
+      interactive: true,
+      reply: { status: 'completed', message: 'Browser closed.' },
+    },
+    {
+      name: 'app settings',
+      service: request('appSettings', { operation: 'open-app' }),
+      wireOp: 'app-settings-open',
+      reply: { status: 'completed', appSettings: { handedOff: true } },
+    },
+  ];
+  for (const item of cases) {
+    const calls = [];
+    let actionId;
+    const fixture = await connected(async command => {
+      if (command.kind === 'action') { actionId = command.requestId; return { response: {} }; }
+      if (command.kind === 'complete' && command.requestId === actionId) {
+        return { serviceId: 'go-' + item.wireOp, response: { service: item.service } };
+      }
+      return { response: {} };
+    }, { setup({ window }) {
+      window.top = window;
+      window.__gofastrAndroidSnapshotDocument = 'android-doc';
+      window.__gofastrAndroidSnapshots = {
+        postMessage(wire) {
+          const parsed = JSON.parse(wire);
+          calls.push(parsed);
+          if (parsed[2] === 'capabilities') {
+            queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id: parsed[1], result: {
+              'deviceinfo/v1': ['info', 'battery', 'locale', 'thermal'],
+              'clipboard/v1': ['read', 'write'],
+              'sharing/v1': ['text'],
+              'open-url/v1': ['open'],
+              'browser/v1': ['open'],
+              'app-settings/v1': ['open-app'],
+            } }) }));
+            return;
+          }
+          if (!item.interactive) {
+            queueMicrotask(() => {
+              this.onmessage({ data: JSON.stringify({ id: parsed[1], result: item.reply }) });
+              this.onmessage({ data: JSON.stringify({ id: parsed[1], result: item.reply }) });
+            });
+          }
+        },
+      };
+    } });
+    const dialog = await fixture.launch();
+    const button = dialog.querySelector('[data-gfw-service-perform]');
+    button.click(); button.click(); await flush();
+    assert.deepEqual(calls.slice(1), [['android-doc', 2, item.wireOp, 'go-' + item.wireOp]], item.name);
+    if (item.interactive) {
+      const channel = fixture.window.__gofastrAndroidSnapshots;
+      channel.onmessage({ data: JSON.stringify({ id: 2, started: true }) });
+      fixture.document.hidden = true;
+      fixture.document.dispatchEvent({ type: 'visibilitychange' });
+      await flush();
+      assert.equal(fixture.tick(2000), false, item.name + ' interactive flow should outlast 2s timeout');
+      fixture.document.hidden = false;
+      fixture.document.dispatchEvent({ type: 'visibilitychange' });
+      channel.onmessage({ data: JSON.stringify({ id: 2, result: item.reply }) });
+      channel.onmessage({ data: JSON.stringify({ id: 2, result: item.reply }) });
+      await flush();
+    }
+    const outcomes = fixture.commands.filter(command => command.kind === 'service-result');
+    assert.equal(outcomes.length, 1, item.name + ' must settle once');
+    assert.deepEqual(outcomes[0].serviceResult, item.reply, item.name);
+  }
+});
+
+test('Android WebView refuses unadvertised operations, unsupported payloads, hidden calls, and retired interactive replies', async () => {
+  const calls = [];
+  const fixture = harness({ setup({ window }) {
+    window.top = window;
+    window.__gofastrAndroidSnapshotDocument = 'restricted-doc';
+    window.__gofastrAndroidSnapshots = {
+      postMessage(wire) {
+        const parsed = JSON.parse(wire);
+        calls.push(parsed);
+        if (parsed[2] === 'capabilities') {
+          queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id: parsed[1], result: {
+            'deviceinfo/v1': ['info', 'battery', 'locale'],
+            'clipboard/v1': ['write'],
+            'sharing/v1': [],
+            'open-url/v1': [],
+            'browser/v1': [],
+            'app-settings/v1': [],
+          } }) }));
+        }
+      },
+    };
+  } });
+  await fixture.adapter.negotiate();
+  const refused = [
+    request('deviceInfo', { operation: 'thermal' }),
+    request('clipboard', { operation: 'read' }),
+    request('clipboard', { operation: 'read-image' }),
+    request('clipboard', { operation: 'write-image', image: { mediaType: 'image/png', data: 'AA==' } }),
+    request('share', { text: 'hello' }),
+    request('share', { text: 'with file', files: [{ name: 'a.txt', mediaType: 'text/plain', data: 'YQ==' }] }),
+    request('openURL', { url: 'https://example.com' }),
+    request('browser', { url: 'https://example.com' }),
+    request('appSettings', { operation: 'open-app' }),
+    request('iap', { operation: 'entitlements' }),
+  ];
+  let seq = 0;
+  for (const service of refused) {
+    let observed;
+    fixture.open(service, async outcome => { observed = plain(outcome); }, 'refused-' + ++seq)
+      .querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(observed.status, 'unsupported', 'service #' + seq);
+  }
+  assert.equal(calls.length, 1, 'refused/unadvertised operations must not message the Android host');
+
+  // Hidden document cancels an advertised write without messaging the host.
+  fixture.document.hidden = true;
+  let hiddenOutcome;
+  fixture.open(request('clipboard', { operation: 'write', text: 'hidden' }), async outcome => { hiddenOutcome = plain(outcome); }, 'hidden-write')
+    .querySelector('[data-gfw-service-perform]').click();
+  await flush();
+  assert.equal(hiddenOutcome.status, 'cancelled');
+  assert.equal(calls.length, 1);
+
+  // Malformed clipboard / appSettings payloads are rejected as failed without leaking fields.
+  const badReplies = [
+    { name: 'clipboard read missing payload', service: request('clipboard', { operation: 'read' }), reply: { status: 'completed' } },
+    { name: 'clipboard payload on write', service: request('clipboard', { operation: 'write', text: 'x' }), reply: { status: 'completed', clipboard: { text: 'x' } } },
+    { name: 'clipboard payload on cancelled', service: request('clipboard', { operation: 'read' }), reply: { status: 'cancelled', clipboard: { text: 'leak' } } },
+    { name: 'appSettings missing handoff', service: request('appSettings', { operation: 'open-app' }), reply: { status: 'completed' } },
+    { name: 'appSettings false handoff', service: request('appSettings', { operation: 'open-app' }), reply: { status: 'completed', appSettings: { handedOff: false } } },
+    { name: 'appSettings with permission', service: request('appSettings', { operation: 'open-app' }), reply: { status: 'completed', permission: 'authorized', appSettings: { handedOff: true } } },
+    { name: 'appSettings payload on cancelled', service: request('appSettings', { operation: 'open-app' }), reply: { status: 'cancelled', appSettings: { handedOff: true } } },
+  ];
+  for (const item of badReplies) {
+    let observed;
+    const badHost = harness({ setup({ window }) {
+      window.top = window;
+      window.__gofastrAndroidSnapshotDocument = 'bad-reply-doc';
+      window.__gofastrAndroidSnapshots = {
+        postMessage(wire) {
+          const [, id, op] = JSON.parse(wire);
+          const result = op === 'capabilities'
+            ? { 'clipboard/v1': ['read', 'write'], 'app-settings/v1': ['open-app'] }
+            : item.reply;
+          queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id, result }) }));
+        },
+      };
+    } });
+    await badHost.adapter.negotiate();
+    badHost.open(item.service, async outcome => { observed = plain(outcome); }, 'bad-' + item.name)
+      .querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(observed.status, 'failed', item.name);
+    assert.equal(observed.clipboard, undefined, item.name);
+    assert.equal(observed.appSettings, undefined, item.name);
+  }
+
+  // Retired interactive browser/share requests drop late replies on pagehide or document replacement.
+  for (const [service, mode] of [
+    [request('browser', { url: 'https://example.com' }), 'pagehide'],
+    [request('share', { text: 'drop me' }), 'replaced'],
+  ]) {
+    let settled = 0;
+    const live = harness({ setup({ window }) {
+      window.top = window;
+      window.__gofastrAndroidSnapshotDocument = 'live-doc';
+      window.__gofastrAndroidSnapshots = {
+        postMessage(wire) {
+          const [, id, op] = JSON.parse(wire);
+          if (op === 'capabilities') {
+            queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id, result: { 'browser/v1': ['open'], 'sharing/v1': ['text'] } }) }));
+          }
+        },
+      };
+    } });
+    await live.adapter.negotiate();
+    live.open(service, async () => { settled++; }, 'retire-' + mode)
+      .querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    const channel = live.window.__gofastrAndroidSnapshots;
+    channel.onmessage({ data: JSON.stringify({ id: 2, started: true }) });
+    if (mode === 'pagehide') live.window.dispatchEvent({ type: 'pagehide' });
+    else live.window.__gofastrAndroidSnapshotDocument = 'next-doc';
+    channel.onmessage({ data: JSON.stringify({ id: 2, result: { status: 'completed' } }) });
+    await flush();
+    assert.equal(settled, 0, mode + ' must discard late interactive reply');
+  }
+});

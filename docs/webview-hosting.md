@@ -88,26 +88,45 @@ Each operation is negotiated through the existing renderer hello.
 | --- | --- | --- |
 | `deviceinfo/v1` | `info` | Package manager available |
 | `deviceinfo/v1` | `battery` | Power service available |
+| `deviceinfo/v1` | `locale` | Activity resources and configuration available |
+| `deviceinfo/v1` | `thermal` | Power service available on Android 10 (API 29+) |
 | `network/v1` | `status` | `--network-status` and a connectivity service |
 | `contacts/v1` | `single-phone` | System Contact Picker or legacy phone row picker |
 | `notifications/v1` | `status` | Notification service available |
 | `notifications/v1` | `schedule`, `cancel` | Notification and alarm services available |
+| `clipboard/v1` | `read`, `write` | Clipboard service available (plain text up to 64 KiB; reads require a focused foreground window) |
+| `sharing/v1` | `text` | Exported `ACTION_SEND` `text/plain` target resolves |
+| `open-url/v1` | `open` | Validated `http://` / `https://` `ACTION_VIEW` handoff (`unsupported` if no handler resolves) |
+| `browser/v1` | `open` | Installed browser with Custom Tabs service |
+| `app-settings/v1` | `open-app` | Exported system app-details settings activity resolves |
 
-`--network-status` declares `ACCESS_NETWORK_STATE`. The device and battery
-reads require no permissions. Discovery checks provider availability without
-reading snapshots or requesting permission. The host exposes the same fields
-as the [device](deviceinfo.md) and [network](network-status.md) Go types.
+`--network-status` declares `ACCESS_NETWORK_STATE`. The device, battery,
+locale, and thermal reads require no permissions. Discovery checks provider
+availability without reading snapshots, accessing clipboard contents, launching
+activities, or requesting permission. The host exposes the same fields as the
+[device](deviceinfo.md) and [network](network-status.md) Go types.
 The [contact picker](contacts-services.md) reads the selected contact through
-the temporary URI grant. The manifest declares picker visibility queries and
-omits broad contact permissions.
+the temporary URI grant. The manifest declares narrow `<queries>` entries for
+contact pickers, Custom Tabs, system app settings, and `text/plain` sharing,
+and omits broad contact or package-visibility permissions.
+
+`iap/v1`, `ar/v1`, `speech-recognition/v1`, `bluetooth-le/v1`,
+`secure-storage/v1`, clipboard image operations, file sharing, event
+subscriptions (`observe*`), repeating reminders, and unknown operations remain
+explicitly refused and are never advertised by the Android WebView bridge.
 
 The AndroidX listener uses the exact app origin. Each callback must come
 from the main frame and carry the challenge issued after that document commits.
 The host starts an operation only after Go's `complete` returns the matching
-opaque service ID for that document. Each ID permits one operation.
-Backgrounding cancels pending snapshots. A contact pick can continue while
-the Android picker covers the activity. The host checks the document again
-on return and drops results for a replaced document.
+opaque service ID and validated Go payload for that document. Each ID permits
+one operation, and only one privileged service may run at a time.
+Backgrounding cancels pending non-interactive operations. Clipboard reads
+additionally require the active focused WebView window and cancel if window
+focus is lost before or during the read. A contact pick, text share chooser,
+or Custom Tab can continue while its Android activity covers the WebView; the
+host checks the document again on return, disposes active pickers or Custom
+Tabs on navigation, Go retirement, or teardown, and drops late results for a
+replaced document.
 [AndroidX listener API](https://developer.android.com/reference/androidx/webkit/WebViewCompat.WebMessageListener)
 
 ### Local reminders

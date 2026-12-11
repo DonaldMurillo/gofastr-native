@@ -239,12 +239,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Connection = runtimeID()
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
+		androidOrWebView := android || contract.Renderer == "webview"
 		if !reply.AppEvents || !android {
 			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
 					return operation == deviceinfo.ObserveBattery || operation == deviceinfo.ObserveThermal ||
 						operation == deviceinfo.ObserveLocale ||
-						(!android && (operation == string(deviceinfo.ReadThermal) || operation == string(deviceinfo.ReadLocale)))
+						(!androidOrWebView && (operation == string(deviceinfo.ReadThermal) || operation == string(deviceinfo.ReadLocale)))
 				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityDeviceInfo)

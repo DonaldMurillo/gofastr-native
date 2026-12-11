@@ -53,7 +53,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
-		(session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
+		((session.contract.Renderer != "android" && session.contract.Renderer != "webview") || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
 		return
 	}
@@ -104,7 +104,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 	}
 	if definition.AppSettings != nil {
-		if session.contract.Renderer != "android" ||
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "webview") ||
 			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "App settings are unavailable in this window.")
 			return
