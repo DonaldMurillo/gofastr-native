@@ -25,6 +25,37 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Resumable background file transfers extension
+
+`extension/transfers` (`gofastr.transfers/v1`) provides an opt-in compiled
+service extension (adapter API 2) for bounded, resumable background downloads
+and uploads without modifying `nativeui` or core renderer packages. Apps select
+`transfers.Definition()` explicitly and issue `enqueue`, `status`, `pause`,
+`resume`, `cancel`, and `cleanup` requests bounded to 8 tracked transfers,
+64 MiB per transfer, `https://`-only credential-free URLs, app-private relative
+paths, and at most 8 allowlisted headers. The native Android adapter
+(`GofastrTransfers.java` and `TransferPolicy.java`) stages downloads into
+app-private `.part` files, persists durable checkpoints without writing
+`Authorization` headers, verifies optional SHA-256 digests before atomic
+promotion, handles `206 Partial Content` resume vs `200 OK` restart, enforces
+metered-network policy via `ConnectivityManager`, immediately deletes `.part`
+files on cancellation, checksum mismatch, or `MaxBytes` overflow, and sweeps
+orphaned `.part` files on `cleanup`. See
+[resumable transfers](../resumable-transfers.md).
+
+Go tests verify `extensiontest.Check`, `extensionlint.Static`, request/result
+validation, security bounds, and end-to-end `nativeui.NewWithExtensions`
+admission via `nativeuitest`. Controlled JVM tests exercise unmodified
+`TransferPolicy.java` across full download + SHA-256 promotion, mid-stream
+interruption + simulated restart + `206` resume, crash reconciliation, `200 OK`
+reset, checksum/size failures, cancellation cleanup, orphan sweeping, the
+8-transfer cap, metered-network gating, upload checkpoints, and teardown.
+Unmodified `GofastrTransfers.java` and `TransferPolicy.java` compile against
+the Android SDK (`android.jar`) and adapter API 2 via `go test` and
+`gofastr-native extension check --pkg ./extension/transfers --java`. Android
+emulator runtime execution, physical-device background transfers, live
+network-drop/resume runs, and TalkBack checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
