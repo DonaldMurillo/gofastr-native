@@ -678,3 +678,67 @@ func awaitMacService(t *testing.T, start func(func(nativeui.ServiceResult))) nat
 		return nativeui.ServiceResult{}
 	}
 }
+
+func TestRunWindowCancelsAndWaitsForMacServices(t *testing.T) {
+	f := framefixture.NewServices(t)
+	app := nativeframe.App{
+		ID: "services-teardown-test", Name: "Services Teardown",
+		Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command,
+	}
+	w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
+	winCtx, cancelServices := context.WithCancel(context.Background())
+	w.cancelServices = cancelServices
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	releaseWorker := make(chan struct{})
+	w.services = (macServiceHost{
+		windowCtx:    winCtx,
+		post:         w.post,
+		workers:      &w.serviceWorkers,
+		isForeground: func() bool { return true },
+		env:          func() []string { return []string{"LANG=C"} },
+		run: func(ctx context.Context, _ macCommand) macCommandResult {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			<-releaseWorker
+			return macCommandResult{Err: ctx.Err()}
+		},
+	}).services()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- w.runWindow(context.Background(), func(_ context.Context, view func() View, _ <-chan struct{}) error {
+			// Build initial view so the controller starts and renders the root screen.
+			view()
+			w.controller.Action(0, "read")
+			<-started
+			// Return immediately to simulate closing the window while pbpaste is in flight.
+			return nil
+		})
+	}()
+
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runWindow did not cancel in-flight macOS service worker on exit")
+	}
+
+	// runWindow must wait on w.serviceWorkers before returning.
+	select {
+	case err := <-done:
+		t.Fatalf("runWindow returned before service worker finished: err=%v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(releaseWorker)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runWindow returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for runWindow to finish after releasing worker")
+	}
+}
