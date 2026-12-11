@@ -1,0 +1,10 @@
+{
+  "name": "gofastr.car/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.car/v1"],
+  "android": {
+    "factory": "GofastrCar",
+    "sources": ["GofastrCar.java", "CarTemplatePolicy.java"]
+  }
+}

@@ -25,6 +25,33 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Car templates service extension (`gofastr.car/v1`)
+
+`extension/car` provides a compiled service extension (`gofastr.car/v1`, adapter
+API 2) for CarPlay and Android Auto distraction-optimized templates (`list`,
+`grid`, `message`, `pane`), a 5-deep navigation stack (`status`, `set-root`,
+`push`, `pop`, `pop-to-root`, `update`), strict top-template action-ID
+allowlist verification, opaque session/event IDs, and a 32-entry FIFO event
+inbox (`next-event`, `acknowledge`). On Android, `GofastrCar.java` and
+`CarTemplatePolicy.java` compile against standard Android SDK API 24+ with zero
+external dependencies and expose `GofastrCar.CarHostBridge` so host apps can
+bind Android Auto's Car App Library without adding Play or Jetpack dependencies
+to core. Capability discovery inspects the configured bridge and
+`UiModeManager` without starting a session or prompting. See
+[car templates](../car-templates.md).
+
+Go tests cover all eight operations, all four template kinds, distraction
+bounds, unknown/forbidden fields, opaque IDs, `extensiontest.Check`,
+`extensionlint.Static`, and end-to-end `nativeui.NewWithExtensions` admission
+via `nativeuitest`. A controlled JVM suite runs unmodified
+`CarTemplatePolicy.java` covering template validation, 5-deep stack limits,
+lifecycle transitions, stale/unknown action-ID filtering, 32-entry FIFO inbox
+eviction, single-settlement, and teardown. Unmodified `GofastrCar.java` and
+`CarTemplatePolicy.java` compile against `android.jar` (`javac --release 11`)
+and pass `gofastr-native extension check --pkg ./extension/car --java`.
+Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
+hardware, and voice/rotary accessibility checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
