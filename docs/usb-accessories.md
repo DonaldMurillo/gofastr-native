@@ -69,7 +69,9 @@ permission. An open replayed after a pause settles as `cancelled`.
   while an open request or session exists. Pause releases all established
   sessions, including while the USB permission dialog is up. A permission
   grant received during pause waits for the same Activity to resume before
-  opening and claiming the interface. Stop and destruction cancel pending opens.
+  opening and claiming the interface. If pause cancels a request while Android
+  is opening the device, the worker skips the interface claim and closes any
+  connection Android returns. Stop and destruction cancel pending opens.
 
 ## Verification
 
@@ -80,8 +82,9 @@ permission. An open replayed after a pause settles as `cancelled`.
 - Controlled JVM tests run the policy and adapter with fake USB devices,
   permission replies, and Activity callbacks. They cover operation bounds,
   permission reply matching and teardown, queued detach across rebinding,
-  pause cleanup, waiting for the Activity to resume, and stale action
-  admission with and without an existing USB grant.
+  pause cleanup, cancellation while Android is opening the device, waiting for
+  the Activity to resume, and stale action admission with and without an
+  existing USB grant.
 - Android SDK compilation (`javac --release 11` against `android.jar` and
   `gofastr-native extension check --pkg ./extension/usb --java`): verifies
   unmodified `GofastrUSB.java` and `USBPolicy.java` compile cleanly against

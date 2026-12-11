@@ -173,7 +173,7 @@ final class USBPolicy {
         void requestPermission(String systemKey, Consumer<Boolean> callback);
         void cancelPermissionRequest();
         void setDetachMonitoring(boolean active);
-        ConnectionHandle openConnection(String systemKey, int interfaceIndex, BooleanSupplier cancelled) throws Exception;
+        ConnectionHandle openConnection(String systemKey, int interfaceIndex, OpenCancellation cancellation) throws Exception;
         void runBackground(Runnable work);
         void runMain(Runnable work);
         void scheduleTimeout(Runnable work, long delayMillis);
@@ -345,14 +345,31 @@ final class USBPolicy {
 
     private enum OpenPhase { CHECKING_PERMISSION, WAITING_FOR_PERMISSION, WAITING_FOR_RESUME, OPENING }
 
+    static final class OpenCancellation {
+        private volatile boolean cancelled;
+
+        boolean isCancelled() {
+            return cancelled;
+        }
+
+        synchronized void cancel() {
+            cancelled = true;
+        }
+
+        // Serialize cancellation with the interface claim. Keep device lookup and open outside the lock.
+        synchronized boolean claimIfActive(BooleanSupplier claim) {
+            return !cancelled && claim.getAsBoolean();
+        }
+    }
+
     private static final class OpenTask {
         final String deviceID;
         final String systemKey;
         final int interfaceIndex;
         final int timeoutMillis;
         final OneShot sink;
+        final OpenCancellation cancellation = new OpenCancellation();
         OpenPhase phase = OpenPhase.CHECKING_PERMISSION;
-        volatile boolean cancelled;
         Runnable timeout;
 
         OpenTask(String deviceID, String systemKey, int interfaceIndex, int timeoutMillis, OneShot sink) {
@@ -581,13 +598,13 @@ final class USBPolicy {
     private void beginOpenConnection(OpenTask task) {
         task.phase = OpenPhase.OPENING;
         transport.runBackground(() -> {
-            if (task.cancelled) return;
+            if (task.cancellation.isCancelled()) return;
             ConnectionHandle handle = null;
             EndpointInfo endpoints = null;
             String errorStatus = null;
             String errorMessage = null;
             try {
-                handle = transport.openConnection(task.systemKey, task.interfaceIndex, () -> task.cancelled);
+                handle = transport.openConnection(task.systemKey, task.interfaceIndex, task.cancellation);
                 if (handle == null) {
                     errorStatus = "failed";
                     errorMessage = "Unable to open USB device connection.";
@@ -627,7 +644,7 @@ final class USBPolicy {
 
     private void completeOpenConnection(OpenTask task, ConnectionHandle handle, EndpointInfo endpoints,
                                         String errorStatus, String errorMessage) {
-        if (activeOpen != task || task.cancelled || disposed || task.sink.isDone()) {
+        if (activeOpen != task || task.cancellation.isCancelled() || disposed || task.sink.isDone()) {
             closeQuietly(handle);
             return;
         }
@@ -832,7 +849,7 @@ final class USBPolicy {
     }
 
     private void cancelOpenTask(OpenTask task, Outcome reason) {
-        task.cancelled = true;
+        task.cancellation.cancel();
         if (task.phase == OpenPhase.WAITING_FOR_PERMISSION) {
             transport.cancelPermissionRequest();
         }
