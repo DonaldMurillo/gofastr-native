@@ -14,16 +14,23 @@ public class NfcReaderFixture {
     }
 
     private void availabilityAndBounds() {
+        NfcAdapter adapter = new NfcAdapter();
+        adapter.enabled = true;
+        NfcAdapter.defaultAdapter = adapter;
+
         host.enabled = false;
+        host.packages.nfc = true;
         require(!NfcReader.available(host), "disabled build advertised NFC");
         reader.perform(request(), true, owner, outcomes::add);
         expect("unsupported");
+        require(adapter.enables == 0 && adapter.disables == 0, "disabled build enabled reader mode");
 
         host.enabled = true;
         host.packages.nfc = false;
         require(!NfcReader.available(host), "missing NFC feature advertised NFC");
         reader.perform(request(), true, owner, outcomes::add);
         expect("unsupported");
+        require(adapter.enables == 0 && adapter.disables == 0, "missing NFC feature enabled reader mode");
 
         host.packages.nfc = true;
         NfcAdapter.defaultAdapter = null;
@@ -31,7 +38,6 @@ public class NfcReaderFixture {
         reader.perform(request(), true, owner, outcomes::add);
         expect("unsupported");
 
-        NfcAdapter adapter = new NfcAdapter();
         NfcAdapter.defaultAdapter = adapter;
         adapter.enabled = false;
         require(NfcReader.available(host), "disabled NFC setting hid hardware availability");
@@ -170,7 +176,7 @@ public class NfcReaderFixture {
         byte[] fourKiB = new byte[4096];
         Arrays.fill(fourKiB, (byte) 'a');
 
-        List<NdefMessage> badMessages = List.of(
+        List<NdefMessage> malformedMessages = List.of(
                 // Truncated text record (empty payload).
                 new NdefMessage(new NdefRecord[]{new NdefRecord(NdefRecord.TNF_WELL_KNOWN, NdefRecord.RTD_TEXT, new byte[0])}),
                 // Reserved status bit 6 set.
@@ -187,24 +193,37 @@ public class NfcReaderFixture {
                 new NdefMessage(new NdefRecord[]{new NdefRecord(NdefRecord.TNF_WELL_KNOWN, NdefRecord.RTD_URI, new byte[0])}),
                 // Unknown URI prefix code 0x24.
                 new NdefMessage(new NdefRecord[]{uriRecord(0x24, "example.com")}),
-                // URI with control character.
+                // URI with control character (under default 4096-byte limit so control-char guard runs).
                 new NdefMessage(new NdefRecord[]{uriRecord(0x04, "example.com/\n")}),
                 // Malformed MIME type.
                 new NdefMessage(new NdefRecord[]{new NdefRecord(NdefRecord.TNF_MIME_MEDIA, "not-a-mime".getBytes(StandardCharsets.US_ASCII), new byte[]{1})}),
+                // Valid MIME type exceeding 256-byte MAX_TYPE_BYTES cap.
+                new NdefMessage(new NdefRecord[]{new NdefRecord(NdefRecord.TNF_MIME_MEDIA, ("application/x-" + "a".repeat(250)).getBytes(StandardCharsets.US_ASCII), new byte[]{1})})
+        );
+
+        int disables = 0;
+        for (NdefMessage bad : malformedMessages) {
+            reader.perform(request(), true, owner, outcomes::add);
+            adapter.callback.onTagDiscovered(new Tag(RAW_UID, new Ndef(bad)));
+            host.main.drainPosts();
+            expect("failed");
+            disables++;
+            require(adapter.disables == disables, "malformed tag did not disable reader mode");
+        }
+
+        List<NdefMessage> tightBoundMessages = List.of(
                 // Exceeds maxRecords (request asks for 2).
                 new NdefMessage(new NdefRecord[]{okText, okText, okText}),
                 // Exceeds maxRecordBytes (request asks for 16).
                 new NdefMessage(new NdefRecord[]{textRecord(false, "en", "0123456789abcdefX".getBytes(StandardCharsets.UTF_8))})
         );
-
-        int disables = 0;
-        for (NdefMessage bad : badMessages) {
+        for (NdefMessage bad : tightBoundMessages) {
             reader.perform(JSON.object("operation", "read-ndef", "maxRecords", 2, "maxRecordBytes", 16), true, owner, outcomes::add);
             adapter.callback.onTagDiscovered(new Tag(RAW_UID, new Ndef(bad)));
             host.main.drainPosts();
             expect("failed");
             disables++;
-            require(adapter.disables == disables, "malformed/oversized tag did not disable reader mode");
+            require(adapter.disables == disables, "oversized tag did not disable reader mode");
         }
 
         // Combined 16 KiB cap exceeded (4 * 4096 + 1 byte = 16385).

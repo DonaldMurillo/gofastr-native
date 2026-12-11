@@ -2,6 +2,7 @@ package nfc
 
 import (
 	"bytes"
+	"mime"
 	"strings"
 	"testing"
 )
@@ -131,18 +132,50 @@ func TestAcceptRejectsInvalidOrOversizedResults(t *testing.T) {
 		{"URI extra text field", Result{Records: []Record{{Kind: RecordURI, URI: "https://example.com", Text: "x"}}}},
 		{"MIME missing type", Result{Records: []Record{{Kind: RecordMIME, Payload: []byte("a")}}}},
 		{"MIME malformed type", Result{Records: []Record{{Kind: RecordMIME, MIMEType: "not a mime type"}}}},
+		{"MIME type exceeds MaxTypeBytes", Result{Records: []Record{{Kind: RecordMIME, MIMEType: "application/x-" + strings.Repeat("a", 250), Payload: []byte{1}}}}},
 		{"MIME payload exceeds maxRecordBytes", Result{Records: []Record{{Kind: RecordMIME, MIMEType: "text/plain", Payload: bytes.Repeat([]byte("a"), 33)}}}},
 		{"MIME extra external field", Result{Records: []Record{{Kind: RecordMIME, MIMEType: "text/plain", External: "a:b"}}}},
 		{"external missing type", Result{Records: []Record{{Kind: RecordExternal, Payload: []byte{1}}}}},
 		{"external control char", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:\x07"}}}},
 		{"external exceeds type limit", Result{Records: []Record{{Kind: RecordExternal, External: strings.Repeat("a", MaxTypeBytes+1)}}}},
 		{"external payload exceeds limit", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", Payload: bytes.Repeat([]byte{1}, 33)}}}},
+		{"external extra text field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", Text: "x"}}}},
+		{"external extra language field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", Language: "en"}}}},
+		{"external extra URI field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", URI: "https://example.com"}}}},
+		{"external extra mimeType field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", MIMEType: "text/plain"}}}},
 		{"unknown payload exceeds limit", Result{Records: []Record{{Kind: RecordUnknown, Payload: bytes.Repeat([]byte{1}, 33)}}}},
 		{"unknown extra mimeType", Result{Records: []Record{{Kind: RecordUnknown, MIMEType: "text/plain"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := req.Accept(tc.result); err == nil {
 				t.Fatalf("accepted invalid result %+v", tc.result)
+			}
+		})
+	}
+
+	// Confirm the oversized MIME type is still valid syntax for mime.ParseMediaType
+	// so the MaxTypeBytes check is what rejects it, and verify Result.Validate also
+	// rejects it and every forbidden external cross-field.
+	longMIME := "application/x-" + strings.Repeat("a", 250)
+	if len(longMIME) <= MaxTypeBytes {
+		t.Fatalf("test fixture MIME type length = %d, want > %d", len(longMIME), MaxTypeBytes)
+	}
+	if _, _, err := mime.ParseMediaType(longMIME); err != nil {
+		t.Fatalf("test fixture MIME type must parse with mime.ParseMediaType: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		result Result
+	}{
+		{"MIME type exceeds MaxTypeBytes", Result{Records: []Record{{Kind: RecordMIME, MIMEType: longMIME, Payload: []byte{1}}}}},
+		{"external extra text field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", Text: "x"}}}},
+		{"external extra language field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", Language: "en"}}}},
+		{"external extra URI field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", URI: "https://example.com"}}}},
+		{"external extra mimeType field", Result{Records: []Record{{Kind: RecordExternal, External: "example.com:x", MIMEType: "text/plain"}}}},
+	} {
+		t.Run("Validate/"+tc.name, func(t *testing.T) {
+			if err := tc.result.Validate(); err == nil {
+				t.Fatalf("Result.Validate accepted invalid result %+v", tc.result)
 			}
 		})
 	}
