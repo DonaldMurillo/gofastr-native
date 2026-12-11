@@ -105,3 +105,47 @@ func TestHelloDowngradesLegacyRuntimeRejectingOperations(t *testing.T) {
 		t.Fatalf("hello sequence = %+v", hellos)
 	}
 }
+
+func TestHelloDoesNotDowngradeAfterLosingReply(t *testing.T) {
+	f := framefixture.New(t)
+	app := appOf(f)
+	var hellos, opens int
+	lostReply := errors.New("hello reply was lost")
+	app.Command = func(payload string) (string, error) {
+		var command nativeui.Command
+		if err := json.Unmarshal([]byte(payload), &command); err != nil {
+			t.Fatal(err)
+		}
+		switch command.Kind {
+		case "hello":
+			hellos++
+			if hellos == 1 {
+				raw, err := f.Command(payload)
+				var admitted nativeui.Reply
+				if err != nil || json.Unmarshal([]byte(raw), &admitted) != nil || admitted.Connection == "" || admitted.Error != nil {
+					t.Fatalf("runtime did not accept the first hello: %v %s", err, raw)
+				}
+				if len(command.Hello.Operations) == 0 {
+					t.Fatal("the first hello omitted operations")
+				}
+				return "", lostReply
+			}
+		case "open":
+			opens++
+		}
+		return f.Command(payload)
+	}
+	renderer := testRenderer
+	renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+	if err := app.Start(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Stop() })
+	c := NewController(renderer, app, &streamRecorder{}, inline)
+	var readyErr error
+	c.Connect(app.Root(), func(err error) { readyErr = err })
+	if readyErr == nil || readyErr.Error() != lostReply.Error() || hellos != 1 || opens != 0 || c.Started() {
+		t.Fatalf("lost hello reply: error=%v, hellos=%d, opens=%d, started=%t", readyErr, hellos, opens, c.Started())
+	}
+}

@@ -308,7 +308,9 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 	sendHello = func(h *nativeui.Hello, canDowngrade bool) {
 		c.command(nativeui.Command{Kind: "hello", Hello: h}, func(reply nativeui.Reply, err error) {
 			if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-				if canDowngrade && len(h.Operations) > 0 && (err != nil || reply.Error != nil && (reply.Error.Code == "invalid_request" || reply.Error.Code == "protocol")) {
+				// Older Go runtimes reject unknown fields before handling the
+				// command. A lost or invalid reply can follow a successful hello.
+				if canDowngrade && len(h.Operations) > 0 && err != nil && err.Error() == "nativeui: invalid command" {
 					legacy := *h
 					legacy.Operations = nil
 					sendHello(&legacy, false)

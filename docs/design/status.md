@@ -720,7 +720,8 @@ NOT RUN for Linux GTK 4 streamed files:
 
 - Live Linux GTK 4 desktop runs (Wayland and X11, including XDG Desktop Portal
   Open and Save dialogs).
-- GTK 4.0–4.8 fallback dialogs (`GtkFileChooserNative`).
+- Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
+  lacks the newer chooser symbols. The renderer requires GTK 4.12 or later.
 - Orca screen-reader checks on the file dialogs and copy progress dialog.
 
 ### Sectioned lists
