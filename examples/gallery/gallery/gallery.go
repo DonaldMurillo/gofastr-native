@@ -44,14 +44,15 @@ const MatrixFooter = "Advertised by this renderer build. Not proof of device sup
 func New() (*nativeui.App, error) { return newApp(nil) }
 
 type state struct {
-	mu       sync.Mutex
-	saved    map[string]string
-	offset   string
-	revised  bool
-	gain     int
-	version  int
-	progress int32
-	changed  chan struct{}
+	mu           sync.Mutex
+	saved        map[string]string
+	offset       string
+	revised      bool
+	tableRefresh int
+	gain         int
+	version      int
+	progress     int32
+	changed      chan struct{}
 }
 
 // newApp registers every route. onCall, when set, observes each application
@@ -76,6 +77,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		{ID: "fields", Title: "Form fields", Subtitle: "Text, choices, dates and times", Destination: "/gallery/fields"},
 		{ID: "number", Title: "Number field", Subtitle: "Optional decimal with a minimum and maximum", Destination: "/gallery/number"},
 		{ID: "slider", Title: "Slider", Subtitle: "Adjust gain in 3 dB steps", Destination: "/gallery/slider"},
+		{ID: "table", Title: "Sortable table", Subtitle: "Sort stock counts or open a row to edit its note", Destination: "/gallery/table"},
 	}, platformControlRows()...)
 	routes := []nativeui.Route{
 		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
@@ -89,6 +91,8 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		fieldsRoute(demo, called),
 		numberRoute(demo, called),
 		progressRoute(demo, called),
+		tableRoute(demo, called),
+		tableDetailRoute(called),
 		secureTextRoute(called),
 		sliderRoute(demo, called),
 		documentRoute(demo, called),
@@ -258,7 +262,11 @@ var tabs = []nativeui.Tab{
 func tabRoot(path, id, title, prompt string, rows []nativeui.Row, called func(string)) nativeui.Route {
 	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(path + " screen")
-		return nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}, nil
+		screen := nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}
+		if path == Root {
+			screen.Actions = []nativeui.Action{{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}}
+		}
+		return screen, nil
 	}}
 }
 
@@ -435,12 +443,12 @@ func documentRoute(demo *state, called func(string)) nativeui.Route {
 func draftRoute(called func(string)) nativeui.Route {
 	return nativeui.Route{Path: "/gallery/draft", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called("/gallery/draft screen")
-		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Type, then go back to see the leave prompt. Discard clears the local draft.",
+		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Edit the draft, then leave the form to see the draft choices.",
 			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityDrafts, AllowFallback: true}},
 			Actions:  []nativeui.Action{{ID: "finish", Label: "Finish", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Draft: &nativeui.Draft{Key: "gallery-draft", Changed: "Draft saved on this device.", Restored: "Restored your local draft.", BackLabel: "Back",
 				Title: "Keep this draft?", Message: "Your text is stored only on this device.", KeepEditing: "Keep editing", KeepDraft: "Keep draft", Discard: "Discard"},
-				Fields: []nativeui.Field{{Key: "draft-text", Label: "Draft", Placeholder: "Type something, then go back", Kind: "multiline", Style: "body"}}}}, nil
+				Fields: []nativeui.Field{{Key: "draft-text", Label: "Draft", Placeholder: "Type a draft", Kind: "multiline", Style: "body"}}}}, nil
 	}, Actions: map[string]nativeui.Handle{"finish": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		called("/gallery/draft finish")
 		return nativeui.Result{ClearDraft: true, Announcement: "Draft cleared. Nothing else was stored."}, nil
@@ -941,7 +949,7 @@ func Matrix(ctx context.Context) string {
 }
 
 // KnownCapabilities is every built-in capability in protocol order.
-var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
+var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilitySecondaryWindows, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityTable, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,
 	nativeui.CapabilityAudio, nativeui.CapabilityLive, nativeui.CapabilityProgress, nativeui.CapabilityIncomingShares, nativeui.CapabilitySecureStorage, nativeui.CapabilityLocation, nativeui.CapabilityWidgets, nativeui.CapabilityPrivacy,
