@@ -63,6 +63,9 @@ func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.Desk
 			return outcome
 		}
 	}
+	if post != nil && NetworkStatusAvailable() {
+		services.NetworkStatus = networkService(post, readNetworkStatus, networkTimeout)
+	}
 	textShare, fileShare := shareSupport()
 	if textShare {
 		share := func(request sharing.Request, answer func(nativeui.EffectStatus)) {

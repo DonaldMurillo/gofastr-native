@@ -1,11 +1,13 @@
 # Network status
 
-UIKit and native Android support one-shot observations of the active network.
+UIKit, native Android, Win32, and the Windows GPU renderer support one-shot
+observations of the active network.
 The generated [Android WebView host](webview-hosting.md#android-native-snapshots)
 also supports snapshots when its engine supports the AndroidX listener.
 Enable the Android snapshot with `--network-status`. The flag adds
 `android.permission.ACCESS_NETWORK_STATE` to the generated manifest, which
-Android grants at install. UIKit needs no flag or permission.
+Android grants at install. UIKit, Win32, and Windows GPU need no flag or
+permission.
 Network change subscriptions require the native Android renderer.
 
 ## One-shot snapshot
@@ -31,9 +33,20 @@ use `none` and false flags. A connected path can still lack internet access.
   VPN indicator or internet validation. Connected iOS results set
   `ValidationUnknown=true` and leave `Validated=false`. If the first path update
   never arrives, the operation returns `failed`.
+- Win32 (`win32`) and Windows GPU (`gpu` on Windows) query the Windows Network
+  List Manager off the window thread with a five-second timeout. Connectivity
+  flags distinguish disconnected, local or subnet connectivity, and internet
+  reachability (`Validated=true`, `ValidationUnknown=false`). When connected,
+  the default route interface (`GetBestInterfaceEx` and `GetIfEntry2Ex`) maps
+  to `wifi`, `cellular`, `vpn` (PPP, tunnel, and proprietary virtual adapters),
+  `ethernet`, or `other` (VPN adapters that present as Ethernet report
+  `ethernet`). `INetworkCostManager::GetCost` maps fixed, variable,
+  over-data-limit, and roaming flags to `Metered=true`; missing route or cost
+  information falls back to `other` and unmetered rather than failing the
+  snapshot. macOS and Linux desktop renderers leave `network/v1` unavailable.
 
-Results are snapshots and can become stale immediately. UIKit apps can request
-another snapshot when needed.
+Results are snapshots and can become stale immediately. UIKit and Windows apps
+can request another snapshot when needed.
 
 ## Observe network changes on Android
 
@@ -42,7 +55,8 @@ with the runtime and call `events.SubscribeNetwork()` to get a
 `<-chan network.Result` and a cancellation function. From a screen or action,
 use `nativeui.RendererContract(ctx)` and check
 `contract.OperationSupport(nativeui.CapabilityNetwork, network.Observe)` for
-`nativeui.SupportAvailable`. UIKit advertises `network.Status` alone. Discovery
+`nativeui.SupportAvailable`. UIKit, Win32, and Windows GPU advertise
+`network.Status` alone. Discovery
 reads the negotiated contract and starts no OS observer or permission prompt.
 
 Android registers one default-network callback per visible activity while at
@@ -61,6 +75,13 @@ cancellation. Android SDK compilation covers the renderer and generated
 bindings. The opt-in demo builds as a debug APK for x86-64 and ARM64.
 Android emulator, physical-device and accessibility checks are **NOT RUN**.
 UIKit runtime checks for the new lifecycle events are **NOT RUN**.
+
+On Windows, portable Go tests cover raw Windows flag and interface mapping,
+timeout and error forwarding, `nativeui` admission, `nativeframe` settlement,
+and GPU screen dispatch; Windows tests exercise live Network List Manager
+snapshots (including from an STA thread) and the hidden Win32 window fixture.
+Manual adapter toggling (Wi-Fi/Ethernet), metered-network verification, and
+accessibility checks on Windows are **NOT RUN**.
 
 ```sh
 GOWORK=off go run ./cmd/gofastr-native run --platform android-emu --renderer native --pkg ./examples/devicefeatures/featuresnative --network-status --device Pixel_5_API_34 --out dist/mobile/device-features
