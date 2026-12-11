@@ -1,6 +1,6 @@
 import Foundation
 
-private enum MobileWebURL {
+enum MobileWebURL {
     static func parse(_ value: String) -> URLComponents? {
         guard value.utf8.count <= 2048, !value.contains("\\"),
               !value.unicodeScalars.contains(where: { $0.properties.isWhitespace || CharacterSet.controlCharacters.contains($0) }),
@@ -64,5 +64,18 @@ enum MobileUniversalLink {
         let path = parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath
         guard let local = MobileLocalRoute.validate(path + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")) else { return false }
         return route(local)
+    }
+}
+
+enum MobileRichTextLinkGuard {
+    static func validatedURL(_ url: URL) -> URL? {
+        guard url.baseURL == nil else { return nil }
+        return MobileWebURL.parse(url.absoluteString)?.url
+    }
+
+    @discardableResult
+    static func open(_ url: URL, using opener: (URL) -> Bool) -> Bool {
+        guard let safeURL = validatedURL(url) else { return false }
+        return opener(safeURL)
     }
 }

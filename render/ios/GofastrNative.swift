@@ -53,8 +53,10 @@ struct MobileScreen: Decodable {
     var values: [String: String]?
     var actions: [MobileAction]?
     var list: MobileList?
+    var table: MobileTable?
     var form: MobileForm?
     var text: String?
+    var richText: [MobileTextSpan]?
     var filePreview: MobileFilePreview?
     var images: [MobileImage]?
     var attachments: [MobileAttachment]?
@@ -176,6 +178,7 @@ final class MobileHost {
     }()
     private var connection = ""
     private var appEvents = false
+    private(set) var negotiatedCapabilities: Set<String>?
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -261,22 +264,11 @@ final class MobileHost {
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available",
-            "lifecycle/v1": "available"
+            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
-        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
-        var legacyCapabilities = capabilities
-        legacyCapabilities.removeValue(forKey: "lifecycle/v1")
-        let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
-        let accept: (Result<MobileReply, Error>) -> Void = { result in
-            if case .success(let reply) = result {
-                self.connection = reply.connection ?? ""
-                self.appEvents = reply.appEvents == true
-            }
-            completion(result)
-        }
         var operations = MobileComponentExtensions.operations()
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
@@ -286,18 +278,41 @@ final class MobileHost {
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
+        let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
+        let hello = negotiation.baseHello
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
-            // Older Go runtimes reject the extra field before opening a connection.
-            if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
-                self.command(["kind": "hello", "hello": legacyHello], completion: accept)
-            } else if case .success(let reply) = result, reply.error?.message == "nativeui: invalid capability \"lifecycle/v1\"" {
-                let legacy = legacyHello.merging(["operations": operations]) { _, details in details }
-                self.command(["kind": "hello", "hello": legacy], completion: accept)
-            } else {
-                accept(result)
+            self.handleHelloResult(result, negotiation: negotiation, completion: completion)
+        }
+    }
+
+    private func sendHello(_ negotiation: MobileHelloNegotiation, completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        command(["kind": "hello", "hello": negotiation.payload]) { result in
+            self.handleHelloResult(result, negotiation: negotiation, completion: completion)
+        }
+    }
+
+    private func handleHelloResult(_ result: Result<MobileReply, Error>, negotiation: MobileHelloNegotiation, completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        // Older Go runtimes reject the operations field or newer capabilities before opening a connection.
+        if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
+            var next = negotiation
+            if next.downgradeOnInvalidCommand() {
+                self.sendHello(next, completion: completion)
+                return
+            }
+        } else if case .success(let reply) = result, reply.error != nil {
+            var next = negotiation
+            if next.downgrade(rejectedMessage: reply.error?.message) {
+                self.sendHello(next, completion: completion)
+                return
             }
         }
+        if case .success(let reply) = result, reply.error == nil {
+            self.connection = reply.connection ?? ""
+            self.appEvents = reply.appEvents == true
+            self.negotiatedCapabilities = negotiation.availableCapabilities
+        }
+        completion(result)
     }
 
     // Enqueue in UIKit's notification order, independent of the screen workers.
@@ -461,10 +476,11 @@ public final class GofastrNativeRenderer {
         let extensionCapabilities = MobileFileExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
             + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
             + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
+        let negotiated = host.negotiatedCapabilities
         let target = host.queue.sync { () -> MobileScreen? in
             guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
             let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
-            let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
+            let available = negotiated ?? Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1", "lifecycle/v1", "table/v1", "grid/v1", "rich-text/v1"] + services + extensionCapabilities)
             return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
@@ -674,6 +690,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var screen: MobileScreen
     private let host: MobileHost
     private var table: UITableView?
+    private var collectionGrid: MobileCollectionGridView?
+    private var sortableTable: MobileSortableTableView?
+    private var tableState: MobileTableState
+    private var tableNeedsRefresh = false
+    private var richTextView: MobileRichTextView?
     private var search: UISearchController?
     private var pendingSearch: DispatchWorkItem?
     private var revision = 0
@@ -734,6 +755,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bufferRevision = reply?.revision ?? 0
         selection = MobileListSelectionState(screen.list?.selection)
         selectionMode = !selection.selected.isEmpty
+        tableState = MobileTableState(screen.table)
         listQuery = screen.values ?? [:]
         renderedMutationRevision = host.mutationRevision
         liveVersion = reply?.dataVersion ?? screen.live?.version
@@ -745,11 +767,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     override func viewDidLoad() {
         super.viewDidLoad()
         view.tintColor = MobileAppearance.accent
-        view.backgroundColor = screen.list == nil ? .systemBackground : .systemGroupedBackground
+        view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
         applyChrome()
-        if let list = screen.list { buildList(list) }
+        if let list = screen.list {
+            if let grid = list.grid { buildGrid(list, grid: grid) }
+            else { buildList(list) }
+        }
+        else if let tableModel = screen.table { buildTable(tableModel) }
         else if let form = screen.form { buildForm(form) }
         else if let preview = screen.filePreview { buildFilePreview(preview) }
+        else if let richText = screen.richText, !richText.isEmpty { buildRichText(richText) }
         else if let content = screen.text { buildText(content) }
         else if screen.components?.isEmpty == false { buildText("") }
     }
@@ -759,6 +786,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         liveReadRecovery.reset()
         componentViews?.activate(screen.components ?? [])
         if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+        else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
+        else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
         else if appeared { refreshImages() }
         skipRefreshOnAppear = false
         appeared = true
@@ -791,6 +820,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         listLoading = false
         loadMore?.isEnabled = !busy
         table?.refreshControl?.endRefreshing()
+        collectionGrid?.endRefreshing()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -806,7 +836,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         navigationItem.largeTitleDisplayMode = screen.largeTitle == true ? .always : .never
         let plan = MobileToolbarPlan(screen.actions ?? [])
         func symbol(_ action: MobileAction) -> UIImage? {
-            let symbols = ["compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up"]
+            let symbols = [
+                "compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up",
+                "file": "doc.text", "photo": "photo", "audio": "waveform", "notes": "note.text",
+                "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox"
+            ]
             return action.icon.flatMap { symbols[$0] }.flatMap { UIImage(systemName: $0) }
         }
         func item(_ action: MobileAction) -> UIBarButtonItem {
@@ -894,6 +928,217 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         showList()
     }
 
+    private func buildGrid(_ list: MobileList, grid: MobileGridLayout) {
+        let gridView = MobileCollectionGridView(columns: grid.columns)
+        gridView.translatesAutoresizingMaskIntoConstraints = false
+        gridView.onSelectTile = { [weak self] identifier in
+            guard let self, !self.navigationBlocked, !self.listLoading,
+                  let current = self.screen.list,
+                  let row = MobileGridState.tile(id: identifier, in: current.rows),
+                  let destination = MobileGridState.activationDestination(for: row, busy: self.busy, loading: self.listLoading) else { return }
+            self.openDestination(destination) { [weak self] in
+                guard let self, let latest = self.screen.list,
+                      let latestRow = MobileGridState.tile(id: identifier, in: latest.rows) else { return false }
+                return latestRow.disabled != true && latestRow.destination == destination
+            }
+        }
+        gridView.onToggleSelection = { [weak self] identifier in
+            self?.toggleSelection(identifier)
+        }
+        gridView.onRefresh = { [weak self] in
+            self?.refresh()
+        }
+        view.addSubview(gridView)
+        NSLayoutConstraint.activate([
+            gridView.topAnchor.constraint(equalTo: view.topAnchor),
+            gridView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            gridView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            gridView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        collectionGrid = gridView
+        let header = UIStackView()
+        header.axis = .vertical
+        header.spacing = 10
+        header.isLayoutMarginsRelativeArrangement = true
+        header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
+        addComponents(to: header)
+        if let filters = list.filters, !filters.isEmpty {
+            let disclosure = MobileDisclosureGroup("Filters", identifier: "native.filters")
+            disclosure.layoutChanged = { [weak self] in self?.sizeListHeader() }
+            for field in filters { addField(field, to: disclosure.content, filter: true) }
+            header.addArrangedSubview(disclosure)
+            configureStatus()
+            header.addArrangedSubview(status)
+        } else {
+            configureStatus()
+        }
+        filterHeader = header
+        gridView.setRefreshable(list.refreshable == true)
+        if let key = list.searchKey {
+            let search = UISearchController(searchResultsController: nil)
+            search.obscuresBackgroundDuringPresentation = false
+            search.searchBar.placeholder = list.searchPlaceholder
+            search.searchBar.text = screen.values?[key]
+            search.searchBar.accessibilityIdentifier = "native.search"
+            search.searchResultsUpdater = self
+            navigationItem.searchController = search
+            navigationItem.hidesSearchBarWhenScrolling = false
+            definesPresentationContext = true
+            self.search = search
+        }
+        showList()
+    }
+
+    private func buildTable(_ tableModel: MobileTable) {
+        configureStatus()
+        let footer = UIStackView(arrangedSubviews: [status])
+        footer.axis = .vertical
+        footer.isLayoutMarginsRelativeArrangement = true
+        footer.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 16, trailing: 20)
+        let tableView = MobileSortableTableView(table: tableModel, state: tableState, footerView: footer)
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.onSort = { [weak self] columnID in
+            guard let self, !self.navigationBlocked, !self.listLoading, let current = self.screen.table else { return }
+            guard self.tableState.toggleSort(columnID: columnID, in: current, busy: self.busy) else { return }
+            self.bufferRevision += 1
+            self.sortableTable?.update(table: current, state: self.tableState, busy: self.busy)
+            if let column = current.columns.first(where: { $0.id == columnID }) {
+                let display = self.tableState.headerDisplay(for: column)
+                UIAccessibility.post(notification: .announcement, argument: display.accessibilityLabel)
+            }
+        }
+        tableView.onToggleSelection = { [weak self] rowID in
+            guard let self, !self.navigationBlocked, !self.listLoading, let current = self.screen.table else { return }
+            guard self.tableState.toggleRowSelection(id: rowID, in: current, busy: self.busy) else { return }
+            self.bufferRevision += 1
+            self.sortableTable?.update(table: current, state: self.tableState, busy: self.busy)
+        }
+        tableView.onActivateRow = { [weak self] rowID in
+            guard let self, !self.navigationBlocked, !self.listLoading, let current = self.screen.table,
+                  let destination = self.tableState.activationDestination(forRowID: rowID, in: current, busy: self.busy) else { return }
+            if current.selection != nil, self.tableState.selectRow(id: rowID, in: current, busy: self.busy) {
+                self.bufferRevision += 1
+                self.sortableTable?.update(table: current, state: self.tableState, busy: self.busy)
+            }
+            self.openDestination(destination) { [weak self] in
+                guard let self, let latest = self.screen.table else { return false }
+                return self.tableState.activationDestination(forRowID: rowID, in: latest, busy: false) == destination
+            }
+        }
+        view.addSubview(tableView)
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        sortableTable = tableView
+    }
+
+    private func refreshTable() {
+        guard host.active, UIApplication.shared.applicationState == .active else { tableNeedsRefresh = true; return }
+        guard !busy, !host.foreground.isActive, screen.table != nil else { return }
+        revision += 1
+        let current = revision
+        listLoading = true
+        tableNeedsRefresh = true
+        let anchor = sortableTable?.scrollAnchor()
+        if instance != nil {
+            host.open(screen.route) { [weak self] result in
+                guard let self else { return }
+                guard current == self.revision else {
+                    self.host.closeStale(result)
+                    return
+                }
+                self.listLoading = false
+                if case .success(let reply) = result, let error = reply.error {
+                    self.status.text = error.message
+                    self.sortableTable?.sizeFooter()
+                    return
+                }
+                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let freshTable = model.table else {
+                    self.status.text = "The table could not be refreshed. Retry this read; no action was repeated."
+                    self.sortableTable?.sizeFooter()
+                    return
+                }
+                self.send("close") { _ in }
+                self.instance = reply.instance
+                self.screen = model
+                self.tableNeedsRefresh = false
+                self.renderedMutationRevision = self.host.mutationRevision
+                self.tableState.reconcile(with: freshTable)
+                self.applyChrome()
+                self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
+                if let anchor { self.sortableTable?.restoreScroll(anchor) }
+            }
+            return
+        }
+        host.render(screen.route, values: [:]) { [weak self] result in
+            guard let self, current == self.revision else { return }
+            self.listLoading = false
+            switch result {
+            case .success(let response):
+                guard let model = response.screen, let freshTable = model.table else {
+                    self.status.text = "The table could not be loaded."
+                    self.sortableTable?.sizeFooter()
+                    return
+                }
+                self.screen = model
+                self.tableNeedsRefresh = false
+                self.renderedMutationRevision = self.host.mutationRevision
+                self.tableState.reconcile(with: freshTable)
+                self.applyChrome()
+                self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
+                if let anchor { self.sortableTable?.restoreScroll(anchor) }
+            case .failure(let error):
+                self.status.text = error.localizedDescription
+                self.sortableTable?.sizeFooter()
+            }
+        }
+    }
+
+    private func buildRichText(_ spans: [MobileTextSpan]) {
+        let stack = contentStack()
+        addImages(to: stack)
+        let richView = MobileRichTextView(spans: spans)
+        richTextView = richView
+        configureStatus()
+        stack.addArrangedSubview(richView)
+        stack.addArrangedSubview(status)
+    }
+
+    private func refreshRichText() {
+        guard host.active, UIApplication.shared.applicationState == .active, !busy, !host.foreground.isActive, screen.richText != nil else { return }
+        revision += 1
+        let current = revision
+        if instance != nil {
+            host.open(screen.route) { [weak self] result in
+                guard let self else { return }
+                guard current == self.revision else {
+                    self.host.closeStale(result)
+                    return
+                }
+                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let spans = model.richText else { return }
+                self.send("close") { _ in }
+                self.instance = reply.instance
+                self.screen = model
+                self.renderedMutationRevision = self.host.mutationRevision
+                self.applyChrome()
+                self.richTextView?.update(spans: spans)
+            }
+            return
+        }
+        host.render(screen.route, values: [:]) { [weak self] result in
+            guard let self, current == self.revision else { return }
+            if case .success(let response) = result, let model = response.screen, let spans = model.richText {
+                self.screen = model
+                self.renderedMutationRevision = self.host.mutationRevision
+                self.applyChrome()
+                self.richTextView?.update(spans: spans)
+            }
+        }
+    }
+
     private func showList() {
         componentViews?.reconcile(screen.components ?? [])
         let footer = UIStackView()
@@ -950,6 +1195,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             loadMore = button
             footer.addArrangedSubview(button)
         }
+        if let gridView = collectionGrid, let list = screen.list {
+            gridView.update(
+                list: list,
+                selected: selection.selected,
+                selectionMode: selectionMode,
+                headerView: filterHeader,
+                footerView: footer.arrangedSubviews.isEmpty ? nil : footer,
+                busy: busy
+            )
+            return
+        }
         table?.backgroundView = nil
         table?.tableFooterView = footer.arrangedSubviews.isEmpty ? nil : footer
         table?.reloadData()
@@ -967,6 +1223,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func sizeListHeader() {
+        if let collectionGrid {
+            collectionGrid.invalidateSupplementaryLayout()
+            return
+        }
         guard let table, let header = filterHeader, table.bounds.width > 0 else { return }
         guard header.arrangedSubviews.contains(where: { !$0.isHidden }) else {
             if table.tableHeaderView === header { table.tableHeaderView = nil }
@@ -1002,7 +1262,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func reloadList() {
         guard host.active, UIApplication.shared.applicationState == .active else { listNeedsRefresh = true; return }
-        guard !busy, !host.foreground.isActive else { table?.refreshControl?.endRefreshing(); return }
+        guard !busy, !host.foreground.isActive else { table?.refreshControl?.endRefreshing(); collectionGrid?.endRefreshing(); return }
         cancelWatch()
         watchPaused = false
         readFailed = false
@@ -1028,6 +1288,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.listLoading = false
                 self.loadMore?.isEnabled = !self.busy
                 self.table?.refreshControl?.endRefreshing()
+                self.collectionGrid?.endRefreshing()
                 if case .success(let reply) = result, let error = reply.error { self.listReadFailed(error.message); return }
                 guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, model.list != nil else {
                     self.listReadFailed("The list could not be refreshed. Retry this read; no action was repeated."); return
@@ -1054,6 +1315,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.listLoading = false
             self.loadMore?.isEnabled = !self.busy
             self.table?.refreshControl?.endRefreshing()
+            self.collectionGrid?.endRefreshing()
             switch result {
             case .success(let response):
                 guard let model = response.screen, model.list != nil else { self.listReadFailed("The list could not be loaded."); return }
@@ -1078,6 +1340,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         readFailed = true
         readMessage = message
         table?.refreshControl?.endRefreshing()
+        collectionGrid?.endRefreshing()
         let anchor = listScrollAnchor()
         showList()
         restoreListScroll(anchor)
@@ -1095,6 +1358,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         readFailed = false
         readMessage = "Read cancelled. Existing items and selection are unchanged."
         table?.refreshControl?.endRefreshing()
+        collectionGrid?.endRefreshing()
         let anchor = listScrollAnchor()
         showList()
         restoreListScroll(anchor)
@@ -1157,6 +1421,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func listScrollAnchor() -> (String?, CGFloat, CGPoint) {
+        if let collectionGrid { return collectionGrid.scrollAnchor() }
         guard let table else { return (nil, 0, .zero) }
         let index = table.indexPathsForVisibleRows?.first
         let identifier = index.flatMap { listRow(at: $0)?.id }
@@ -1165,6 +1430,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func restoreListScroll(_ anchor: (String?, CGFloat, CGPoint)) {
+        if let collectionGrid { collectionGrid.restoreScroll(anchor); return }
         guard let table else { return }
         table.layoutIfNeeded()
         var position = anchor.2
@@ -1430,6 +1696,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.values = nil
         screen.form = nil
         screen.list = nil
+        screen.table = nil
+        screen.richText = nil
+        tableState = MobileTableState(nil)
+        sortableTable = nil
+        collectionGrid = nil
+        richTextView = nil
         screen.text = "Protected content locked."
         screen.filePreview = nil
         screen.images = nil
@@ -1453,6 +1725,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if listLoading { listNeedsRefresh = true }
         listLoading = false
         table?.refreshControl?.endRefreshing()
+        collectionGrid?.endRefreshing()
     }
 
     func resumeVisibleReads() {
@@ -1460,6 +1733,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.activate(screen.components ?? [])
         liveReadRecovery.reset()
         if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+        else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
+        else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
         else { startWatch() }
     }
 
@@ -1818,6 +2093,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         for (key, value) in fieldValues { values[key] = value }
         if let key = screen.list?.searchKey { values[key] = search?.searchBar.text ?? "" }
         if let definition = screen.list?.selection { values[definition.key] = selection.wire }
+        if let definition = screen.table?.selection { values[definition.key] = tableState.wire }
         values.merge(actionValues) { _, new in new }
         return values
     }
@@ -1926,6 +2202,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         for button in (navigationItem.rightBarButtonItems ?? []) + (navigationItem.leftBarButtonItems ?? []) { button.isEnabled = !value }
         configureInputs()
         table?.isUserInteractionEnabled = !value
+        collectionGrid?.setBusy(value)
+        sortableTable?.setBusy(value)
         search?.searchBar.isUserInteractionEnabled = !value
         loadMore?.isEnabled = !value && !listLoading
         updateBack()
@@ -1965,6 +2243,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if self.screen.list != nil { self.refresh() }
+                    else if self.screen.table != nil { self.refreshTable() }
+                    else if self.screen.richText != nil { self.refreshRichText() }
                 }
             case .failure(let error):
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -2130,6 +2410,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if self.screen.list != nil { self.refresh() }
+                    else if self.screen.table != nil { self.refreshTable() }
+                    else if self.screen.richText != nil { self.refreshRichText() }
                 }
             }
         }
