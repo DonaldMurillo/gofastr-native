@@ -2121,7 +2121,9 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   `stream` for one file through the same picker lifecycle. Gallery exported
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
-  The macOS and Linux GPU hosts report file requests as unavailable.
+  The macOS GPU host reports file requests as unavailable. The Linux GPU host
+  uses XDG Desktop Portal (`org.freedesktop.portal.FileChooser`) when available
+  on the session bus (see [Linux GPU window](#linux-gpu-window)).
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
@@ -2561,7 +2563,34 @@ far longer than a frame; a scripted one may not be.
 NOT RUN: a Linux desktop, Wayland (XWayland included), a GPU driver
 (only Mesa's software OpenGL), linux/amd64 (it builds and vets, but
 only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
-`wl-copy` and `xsel`, and a display scale other than 1.
+`wl-copy` and `xsel`, a display scale other than 1, and live XDG Desktop
+Portal interactive file chooser runs under Wayland or X11.
+
+### File chooser over XDG Desktop Portal
+
+The Linux GPU host implements `files/v1` (bounded Open and Save, single-file
+`stream`, and `multi-import`) over `org.freedesktop.portal.FileChooser` in pure
+Go using `github.com/godbus/dbus/v5` with `CGO_ENABLED=0`. Startup discovery
+checks without prompting whether `org.freedesktop.portal.Desktop` is owned
+(with `FileChooser` `version >= 1`) or activatable on the D-Bus session bus;
+without a session bus or portal, `files/v1` is advertised as `unavailable`.
+Each dialog runs off the UI thread, subscribes to
+`org.freedesktop.portal.Request.Response` before calling `OpenFile` or
+`SaveFile`, sanitizes `SaveFile` `current_name`, maps extension and MIME
+filters to `a(sa(us))`, strictly decodes local `file://` URIs without exposing
+host paths to Go app code, enforces at most one unsettled multi-import ticket
+per window, and calls `org.freedesktop.portal.Request.Close` when the window
+tears down or a transfer ticket is cancelled.
+
+Portable unit tests (`files_portal_test.go`) check prompt-free availability
+discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
+response handling, mismatched portal request paths, strict `file://` URI
+decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
+bounded, streamed, and multi-file transfers through `screens` and `hostfiles`.
+Cross-compiled `GOOS=linux CGO_ENABLED=0` `go vet` and `go test -c` checks
+passed for both `amd64` and `arm64`. Live Linux XDG Desktop Portal interactive
+file chooser runs on Wayland and X11, and Orca screen-reader checks for portal
+dialogs: **NOT RUN**.
 
 Known gaps on Linux: no dark title bar; copy and paste need one of the
 command-line clipboard tools; no packaging beyond the binary.

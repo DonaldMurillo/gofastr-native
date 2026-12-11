@@ -131,7 +131,14 @@ type multiImport struct {
 	borrowed      bool
 }
 
-var transfers sync.Map
+var (
+	transfers     sync.Map
+	closedChannel = func() chan struct{} {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}()
+)
 
 func ClaimImport(id string, maxBytes int64, accept func(string, string) error) *Transfer {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -170,6 +177,16 @@ func Check(id string) error {
 		return err
 	}
 	return t.ctx.Err()
+}
+
+// Done returns a channel that closes when id is cancelled or released.
+// If id is not active, it returns an already-closed channel.
+func Done(id string) <-chan struct{} {
+	t, err := lookup(id)
+	if err != nil {
+		return closedChannel
+	}
+	return t.ctx.Done()
 }
 
 // Cancel asks the worker to stop. It never waits for provider or source I/O.
