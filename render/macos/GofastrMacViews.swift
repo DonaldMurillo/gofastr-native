@@ -207,6 +207,13 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     /// Shows a centered message instead of a screen.
+    var initialFocusView: NSView? {
+        if let field = form?.initialFocusView { return field }
+        if !scroll.isHidden { return table }
+        if !textScroll.isHidden { return textScroll.documentView }
+        return nil
+    }
+
     func placeholder(_ text: String) {
         loadViewIfNeeded()
         screen = nil
