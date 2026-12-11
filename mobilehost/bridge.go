@@ -59,6 +59,10 @@ type BridgeReply struct {
 	// command response to the Android shell. The page receives the normal
 	// response body and uses the same service ID for settlement.
 	AndroidSnapshot *bridgeSnapshot `json:"androidSnapshot,omitempty"`
+	// IOSService carries an admission or retirement from the Go command
+	// response to the iOS WKWebView host. GoBridge strips it before handing
+	// the reply to JavaScript.
+	IOSService *bridgeIOSService `json:"iosService,omitempty"`
 }
 
 // Bridge serves one bridge.js message and returns the reply JSON. It
@@ -104,6 +108,8 @@ func (h *Host) bridge(ctx context.Context, msg string) BridgeReply {
 	}
 	if h.cfg.Origin == DefaultOrigin {
 		out.AndroidSnapshot = androidSnapshotCommand(in, hdr, body, resp)
+	} else if h.origin.Scheme != "http" && h.origin.Scheme != "https" {
+		out.IOSService = iosServiceCommand(h.cfg.Origin, in, hdr, body, resp)
 	}
 	for _, k := range sortedKeys(resp.Header) {
 		for _, v := range resp.Header[k] {

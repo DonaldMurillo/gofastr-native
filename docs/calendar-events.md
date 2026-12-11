@@ -13,7 +13,9 @@ from an explicit Go action with a registered service continuation.
 | `update` | Update an existing nonrecurring event | Yes, including moves | With `--calendar`, in the current calendar |
 | `delete` | Remove an existing nonrecurring event | Yes | With `--calendar` |
 
-WebView reports the service as unsupported. Check operation support before
+Trusted iOS WKWebView builds with `--calendar --calendar-usage` advertise the
+same seven operations through `gofastrServices`. Plain browsers and Android
+WebView report the service as unsupported. Check operation support before
 offering an action. Availability describes features of the renderer. The
 service reports permission and provider outcomes when the action runs.
 
