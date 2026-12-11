@@ -162,7 +162,7 @@ extension MobileResponse {
 final class MobileHost {
     let queue = DispatchQueue(label: "gofastr.native.commands", qos: .userInitiated)
     let backend: GofastrNativeBackend
-    let foreground = MobileForegroundCoordinator()
+    let foreground: MobileForegroundCoordinator
     var navigationChanged: (() -> Void)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
@@ -183,8 +183,9 @@ final class MobileHost {
         return queue
     }()
 
-    init(_ backend: GofastrNativeBackend) {
+    init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator()) {
         self.backend = backend
+        self.foreground = foreground
     }
 
     static func failure(_ error: NSError?) -> Error {
@@ -355,8 +356,12 @@ public final class GofastrNativeRenderer {
     private var privacyCover: UIView?
     private var privacyLockPending = false
 
-    public init(backend: GofastrNativeBackend) {
-        host = MobileHost(backend)
+    public convenience init(backend: GofastrNativeBackend) {
+        self.init(host: MobileHost(backend))
+    }
+
+    init(host: MobileHost) {
+        self.host = host
         host.openServiceRoute = { [weak self] route in
             guard let self, let url = URL(string: route) else { return false }
             return self.openURL(url)
@@ -1959,7 +1964,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if instance != nil {
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
-            let clipboardGeneration = host.foreground.clipboardAdmission.generation
+            let clipboardGeneration = host.foreground.clipboardGeneration
             send("action", extra: ["requestId": request, "action": action]) { [weak self] result in
                 guard let self else { return }
                 if case .success(let reply) = result, let error = reply.error, reply.response == nil {
@@ -2032,7 +2037,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func respond(_ presentationID: String, choice: String, selected: [String]) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
-        let clipboardGeneration = host.foreground.clipboardAdmission.generation
+        let clipboardGeneration = host.foreground.clipboardGeneration
         setBusy(true)
         send("respond", extra: ["requestId": request, "presentationId": presentationID, "choice": choice, "selected": selected]) { [weak self] result in
             guard let self else { return }
@@ -2057,23 +2062,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func fileResult(_ identifier: String, result: MobileFileResult) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
-        let clipboardGeneration = host.foreground.clipboardAdmission.generation
+        let clipboardGeneration = host.foreground.clipboardGeneration
         setBusy(true)
         send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire]) { [weak self] _ in
             self?.complete(request, foregroundID: identifier, clipboardGeneration: clipboardGeneration)
-        }
-    }
-
-    private func startService(_ service: MobileServiceRequest, identifier: String, clipboardGeneration: Int?) {
-        cancelWatch()
-        setBusy(true)
-        if !host.foreground.show(service, identifier: identifier, from: self, openRoute: { [weak host] route in
-            host?.openServiceRoute?(route) ?? false
-        }, respond: { [weak self] result in
-            self?.serviceResult(identifier, result: result, clipboardGeneration: clipboardGeneration)
-        }) {
-            serviceResult(identifier, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."),
-                          clipboardGeneration: clipboardGeneration)
         }
     }
 
@@ -2233,13 +2225,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             guard observedServices.insert(serviceID).inserted else { return }
-            host.foreground.clipboardAdmission.dispatch(service.clipboard, generation: clipboardGeneration,
-                                                         foreground: host.active, sourceAvailable: !clipboardSourceRetired,
-                                                         cancel: { result in
-                self.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration)
-            }, start: {
-                self.startService(service, identifier: serviceID, clipboardGeneration: clipboardGeneration)
-            })
+            if service.clipboard?.isImageOperation == true,
+               (!host.active || clipboardSourceRetired || host.foreground.clipboardGeneration != clipboardGeneration) {
+                serviceResult(serviceID, result: MobileServiceResult(status: "cancelled"), clipboardGeneration: clipboardGeneration)
+                return
+            }
+            cancelWatch()
+            setBusy(true)
+            if !host.foreground.show(service, identifier: serviceID, from: self, openRoute: { [weak host] route in
+                host?.openServiceRoute?(route) ?? false
+            }, respond: { [weak self] result in
+                self?.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration)
+            }) {
+                serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."),
+                              clipboardGeneration: clipboardGeneration)
+            }
             return
         }
         if let share = response.share {

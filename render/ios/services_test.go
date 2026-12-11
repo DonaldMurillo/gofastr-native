@@ -117,7 +117,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"liveReadRecovery.recover(error.code)", "self.reloadList()", "liveReadRecovery.reset()",
 			`if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }`,
 		},
-		"GofastrForeground.swift":  {"final class MobileServiceTask: MobileForegroundTask", "runner.perform(requestJSON: json, completion: completion)", "runner.cancel()", "focus.restore(source)"},
+		"GofastrForeground.swift":  {"final class MobileServiceTask: MobileForegroundTask", "runner.perform(requestJSON: json)", "runner.cancel()", "focus.restore(source)"},
 		"GofastrAttachments.swift": {"let audio: MobileAudioDocument?", "MobileAudioPreview(audio, identifier: file.id)", "players.forEach { $0.stop() }"},
 	}, "%s lost native services contract")
 	runner, _ := Sources.ReadFile("GofastrServiceRunner.swift")

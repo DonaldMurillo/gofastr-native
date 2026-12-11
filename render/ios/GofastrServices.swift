@@ -548,57 +548,6 @@ struct MobileServiceResult: Codable {
     }
 }
 
-// The foreground task owns these wire callbacks. All state is changed on the main queue.
-final class MobileServiceTaskExecution {
-    typealias Schedule = (@escaping () -> Void) -> Void
-    typealias Perform = (String, @escaping (String) -> Void) -> Void
-
-    private(set) var started = false
-    private(set) var reported = false
-    private let respond: (MobileServiceResult) -> Void
-
-    init(respond: @escaping (MobileServiceResult) -> Void) {
-        self.respond = respond
-    }
-
-    func show(_ model: MobileServiceRequest, onWire: @escaping Schedule, onMain: @escaping Schedule,
-              perform: @escaping Perform) {
-        onWire {
-            let encoded = Result { String(decoding: try JSONEncoder().encode(model), as: UTF8.self) }
-            onMain {
-                guard !self.reported else { return }
-                switch encoded {
-                case .failure(let error):
-                    self.report(MobileServiceResult(status: "failed", message: error.localizedDescription))
-                case .success(let json):
-                    self.started = true
-                    perform(json) { [weak self] json in
-                        guard self?.reported == false else { return }
-                        onWire {
-                            let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8)))
-                                ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")
-                            onMain { self?.report(result) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    func report(_ result: MobileServiceResult) {
-        guard !reported else { return }
-        reported = true
-        respond(result)
-    }
-
-    func cancel(reportCancellation: Bool, stop: () -> Void) {
-        let shouldReport = reportCancellation && !reported
-        reported = true
-        stop()
-        if shouldReport { respond(MobileServiceResult(status: "cancelled")) }
-    }
-}
-
 struct MobileServiceSettlement {
     private(set) var active: UUID?
     mutating func begin() -> UUID? {

@@ -17,7 +17,7 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	native := readSource(t, Sources, "GofastrNative.swift")
 	requireTokens(t, native, "missing file foreground/wire contract",
 		`"files/v1": "available"`, "let files: MobileFiles?", "let fileId: String?",
-		"let foreground = MobileForegroundCoordinator()", "guard !busy, !host.foreground.isActive",
+		"foreground: MobileForegroundCoordinator = MobileForegroundCoordinator()", "guard !busy, !host.foreground.isActive",
 		`["kind": kind, "instance": instance, "revision": bufferRevision, "values": values]`,
 		"let chained = reply.response?.presentation != nil || reply.response?.files != nil",
 		"if !editor.dirty && response.presentation == nil && response.files == nil",

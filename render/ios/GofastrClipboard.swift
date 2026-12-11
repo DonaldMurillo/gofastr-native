@@ -38,22 +38,6 @@ struct MobileClipboardRequest: Codable {
     }
 }
 
-struct MobileClipboardAdmission {
-    private(set) var generation = 0
-
-    mutating func invalidate() { generation += 1 }
-
-    func dispatch(_ request: MobileClipboardRequest?, generation: Int?, foreground: Bool, sourceAvailable: Bool,
-                  cancel: (MobileServiceResult) -> Void, start: () -> Void) {
-        if request?.isImageOperation == true,
-           (!foreground || !sourceAvailable || self.generation != generation) {
-            cancel(MobileServiceResult(status: "cancelled"))
-        } else {
-            start()
-        }
-    }
-}
-
 struct MobileClipboardResult: Codable, Equatable {
     var text: String?
     var image: MobileClipboardImage?
