@@ -33,20 +33,22 @@ actions, and a native Android Camera2 adapter (`GofastrCamera.java`,
 `CameraControlState.java`, adapter API 2) without changing core packages.
 Capability discovery checks `FEATURE_CAMERA_ANY` without opening camera
 hardware or prompting for permissions and advertises `zoom`, `torch`, `focus`,
-and `exposure`. On API 30+ it uses `CONTROL_ZOOM_RATIO`, falling back to
-centered `SCALER_CROP_REGION` on API 24–29. Lenses without
-`FLASH_INFO_AVAILABLE` report torch unavailable, tap-to-focus converts
-normalized coordinates into active-array `MeteringRectangle` regions with clean
-fallback when AF regions are unsupported, and exposure rounds and clamps EV
-compensation to hardware steps. Suspend, view detach, surface destruction, lens
-switch, and disposal turn off the torch and release Camera2 sessions, devices,
-surfaces, and background threads. See [camera controls](../camera-controls.md).
+and `exposure`. The preview requires an exact match for the requested lens
+facing. On API 30+ it uses `CONTROL_ZOOM_RATIO`, falling back to centered
+`SCALER_CROP_REGION` on API 24–29. Point focus maps through the preview
+texture and stream crop. Locked focus issues a one-shot trigger and reports
+the capture result. Cameras without flash report the torch as unavailable.
+Exposure rounds and clamps EV compensation to hardware steps. Teardown
+turns off the torch and releases Camera2 resources. A pending open keeps
+its worker until Camera2 delivers the device or an error. Retired opens
+cannot update the replacement preview. See [camera controls](../camera-controls.md).
 
 Go tests cover `extensiontest.Check`, `extensionlint`, config/wire bounds, and
 `nativeui` capability/operation negotiation. Controlled JVM tests verify
-unmodified `CameraControlState.java` clamping, crop-region math, rotated and
-mirrored metering coordinates, EV step rounding, flash honesty, permission
-denial/grant, late-open fencing, and teardown. `GofastrCamera.java` and
+clamping, crop-region math, metering coordinates, EV step rounding, flash
+availability, permission denial/grant, and teardown. Tests run the Camera2
+adapter with controlled callbacks to cover replacement-session races, exact
+lens selection, and focus request sequences. `GofastrCamera.java` and
 `CameraControlState.java` compiled against the Android SDK and adapter API 2
 via both `go test` and `gofastr-native extension check --pkg ./extension/camera --java`.
 Android emulator runtime execution, physical-device Camera2 preview and

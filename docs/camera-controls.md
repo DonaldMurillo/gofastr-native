@@ -65,6 +65,8 @@ dependencies.
   `PackageManager.FEATURE_CAMERA_ANY` and reports `"available"` or
   `"unavailable"` without opening camera hardware or prompting for permission.
   `operations(host)` advertises `zoom`, `torch`, `focus`, and `exposure`.
+- **Lens selection.** The preview opens only a camera whose facing matches
+  `Lens`. A missing front or back lens produces an unavailable status.
 - **Zoom clamping and API 24–29 fallback**: On Android 11 (API 30) and later,
   requested zoom clamps to `CONTROL_ZOOM_RATIO_RANGE` intersected with Go's
   `[1.0, 10.0]` bounds and applies `CONTROL_ZOOM_RATIO`. On API 24–29 (or when
@@ -74,10 +76,13 @@ dependencies.
 - **Torch honesty**: Lenses without `FLASH_INFO_AVAILABLE` (such as most front
   cameras) report torch unavailable, keep `FLASH_MODE_OFF`, and disable the
   torch toggle without throwing.
-- **Tap-to-focus**: Normalized `[0.0, 1.0]` coordinates transform through front
-  mirroring and `SENSOR_ORIENTATION` into an active-array `MeteringRectangle`
-  for `CONTROL_AF_REGIONS` and a one-shot `CONTROL_AF_TRIGGER_START`. When
-  `CONTROL_MAX_REGIONS_AF == 0`, the adapter degrades cleanly without throwing.
+- **Focus.** A tap or configured point maps through the preview texture's
+  transform and stream aspect ratio. On API 24–29 the metering rectangle
+  stays inside the centered zoom crop. With `CONTROL_ZOOM_RATIO`, Camera2
+  uses post-zoom coordinates. Point focus requires support for AF regions
+  and AF auto mode. Locked focus sends a one-shot AF start and uses the
+  capture result to report success or failure. Changing focus modes cancels
+  a one-shot lock. Fixed-focus lenses skip the trigger.
 - **Exposure**: `compensationEV` rounds and clamps to
   `CONTROL_AE_COMPENSATION_RANGE` using `CONTROL_AE_COMPENSATION_STEP` and sets
   `CONTROL_AE_EXPOSURE_COMPENSATION`. `CONTROL_AE_LOCK` is applied only when
@@ -88,8 +93,10 @@ dependencies.
   status view and an explicit **Enable camera** button. On view detach, surface
   destruction, screen leave, activity pause/suspend, lens switch, or component
   disposal, the adapter sends `FLASH_MODE_OFF`, stops repeating requests, closes
-  `CameraCaptureSession` and `CameraDevice`, releases the preview `Surface`, and
-  stops its background `HandlerThread`.
+  `CameraCaptureSession` and `CameraDevice`, and releases the preview `Surface`.
+  An in-flight open keeps its callback thread until Camera2 delivers the
+  device or an error. Only the current camera open can update the view or
+  submit controls.
 
 UIKit and WebView adapters are not included in this package; renderers without a
 compiled adapter report `gofastr.camera/v1` unavailable and refuse screens that
@@ -104,8 +111,9 @@ require it.
   `CameraControlState` JVM fixture (API 30+ zoom ratio clamping, API 24–29
   `SCALER_CROP_REGION` math, rotated/mirrored `MeteringRectangle` mapping, EV
   step clamping, flash unavailability, permission grant/denial, lens switching,
-  late-open fencing, and teardown), and `javac --release 11` compilation of
-  unmodified `GofastrCamera.java` and `CameraControlState.java` against the
+  and teardown), JVM tests of the adapter with controlled Camera2 callbacks
+  and capture requests, and `javac --release 11` compilation of
+  `GofastrCamera.java` and `CameraControlState.java` against the
   Android SDK (`android.jar`) and `Extensions` / `ExtensionHost`.
 - `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/camera --java`:
   confirms dependency-graph discovery and SDK/renderer Java compilation.

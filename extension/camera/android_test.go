@@ -35,6 +35,53 @@ func TestAndroidCameraControlState(t *testing.T) {
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
+func TestAndroidCameraAdapter(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	classes := t.TempDir()
+	stubs, err := os.ReadFile(filepath.Join("testdata", "android-stubs.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-d", classes,
+		"GofastrCamera.java", "CameraControlState.java", filepath.Join("testdata", "CameraAdapterTest.java")}
+	for _, stub := range strings.Split(strings.ReplaceAll(string(stubs), "\r\n", "\n"), "\n--- ")[1:] {
+		name, source, ok := strings.Cut(stub, "\n")
+		if !ok {
+			t.Fatalf("missing source for %q", name)
+		}
+		file := filepath.Join(classes, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, file)
+	}
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile camera adapter and platform doubles: %v\n%s", err, output)
+	}
+	for _, scenario := range []string{
+		"pending-success", "pending-error", "stale-success", "stale-device-error", "stale-session-error",
+		"stale-controls", "missing-front", "missing-back", "exact-back", "focus-lock", "fixed-focus",
+		"crop-focus", "zoom-ratio-focus",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest", scenario).CombinedOutput()
+			if err != nil {
+				t.Fatalf("run camera adapter fixture: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
 func TestAndroidCameraCompilesAgainstSDK(t *testing.T) {
 	javac, err := exec.LookPath("javac")
 	if err != nil {

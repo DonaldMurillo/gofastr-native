@@ -12,6 +12,8 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Build;
@@ -35,6 +37,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -111,15 +114,13 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
         private final Button exposureUpButton;
         private final CameraControlState state;
 
-        private final Object cameraLock = new Object();
-        private HandlerThread cameraThread;
-        private Handler cameraHandler;
-        private CameraDevice cameraDevice;
-        private CameraCaptureSession captureSession;
+        // The main thread owns the requested run. The camera worker owns its resources.
+        private volatile CameraRun currentRun;
+        private volatile long openVersion;
+        private CameraWorker worker;
         private SurfaceTexture surfaceTexture;
-        private Surface previewSurface;
-        private Size previewSize;
-        private long openGeneration;
+        private Size displayedPreviewSize;
+        private final float[] textureTransform = new float[16];
 
         CameraView(ExtensionHost host) {
             this.host = host;
@@ -323,9 +324,7 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
 
         @Override
         public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
-            synchronized (cameraLock) {
-                surfaceTexture = texture;
-            }
+            surfaceTexture = texture;
             state.onSurfaceAvailable();
         }
 
@@ -334,17 +333,18 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
 
         @Override
         public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
-            synchronized (cameraLock) {
-                if (surfaceTexture == texture) {
-                    surfaceTexture = null;
-                }
-            }
+            if (surfaceTexture != texture) return true;
+            surfaceTexture = null;
             state.onSurfaceDestroyed();
             return true;
         }
 
         @Override
-        public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+        public void onSurfaceTextureUpdated(SurfaceTexture texture) {
+            if (texture != surfaceTexture || displayedPreviewSize == null) return;
+            texture.getTransformMatrix(textureTransform);
+            state.onPreviewFrame(displayedPreviewSize.getWidth(), displayedPreviewSize.getHeight(), textureTransform);
+        }
 
         // ---- CameraControlState.ViewSink ----
 
@@ -438,217 +438,287 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
 
         @Override
         public boolean openCamera(String lens) {
-            if (!hasPermission()) {
-                return false;
-            }
-            final long generation;
-            final Handler handler;
-            synchronized (cameraLock) {
-                if (surfaceTexture == null) {
-                    return false;
-                }
-                generation = ++openGeneration;
-                handler = ensureCameraHandlerLocked();
-            }
-            handler.post(() -> openCameraOnBackground(lens, generation));
+            if (!hasPermission() || surfaceTexture == null) return false;
+            currentRun = new CameraRun(lens, surfaceTexture);
+            openVersion++;
+            if (worker == null) worker = new CameraWorker();
+            worker.scheduleAdvance();
             return true;
         }
 
         @Override
         public void applyControls(CameraControlState.AppliedState applied, boolean triggerAf) {
-            final Handler handler;
-            synchronized (cameraLock) {
-                handler = cameraHandler;
-                if (handler == null || cameraDevice == null || captureSession == null || previewSurface == null) {
-                    return;
-                }
-            }
-            handler.post(() -> applyControlsOnBackground(applied, triggerAf));
+            CameraRun run = currentRun;
+            if (run != null) worker.applyControls(run, applied, triggerAf);
         }
 
         @Override
         public void turnOffTorchAndClose() {
-            final CameraCaptureSession sessionToClose;
-            final CameraDevice deviceToClose;
-            final Surface surfaceToRelease;
-            final HandlerThread threadToStop;
-            synchronized (cameraLock) {
-                openGeneration++;
-                sessionToClose = captureSession;
-                deviceToClose = cameraDevice;
-                surfaceToRelease = previewSurface;
-                threadToStop = cameraThread;
-                captureSession = null;
-                cameraDevice = null;
-                previewSurface = null;
-                cameraThread = null;
-                cameraHandler = null;
-            }
-            if (sessionToClose != null) {
-                if (deviceToClose != null && surfaceToRelease != null) {
-                    try {
-                        CaptureRequest.Builder off = deviceToClose.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                        off.addTarget(surfaceToRelease);
-                        off.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
-                        sessionToClose.capture(off.build(), null, null);
-                    } catch (CameraAccessException | IllegalStateException | IllegalArgumentException ignored) {}
-                }
-                try { sessionToClose.stopRepeating(); } catch (CameraAccessException | IllegalStateException ignored) {}
-                try { sessionToClose.close(); } catch (RuntimeException ignored) {}
-            }
-            if (deviceToClose != null) {
-                try { deviceToClose.close(); } catch (RuntimeException ignored) {}
-            }
-            if (surfaceToRelease != null) {
-                try { surfaceToRelease.release(); } catch (RuntimeException ignored) {}
-            }
-            if (threadToStop != null) {
-                threadToStop.quitSafely();
+            currentRun = null;
+            displayedPreviewSize = null;
+            if (worker != null) worker.scheduleAdvance();
+        }
+
+        private static final class CameraRun {
+            final String lens;
+            final SurfaceTexture texture;
+            boolean openPending;
+            CameraDevice device;
+            CameraCaptureSession session;
+            Surface surface;
+            CaptureRequest.Builder activeFocusRequest;
+            String activeFocusMode;
+            volatile CameraCaptureSession.CaptureCallback focusLockCallback;
+            boolean wantsFocusLock;
+            volatile long focusLockVersion;
+
+            CameraRun(String lens, SurfaceTexture texture) {
+                this.lens = lens;
+                this.texture = texture;
             }
         }
 
-        // ---- Camera2 background thread work ----
+        private final class CameraWorker {
+            private final HandlerThread thread = new HandlerThread("gofastr-camera");
+            private final Handler handler;
+            private CameraRun running;
 
-        private Handler ensureCameraHandlerLocked() {
-            if (cameraThread == null) {
-                cameraThread = new HandlerThread("gofastr-camera");
-                cameraThread.start();
-                cameraHandler = new Handler(cameraThread.getLooper());
+            CameraWorker() {
+                thread.start();
+                handler = new Handler(thread.getLooper());
             }
-            return cameraHandler;
-        }
 
-        private void openCameraOnBackground(String lens, long generation) {
-            if (!hasPermission()) {
-                host.post(() -> state.onCameraError("Camera permission is required."));
-                return;
+            void scheduleAdvance() {
+                handler.post(this::advance);
             }
-            CameraManager manager = (CameraManager) host.activity().getSystemService(Context.CAMERA_SERVICE);
-            if (manager == null) {
-                host.post(() -> state.onCameraError("Camera service is unavailable."));
-                return;
+
+            private void advance() {
+                long version = openVersion;
+                if (running != null) {
+                    if (running == currentRun || running.openPending) return;
+                    close(running);
+                    running = null;
+                }
+                CameraRun next = currentRun;
+                if (next != null) {
+                    running = next;
+                    open(next);
+                } else {
+                    host.post(() -> {
+                        if (currentRun == null && openVersion == version && worker == this) {
+                            worker = null;
+                            thread.quitSafely();
+                        }
+                    });
+                }
             }
-            try {
-                String cameraId = selectCameraId(manager, lens);
-                if (cameraId == null) {
-                    host.post(() -> state.onCameraError("No matching camera lens is available."));
-                    return;
-                }
-                CameraCharacteristics characteristics = manager.getCameraCharacteristics(cameraId);
-                CameraControlState.Capabilities caps = readCapabilities(characteristics);
-                Size chosenSize = choosePreviewSize(characteristics);
-                final Handler handler;
-                synchronized (cameraLock) {
-                    if (generation != openGeneration || cameraHandler == null) return;
-                    previewSize = chosenSize;
-                    handler = cameraHandler;
-                }
+
+            private void fail(CameraRun run, String message) {
+                host.post(() -> {
+                    if (currentRun == run) state.onCameraError(message);
+                });
+            }
+
+            @SuppressWarnings("MissingPermission")
+            private void open(CameraRun run) {
                 if (!hasPermission()) {
-                    host.post(() -> state.onCameraError("Camera permission is required."));
+                    fail(run, "Camera permission is required.");
                     return;
                 }
-                manager.openCamera(cameraId, new CameraDevice.StateCallback() {
-                    @Override
-                    public void onOpened(CameraDevice device) {
-                        createPreviewSession(device, lens, caps, generation);
+                CameraManager manager = (CameraManager) host.activity().getSystemService(Context.CAMERA_SERVICE);
+                if (manager == null) {
+                    fail(run, "Camera service is unavailable.");
+                    return;
+                }
+                try {
+                    String cameraId = selectCameraId(manager, run.lens);
+                    if (cameraId == null) {
+                        fail(run, "No matching camera lens is available.");
+                        return;
                     }
-
-                    @Override
-                    public void onDisconnected(CameraDevice device) {
-                        device.close();
-                        synchronized (cameraLock) {
-                            if (cameraDevice == device) cameraDevice = null;
+                    CameraCharacteristics characteristics = manager.getCameraCharacteristics(cameraId);
+                    CameraControlState.Capabilities caps = readCapabilities(characteristics);
+                    Size size = choosePreviewSize(characteristics);
+                    if (currentRun != run) {
+                        advance();
+                        return;
+                    }
+                    // The handler must stay alive until Camera2 delivers a device or an error.
+                    run.openPending = true;
+                    manager.openCamera(cameraId, new CameraDevice.StateCallback() {
+                        @Override
+                        public void onOpened(CameraDevice device) {
+                            run.openPending = false;
+                            run.device = device;
+                            if (currentRun == run) {
+                                createPreviewSession(run, caps, size);
+                            } else {
+                                advance();
+                            }
                         }
-                        host.post(() -> state.onCameraError("Camera was disconnected."));
-                    }
 
-                    @Override
-                    public void onError(CameraDevice device, int error) {
-                        device.close();
-                        synchronized (cameraLock) {
-                            if (cameraDevice == device) cameraDevice = null;
+                        @Override
+                        public void onDisconnected(CameraDevice device) {
+                            openFailed(run, device, "Camera was disconnected.");
                         }
-                        host.post(() -> state.onCameraError("Camera reported error " + error + "."));
-                    }
-                }, handler);
-            } catch (CameraAccessException | SecurityException | IllegalStateException | IllegalArgumentException error) {
-                host.post(() -> state.onCameraError("Camera could not be opened."));
+
+                        @Override
+                        public void onError(CameraDevice device, int error) {
+                            openFailed(run, device, "Camera reported error " + error + ".");
+                        }
+                    }, handler);
+                } catch (CameraAccessException | SecurityException | IllegalStateException | IllegalArgumentException error) {
+                    run.openPending = false;
+                    fail(run, "Camera could not be opened.");
+                }
             }
-        }
 
-        @SuppressWarnings("deprecation")
-        private void createPreviewSession(
-                CameraDevice device,
-                String lens,
-                CameraControlState.Capabilities caps,
-                long generation) {
-            final Surface surface;
-            final Handler handler;
-            synchronized (cameraLock) {
-                if (generation != openGeneration || surfaceTexture == null || cameraHandler == null) {
+            private void openFailed(CameraRun run, CameraDevice device, String message) {
+                run.openPending = false;
+                // A disconnected device can arrive before onOpened.
+                if (running == run) {
+                    run.device = device;
+                    close(run);
+                } else {
                     device.close();
-                    return;
                 }
-                cameraDevice = device;
-                if (previewSize != null) {
-                    surfaceTexture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
+                if (currentRun == run) {
+                    fail(run, message);
+                } else {
+                    advance();
                 }
-                if (previewSurface != null) {
-                    previewSurface.release();
-                }
-                previewSurface = new Surface(surfaceTexture);
-                surface = previewSurface;
-                handler = cameraHandler;
             }
-            try {
-                device.createCaptureSession(Collections.singletonList(surface), new CameraCaptureSession.StateCallback() {
-                    @Override
-                    public void onConfigured(CameraCaptureSession session) {
-                        synchronized (cameraLock) {
-                            if (generation != openGeneration || cameraDevice != device) {
-                                try { session.close(); } catch (RuntimeException ignored) {}
+
+            @SuppressWarnings("deprecation")
+            private void createPreviewSession(CameraRun run, CameraControlState.Capabilities caps, Size size) {
+                try {
+                    run.texture.setDefaultBufferSize(size.getWidth(), size.getHeight());
+                    run.surface = new Surface(run.texture);
+                    run.device.createCaptureSession(Collections.singletonList(run.surface),
+                            new CameraCaptureSession.StateCallback() {
+                        @Override
+                        public void onConfigured(CameraCaptureSession session) {
+                            if (currentRun != run || run.device == null) {
+                                session.close();
                                 return;
                             }
-                            captureSession = session;
+                            run.session = session;
+                            host.post(() -> {
+                                if (currentRun == run) {
+                                    displayedPreviewSize = size;
+                                    state.onCameraOpened(run.lens, caps);
+                                }
+                            });
                         }
-                        host.post(() -> state.onCameraOpened(lens, caps));
+
+                        @Override
+                        public void onConfigureFailed(CameraCaptureSession session) {
+                            session.close();
+                            fail(run, "Camera preview configuration failed.");
+                        }
+                    }, handler);
+                } catch (CameraAccessException | IllegalStateException | IllegalArgumentException error) {
+                    fail(run, "Camera preview session could not start.");
+                }
+            }
+
+            void applyControls(CameraRun run, CameraControlState.AppliedState applied, boolean triggerAf) {
+                boolean wantsLock = applied.oneShotFocus() && "locked".equals(applied.focusMode);
+                if (run.wantsFocusLock != wantsLock) {
+                    run.wantsFocusLock = wantsLock;
+                    run.focusLockVersion++;
+                }
+                long focusVersion = run.focusLockVersion;
+                handler.post(() -> {
+                    if (currentRun == run && run.session != null) {
+                        applyControlsOnBackground(run, applied, triggerAf, focusVersion);
+                    }
+                });
+            }
+
+            private void applyControlsOnBackground(CameraRun run, CameraControlState.AppliedState applied,
+                    boolean triggerAf, long focusVersion) {
+                try {
+                    CaptureRequest.Builder request = buildRequest(run.device, run.surface, applied);
+                    String focusMode = applied.oneShotFocus() ? applied.focusMode : null;
+                    boolean focusChanged = !Objects.equals(focusMode, run.activeFocusMode);
+                    boolean start = focusMode != null && (focusChanged || ("point".equals(focusMode) && triggerAf));
+                    if (run.activeFocusRequest != null && (focusChanged || start)) {
+                        run.focusLockCallback = null;
+                        run.activeFocusRequest.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                                CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                        run.session.capture(run.activeFocusRequest.build(), null, handler);
+                        run.activeFocusRequest = null;
+                        run.activeFocusMode = null;
+                    }
+                    if (start && "locked".equals(focusMode)) {
+                        run.focusLockCallback = watchFocusLock(run, focusVersion);
+                    }
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    run.session.setRepeatingRequest(request.build(), run.focusLockCallback, handler);
+                    if (start) {
+                        request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                        run.session.capture(request.build(), run.focusLockCallback, handler);
+                        run.activeFocusMode = focusMode;
+                        run.activeFocusRequest = request;
+                    }
+                } catch (CameraAccessException | IllegalStateException | IllegalArgumentException ignored) {}
+            }
+
+            private CameraCaptureSession.CaptureCallback watchFocusLock(CameraRun run, long focusVersion) {
+                return new CameraCaptureSession.CaptureCallback() {
+                    private boolean reported;
+                    private long startFrame = Long.MAX_VALUE;
+
+                    @Override
+                    public void onCaptureStarted(CameraCaptureSession session, CaptureRequest request,
+                            long timestamp, long frameNumber) {
+                        if (Integer.valueOf(CaptureRequest.CONTROL_AF_TRIGGER_START)
+                                .equals(request.get(CaptureRequest.CONTROL_AF_TRIGGER))) {
+                            startFrame = frameNumber;
+                        }
                     }
 
                     @Override
-                    public void onConfigureFailed(CameraCaptureSession session) {
-                        try { session.close(); } catch (RuntimeException ignored) {}
-                        host.post(() -> state.onCameraError("Camera preview configuration failed."));
+                    public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
+                            TotalCaptureResult result) {
+                        if (reported || result.getFrameNumber() < startFrame || currentRun != run
+                                || run.focusLockCallback != this) return;
+                        Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+                        if (af == null || (af != CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                                && af != CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) return;
+                        reported = true;
+                        host.post(() -> {
+                            if (currentRun == run && run.focusLockVersion == focusVersion && run.focusLockCallback == this) {
+                                state.onFocusLockResult(af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
+                            }
+                        });
                     }
-                }, handler);
-            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException error) {
-                host.post(() -> state.onCameraError("Camera preview session could not start."));
+                };
             }
-        }
 
-        private void applyControlsOnBackground(CameraControlState.AppliedState applied, boolean triggerAf) {
-            final CameraDevice device;
-            final CameraCaptureSession session;
-            final Surface surface;
-            final Handler handler;
-            synchronized (cameraLock) {
-                device = cameraDevice;
-                session = captureSession;
-                surface = previewSurface;
-                handler = cameraHandler;
-            }
-            if (device == null || session == null || surface == null || handler == null) {
-                return;
-            }
-            try {
-                if (triggerAf && applied.focusRegion != null) {
-                    CaptureRequest.Builder trigger = buildRequest(device, surface, applied);
-                    trigger.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
-                    session.capture(trigger.build(), null, handler);
+            private void close(CameraRun run) {
+                run.focusLockCallback = null;
+                if (run.session != null) {
+                    try {
+                        CaptureRequest.Builder off = run.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        off.addTarget(run.surface);
+                        off.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+                        run.session.capture(off.build(), null, handler);
+                    } catch (CameraAccessException | IllegalStateException | IllegalArgumentException ignored) {}
+                    try { run.session.stopRepeating(); } catch (CameraAccessException | IllegalStateException ignored) {}
+                    run.session.close();
+                    run.session = null;
                 }
-                CaptureRequest.Builder repeating = buildRequest(device, surface, applied);
-                repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
-                session.setRepeatingRequest(repeating.build(), null, handler);
-            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException ignored) {}
+                if (run.device != null) {
+                    run.device.close();
+                    run.device = null;
+                }
+                if (run.surface != null) {
+                    run.surface.release();
+                    run.surface = null;
+                }
+            }
         }
 
         private static CaptureRequest.Builder buildRequest(
@@ -680,21 +750,21 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
                 builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
             }
 
-            if ("point".equals(applied.focusMode)) {
-                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
-                if (applied.focusRegion != null) {
-                    MeteringRectangle rect = new MeteringRectangle(
-                            applied.focusRegion.left,
-                            applied.focusRegion.top,
-                            applied.focusRegion.width(),
-                            applied.focusRegion.height(),
-                            applied.focusRegion.weight);
-                    builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{rect});
-                }
-            } else if ("locked".equals(applied.focusMode)) {
-                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
-            } else {
-                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            int afMode = CaptureRequest.CONTROL_AF_MODE_OFF;
+            if (applied.oneShotFocus() || (applied.autoFocus && !applied.continuousFocus)) {
+                afMode = CaptureRequest.CONTROL_AF_MODE_AUTO;
+            } else if (applied.continuousFocus) {
+                afMode = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+            }
+            builder.set(CaptureRequest.CONTROL_AF_MODE, afMode);
+            if (applied.focusRegion != null) {
+                MeteringRectangle rect = new MeteringRectangle(
+                        applied.focusRegion.left,
+                        applied.focusRegion.top,
+                        applied.focusRegion.width(),
+                        applied.focusRegion.height(),
+                        applied.focusRegion.weight);
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{rect});
             }
 
             if (applied.exposureCompensationSupported) {
@@ -707,14 +777,13 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
         }
 
         private static String selectCameraId(CameraManager manager, String lens) throws CameraAccessException {
-            String[] ids = manager.getCameraIdList();
-            boolean wantFront = "front".equals(lens);
-            for (String id : ids) {
+            int requested = "front".equals(lens)
+                    ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
+            for (String id : manager.getCameraIdList()) {
                 Integer facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
-                boolean isFront = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
-                if (isFront == wantFront) return id;
+                if (facing != null && facing == requested) return id;
             }
-            return ids.length > 0 ? ids[0] : null;
+            return null;
         }
 
         private static CameraControlState.Capabilities readCapabilities(CameraCharacteristics characteristics) {
@@ -742,14 +811,17 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
             int maxAfRegions = afRegions == null ? 0 : afRegions;
 
             Rect activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-            int sensorWidth = activeArray == null ? 0 : activeArray.width();
-            int sensorHeight = activeArray == null ? 0 : activeArray.height();
-
-            Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            int sensorOrientation = orientation == null ? 90 : orientation;
-
-            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-            boolean frontFacing = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+            CameraControlState.CropRect sensor = activeArray == null ? null : new CameraControlState.CropRect(
+                    activeArray.left, activeArray.top, activeArray.right, activeArray.bottom);
+            boolean autoFocus = false;
+            boolean continuousFocus = false;
+            int[] afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+            if (afModes != null) {
+                for (int mode : afModes) {
+                    autoFocus |= mode == CaptureRequest.CONTROL_AF_MODE_AUTO;
+                    continuousFocus |= mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+                }
+            }
 
             Range<Integer> aeRange = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
             int minAeComp = aeRange == null ? 0 : aeRange.getLower();
@@ -767,10 +839,9 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
                     supportsZoomRatio,
                     flashAvailable,
                     maxAfRegions,
-                    sensorWidth,
-                    sensorHeight,
-                    sensorOrientation,
-                    frontFacing,
+                    sensor,
+                    autoFocus,
+                    continuousFocus,
                     minAeComp,
                     maxAeComp,
                     aeStepEV,
