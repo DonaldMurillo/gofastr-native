@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -189,6 +190,8 @@ type Controller struct {
 	filePending    bool
 	fileDrop       bool
 	servicePending bool
+	serviceOwner   *session
+	cancelService  context.CancelFunc
 	ocr            *textRecognition
 	services       DesktopServices
 	status         string
@@ -333,6 +336,10 @@ func (c *Controller) Shutdown() error {
 	c.shutdown = true
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
+	}
+	if c.cancelService != nil {
+		c.cancelService()
+		c.serviceOwner, c.cancelService = nil, nil
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
@@ -1769,6 +1776,10 @@ func (c *Controller) closeSession(s *session) {
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()
+	}
+	if c.serviceOwner == s && c.cancelService != nil {
+		c.cancelService()
+		c.serviceOwner, c.cancelService = nil, nil
 	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})

@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -585,5 +586,107 @@ func TestShareDropsAnswerWhenRuntimeHolderCloses(t *testing.T) {
 	c.Action(0, "copy")
 	if len(f.Calls) != 1 || f.Calls[0].Outcome.Status != nativeui.EffectCompleted {
 		t.Fatal("the closed share holder blocked a new foreground action")
+	}
+}
+
+func TestAsyncClipboardAndOpenURLServices(t *testing.T) {
+	f := framefixture.NewServices(t)
+	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root}
+	var hello *nativeui.Hello
+	app.Command = func(payload string) (string, error) {
+		var command nativeui.Command
+		if err := json.Unmarshal([]byte(payload), &command); err != nil {
+			t.Fatal(err)
+		}
+		if command.Kind == "hello" {
+			hello = command.Hello
+		}
+		return f.Command(payload)
+	}
+	var (
+		readCtx    context.Context
+		readDone   func(nativeui.ServiceResult)
+		writeText  string
+		writeDone  func(nativeui.ServiceResult)
+		openTarget string
+		openDone   func(nativeui.ServiceResult)
+	)
+	surface := &serviceSurface{services: DesktopServices{
+		ReadClipboardAsync: func(ctx context.Context, answer func(nativeui.ServiceResult)) {
+			readCtx, readDone = ctx, answer
+		},
+		WriteClipboardAsync: func(_ context.Context, text string, answer func(nativeui.ServiceResult)) {
+			writeText, writeDone = text, answer
+		},
+		OpenURLAsync: func(_ context.Context, url string, answer func(nativeui.ServiceResult)) {
+			openTarget, openDone = url, answer
+		},
+	}}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	defer c.Shutdown()
+
+	if hello == nil ||
+		hello.Capabilities[nativeui.CapabilityClipboard] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) ||
+		hello.Capabilities[nativeui.CapabilityOpenURL] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) ||
+		hello.Capabilities[nativeui.CapabilitySharing] == nativeui.SupportAvailable ||
+		hello.Capabilities[nativeui.CapabilityPrint] == nativeui.SupportAvailable ||
+		hello.Capabilities[nativeui.CapabilityOCR] == nativeui.SupportAvailable {
+		t.Fatalf("unexpected async hello: %+v", hello)
+	}
+
+	c.Edit(0, "body", "unsaved async draft")
+	c.Action(0, "copy")
+	if !c.Busy() || writeDone == nil || writeText != "unsaved async draft" {
+		t.Fatalf("write was not dispatched asynchronously: busy=%v text=%q", c.Busy(), writeText)
+	}
+	// Extra clipboard content on a write outcome must be stripped, and duplicate
+	// answers must be ignored.
+	writeDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Copied to the clipboard.", Clipboard: &sharing.ClipboardResult{Text: "leak"}})
+	writeDone(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "duplicate"})
+	writeDone = nil
+	if c.Busy() || len(f.Calls) != 1 || f.Calls[0].Outcome.Status != nativeui.EffectCompleted || f.Calls[0].Outcome.Clipboard != nil {
+		t.Fatalf("unexpected write settlement: busy=%v calls=%+v", c.Busy(), f.Calls)
+	}
+
+	c.Action(0, "read")
+	if !c.Busy() || readDone == nil {
+		t.Fatal("read was not dispatched asynchronously")
+	}
+	readDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "bad\x00text"}})
+	readDone = nil
+	if c.Busy() || len(f.Calls) != 2 || f.Calls[1].Outcome.Status != nativeui.EffectFailed || f.Calls[1].Outcome.Clipboard != nil {
+		t.Fatalf("invalid async read text was not rejected: %+v", f.Calls)
+	}
+
+	c.Edit(0, "url", "https://example.org/docs?q=1")
+	c.Action(0, "open")
+	if !c.Busy() || openDone == nil || openTarget != "https://example.org/docs?q=1" {
+		t.Fatalf("open-url was not dispatched asynchronously: busy=%v url=%q", c.Busy(), openTarget)
+	}
+	openDone(nativeui.ServiceResult{Status: nativeui.EffectDenied, Message: "Activate the app window to open links.", Clipboard: &sharing.ClipboardResult{Text: "leak"}})
+	openDone = nil
+	if c.Busy() || len(f.Calls) != 3 || f.Calls[2].Outcome.Status != nativeui.EffectDenied || f.Calls[2].Outcome.Clipboard != nil {
+		t.Fatalf("unexpected open-url settlement: %+v", f.Calls)
+	}
+	state, _ := c.State(0)
+	if !state.Dirty || state.Values["body"] != "unsaved async draft" || state.Values["url"] != "https://example.org/docs?q=1" {
+		t.Fatalf("draft did not survive async services: %+v", state)
+	}
+
+	// Closing the owning session must cancel the active async service context.
+	c.Action(0, "read")
+	if readCtx == nil || readDone == nil || readCtx.Err() != nil {
+		t.Fatal("second read was not active")
+	}
+	c.closeFrom(0)
+	if readCtx.Err() == nil {
+		t.Fatal("closing the owning session did not cancel the async service context")
+	}
+	readDone(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "cancelled"})
+	if c.Busy() || c.servicePending || len(f.Calls) != 3 {
+		t.Fatalf("late cancelled answer corrupted controller state: busy=%v pending=%v calls=%d", c.Busy(), c.servicePending, len(f.Calls))
 	}
 }

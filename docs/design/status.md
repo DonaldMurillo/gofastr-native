@@ -1981,8 +1981,25 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   service protocol as Win32. GPU screen tests with simulated handlers
   checked read, clear, handoff, rejection of an invalid URL and retention
   of the open draft. Live clipboard access, browser handoff, hardware
-  acceptance and screen-reader checks for these actions: NOT RUN. The
-  macOS and Linux GPU hosts leave these typed operations unavailable.
+  acceptance and screen-reader checks for these actions: NOT RUN.
+- On macOS, the GPU window advertises `clipboard/v1` (`read` and `write`, with
+  empty writes clearing the clipboard; PNG image operations remain unadvertised)
+  and `open-url/v1` (`open`) through the shared `render/nativeframe` service
+  protocol. Each admitted request checks foreground window ownership
+  (`NSApplication.isActive`, key and visible GPU window, returning `denied` when
+  backgrounded) and runs `/usr/bin/pbpaste`, `/usr/bin/pbcopy` (with
+  `LANG=en_US.UTF-8` and stripped inherited locale overrides), or
+  `/usr/bin/open -- <url>` off the UI thread with bounded timeouts, a 64 KiB
+  read ceiling, redacted error messages, and cancellation on window close or
+  owner loss. Portable Go tests (also runnable on Linux and Windows) checked
+  capability/operation negotiation, foreground enforcement, strict HTTP(S) URL
+  validation, `--` argument separation, 64 KiB UTF-8 boundaries, NUL and invalid
+  UTF-8 rejection, timeout handling, error redaction, off-thread execution,
+  owner-loss cancellation, and retained form drafts. macOS tests verified the
+  system binary paths, darwin service wiring, and bounded subprocess execution
+  without mutating the live pasteboard. Interactive macOS GPU window launch,
+  live clipboard round-trips, live browser handoff, and VoiceOver checks:
+  **NOT RUN**. The Linux GPU host leaves these typed operations unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and

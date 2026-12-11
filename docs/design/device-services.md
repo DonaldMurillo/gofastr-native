@@ -102,8 +102,8 @@ schedule a one-shot reminder. See [Android local reminders](../android.md#local-
 
 ### Reading clipboard text
 
-AppKit, Win32, Windows GPU, and native Android advertise `read` and `write` for
-`clipboard/v1` when the clipboard service is available. Check
+AppKit, macOS GPU, Win32, Windows GPU, and native Android advertise `read` and
+`write` for `clipboard/v1` when the clipboard service is available. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -228,6 +228,18 @@ The continuation receives the original action target and the latest editor
 values. Keep clipboard text in the typed result and use a plain announcement
 for status. An outcome-only continuation keeps the mounted controls and their
 selection. The standard Edit menu continues to use AppKit's responder chain.
+
+The macOS GPU renderer (`render/desktop`) advertises the same `clipboard/v1`
+(`read`, `write`) and `open-url/v1` (`open`) operations over the shared
+`render/nativeframe` controller. Before running a command, it checks that the
+GPU window is active, key, and visible (`EffectDenied` when not foreground).
+Clipboard writes validate bounded UTF-8 without NUL up to 64 KiB and invoke
+`/usr/bin/pbcopy` with `LANG=en_US.UTF-8`; reads invoke `/usr/bin/pbpaste` with
+a 64 KiB output cap and reject oversized, NUL-containing, or non-UTF-8 bytes
+without returning a payload, cancelling if focus is lost before delivery.
+External links validate strictly via `device/links` and invoke
+`/usr/bin/open -- <url>` off the UI thread with bounded timeouts, redacted
+errors, and `EffectCancelled` on window close or owner loss.
 
 ### AppKit text sharing
 
