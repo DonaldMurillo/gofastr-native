@@ -1200,10 +1200,13 @@ with a destination selects and opens it, disabled rows refuse selection and
 activation, and empty tables show the header row with the table's empty
 message. Refreshes keep the local sort while its column stays sortable, keep
 the selected row ID while that row remains enabled, prune removed or disabled
-selections, and preserve horizontal scroll position and focus by stable view
-tag. Table interactions are gated while commands, navigation, or modal
-presentations are active. Legacy-hello fallback omits `table/v1` when an
-older Go binding rejects it.
+selections, and preserve horizontal scroll position. The renderer restores
+keyboard focus by stable tag when the table owned focus at the start of a
+same-route update. Switching routes resets the table's scroll and focus state.
+Refresh passes screen values to Go with only the table selection key omitted.
+Table interactions are gated while commands, navigation, or modal presentations
+are active. Legacy-hello fallback omits `table/v1` when an older Go binding
+rejects it.
 See the [table contract](component-contracts.md#sortable-tables),
 [Android sortable tables](../android.md#sortable-tables), and the
 Gallery's **Sortable table**.
@@ -1237,13 +1240,17 @@ Go-marshaled `nativeui.Screen` JSON (including the Gallery's `/gallery/table`
 screen opened through `nativeui.NewRuntime`), verifying column/row parsing,
 text and signed 64-bit integer sort cycling with stable ties, TalkBack content
 descriptions, single-row selection, destination navigation, disabled rows,
-empty states, horizontal scroll and focus preservation across sorts and
-refreshes, busy/modal gating, and legacy-hello fallback when an older Go
-binding rejects `table/v1`. The native Android renderer compiled against the
-Android SDK and generated Go bindings, and `gofastr-native inspect` opened
-`/gallery/table` under the `android` profile while keeping it refused under
-`webview`. Android emulator runtime checks, physical-device layout and scroll
-checks, and TalkBack acceptance checks are **NOT RUN**.
+empty states, busy/modal gating, and legacy-hello fallback when an older Go
+binding rejects `table/v1`. The fixture checks that a refresh preserves focus
+on a control outside the table and that a route change discards the previous
+horizontal scroll and focus. A Go runtime test reopens the screen using the
+Android refresh request and verifies that the screen handler receives the
+warehouse value without the stale row selection. On Windows,
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled the renderer
+against the Android SDK and generated Go bindings. `gofastr-native inspect`
+opened `/gallery/table` under the `android` profile and refused it under
+`webview`. Android emulator runtime and service smoke checks, physical-device
+keyboard focus, layout and scroll checks, and TalkBack are **NOT RUN**.
 
 ### Numeric form fields
 

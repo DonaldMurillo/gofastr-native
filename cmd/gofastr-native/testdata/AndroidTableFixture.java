@@ -4,6 +4,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.TableLayout;
 import android.widget.TableRow;
@@ -64,6 +65,23 @@ public class AndroidTableFixture {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("refresh")) {
+            GofastrActivity host = new GofastrActivity();
+            GofastrActivity.Frame frame = new GofastrActivity.Frame();
+            frame.screen = loadScreen(args[1]);
+            frame.values = JSON.values(frame.screen.optJSONObject("values"));
+            Map<String, String> originalValues = new LinkedHashMap<>(frame.values);
+            host.current = frame;
+            host.refreshCurrent();
+            check(frame.values.equals(originalValues), "refresh changed the live screen values");
+            System.out.println(host.openRequest);
+            return;
+        }
+        if (args[0].equals("route-change")) {
+            verifyNewRouteResetsViewState(loadScreen(args[1]));
+            return;
+        }
+
         JSONObject stockScreen = loadScreen(args[0]);
         JSONObject refreshedScreen = loadScreen(args[1]);
         JSONObject disabledSelectedScreen = loadScreen(args[2]);
@@ -120,6 +138,7 @@ public class AndroidTableFixture {
         check("Count".equals(countHeader.getText()), "unsorted label = " + countHeader.getText());
         check("Sort by Count".equals(countHeader.getContentDescription()), "unsorted desc = " + countHeader.getContentDescription());
 
+        countHeader.requestFocus();
         countHeader.performClick();
         // Signed integer sort ascending: -1 (second), 02 (third), 2 (fourth - tie preserves third before fourth), 10 (first).
         check(displayedRowIDs(tables).equals(List.of("second", "third", "fourth", "first")),
@@ -214,7 +233,7 @@ public class AndroidTableFixture {
         TableRow focusTarget = (TableRow) tables.view().findViewWithTag("native.table.row.second");
         focusTarget.requestFocus();
 
-        // Simulate GofastrActivity.refresh() passing empty values to open(), so server returns fresh values={"stock":"[]"}.
+        // The Go response starts with an empty selection. The mounted table retains its valid local selection.
         Map<String, String> refreshedValues = JSON.values(refreshedScreen.optJSONObject("values"));
         check("[]".equals(refreshedValues.get("stock")), "refreshed server values should start empty");
         tables.bind(
@@ -282,8 +301,13 @@ public class AndroidTableFixture {
     static void verifyWideHorizontalScrollAndFocus(JSONObject wideScreen) {
         GofastrActivity host = new GofastrActivity();
         Tables tables = new Tables(host);
-        tables.bind(wideScreen.optString("route"), wideScreen.optJSONObject("table"),
-                new LinkedHashMap<>(), () -> true, d -> {}, () -> {});
+        LinearLayout screen = host.column();
+        Button outside = host.button("Outside", "outside", v -> {});
+        screen.addView(outside);
+        screen.addView(tables.view());
+        String route = wideScreen.optString("route");
+        JSONObject table = wideScreen.optJSONObject("table");
+        tables.bind(route, table, new LinkedHashMap<>(), null, null, null);
 
         HorizontalScrollView scroller = findFirst(tables.view(), HorizontalScrollView.class);
         TableLayout layout = findFirst(tables.view(), TableLayout.class);
@@ -303,10 +327,27 @@ public class AndroidTableFixture {
         View refocused = tables.view().findViewWithTag("native.table.header.c3");
         check(refocused != null && refocused.isFocused(), "header focus lost after sort");
 
-        // Refresh on the same route preserves horizontal scrollX too.
-        tables.bind(wideScreen.optString("route"), wideScreen.optJSONObject("table"),
-                new LinkedHashMap<>(), () -> true, d -> {}, () -> {});
+        // Refresh preserves scroll but leaves focus with the now-focused sibling control.
+        outside.requestFocus();
+        check(screen.findFocus() == outside, "sibling did not take focus before refresh");
+        tables.bind(route, table, new LinkedHashMap<>(), null, null, null);
         check(scroller.getScrollX() == 240, "horizontal scroll lost after refresh: " + scroller.getScrollX());
+        check(screen.findFocus() == outside, "refresh took focus from the sibling control");
+    }
+
+    static void verifyNewRouteResetsViewState(JSONObject wideScreen) {
+        Tables tables = new Tables(new GofastrActivity());
+        JSONObject table = wideScreen.optJSONObject("table");
+        tables.bind(wideScreen.optString("route"), table, new LinkedHashMap<>(), null, null, null);
+        HorizontalScrollView scroller = findFirst(tables.view(), HorizontalScrollView.class);
+        scroller.scrollTo(240, 0);
+        tables.view().findViewWithTag("native.table.header.c3").requestFocus();
+        // Reusing the same view for a new route resets scroll and discards the old focus tag,
+        // even when that tag also exists on the incoming table.
+        tables.bind("/another-table", table, new LinkedHashMap<>(), null, null, null);
+        check(scroller.getScrollX() == 0, "new route inherited the previous horizontal scroll position");
+        check(!tables.view().findViewWithTag("native.table.header.c3").isFocused(),
+                "new route restored the previous header focus");
     }
 
     static void verifyUnicodeAndInt64Sorting(JSONObject unicodeScreen) {

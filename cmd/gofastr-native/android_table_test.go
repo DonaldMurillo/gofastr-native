@@ -38,11 +38,6 @@ func TestAndroidTableWiring(t *testing.T) {
 		}
 	}
 
-	refresh := androidJavaSection(t, activity, "    private void refresh(Frame f) {", "    private void action(Frame f,")
-	if !strings.Contains(refresh, `f.screen.has("table") ? new LinkedHashMap<>()`) {
-		t.Fatal("refresh must omit stale selection values when refreshing a table screen")
-	}
-
 	toolbar := androidJavaSection(t, activity, "    private void toolbar() {", "    private Button actionButton(")
 	if !strings.Contains(toolbar, "if (f.tableView != null) f.tableView.syncInteractive();") {
 		t.Fatal("toolbar must sync table interactive state across busy transitions")
@@ -157,7 +152,7 @@ func TestAndroidTableFixtureFromRealGoScreenJSON(t *testing.T) {
 		return nativeui.Screen{
 			Route:   "/items",
 			Title:   "Stock",
-			Values:  map[string]string{"stock": `["first"]`},
+			Values:  map[string]string{"stock": `["first"]`, "warehouse": "north"},
 			Actions: []nativeui.Action{{ID: "refresh", Label: "Refresh"}},
 			Table: &nativeui.Table{
 				Columns: []nativeui.TableColumn{
@@ -343,7 +338,12 @@ func TestAndroidTableFixtureFromRealGoScreenJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources["AndroidTableFixture.java"] = string(fixture)
-	for name, content := range androidTableViewStubs() {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := androidJavaSection(t, string(activity), "    private void refresh(Frame f) {", "    private void action(Frame f,")
+	for name, content := range androidTableViewStubs(refresh) {
 		sources[name] = content
 	}
 
@@ -361,13 +361,82 @@ func TestAndroidTableFixtureFromRealGoScreenJSON(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android table fixture: %v\n%s", err, output)
 	}
-	runArgs := append([]string{"-cp", dir, "dev.gofastr.nativeui.AndroidTableFixture"}, jsonPaths...)
-	if output, err := exec.Command(java, runArgs...).CombinedOutput(); err != nil {
-		t.Fatalf("Android table fixture failed: %v\n%s", err, output)
+	runFixture := func(t *testing.T, args ...string) []byte {
+		t.Helper()
+		runArgs := append([]string{"-cp", dir, "dev.gofastr.nativeui.AndroidTableFixture"}, args...)
+		output, err := exec.Command(java, runArgs...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("Android table fixture failed: %v\n%s", err, output)
+		}
+		return output
+	}
+	t.Run("render", func(t *testing.T) { runFixture(t, jsonPaths...) })
+	t.Run("route change", func(t *testing.T) { runFixture(t, "route-change", jsonPaths[7]) })
+	t.Run("refresh values", func(t *testing.T) {
+		var request nativeui.Command
+		if err := json.Unmarshal(runFixture(t, "refresh", jsonPaths[0]), &request); err != nil {
+			t.Fatal(err)
+		}
+		verifyAndroidTableRefresh(t, request)
+	})
+}
+
+func verifyAndroidTableRefresh(t *testing.T, request nativeui.Command) {
+	t.Helper()
+	app, err := nativeui.New("/items", nativeui.Route{
+		Path: "/items",
+		Screen: func(_ context.Context, req nativeui.Request) (nativeui.Screen, error) {
+			warehouse := req.Values["warehouse"]
+			if warehouse == "" {
+				return nativeui.Screen{}, fmt.Errorf("warehouse is required")
+			}
+			return nativeui.Screen{
+				Title: "Stock",
+				Table: &nativeui.Table{
+					Columns:   []nativeui.TableColumn{{ID: "warehouse", Label: "Warehouse"}},
+					Rows:      []nativeui.TableRow{{ID: "remaining", Cells: []string{warehouse}}},
+					Selection: &nativeui.Selection{Key: "stock", Maximum: 1},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hello := rt.Handle(ctx, nativeui.Command{
+		Version: nativeui.ProtocolVersion,
+		Kind:    "hello",
+		Hello: &nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+				nativeui.CapabilityTable:      nativeui.SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatalf("hello: %+v", hello.Error)
+	}
+	request.Version, request.Connection = nativeui.ProtocolVersion, hello.Connection
+	reply := rt.Handle(ctx, request)
+	if reply.Error != nil || reply.Screen == nil || reply.Screen.Table == nil {
+		t.Fatalf("reopen with values %v: %+v", request.Values, reply.Error)
+	}
+	if _, ok := request.Values["stock"]; ok {
+		t.Fatalf("refresh forwarded stale selection: %v", request.Values)
+	}
+	if rows := reply.Screen.Table.Rows; len(rows) != 1 || !slices.Equal(rows[0].Cells, []string{"north"}) {
+		t.Fatalf("refreshed warehouse rows: %+v", rows)
 	}
 }
 
-func androidTableViewStubs() map[string]string {
+func androidTableViewStubs(refresh string) map[string]string {
 	return map[string]string{
 		"org/json/JSONTokener.java": `package org.json;
 import java.util.*;
@@ -794,7 +863,40 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import org.json.JSONObject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.Executor;
 public class GofastrActivity {
+    static class Frame {
+        boolean busy;
+        long revision;
+        String instance = "stock";
+        JSONObject screen;
+        Map<String, String> values;
+        void update() {}
+        void status(String message) {}
+    }
+    static class Backend {
+        String render(String route, String values) { throw new AssertionError("unexpected form refresh"); }
+    }
+    static class Handler {
+        void post(Runnable task) { task.run(); }
+    }
+    boolean foreground = true, destroyed;
+    Frame current;
+    JSONObject openRequest;
+    final Backend backend = new Backend();
+    final Executor workers = Runnable::run;
+    final Handler main = new Handler();
+
+    private void open(String route, Map<String, String> values, String kind, Frame reuse) {
+        if (!kind.equals("refresh") || reuse != current) throw new AssertionError("expected to reopen the current frame");
+        openRequest = JSON.object("kind", "open", "route", route, "values", new JSONObject(values));
+    }
+    void toolbar() {}
+    void refreshCurrent() { refresh(current); }
+` + refresh + `
     final Appearance appearance = new Appearance();
     public int dp(int size) { return size; }
     public boolean dark() { return false; }
