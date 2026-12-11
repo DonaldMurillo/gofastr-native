@@ -44,6 +44,7 @@ final class GofastrMediaView: MobileComponentExtensionView {
     private let stack = UIStackView()
     private let gallery = MobileImageGallery()
     private let attachments = MobileAttachmentList()
+    private let pdfPreview = MobilePDFPreviewView()
     private var generation = UUID()
     var view: UIView { stack }
 
@@ -89,6 +90,12 @@ final class GofastrMediaView: MobileComponentExtensionView {
         attachments.open = callback
         attachments.update(media.eventAttachments)
         children.append(attachments)
+        if let preview = media.preview, preview.pdf != nil {
+            pdfPreview.update(preview)
+            children.append(pdfPreview)
+        } else {
+            pdfPreview.stop()
+        }
         if let preview = media.preview, let text = preview.text, !text.isEmpty {
             let divider = UIView()
             divider.backgroundColor = .separator
@@ -115,6 +122,7 @@ final class GofastrMediaView: MobileComponentExtensionView {
         gallery.open = nil
         attachments.open = nil
         attachments.stop()
+        pdfPreview.stop()
     }
 
     deinit { dispose() }

@@ -260,16 +260,12 @@ final class MobileHost {
         let capabilities = [
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
-            "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available",
+            "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "lifecycle/v1": "available"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
-        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
-        var legacyCapabilities = capabilities
-        legacyCapabilities.removeValue(forKey: "lifecycle/v1")
-        let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
         let accept: (Result<MobileReply, Error>) -> Void = { result in
             if case .success(let reply) = result {
                 self.connection = reply.connection ?? ""
@@ -284,19 +280,30 @@ final class MobileHost {
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
         if capabilities["scanner/v1"] == "available" { operations["scanner/v1"] = MobileScannerController.operations.map(\.rawValue) }
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
+        if capabilities["print/v1"] == "available" { operations["print/v1"] = ["pdf"] }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
+        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
+        let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
-            // Older Go runtimes reject the extra field before opening a connection.
-            if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
-                self.command(["kind": "hello", "hello": legacyHello], completion: accept)
-            } else if case .success(let reply) = result, reply.error?.message == "nativeui: invalid capability \"lifecycle/v1\"" {
-                let legacy = legacyHello.merging(["operations": operations]) { _, details in details }
-                self.command(["kind": "hello", "hello": legacy], completion: accept)
-            } else {
-                accept(result)
+            self.finishHello(negotiation, result: result, completion: accept)
+        }
+    }
+
+    private func finishHello(_ negotiation: MobileHelloNegotiation, result: Result<MobileReply, Error>, completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        var next = negotiation
+        switch result {
+        case .failure(let error) where next.downgrade(commandError: error.localizedDescription):
+            command(["kind": "hello", "hello": next.payload]) { retry in
+                self.finishHello(next, result: retry, completion: completion)
             }
+        case .success(let reply) where next.downgrade(replyError: reply.error?.message):
+            command(["kind": "hello", "hello": next.payload]) { retry in
+                self.finishHello(next, result: retry, completion: completion)
+            }
+        default:
+            completion(result)
         }
     }
 
@@ -464,7 +471,7 @@ public final class GofastrNativeRenderer {
         let target = host.queue.sync { () -> MobileScreen? in
             guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
             let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
-            let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
+            let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "pdf-preview/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
             return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
@@ -518,6 +525,7 @@ public final class GofastrNativeRenderer {
         }
         host.active = false
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
+        if !preservePermissionPrompts { host.foreground.suspendPrint() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -693,6 +701,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var contentScroll: UIScrollView?
     private var imageGallery: MobileImageGallery?
     private var attachmentList: MobileAttachmentList?
+    private var pdfPreview: MobilePDFPreviewView?
     private var componentViews: MobileComponentViews?
     private var fieldErrors: [String: UILabel] = [:]
     private var detailsGroup: MobileDisclosureGroup?
@@ -758,6 +767,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewWillAppear(animated)
         liveReadRecovery.reset()
         componentViews?.activate(screen.components ?? [])
+        pdfPreview?.resumeIfNeeded()
         if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
         else if appeared { refreshImages() }
         skipRefreshOnAppear = false
@@ -784,7 +794,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         liveVisible = false
         cancelWatch()
         attachmentList?.stop()
+        pdfPreview?.stop()
         componentViews?.dispose()
+        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
+            host.foreground.cancelPrint(for: self)
+        }
         pendingSearch?.cancel()
         pendingCheckpoint?.cancel()
         revision += 1
@@ -1399,6 +1413,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func closeSession() {
         guard !privacyRevoked else { return }
+        pdfPreview?.stop()
+        host.foreground.cancelPrint(for: self)
         componentViews?.dispose()
         guard !hasUncertainEditor, !busy else { return }
         cancelWatch()
@@ -1445,6 +1461,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard isViewLoaded else { return }
         cancelWatch()
         attachmentList?.stop()
+        pdfPreview?.stop()
         if preservePermissionPrompts { componentViews?.suspendForPermissionPrompts() }
         else { componentViews?.dispose() }
         pendingSearch?.cancel()
@@ -1686,6 +1703,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let stack = contentStack()
         stack.addArrangedSubview(MobileFilePreviewHeader(preview))
         addImages(to: stack)
+        if preview.pdf != nil {
+            let pdf = MobilePDFPreviewView(preview)
+            stack.addArrangedSubview(pdf)
+            pdfPreview = pdf
+        }
         if let text = preview.text, !text.isEmpty {
             let divider = UIView()
             divider.backgroundColor = .separator

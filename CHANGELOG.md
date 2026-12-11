@@ -12,6 +12,20 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- UIKit (`render/ios`) now advertises `pdf-preview/v1` and `print/v1`
+  (operation `pdf`, when `UIPrintInteractionController.isPrintingAvailable` is
+  true), with legacy `hello` capability downgrade for older Go runtimes.
+  Bounded PDF attachment previews (`FilePreview.PDF`, up to 1 MiB, 1–1,000
+  pages, 16,384 pt max page edge, 2,048 px max raster edge, 10 s per-page
+  timeout) rasterize one static page at a time via CoreGraphics without
+  mounting an interactive `PDFView`, refuse encrypted or corrupt PDFs with an
+  accessible notice, provide **Previous page** / **Next page** navigation with
+  `Page N of M` status, and cancel pending renders on detach or close. System
+  PDF printing validates in-memory PDF snapshots before presenting
+  `UIPrintInteractionController`, enforces single active print task and single
+  settlement, and cancels cleanly on owning screen departure or backgrounding.
+  See [typed file services](docs/files-services.md#pdf-previews-and-printing-on-uikit)
+  and [UIKit typed files adapter](render/ios/docs/files.md#pdf-previews-and-system-printing).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`

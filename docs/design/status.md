@@ -25,6 +25,34 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## UIKit bounded PDF attachment previews and system printing
+
+UIKit advertises `pdf-preview/v1` and `print/v1` (with operation `pdf` when
+`UIPrintInteractionController.isPrintingAvailable` is true, or `unavailable`
+otherwise), downgrading cleanly in `hello` when an older Go runtime rejects
+`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`.
+`GofastrPDFPreview.swift` validates `FilePreview.PDF` (1 MiB ceiling, matching
+attachment metadata, `application/pdf`, `%PDF-`) and rasterizes one static page
+at a time via `CoreGraphics` on a serial background worker with a 10-second
+per-page deadline, capped at 2,048 pixels per edge, without mounting `PDFView`.
+Encrypted, corrupt, zero-page, >1,000-page, and >16,384-point-page PDFs show an
+accessible unavailable notice; detaching or closing cancels pending renders.
+`GofastrPrint.swift` validates PDF snapshots in memory before presenting
+`UIPrintInteractionController` through an injectable `MobilePrintPresenter`
+seam, enforces a single active print task and single settlement, and cancels
+cleanly on screen departure, sheet close, or backgrounding. See
+[PDF previews and printing on UIKit](../files-services.md#pdf-previews-and-printing-on-uikit)
+and [UIKit typed files adapter](../../render/ios/docs/files.md#pdf-previews-and-system-printing).
+
+Executable macOS Swift/CoreGraphics checks cover multi-page parsing and pixel
+output, the 2,048 px cap, page navigation boundaries, encrypted/corrupt/oversized/
+>1,000-page/>16,384-point refusal, worker cancellation and timeout, print
+presenter outcomes/concurrency/cancellation/single settlement, and legacy
+`hello` downgrade; iOS Simulator SDK compilation links the full UIKit library
+and `gofastr.media/v1`; Go tests cover `nativeui` UIKit admission and `inspect`
+profiles. Interactive iOS Simulator UI runs, physical iOS device AirPrint /
+printing runs, and VoiceOver checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera

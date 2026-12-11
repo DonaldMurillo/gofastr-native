@@ -22,6 +22,14 @@ final class MobileForegroundCoordinator {
         (active as? MobileServiceTask)?.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
     }
 
+    func suspendPrint() {
+        (active as? MobileServiceTask)?.suspendPrint()
+    }
+
+    func cancelPrint(for source: UIViewController) {
+        (active as? MobileServiceTask)?.cancelPrint(for: source)
+    }
+
     /// Prepares presentation of a foreground task: refuses while another task
     /// is active, for an empty identifier, or over a presented controller, and
     /// returns the retained focus to build the task with.
@@ -137,6 +145,21 @@ final class MobileServiceTask: MobileForegroundTask {
             reported = true
             respond(MobileServiceResult(status: "cancelled"))
         }
+    }
+
+    func suspendPrint() {
+        guard model.print != nil, !reported else { return }
+        if started {
+            runner.cancel()
+        } else {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled", message: "Printing cancelled."))
+        }
+    }
+
+    func cancelPrint(for controller: UIViewController) {
+        guard model.print != nil, source === controller, !reported else { return }
+        suspendPrint()
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {
