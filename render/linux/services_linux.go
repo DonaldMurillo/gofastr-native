@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"runtime"
+	"time"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -13,8 +15,13 @@ import (
 
 type gtkClipboardReadOp struct {
 	cancellable uintptr
+	stream      uintptr
+	text        []byte
+	stopTimeout func()
 	done        func(clipboardReadInput)
 }
+
+const clipboardReadTimeout = 5 * time.Second
 
 type gtkURILaunchOp struct {
 	cancellable uintptr
@@ -78,19 +85,32 @@ func (b *gtkServiceBackend) startClipboardRead(owner uintptr, done func(clipboar
 	}
 	b.w.nextServiceOp++
 	id := b.w.nextServiceOp
-	b.w.clipboardReads[id] = &gtkClipboardReadOp{cancellable: cancellable, done: done}
-	gdkClipboardReadTextAsync(clipboard, cancellable, onClipboardRead, id)
-	cancel := func() {
-		if op, ok := b.w.clipboardReads[id]; ok {
-			delete(b.w.clipboardReads, id)
-			if op.cancellable != 0 {
-				gCancellableCancel(op.cancellable)
-				gObjectUnref(op.cancellable)
-				op.cancellable = 0
-			}
-		}
+	op := &gtkClipboardReadOp{cancellable: cancellable, done: done}
+	b.w.clipboardReads[id] = op
+	op.stopTimeout = b.w.After(clipboardReadTimeout, func() {
+		b.w.releaseClipboardRead(id, true)
+		done(clipboardReadInput{err: errClipboardReadFailed})
+	})
+	mimeTypes, first := cStrings([]string{"text/plain;charset=utf-8", "text/plain"})
+	gdkClipboardReadAsync(clipboard, first, 0, cancellable, onClipboardRead, id)
+	runtime.KeepAlive(mimeTypes)
+	return func() { b.w.releaseClipboardRead(id, true) }, nil
+}
+
+func (w *window) releaseClipboardRead(id uintptr, cancel bool) {
+	op := w.clipboardReads[id]
+	if op == nil {
+		return
 	}
-	return cancel, nil
+	delete(w.clipboardReads, id)
+	op.stopTimeout()
+	if cancel {
+		gCancellableCancel(op.cancellable)
+	}
+	if op.stream != 0 {
+		gObjectUnref(op.stream)
+	}
+	gObjectUnref(op.cancellable)
 }
 
 func (b *gtkServiceBackend) hasURILauncher() bool {
@@ -137,37 +157,83 @@ func (b *gtkServiceBackend) post(fn func()) {
 	post(fn)
 }
 
-func handleClipboardReadCallback(clipboard, result, data uintptr) {
+func clipboardReadError(failure uintptr) clipboardReadInput {
+	if failure == 0 {
+		return clipboardReadInput{err: errClipboardReadFailed}
+	}
+	defer gErrorFree(failure)
+	switch domain := gIOErrorQuark(); {
+	case gErrorMatches(failure, domain, gIOErrorCancelled):
+		return clipboardReadInput{cancelled: true}
+	case gErrorMatches(failure, domain, gIOErrorNotSupported):
+		return clipboardReadInput{err: errClipboardNoText}
+	default:
+		return clipboardReadInput{err: errClipboardReadFailed}
+	}
+}
+
+func handleClipboardReadCallback(clipboard, result, id uintptr) {
 	var failure uintptr
-	ptr := gdkClipboardReadTextFinish(clipboard, result, uintptr(unsafe.Pointer(&failure)))
-	text, tooLong, hasText := takeBoundedString(ptr, sharing.MaxTextBytes)
-	input := clipboardReadInput{text: text, tooLong: tooLong, hasText: hasText}
-	if failure != 0 {
-		ioDomain := gIOErrorQuark()
-		switch {
-		case gErrorMatches(failure, ioDomain, gIOErrorCancelled):
-			input.cancelled = true
-		case gErrorMatches(failure, ioDomain, gIOErrorNotSupported):
-			input.err = errClipboardNoText
-		default:
-			input.err = errClipboardReadFailed
+	stream := gdkClipboardReadFinish(clipboard, result, nil, &failure)
+	w := current
+	if w == nil || w.closing || w.clipboardReads[id] == nil {
+		if stream != 0 {
+			gObjectUnref(stream)
 		}
-		gErrorFree(failure)
+		if failure != 0 {
+			gErrorFree(failure)
+		}
+		return
+	}
+	op := w.clipboardReads[id]
+	if stream == 0 {
+		w.releaseClipboardRead(id, false)
+		op.done(clipboardReadError(failure))
+		return
+	}
+	op.stream = stream
+	op.text = make([]byte, 0, sharing.MaxTextBytes)
+	op.readBytes(id)
+}
+
+func (op *gtkClipboardReadOp) readBytes(id uintptr) {
+	remaining := sharing.MaxTextBytes + 1 - len(op.text)
+	gInputStreamReadBytesAsync(op.stream, uintptr(min(remaining, 8192)), 0, op.cancellable, onClipboardBytes, id)
+}
+
+func handleClipboardBytesCallback(stream, result, id uintptr) {
+	var failure uintptr
+	bytes := gInputStreamReadBytesFinish(stream, result, &failure)
+	if bytes != 0 {
+		defer gBytesUnref(bytes)
 	}
 	w := current
-	if w == nil || w.closing {
+	if w == nil || w.closing || w.clipboardReads[id] == nil {
+		if failure != 0 {
+			gErrorFree(failure)
+		}
 		return
 	}
-	op, ok := w.clipboardReads[data]
-	if !ok {
+	op := w.clipboardReads[id]
+	if bytes == 0 {
+		w.releaseClipboardRead(id, false)
+		op.done(clipboardReadError(failure))
 		return
 	}
-	delete(w.clipboardReads, data)
-	if op.cancellable != 0 {
-		gObjectUnref(op.cancellable)
-		op.cancellable = 0
+	var size uintptr
+	data := gBytesGetData(bytes, &size)
+	if size > uintptr(sharing.MaxTextBytes-len(op.text)) {
+		w.releaseClipboardRead(id, false)
+		op.done(clipboardReadInput{tooLong: true})
+		return
 	}
-	op.done(input)
+	if size == 0 {
+		w.releaseClipboardRead(id, false)
+		op.done(clipboardReadInput{text: string(op.text), hasText: true})
+		return
+	}
+	op.text = append(op.text, unsafe.Slice((*byte)(data), size)...)
+	op.readBytes(id)
 }
 
 func handleURILaunchedCallback(launcher, result, data uintptr) {

@@ -265,14 +265,14 @@ window and modal sheets:
   most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
   untouched on invalid input and clearing it via
   `gdk_clipboard_set_content(clipboard, NULL)` on an empty write.
-- `clipboard/v1` `read` uses `gdk_clipboard_read_text_async` /
-  `gdk_clipboard_read_text_finish` with a `GCancellable`, bounded 64 KiB
-  C-string scanning, single-settlement tracking, and cancellation on
-  owning window/sheet close and shutdown.
+- `clipboard/v1` `read` takes a GDK text stream and reads at most 64 KiB
+  plus one byte, with a five-second deadline and cancellation on window or
+  sheet close and shutdown. Clipboard reads and URL opens require an
+  explicit screen action.
 - `open-url/v1` `open` validates absolute `http://` and `https://` URLs
   with `device/links.Open.Validate()` before invoking a launcher. It
   prefers optional GTK 4.10+ `GtkUriLauncher` symbols looked up via
-  `dlsym` and falls back to bounded `xdg-open -- <url>` execution (no
+  `dlsym` and falls back to bounded `xdg-open <url>` execution (no
   shell, 10 s timeout, cancelled on owner close and shutdown) when
   `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
 
@@ -280,7 +280,10 @@ Portable Go tests in `render/linux` and `render/nativeframe` cover the
 `gtk` `hello` handshake, clipboard write/read bounds and error mapping,
 external URL validation, `GtkUriLauncher` and `xdg-open` selection and
 fallback, cancellation on window/sheet close without double settlement,
-and draft preservation across main windows and modal sheets. `inspect`
+and draft preservation across main windows and modal sheets. Native GIO
+stream tests cover the exact byte limit, oversized data, and a stalled
+transfer. A parser test runs the installed `xdg-open` with a stub browser.
+`inspect`
 profile tests verify the synthetic `gtk` profile matches `render/linux`.
 `go vet` for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`) and
 cross-compiling the `render/linux` test binary (`GOOS=linux GOARCH=amd64

@@ -459,6 +459,46 @@ func TestSystemHandoffRequiresAnAndroidScreenAction(t *testing.T) {
 	})
 }
 
+func TestClipboardReadAndOpenURLRequireExplicitScreenAction(t *testing.T) {
+	for name, definition := range map[string]*ServiceRequest{
+		"clipboard read": {ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+		"external link":  {ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			runtime, direct := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{}, nil
+			}, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+			admitService(t, runtime, direct)
+
+			initial := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}}
+			runtime, continued := serviceFixtureForRenderer(t, initial, func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{Service: definition}, nil
+			}, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+			shown := admitService(t, runtime, continued)
+			continued.Kind, continued.RequestID, continued.ServiceID = "service-result", "reply", shown.ServiceID
+			continued.ServiceResult = &ServiceResult{Status: EffectCompleted}
+			if reply := serviceCommand(t, ctx, runtime, continued); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			continued.Kind = "complete"
+			reply := serviceCommand(t, ctx, runtime, continued)
+			if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
+				t.Fatal("an indirect continuation was allowed to present the service")
+			}
+
+			// Exercise the second admission guard with the marker set by file-drop actions.
+			session := runtime.sessions[continued.Instance]
+			record := &runtimeAction{dropRevision: &continued.Revision, response: Response{Service: definition}}
+			reply = Reply{Response: &Response{}}
+			runtime.presentService(ctx, session, record, continued, &reply)
+			if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
+				t.Fatal("a file drop was allowed to present the service")
+			}
+		})
+	}
+}
+
 func TestServiceResultRejectsContentIdentityAndTargetDrift(t *testing.T) {
 	var calls atomic.Int32
 	definition := &ServiceRequest{ID: "device", Audio: &audio.Request{Title: "Record", MaxSeconds: 1}, Commit: true}

@@ -127,18 +127,19 @@ func (w *window) top() uintptr {
 
 // Signal and source handlers, made once.
 var (
-	handlersOnce    sync.Once
-	onActivate      uintptr // GApplication::activate
-	onCloseAsked    uintptr // GtkWindow::close-request of the main window
-	onAction        uintptr // GSimpleAction::activate
-	onTabChanged    uintptr // notify::visible-child-name
-	onRowOpened     uintptr // GtkListView::activate
-	onItem          uintptr // GtkSignalListItemFactory::setup and ::bind
-	onIdle          uintptr // g_idle_add
-	onTimer         uintptr // g_timeout_add
-	onAnswered      uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
-	onClipboardRead uintptr // GAsyncReadyCallback of gdk_clipboard_read_text_async
-	onURILaunched   uintptr // GAsyncReadyCallback of gtk_uri_launcher_launch
+	handlersOnce     sync.Once
+	onActivate       uintptr // GApplication::activate
+	onCloseAsked     uintptr // GtkWindow::close-request of the main window
+	onAction         uintptr // GSimpleAction::activate
+	onTabChanged     uintptr // notify::visible-child-name
+	onRowOpened      uintptr // GtkListView::activate
+	onItem           uintptr // GtkSignalListItemFactory::setup and ::bind
+	onIdle           uintptr // g_idle_add
+	onTimer          uintptr // g_timeout_add
+	onAnswered       uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
+	onClipboardRead  uintptr // GAsyncReadyCallback of gdk_clipboard_read_async
+	onClipboardBytes uintptr // GAsyncReadyCallback of g_input_stream_read_bytes_async
+	onURILaunched    uintptr // GAsyncReadyCallback of gtk_uri_launcher_launch
 	// onField handles a form widget's signals with two arguments:
 	// GtkEditable::changed, GtkTextBuffer::changed, GtkCalendar::day-selected,
 	// GtkSpinButton::value-changed, GtkButton::clicked and GtkWidget::show.
@@ -358,6 +359,9 @@ func makeHandlers() {
 	})
 	onClipboardRead = purego.NewCallback(func(clipboard, result, data uintptr) {
 		handleClipboardReadCallback(clipboard, result, data)
+	})
+	onClipboardBytes = purego.NewCallback(func(stream, result, data uintptr) {
+		handleClipboardBytesCallback(stream, result, data)
 	})
 	onURILaunched = purego.NewCallback(func(launcher, result, data uintptr) {
 		handleURILaunchedCallback(launcher, result, data)

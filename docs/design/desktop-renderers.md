@@ -351,10 +351,10 @@ main window and modal sheets:
 - **Clipboard (`clipboard/v1`)**: `write` validates UTF-8 text without NUL
   bytes up to 64 KiB before touching `GdkClipboard` (an empty write clears
   the clipboard with `gdk_clipboard_set_content(clipboard, NULL)`).
-  `read` runs asynchronously through `gdk_clipboard_read_text_async` /
-  `gdk_clipboard_read_text_finish` with a `GCancellable` cancelled on
-  owning window or sheet close and shutdown, scanning at most 64 KiB
-  before copying.
+  An explicit screen action can read up to 64 KiB through an asynchronous
+  GDK text stream. The renderer reads at most one extra byte to detect
+  oversized transfers and cancels the stream at five seconds or when the
+  owning window or sheet closes.
 - **External URLs (`open-url/v1`)**: URLs are validated against
   `device/links.Open.Validate()` (absolute `http://` and `https://` URLs
   without credentials) before invoking any launcher. When GTK 4.10+
@@ -362,8 +362,8 @@ main window and modal sheets:
   `gtk_uri_launcher_launch` with the active window or sheet as transient
   parent and a `GCancellable`. When `GtkUriLauncher` symbols are absent or
   return `G_IO_ERROR_NOT_SUPPORTED`, it falls back to direct `xdg-open`
-  execution (`exec.CommandContext` with no shell, explicit `--` separator,
-  and a 10 s timeout). If neither launcher is available, the service
+  execution (one validated URL argument, no shell, and a 10 s timeout).
+  If neither launcher is available, the service
   settles as `unsupported`.
 
 `build` makes the executable from a generated main package placed

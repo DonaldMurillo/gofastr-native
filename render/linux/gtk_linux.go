@@ -281,8 +281,12 @@ var (
 	gdkDisplayGetClipboard           func(display uintptr) uintptr
 	gdkClipboardSetText              func(clipboard uintptr, text string)
 	gdkClipboardSetContent           func(clipboard, provider uintptr) bool
-	gdkClipboardReadTextAsync        func(clipboard, cancellable, callback, data uintptr)
-	gdkClipboardReadTextFinish       func(clipboard, result, err uintptr) unsafe.Pointer
+	gdkClipboardReadAsync            func(clipboard, mimeTypes uintptr, priority int32, cancellable, callback, data uintptr)
+	gdkClipboardReadFinish           func(clipboard, result uintptr, mimeType, failure *uintptr) uintptr
+	gInputStreamReadBytesAsync       func(stream, count uintptr, priority int32, cancellable, callback, data uintptr)
+	gInputStreamReadBytesFinish      func(stream, result uintptr, failure *uintptr) uintptr
+	gBytesGetData                    func(bytes uintptr, size *uintptr) unsafe.Pointer
+	gBytesUnref                      func(bytes uintptr)
 
 	// Optional GTK 4.10+ URI launcher symbols; nil when unavailable so
 	// open-url/v1 falls back to xdg-open.
@@ -518,8 +522,12 @@ func loadGTK() error {
 		{&gdkDisplayGetClipboard, "gdk_display_get_clipboard"},
 		{&gdkClipboardSetText, "gdk_clipboard_set_text"},
 		{&gdkClipboardSetContent, "gdk_clipboard_set_content"},
-		{&gdkClipboardReadTextAsync, "gdk_clipboard_read_text_async"},
-		{&gdkClipboardReadTextFinish, "gdk_clipboard_read_text_finish"},
+		{&gdkClipboardReadAsync, "gdk_clipboard_read_async"},
+		{&gdkClipboardReadFinish, "gdk_clipboard_read_finish"},
+		{&gInputStreamReadBytesAsync, "g_input_stream_read_bytes_async"},
+		{&gInputStreamReadBytesFinish, "g_input_stream_read_bytes_finish"},
+		{&gBytesGetData, "g_bytes_get_data"},
+		{&gBytesUnref, "g_bytes_unref"},
 	}
 	// Check the version before binding the newer functions, so an old
 	// GTK gets a clear message rather than a missing symbol.
@@ -650,22 +658,6 @@ func takeString(p unsafe.Pointer) string {
 	s := string(unsafe.Slice((*byte)(p), n))
 	gFree(p)
 	return s
-}
-
-// takeBoundedString copies at most limit bytes of a NUL-terminated C string
-// GLib allocated and frees it. If the string exceeds limit bytes, tooLong is
-// true and no copy is allocated.
-func takeBoundedString(p unsafe.Pointer, limit int) (text string, tooLong bool, ok bool) {
-	if p == nil {
-		return "", false, false
-	}
-	defer gFree(p)
-	for n := 0; n <= limit; n++ {
-		if *(*byte)(unsafe.Add(p, n)) == 0 {
-			return string(unsafe.Slice((*byte)(p), n)), false, true
-		}
-	}
-	return "", true, true
 }
 
 // connect connects handler to signal on instance with data.
