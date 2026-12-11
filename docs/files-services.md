@@ -118,11 +118,12 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-## Import multiple files on Win32
+## Import multiple files
 
-Check the renderer contract for `FileMultiImportOperation` (`multi-import`)
-under `files/v1` before offering the action. Return a `MultiPick` and register
-its ID in `Route.Files`.
+Win32 and native Android advertise `FileMultiImportOperation` (`multi-import`)
+alongside `stream` under `files/v1`. Check the renderer contract for
+`FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
+the action. Return a `MultiPick` and register its ID in `Route.Files`.
 
 ```go
 return nativeui.Result{Files: &nativeui.FileRequest{
@@ -141,10 +142,22 @@ cannot be copied or the selection exceeds a limit. Cancel in either dialog
 discards all snapshots and keeps the editor's draft and focus.
 
 The continuation receives `FileResult.Handles` in the order returned by
-Windows. Each handle is a private snapshot for the current process. The
+the platform picker. Each handle is a private snapshot for the current process. The
 application owns every handle after successful settlement and must close
 each one. The runtime revokes the whole set if the continuation or its
 result fails, or if the owner disappears before settlement.
+
+On native Android, multi-file import uses `Intent.ACTION_OPEN_DOCUMENT` with
+`CATEGORY_OPENABLE` and `EXTRA_ALLOW_MULTIPLE`, deriving advisory
+`EXTRA_MIME_TYPES` from `Extensions` when every requested extension maps to a
+known MIME type. The adapter preserves `ClipData` selection order (falling back
+to a single `Intent.getData()` URI), revalidates leaf display names, extension
+suffixes, count, per-file byte limits, and combined byte budgets before and
+during sequential chunked streaming, and rejects invalid or unreadable
+selections whole without calling `FinishMultiImport`. A cancellable progress
+dialog (`"Importing files…"`) stays visible while copying; user cancellation,
+activity pause during copy, owner loss, or activity teardown cancels and
+releases the transfer immediately.
 
 Folder selection, multi-file selection on other renderers, restart-persistent
 grants and their expiration or revocation, outgoing shares, byte progress
@@ -371,5 +384,5 @@ add remote executable presentation or upload attachments to a server.
   system pickers. Its reported SHA-256 matched the saved file. Cancelling the
   Open dialog returned to Files with a cancelled outcome.
 - Native Android Gallery built and signed for ARM64 and x86-64 with the SDK
-  and generated binary bindings. Android emulator and provider acceptance
-  were NOT RUN.
+  and generated binary bindings. Android emulator, physical-device multi-file
+  picker, provider, and TalkBack acceptance were NOT RUN.

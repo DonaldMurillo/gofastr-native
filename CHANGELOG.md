@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android advertises `multi-import` alongside `stream` under `files/v1`
+  when Storage Access Framework document selection is available, allowing
+  `FileRequest.MultiPick` to stream multiple selected files in picker order
+  with bounded per-file and combined byte limits. See
+  [import multiple files](docs/files-services.md#import-multiple-files).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
