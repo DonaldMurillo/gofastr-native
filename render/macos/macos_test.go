@@ -211,6 +211,7 @@ try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
 try checkGridAndRichText(fixturesPath: CommandLine.arguments[1], in: filesTemp)
 let collectionFixtures = try JSONDecoder().decode(GalleryGridRichTextFixtures.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))).collection
+checkOrdinarySheetSelection(collectionFixtures, in: filesTemp)
 try checkGridQuery(collectionFixtures, in: filesTemp)
 try checkRejectedGridActions(collectionFixtures)
 try checkEmptyGrid(collectionFixtures)
