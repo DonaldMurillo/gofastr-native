@@ -130,6 +130,40 @@ func TestStreamExportSettlesOnlyAfterCleanEOF(t *testing.T) {
 	}
 }
 
+func TestStreamExportRefusalAndCancellationDoNotOpenSource(t *testing.T) {
+	for _, status := range []EffectStatus{EffectCancelled, EffectFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			calls := 0
+			f := newStreamFixture(t, false, FileRequest{StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain",
+				Open: func(context.Context) (io.ReadCloser, error) {
+					calls++
+					return io.NopCloser(strings.NewReader("saved")), nil
+				}}}, nil)
+			command := f.result("stopped", FileResult{Status: status})
+			if reply := f.send(command); reply.Error != nil {
+				t.Fatalf("unpresented export result: %+v", reply)
+			}
+			command.Kind, command.FileID, command.FileResult = "complete", "", nil
+			if reply := f.send(command); reply.Error != nil {
+				t.Fatalf("unpresented export completion: %+v", reply)
+			}
+			if calls != 0 || filebridge.Check(f.transfer) == nil {
+				t.Fatalf("unpresented export left the source active, calls %d", calls)
+			}
+			command.Kind, command.Action, command.RequestID = "action", "go", "next"
+			if reply := f.send(command); reply.Error != nil {
+				t.Fatalf("next foreground action: %+v", reply)
+			}
+			command.Kind = "complete"
+			issued := f.send(command)
+			if issued.Error != nil || issued.FileID == "" {
+				t.Fatalf("unpresented export retained the foreground slot: %+v", issued)
+			}
+			filebridge.Release(issued.FileID)
+		})
+	}
+}
+
 func TestStreamImportHandleClosedWhenContinuationFails(t *testing.T) {
 	var imported *files.Handle
 	f := newStreamFixture(t, false, FileRequest{StreamPick: &files.StreamPick{Title: "Pick", MaxBytes: 16}},

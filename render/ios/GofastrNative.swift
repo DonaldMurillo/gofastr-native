@@ -169,7 +169,12 @@ final class MobileHost {
     var navigationChanged: (() -> Void)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
-    var active = true
+    private(set) var filePresentationGeneration = 0
+    var active = true {
+        didSet {
+            if !active { filePresentationGeneration += 1 }
+        }
+    }
     private let commandSequencer = MobileCommandSequencer()
     private let workers: OperationQueue = {
         let workers = OperationQueue()
@@ -717,6 +722,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
     private var privacyRevoked = false
+    private var ownerClosed = false
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
     var route: String { screen.route }
@@ -1399,10 +1405,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func closeSession() {
-        guard !privacyRevoked else { return }
+        guard !privacyRevoked, !ownerClosed else { return }
+        ownerClosed = true
         host.foreground.cancelFileStream(ownedBy: self)
         componentViews?.dispose()
         guard !hasUncertainEditor, !busy else { return }
+        closeInstance()
+    }
+
+    private func closeInstance() {
         cancelWatch()
         attachmentList?.stop()
         pendingCheckpoint?.cancel()
@@ -1414,7 +1425,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
-        host.foreground.cancelFileStream(ownedBy: self)
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil
@@ -2038,12 +2048,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func fileResult(_ identifier: String, result: MobileFileResult) {
+    private func fileResult(_ identifier: String, result: MobileFileResult, streamed: Bool, rejection: MobileFailure? = nil) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
-        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier)
+        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire]) { reply in
+            // A definite rejection can leave the task pending. Settle it with a new
+            // cancellation, without repeating the completion or its continuation.
+            if streamed, result.status == .completed, case .success(let response) = reply,
+               response.response == nil, let error = response.error,
+               error.code == "validation" || error.code == "stale" {
+                self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error)
+                return
+            }
+            self.complete(request, foregroundID: identifier, fileRejection: rejection)
         }
     }
 
@@ -2077,13 +2095,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1) {
+    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1,
+                          fileRejection: MobileFailure? = nil, fileGeneration: Int? = nil) {
+        guard instance != nil else { return }
+        let fileGeneration = fileGeneration ?? host.filePresentationGeneration
         checkpointDeferral.begin()
-        send("complete", extra: ["requestId": request]) { [weak self] result in
-            guard let self else { return }
+        send("complete", extra: ["requestId": request]) { result in
+            if self.ownerClosed {
+                self.finishClosedForeground(foregroundID)
+                return
+            }
             guard case .success(let reply) = result else {
-                self.finishForeground(foregroundID) {
-                    defer { self.finishCheckpointDeferral() }
+                self.finishCompletedForeground(foregroundID) {
                     self.setBusy(false)
                     self.report(MobileFailure(code: "unknown", message: "The operation outcome is unconfirmed. It was not retried. Keep this draft and inspect saved items.", fields: nil))
                 }
@@ -2091,25 +2114,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             if reply.error?.code == "stale" || (reply.error == nil && reply.revision != self.bufferRevision) {
                 guard remainingReads > 0 else {
-                    self.finishForeground(foregroundID) {
-                        defer { self.finishCheckpointDeferral() }
+                    self.finishCompletedForeground(foregroundID) {
                         self.setBusy(false)
                         self.report(MobileFailure(code: "unknown", message: "The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.", fields: nil))
                     }
                     return
                 }
-                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1)
+                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1,
+                              fileRejection: fileRejection, fileGeneration: fileGeneration)
                 return
             }
             self.editor = reply.editor
             if reply.error == nil { self.operationUnconfirmed = reply.editor?.unknown == true || reply.editor?.pending == true }
             let chained = reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil
             let restoreFocus = !chained && reply.response?.navigation == nil && reply.response?.share == nil
-            self.finishForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained) {
-                defer { self.finishCheckpointDeferral() }
+            self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained) {
                 self.setBusy(false)
                 if !chained { self.actionValues = [:] }
-                if let error = reply.error { self.report(error, editor: reply.editor); return }
+                if let error = reply.error ?? fileRejection { self.report(error, editor: reply.editor); return }
                 guard let response = reply.response else { return }
                 if let saved = response.saved {
                     self.screen.route = saved.route
@@ -2129,12 +2151,33 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.updateBack()
                 self.host.navigationChanged?()
                 DispatchQueue.main.async { MobileNotificationRouter.shared.flush() }
-                self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId, fileID: reply.fileId, serviceID: reply.serviceId)
+                self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId,
+                           fileID: reply.fileId, serviceID: reply.serviceId, fileGeneration: fileGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if self.screen.list != nil { self.refresh() }
                 }
             }
+        }
+    }
+
+    private func finishCompletedForeground(_ identifier: String?, restoreFocus: Bool = true, preserveFocus: Bool = false,
+                                           completion: @escaping () -> Void) {
+        finishForeground(identifier, restoreFocus: restoreFocus, preserveFocus: preserveFocus) {
+            if self.ownerClosed {
+                self.finishClosedForeground(nil)
+                return
+            }
+            defer { self.finishCheckpointDeferral(discarded: self.privacyRevoked) }
+            if !self.privacyRevoked { completion() }
+        }
+    }
+
+    private func finishClosedForeground(_ identifier: String?) {
+        // Complete may already have admitted a chained task on the Go instance.
+        closeInstance()
+        finishForeground(identifier, restoreFocus: false) {
+            self.finishCheckpointDeferral(discarded: true)
         }
     }
 
@@ -2145,7 +2188,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         send("ack", extra: ["requestId": request, "receipt": ["id": identifier, "capability": capability, "status": outcome]]) { _ in }
     }
 
-    private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil, fileID: String? = nil, serviceID: String? = nil) {
+    private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:],
+                       presentationID: String? = nil, fileID: String? = nil, serviceID: String? = nil,
+                       fileGeneration: Int? = nil) {
         if let unsupported = response.unsupportedFailure(legacy: instance == nil || host.backend.command == nil) {
             report(unsupported)
             return
@@ -2186,13 +2231,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 report(MobileFailure(code: "protocol", message: "The file task instance identity is missing. No result was sent.", fields: nil))
                 return
             }
+            if files.isStream, !host.active || fileGeneration != host.filePresentationGeneration || viewIfLoaded?.window == nil {
+                fileResult(fileID, result: MobileFileResult(status: .cancelled), streamed: true)
+                return
+            }
             setBusy(true)
             if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams, respond: { [weak self] result in
-                self?.fileResult(fileID, result: result)
+                self?.fileResult(fileID, result: result, streamed: files.isStream)
             }) {
-                if files.isStream { host.backend.fileStreams?.release(fileID) }
-                setBusy(false)
-                report(MobileFailure(code: "unsupported", message: "This file task cannot be shown while another transient is active.", fields: nil))
+                fileResult(fileID, result: MobileFileResult(status: .failed), streamed: files.isStream)
             }
             return
         }

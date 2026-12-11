@@ -27,8 +27,8 @@ final class MobileForegroundCoordinator {
     }
 
     func cancelFileStream(ownedBy source: UIViewController) {
-        guard let task = active as? MobileFileTask, task.isOwned(by: source) else { return }
-        finish(task.identifier, restoreFocus: false) {}
+        guard let task = active as? MobileFileTask, task.isStreamOwned(by: source) else { return }
+        task.cancelStream()
     }
 
     private func fileScratchDirectory() -> String {

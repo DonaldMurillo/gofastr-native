@@ -156,7 +156,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				reply.Error = commandFailure("invalid_request", "A stream cannot return a document.")
 				return reply
 			}
-			if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
+			// A worker can revoke the ticket after queuing success but before
+			// the runtime takes ownership. Settle it like any cancellation.
+			if filebridge.Check(pending.id) != nil {
+				outcome.Status = EffectCancelled
+			} else if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
 				reply.Error = commandFailure("validation", "The export did not finish reading the file.")
 				return reply
 			}
@@ -203,10 +207,12 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		if pending.definition.singleStreamImport() {
 			outcome.Handle = pending.transfer.TakeImport()
 			if outcome.Handle == nil {
-				reply.Error = commandFailure("validation", "The import did not finish reading the file.")
-				return reply
-			}
-			if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
+				if filebridge.Check(pending.id) == nil {
+					reply.Error = commandFailure("validation", "The import did not finish reading the file.")
+					return reply
+				}
+				outcome.Status = EffectCancelled
+			} else if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
 				outcome.Handle.Close()
 				reply.Error = commandFailure("validation", "The scanned document is not a valid PDF.")
 				return reply
@@ -215,8 +221,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		if pending.definition.MultiPick != nil {
 			outcome.Handles = pending.transfer.BorrowMultiImport()
 			if len(outcome.Handles) == 0 {
-				reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")
-				return reply
+				if filebridge.Check(pending.id) == nil {
+					reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")
+					return reply
+				}
+				outcome.Status = EffectCancelled
 			}
 		}
 	}

@@ -38,8 +38,11 @@ leaf filenames, lowercase extensions, regular files (`O_NOFOLLOW`, `S_IFREG`),
 file count (`1..MaxFiles`), per-file `MaxBytes`, and combined `MaxTotalBytes`
 before and during 32 KiB chunked streaming, and rejects invalid batches whole
 by cleaning up all scratch files without calling `FinishMultiImport`. User
-cancellation, scene backgrounding, owner loss, and disposal cancel and discard
-transfers with single settlement and zero raw OS paths crossing the wire. See
+cancellation and scene backgrounding stop transfers before submission.
+A submitted result keeps its ticket through admission or settles as cancellation
+if revocation wins. On owner loss, UIKit retires the Go instance after command
+settlement. Streamed export starts reading only after folder selection.
+Selected paths stay in UIKit. See
 [typed file services](../files-services.md#import-multiple-files-on-uikit) and
 [UIKit typed files adapter](../../render/ios/docs/files.md).
 
@@ -53,8 +56,9 @@ checks cover `hello` advertisement and selective legacy downgrade of
 `multi-import`, ordered chunked multi-file streaming, extension filtering,
 per-file and total byte caps, empty/over-count rejection, symlink/non-regular
 refusal, security-scoped start/stop pairing on success/failure/cancel,
-mid-stream cancellation cleanup, zero OS paths on the wire, and optimized
-UIKit simulator object compilation. Interactive iOS Simulator runs, physical
+mid-stream cancellation cleanup, zero OS paths on the wire, delegate ordering
+for cancellation and owner loss, and optimized UIKit simulator object
+compilation. Interactive iOS Simulator runs, physical
 iOS device Files app multi-selection, iCloud/File Provider security-scoped
 bookmarks, and VoiceOver checks are **NOT RUN**.
 

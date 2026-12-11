@@ -28,13 +28,18 @@ func TestFileStreamsSourceContracts(t *testing.T) {
 			"MobileHelloNegotiation.handleReply(",
 			"if !preservePermissionPrompts { host.foreground.suspendFileStreams() }",
 			"host.foreground.cancelFileStream(ownedBy: self)",
-			"if files.isStream { host.backend.fileStreams?.release(fileID) }",
+			"if self.ownerClosed {",
+			"self.finishClosedForeground(foregroundID)",
+			"fileGeneration != host.filePresentationGeneration",
+			"fileRejection: fileRejection, fileGeneration: fileGeneration",
+			"fileResult(fileID, result: MobileFileResult(status: .cancelled), streamed: true)",
+			"fileResult(fileID, result: MobileFileResult(status: .failed), streamed: files.isStream)",
 		},
 		"GofastrFileController.swift": {
 			"picker.allowsMultipleSelection = true",
 			"forOpeningContentTypes: try MobileFileAccess.contentTypes(forExtensions: multiPick.extensions), asCopy: false",
 			"func suspendForBackground()",
-			"func isOwned(by controller: UIViewController) -> Bool",
+			"func isStreamOwned(by controller: UIViewController) -> Bool",
 			"stream.runMultiImport(urls, pick: multiPick)",
 			"guard self.source?.viewIfLoaded?.window != nil else",
 			"stream?.cancel()",
@@ -111,7 +116,7 @@ private final class MockStreamBridge {
     var onWrite: ((Int) -> Void)?
     var exportChunks: [Data] = []
     var onReadExport: ((Int) -> Void)?
-    private var readExportCalls = 0
+    private(set) var readExportCalls = 0
 
     init(chunkSize: Int = 16) {
         self.chunkSize = chunkSize
@@ -453,25 +458,39 @@ enum FileStreamsChecks {
             precondition(mock.releasedIDs == ["t-cancel"])
         }
 
-        // 8. Stream export writes chunks to private temp file and cleans up on cancel.
+        // 8. Export publishes a clean copy and removes its staging directory on cancellation.
         do {
+            let destination = dir.appendingPathComponent("destination", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let export = MobileStreamExport(name: "out.txt", mediaType: "text/plain")
             let mock = MockStreamBridge(chunkSize: 8)
             mock.exportChunks = [Data("hello ".utf8), Data("world".utf8)]
-            let stream = MobileFileStream(mock.bridge, id: "t-exp", directory: dir.path)
-            let url = background { try? stream.prepareStreamExport(MobileStreamExport(name: "out.txt", mediaType: "text/plain")) }!
-            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            let spy = ScopeSpy()
+            let stream = MobileFileStream(mock.bridge, id: "t-exp", directory: dir.path, scopeAccess: spy.access)
+            let written = background { Result { try stream.writeExport(export, to: destination) } }
+            try written.get()
+            let url = destination.appendingPathComponent(export.name)
             let exportedBytes = try Data(contentsOf: url)
             precondition(exportedBytes == Data("hello world".utf8))
-            precondition(url.lastPathComponent == "out.txt")
+            spy.assertBalanced("export destination")
 
+            let conflict = MockStreamBridge(chunkSize: 8)
+            let duplicate = MobileFileStream(conflict.bridge, id: "t-exp-conflict", directory: dir.path)
+            let replaced = background { try? duplicate.writeExport(export, to: destination) }
+            let retained = try Data(contentsOf: url)
+            precondition(replaced == nil && conflict.readExportCalls == 0 && retained == exportedBytes)
+
+            try FileManager.default.removeItem(at: url)
             let cancelMock = MockStreamBridge(chunkSize: 8)
             cancelMock.exportChunks = [Data("part1".utf8), Data("part2".utf8)]
-            let cancelStream = MobileFileStream(cancelMock.bridge, id: "t-exp-cancel", directory: dir.path)
+            let cancelStream = MobileFileStream(cancelMock.bridge, id: "t-exp-cancel", directory: dir.path, scopeAccess: spy.access)
             cancelMock.onReadExport = { call in
-                if call == 1 { _ = cancelStream.cancel() }
+                if call == 2 { _ = cancelStream.cancel() }
             }
-            let cancelledURL = background { try? cancelStream.prepareStreamExport(MobileStreamExport(name: "out.txt", mediaType: "text/plain")) }
-            precondition(cancelledURL == nil && cancelStream.isCancelled)
+            let cancelled = background { try? cancelStream.writeExport(export, to: destination) }
+            let entries = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+            precondition(cancelled == nil && cancelStream.isCancelled && entries.isEmpty)
+            spy.assertBalanced("cancelled export destination")
         }
     }
 }

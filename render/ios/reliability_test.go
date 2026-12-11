@@ -23,7 +23,7 @@ func TestReliabilityUIKitLifecycleContracts(t *testing.T) {
 		"retainedScreens.forEach { $0.suspendReads() }", "retainedScreens.forEach { $0.resumeVisibleReads() }",
 		"view.window != nil, navigationController?.topViewController === self", "guard liveVisible, host.active",
 		"commandSequencer.prepare(operation", "checkpointFence.invalidate()", "checkpointFence.accepts(ticket",
-		"checkpointDeferral.hold(completion)", "defer { self.finishCheckpointDeferral() }", "guard remainingReads > 0 else",
+		"checkpointDeferral.hold(completion)", "defer { self.finishCheckpointDeferral(discarded: self.privacyRevoked) }", "guard remainingReads > 0 else",
 		"self.instance == instance, case .success(let reply) = result, reply.error == nil", "bufferRevision = reply?.revision ?? 0")
 	start := strings.Index(native, "    public func checkpoint()")
 	end := strings.Index(native, "    private func finishStartup()")

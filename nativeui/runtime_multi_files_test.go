@@ -199,7 +199,7 @@ func TestUIKitMultiFileAdmissionAndGuards(t *testing.T) {
 }
 
 func TestMultiFileSettlement(t *testing.T) {
-	for _, mode := range []string{"success", "cancel", "close", "continuation error", "owner lost", "owner lost before continuation", "screen locked"} {
+	for _, mode := range []string{"success", "cancel", "close", "revoked before result", "continuation error", "owner lost", "owner lost before continuation", "screen locked"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			pick := &files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
@@ -271,6 +271,9 @@ func TestMultiFileSettlement(t *testing.T) {
 				cmd.FileResult.Status = EffectCancelled
 			case "close":
 				cmd = Command{Kind: "close", Connection: f.connection, Instance: f.instance}
+			case "revoked before result":
+				filebridge.Cancel(id)
+				filebridge.Release(id)
 			}
 			var reply Reply
 			if mode == "owner lost before continuation" {
@@ -283,10 +286,32 @@ func TestMultiFileSettlement(t *testing.T) {
 				if reply.Error == nil || reply.Error.Code != "expired" || calls != 0 {
 					t.Fatalf("owner loss ran the continuation or settled: %+v, calls %d", reply, calls)
 				}
-			case "close", "cancel":
+			case "close", "cancel", "revoked before result":
 				if reply.Error != nil || calls != 0 {
-					t.Fatalf("%s ran the continuation: %+v, calls %d", mode, reply, calls)
+					t.Fatalf("%s failed or ran the continuation: %+v, calls %d", mode, reply, calls)
 				}
+				if mode != "close" {
+					if mode == "revoked before result" && f.send(cmd).Error != nil {
+						t.Fatal("duplicate completion did not observe the recorded cancellation")
+					}
+					settled := f.send(Command{Kind: "complete", Connection: f.connection, Instance: f.instance, RequestID: cmd.RequestID})
+					if settled.Error != nil || settled.Response == nil || settled.Response.Announcement != "File task cancelled" {
+						t.Fatalf("cancelled batch did not settle: %+v", settled)
+					}
+				}
+				// A second screen on the same connection must be able to issue
+				// another foreground task after the first owner goes away.
+				opened := f.send(Command{Kind: "open", Connection: f.connection, Route: "/files"})
+				next := Command{Kind: "action", Connection: f.connection, Instance: opened.Instance, RequestID: "next", Action: "go"}
+				if reply := f.send(next); reply.Error != nil {
+					t.Fatalf("next file action: %+v", reply)
+				}
+				next.Kind = "complete"
+				issued := f.send(next)
+				if issued.Error != nil || issued.FileID == "" {
+					t.Fatalf("cancelled file task retained the window foreground slot: %+v", issued)
+				}
+				filebridge.Release(issued.FileID)
 			default:
 				if calls != 1 || len(snapshots) != 2 || snapshots[0].Info().Name != "second.txt" || snapshots[1].Info().Name != "first.txt" {
 					t.Fatalf("continuation received unordered handles: %v, calls %d", snapshots, calls)

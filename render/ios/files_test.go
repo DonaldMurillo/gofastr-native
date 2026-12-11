@@ -21,7 +21,7 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 		`["kind": kind, "instance": instance, "revision": bufferRevision, "values": values]`,
 		"let chained = reply.response?.presentation != nil || reply.response?.files != nil",
 		"if !editor.dirty && response.presentation == nil && response.files == nil",
-		"fileID: reply.fileId", "self.finishForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained)")
+		"fileID: reply.fileId", "self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained)")
 	start := strings.Index(native, "private func fileResult(")
 	end := strings.Index(native, "private func finishForeground(")
 	if start < 0 || end <= start {
@@ -30,9 +30,11 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	submission := native[start:end]
 	requireTokens(t, submission, "file results must write once then settle",
 		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire])`,
-		"self?.complete(request, foregroundID: identifier)")
-	if strings.Count(submission, `send("file-result"`) != 1 || strings.Contains(submission, "self?.fileResult(") || strings.Contains(submission, "self.fileResult(") {
-		t.Error("file-result writes must never retry")
+		"self.complete(request, foregroundID: identifier, fileRejection: rejection)",
+		`response.response == nil, let error = response.error`,
+		`self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error)`)
+	if strings.Count(submission, `send("file-result"`) != 1 || strings.Contains(submission, "self.fileResult(identifier, result: result") {
+		t.Error("file-result must never resubmit the same outcome")
 	}
 	controller := readSource(t, Sources, "GofastrFileController.swift")
 	requireTokens(t, controller, "missing picker lifecycle boundary",
