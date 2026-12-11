@@ -11,7 +11,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
     private let admittedAction: Bool
-    private let queue = DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
+    private let queue: DispatchQueue
     private lazy var clipboardAdapter = MobileClipboardAdapter(
         pasteboard: GofastrSystemPasteboard(),
         isForeground: { [weak self] in self?.isForegroundActive ?? false }
@@ -43,12 +43,16 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.init(presenter: presenter, openRoute: openRoute, nativeServices: false, admittedAction: false)
     }
 
-    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false) {
+    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false,
+         queue: DispatchQueue? = nil,
+         clipboardAdapter: MobileClipboardAdapter? = nil) {
         self.presenter = presenter
         self.openRoute = openRoute
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
+        self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         super.init()
+        if let clipboardAdapter { self.clipboardAdapter = clipboardAdapter }
         MobileNotificationRouter.shared.install(openRoute)
     }
 

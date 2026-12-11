@@ -9,8 +9,20 @@ protocol MobileForegroundTask: AnyObject {
 final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
     private var focus: MobileForegroundFocus?
-    private(set) var clipboardAdmission = MobileClipboardAdmission()
+    private(set) var clipboardGeneration = 0
     private let fileQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated)
+
+    private static let defaultServiceWireQueue = DispatchQueue(label: "gofastr.native.service-wire", qos: .userInitiated)
+    private let serviceWireQueue: DispatchQueue
+    private let serviceRunnerQueue: DispatchQueue?
+    private let clipboardAdapter: MobileClipboardAdapter?
+
+    init(serviceWireQueue: DispatchQueue? = nil, serviceRunnerQueue: DispatchQueue? = nil,
+         clipboardAdapter: MobileClipboardAdapter? = nil) {
+        self.serviceWireQueue = serviceWireQueue ?? Self.defaultServiceWireQueue
+        self.serviceRunnerQueue = serviceRunnerQueue
+        self.clipboardAdapter = clipboardAdapter
+    }
 
     var isActive: Bool { active != nil }
 
@@ -24,7 +36,7 @@ final class MobileForegroundCoordinator {
     }
 
     func backgroundClipboard() {
-        clipboardAdmission.invalidate()
+        clipboardGeneration += 1
         cancelClipboardImage()
     }
 
@@ -82,7 +94,10 @@ final class MobileForegroundCoordinator {
     func show(_ model: MobileServiceRequest, identifier: String, from source: UIViewController,
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
-        return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus, openRoute: openRoute, respond: respond), focus: focus)
+        let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true,
+                                          queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
+        return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
+                                         queue: serviceWireQueue, runner: runner, respond: respond), focus: focus)
     }
 
     func finish(_ identifier: String, restoreFocus: Bool = true, preserveFocus: Bool = false, completion: @escaping () -> Void) {
@@ -96,51 +111,77 @@ final class MobileForegroundCoordinator {
 }
 
 final class MobileServiceTask: MobileForegroundTask {
-    private static let queue = DispatchQueue(label: "gofastr.native.service-wire", qos: .userInitiated)
+    private let queue: DispatchQueue
     let identifier: String
     private let model: MobileServiceRequest
     private weak var source: UIViewController?
     private let focus: MobileForegroundFocus
     private let runner: GofastrServiceRunner
-    private let execution: MobileServiceTaskExecution
+    private let respond: (MobileServiceResult) -> Void
+    private var started = false
+    private var reported = false
 
     init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
-         openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) {
+         queue: DispatchQueue, runner: GofastrServiceRunner, respond: @escaping (MobileServiceResult) -> Void) {
         self.model = model
         self.identifier = identifier
         self.source = source
         self.focus = focus
-        execution = MobileServiceTaskExecution(respond: respond)
-        runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true)
+        self.respond = respond
+        self.queue = queue
+        self.runner = runner
     }
 
     func show() {
-        execution.show(model, onWire: { work in Self.queue.async { work() } },
-                       onMain: { work in DispatchQueue.main.async { work() } },
-                       perform: { [runner] json, completion in
-            runner.perform(requestJSON: json, completion: completion)
-        })
+        queue.async {
+            let encoded = Result { String(decoding: try JSONEncoder().encode(self.model), as: UTF8.self) }
+            DispatchQueue.main.async {
+                guard !self.reported else { return }
+                switch encoded {
+                case .failure(let error):
+                    self.reported = true
+                    self.respond(MobileServiceResult(status: "failed", message: error.localizedDescription))
+                case .success(let json):
+                    self.started = true
+                    self.runner.perform(requestJSON: json) { [weak self, queue = self.queue] json in
+                        guard self?.reported == false else { return }
+                        queue.async {
+                            let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8))) ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")
+                            DispatchQueue.main.async {
+                                guard let self, !self.reported else { return }
+                                self.reported = true
+                                self.respond(result)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func suspendAR(preservePermissionPrompt: Bool) {
-        guard model.ar?.operation == .place, !execution.reported else { return }
-        if execution.started {
+        guard model.ar?.operation == .place, !reported else { return }
+        if started {
             runner.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
         } else {
-            execution.report(MobileServiceResult(status: "cancelled"))
+            reported = true
+            respond(MobileServiceResult(status: "cancelled"))
         }
     }
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {
-        guard !execution.reported, source == nil || self.source === source,
+        guard !reported, source == nil || self.source === source,
               model.clipboard?.isImageOperation == true else { return false }
+        reported = true
+        runner.cancel()
         // A removed screen releases its Go service when the session closes.
-        execution.cancel(reportCancellation: source == nil) { runner.cancel() }
+        if source == nil { respond(MobileServiceResult(status: "cancelled")) }
         return true
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {
-        execution.cancel(reportCancellation: false) { runner.cancel() }
+        reported = true
+        runner.cancel()
         if restoreFocus { focus.restore(source) }
         completion()
     }

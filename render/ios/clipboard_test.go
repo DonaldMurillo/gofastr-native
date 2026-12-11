@@ -2,6 +2,7 @@ package ios
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -10,9 +11,11 @@ import (
 	"image/jpeg"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -70,17 +73,6 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 			`operations["clipboard/v1"] = ["write", "read-image", "write-image"]`,
 			`MobileHelloDowngrade.Attempt(capabilities: capabilities, operations: operations)`,
 			`MobileHelloDowngrade.next(attempt,`,
-			`if !preservePermissionPrompts { host.foreground.backgroundClipboard() }`,
-			`let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)`,
-			`let clipboardGeneration = host.foreground.clipboardAdmission.generation`,
-			`clipboardAdmission.dispatch(service.clipboard, generation: clipboardGeneration,`,
-			`self.startService(service, identifier: serviceID, clipboardGeneration: clipboardGeneration)`,
-		},
-		"GofastrForeground.swift": {
-			`GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true)`,
-			`func cancelClipboardImage(from source: UIViewController?) -> Bool`,
-			`clipboardAdmission.invalidate()`,
-			`execution.cancel(reportCancellation: source == nil) { runner.cancel() }`,
 		},
 		"GofastrServiceRunner.swift": {
 			`private let admittedAction: Bool`,
@@ -209,6 +201,65 @@ func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 	}
 	if writeResult.Status != nativeui.EffectCompleted || writeResult.Clipboard != nil {
 		t.Fatalf("unexpected Swift write-image result: %+v", writeResult)
+	}
+}
+
+// TestClipboardImageUIKitRendererLifecycle runs the full UIKit source on macOS
+// with a controlled command backend and pasteboard. Mac Catalyst provides UIKit
+// without a simulator or a system pasteboard permission prompt.
+func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
+	requireSwift(t)
+	directory := t.TempDir()
+	sources := swiftDirectorySources(t, directory, Sources)
+	fixture, err := json.Marshal(map[string]nativeui.ServiceRequest{
+		"read": {ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}},
+		"write": {ID: "write", Clipboard: &sharing.Clipboard{
+			Operation: sharing.ClipboardWriteImage,
+			Image:     &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: clipboardPNGBytes(t, 2, 2, "")},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixturePath := filepath.Join(directory, "requests.json")
+	if err := os.WriteFile(fixturePath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contents := filepath.Join(directory, "ClipboardChecks.app", "Contents")
+	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const info = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.gofastr.clipboard-checks</string>
+<key>CFBundleExecutable</key><string>ClipboardChecks</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
+	if err != nil {
+		t.Fatalf("find Mac Catalyst SDK: %v", err)
+	}
+	sdk := strings.TrimSpace(string(sdkOutput))
+	executable := filepath.Join(contents, "MacOS", "ClipboardChecks")
+	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
+		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
+		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
+		"-module-cache-path", filepath.Join(directory, "module-cache")}
+	args = append(args, sources...)
+	args = append(args, filepath.Join("testdata", "clipboard_renderer.swift"), "-o", executable)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile UIKit clipboard lifecycle check: %v\n%s", err, output)
+	}
+	run, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	if output, err := exec.CommandContext(run, executable, fixturePath).CombinedOutput(); err != nil {
+		t.Fatalf("UIKit clipboard lifecycle regression: %v\n%s", err, output)
 	}
 }
 
@@ -529,72 +580,6 @@ enum ClipboardChecks {
         foreground = true
         pendingWork?()
         precondition(asyncResult?.status == "cancelled" && asyncResult?.clipboard == nil)
-
-        // Exercise the same dispatch and installed-task callbacks as the renderer.
-        var admission = MobileClipboardAdmission()
-        let submitted = admission.generation
-        admission.invalidate()
-        for model in [fixture.readRequest, fixture.writeRequest] {
-            let request = model.clipboard!
-            pasteboard.items = ["public.png": validPNG, "public.utf8-plain-text": sentinel]
-            pasteboard.resetCounts()
-            decodeCalls = 0
-            var outcomes: [MobileServiceResult] = []
-            var starts = 0
-            admission.dispatch(request, generation: submitted, foreground: true, sourceAvailable: true,
-                               cancel: { outcomes.append($0) }, start: {
-                starts += 1
-                outcomes.append(adapter.perform(request, admittedAction: true, allowImage: true))
-            })
-            precondition(starts == 0 && outcomes.count == 1 && outcomes[0].status == "cancelled")
-            precondition(outcomes[0].clipboard == nil && pasteboard.readCalls == 0 && pasteboard.writeDataCalls == 0 && decodeCalls == 0)
-
-            for cancelBeforeRunner in [true, false] {
-                outcomes = []
-                pendingWork = nil
-                starts = 0
-                var startOnMain: (() -> Void)?
-                var stop: (() -> Void)?
-                var runnerSettlement = MobileServiceSettlement()
-                let task = MobileServiceTaskExecution { outcomes.append($0) }
-                admission.dispatch(request, generation: admission.generation, foreground: true, sourceAvailable: true,
-                                   cancel: { outcomes.append($0) }, start: {
-                    task.show(model, onWire: { $0() }, onMain: { startOnMain = $0 }, perform: { json, reply in
-                        starts += 1
-                        let decoded = try! JSONDecoder().decode(MobileServiceRequest.self, from: Data(json.utf8))
-                        precondition(decoded.clipboard?.operation == request.operation)
-                        let token = runnerSettlement.begin()!
-                        stop = {
-                            if runnerSettlement.finish(token) { reply(MobileServiceResult(status: "cancelled").json) }
-                        }
-                        adapter.perform(decoded.clipboard!, admittedAction: true, allowImage: true,
-                                        isActive: { runnerSettlement.active == token },
-                                        offMain: { pendingWork = $0 }, onMain: { $0() }) { result in
-                            if runnerSettlement.finish(token) { reply(result.json) }
-                        }
-                    })
-                })
-                precondition(outcomes.isEmpty && startOnMain != nil)
-                if !cancelBeforeRunner {
-                    startOnMain?()
-                    startOnMain = nil
-                    precondition(starts == 1 && pendingWork != nil && outcomes.isEmpty)
-                }
-                foreground = false
-                task.cancel(reportCancellation: true) { stop?() }
-                foreground = true
-                startOnMain?()
-                pendingWork?()
-                precondition(starts == (cancelBeforeRunner ? 0 : 1))
-                if cancelBeforeRunner { precondition(pasteboard.readCalls == 0 && decodeCalls == 0) }
-                precondition(outcomes.count == 1 && outcomes[0].status == "cancelled" && outcomes[0].clipboard == nil)
-                precondition(pasteboard.writeDataCalls == 0 && pasteboard.items["public.utf8-plain-text"] == sentinel)
-            }
-        }
-        var cancelled = 0
-        admission.dispatch(fixture.readRequest.clipboard, generation: admission.generation, foreground: true, sourceAvailable: false,
-                           cancel: { if $0.status == "cancelled" { cancelled += 1 } }, start: { preconditionFailure() })
-        precondition(cancelled == 1)
 
         // 4. Text write and clear continue working.
         pasteboard.resetCounts()

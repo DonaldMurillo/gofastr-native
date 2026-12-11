@@ -165,11 +165,12 @@ func TestARServicePrivacyAndSettlement(t *testing.T) {
         guard placement.canPlace, active else { return }`,
 		},
 		"GofastrForeground.swift": {
-			`guard model.ar?.operation == .place, !execution.reported else { return }
-        if execution.started {
+			`guard model.ar?.operation == .place, !reported else { return }
+        if started {
             runner.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
         } else {
-            execution.report(MobileServiceResult(status: "cancelled"))
+            reported = true
+            respond(MobileServiceResult(status: "cancelled"))
         }`,
 		},
 	}, "%s lost an AR privacy or settlement guard")
