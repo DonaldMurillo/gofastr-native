@@ -573,6 +573,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let share: MacShare
     private let isForeground: (NSWindow) -> Bool
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
+    private let lifecycleLock = NSLock()
+    private var stopped = false
+    // Track tickets as soon as the backend issues them, including replies
+    // still queued for AppKit when stop drains the backend queue.
+    private var fileStreams: [String: MacFileStream] = [:]
+    private var isStopped: Bool { lifecycleLock.withLock { stopped } }
     private var window: NSWindow!
     private let split = NSSplitViewController()
     private let sidebar = MacSidebarController()
@@ -610,6 +616,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var windowClosed = false
     private var dataDirectory = ""
     private var fileDropEnabled = false
+    private var dropBlockedByModal = false
     private var retiredSheets: [MacSession] = []
     private var serviceRetry: (session: MacSession, settle: () -> Void)?
 
@@ -629,6 +636,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Opens the window and starts the backend with its data in directory.
     public func start(directory: String, title: String) {
+        guard !isStopped else { return }
         dataDirectory = directory
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 170
@@ -679,15 +687,19 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
+        NotificationCenter.default.addObserver(self, selector: #selector(updateFileDropModalState),
+                                               name: NSApplication.didUpdateNotification, object: NSApp)
         window.makeKeyAndOrderFront(nil)
 
         busy = true
         queue.async { [backend] in
+            guard !self.isStopped else { return }
             let result = Result { () -> String in
                 try backend.start(directory)
                 return backend.root()
             }
             DispatchQueue.main.async {
+                guard !self.isStopped else { return }
                 switch result {
                 case .success(let root): self.connect(root: root)
                 case .failure(let error):
@@ -698,13 +710,34 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
-    /// Stops the backend. The host calls it when the app terminates.
+    /// Cancels AppKit transfers and releases pending tickets before stopping the backend.
     public func stop() {
-        if Thread.isMainThread {
-            filePanel.cancelAll()
-            cancelWindowShare()
+        let shouldStop = lifecycleLock.withLock {
+            guard !stopped else { return false }
+            stopped = true
+            return true
         }
-        queue.sync { try? backend.stop() }
+        guard shouldStop else { return }
+
+        let tearDown = {
+            NotificationCenter.default.removeObserver(self, name: NSApplication.didUpdateNotification, object: NSApp)
+            self.waiting = nil
+            self.syncFileDropTargets()
+            self.filePanel.cancelAll()
+            self.cancelWindowShare()
+        }
+        if Thread.isMainThread { tearDown() }
+        else { DispatchQueue.main.sync(execute: tearDown) }
+
+        queue.sync {
+            let remaining = lifecycleLock.withLock {
+                let streams = Array(fileStreams.values)
+                fileStreams.removeAll()
+                return streams
+            }
+            for stream in remaining { stream.discard() }
+            try? backend.stop()
+        }
     }
 
     /// Asks an unsaved editor before the app quits. The host returns this
@@ -771,22 +804,35 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Sends one runtime command and hands the reply to done on the main thread.
     private func command(_ fields: [String: Any], retryTransport: Bool = false,
                          done: @escaping (Result<MacReply, Error>) -> Void) {
+        guard !isStopped else { return }
         var payload = fields
         payload["version"] = 1
         payload["connection"] = connection
+        let directory = dataDirectory
         queue.async { [backend] in
+            guard !self.isStopped else { return }
             let result = Result { () throws -> MacReply in
                 let data = try JSONSerialization.data(withJSONObject: payload)
                 let wire = String(decoding: data, as: UTF8.self)
                 do {
                     return try decodeReply(backend.command(wire))
-                } catch where retryTransport {
+                } catch where retryTransport && !self.isStopped {
                     // Only for commands that Go can deduplicate. Retrying here
                     // keeps a later editor checkpoint behind this exact payload.
                     return try decodeReply(backend.command(wire))
                 }
             }
-            DispatchQueue.main.async { done(result) }
+            if case .success(let reply) = result, reply.error == nil, reply.response?.files?.isStream == true,
+               let id = reply.fileId, !id.isEmpty, let bridge = backend.fileStreams {
+                let stream = MacFileStream(bridge, id: id, directory: directory)
+                self.lifecycleLock.withLock {
+                    if self.fileStreams[id] == nil { self.fileStreams[id] = stream }
+                }
+            }
+            DispatchQueue.main.async {
+                guard !self.isStopped else { return }
+                done(result)
+            }
         }
     }
 
@@ -831,7 +877,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Runs the request kept while busy, once nothing else is running.
     private func runWaiting() {
-        guard !busy else { return }
+        guard !isStopped, !busy else { return }
         if windowClosed { NSApp.terminate(nil); return }
         for session in retiredSheets { close(session) }
         retiredSheets.removeAll()
@@ -1637,7 +1683,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         pane.dropView.onPerformDrop = { sender in resolve()?.performFileDrop(sender, in: column) == true }
     }
 
+    @objc private func updateFileDropModalState() {
+        // AppKit updates windows in both the normal and application-modal event loops.
+        let blocked = NSApp.modalWindow != nil
+        guard blocked != dropBlockedByModal else { return }
+        dropBlockedByModal = blocked
+        syncFileDropTargets()
+    }
+
     private func frontDropColumn() -> MacColumn? {
+        guard !isStopped, NSApp.modalWindow == nil else { return nil }
         if let sheetWindow {
             guard sheetWindow.attachedSheet == nil, !sheetWindow.isMiniaturized,
                   sheetWindow.sheetParent?.attachedSheet === sheetWindow else { return nil }
@@ -1657,7 +1712,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func syncFileDropTargets() {
         guard window != nil else { return }
-        let front = busy || filePanel.isBusy ? nil : frontDropColumn()
+        setFileDropTargets(front: busy || filePanel.isBusy ? nil : frontDropColumn())
+    }
+
+    private func setFileDropTargets(front: MacColumn?) {
         content.dropView.setDropEnabled(front == .content && currentDropTarget(for: .content) != nil)
         detail.dropView.setDropEnabled(front == .detail && currentDropTarget(for: .detail) != nil)
         for (index, layer) in sheets.enumerated() {
@@ -1667,15 +1725,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func canAcceptFileDrop(_ sender: NSDraggingInfo, in column: MacColumn) -> Bool {
-        guard !busy, !filePanel.isBusy, let target = currentDropTarget(for: column) else { return false }
-        return MacFileDrop.singleFileURL(from: sender.draggingPasteboard, suffixes: target.extensions,
-                                         maxBytes: target.maxBytes) != nil
+        guard !busy, !filePanel.isBusy, currentDropTarget(for: column) != nil else { return false }
+        return MacFileDrop.singleFileURL(from: sender.draggingPasteboard) != nil
     }
 
     private func performFileDrop(_ sender: NSDraggingInfo, in column: MacColumn) -> Bool {
         guard !busy, !filePanel.isBusy, let target = currentDropTarget(for: column),
-              let url = MacFileDrop.singleFileURL(from: sender.draggingPasteboard, suffixes: target.extensions,
-                                                  maxBytes: target.maxBytes) else { return false }
+              let url = MacFileDrop.singleFileURL(from: sender.draggingPasteboard) else { return false }
         startFileDrop(target, url: url)
         return true
     }
@@ -1720,13 +1776,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func streamDroppedFile(_ files: MacFiles, id: String, drop: MacPendingDrop,
                                    session: MacSession, column: MacColumn, values: [String: String]) {
-        let stream = backend.fileStreams.map { MacFileStream($0, id: id, directory: dataDirectory) }
+        let stream = lifecycleLock.withLock { fileStreams[id] }
         let settle = { (outcome: MacFileOutcome) in
             session.checkpoint?.cancel()
             session.checkpoint = nil
             let finalOutcome: MacFileOutcome = (outcome == .imported && session.revision != drop.target.revision) ? .cancelled : outcome
             let submitted = session.isForm ? values.merging(session.values) { $1 } : values
-            self.fileResult(finalOutcome, id: id, session: session, column: column, values: submitted, stream: stream)
+            self.fileResult(finalOutcome, id: id, session: session, column: column, values: submitted)
         }
         guard case .streamPick(let pick) = files else {
             return settle(files.isStream ? .failed : .unsupported)
@@ -1738,12 +1794,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func showFile(_ files: MacFiles, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
-        let stream = files.isStream ? backend.fileStreams.map { MacFileStream($0, id: id, directory: dataDirectory) } : nil
+        let stream = lifecycleLock.withLock { fileStreams[id] }
         let settle = { (outcome: MacFileOutcome) in
             session.checkpoint?.cancel()
             session.checkpoint = nil
             let submitted = session.isForm ? values.merging(session.values) { $1 } : values
-            self.fileResult(outcome, id: id, session: session, column: column, values: submitted, stream: stream)
+            self.fileResult(outcome, id: id, session: session, column: column, values: submitted)
         }
         guard !windowClosed, self.session(column) === session else { return settle(.cancelled) }
         let owner = column == .sheet ? sheetWindow : window
@@ -1751,11 +1807,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func fileResult(_ outcome: MacFileOutcome, id: String, session: MacSession, column: MacColumn,
-                            values: [String: String], stream: MacFileStream? = nil) {
+                            values: [String: String]) {
+        guard !isStopped else { return }
         let request = UUID().uuidString
         send(session, "file-result", extra: ["requestId": request, "fileId": id,
                                              "fileResult": outcome.wire, "values": values]) { result in
-            defer { stream?.discard() }
+            let stream = self.lifecycleLock.withLock { self.fileStreams.removeValue(forKey: id) }
+            stream?.discard()
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
                 if outcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the
@@ -2012,7 +2070,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             alert.beginSheetModal(for: alertWindow) { _ in self.syncFileDropTargets() }
             syncFileDropTargets()
         } else {
+            if window != nil { setFileDropTargets(front: nil) }
             alert.runModal()
+            syncFileDropTargets()
         }
     }
 

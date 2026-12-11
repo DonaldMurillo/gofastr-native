@@ -12,15 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
-- The macOS AppKit renderer (`render/macos`) now advertises `drop` alongside
-  `stream` under `files/v1` when the file stream bridge is configured (with
-  clean downgrade to `stream` on older Go runtimes). Screens that declare
-  `Screen.FileDropAction` accept single local regular file drops onto the
-  active front pane or modal sheet, reject multi-file drops, directories,
-  symlinks, Finder aliases, special files, disallowed extensions, oversized
-  files, and drops blocked by busy state or modal sheets/alerts, and stream
-  accepted files through the cancellable `macfilebind` pipeline while
-  preserving unsaved drafts. See [typed file services](docs/files-services.md#stream-a-file)
+- The macOS AppKit renderer (`render/macos`) advertises `drop` alongside
+  `stream` under `files/v1` when the file stream bridge is configured.
+  Screens that declare `Screen.FileDropAction` accept a single local file
+  on the front pane or app sheet after both operations are negotiated.
+  Hover checks the drag payload and pane eligibility, and the cancellable
+  copy validates and streams the file off the UI thread. Application-modal
+  windows block admission, and stopping the renderer releases outstanding
+  transfer tickets. See [typed file services](docs/files-services.md#stream-a-file)
   and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

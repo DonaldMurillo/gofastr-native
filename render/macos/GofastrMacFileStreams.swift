@@ -209,7 +209,6 @@ final class MacFileStreamTask {
 
     func cancelForStop() {
         cancel()
-        stream.discard()
         if let picker { picker.sheetParent?.endSheet(picker, returnCode: .cancel) }
         if let progress { progress.sheetParent?.endSheet(progress, returnCode: .cancel) }
     }

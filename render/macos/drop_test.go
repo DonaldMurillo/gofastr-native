@@ -114,15 +114,18 @@ func checkFileDropPolicy(in dir: URL) throws {
     let singlePB = dropPasteboard(urls: [valid])
     defer { singlePB.releaseGlobally() }
     expect(MacFileDrop.singleFileURL(from: singlePB)?.path == valid.path, "single regular file URL accepted")
-    expect(MacFileDrop.singleFileURL(from: singlePB, suffixes: [".txt"], maxBytes: 64) != nil, "matching extension and size accepted")
-    expect(MacFileDrop.singleFileURL(from: singlePB, suffixes: [".md"], maxBytes: 64) == nil, "disallowed extension rejected")
-    expect(MacFileDrop.singleFileURL(from: singlePB, suffixes: [".txt"], maxBytes: 4) == nil, "oversized file rejected")
+    expect((try? MacFileDrop.validatedURL(valid, suffixes: [".txt"], maxBytes: 64)) == valid, "matching extension and size accepted")
+    expect((try? MacFileDrop.validatedURL(valid, suffixes: [".md"], maxBytes: 64)) == nil, "disallowed extension rejected")
+    expect((try? MacFileDrop.validatedURL(valid, suffixes: [".txt"], maxBytes: 4)) == nil, "oversized file rejected")
 
     // File-reference URLs from Finder resolve to the regular file.
     if let refURL = (valid as NSURL).fileReferenceURL() {
         let refPB = dropPasteboard(items: [(.fileURL, refURL.absoluteString)])
         defer { refPB.releaseGlobally() }
-        expect(MacFileDrop.singleFileURL(from: refPB) != nil, "Finder file-reference URL accepted")
+        let source = MacFileDrop.singleFileURL(from: refPB)!
+        expect(source.absoluteString == refURL.absoluteString, "hover keeps the Finder file reference unresolved")
+        let resolved = try MacFileDrop.validatedURL(source, suffixes: [], maxBytes: 64)
+        expect(resolved.resolvingSymlinksInPath() == valid.resolvingSymlinksInPath(), "file reference resolves during validation")
     }
 
     let multiPB = dropPasteboard(urls: [valid, other])
@@ -148,7 +151,8 @@ func checkFileDropPolicy(in dir: URL) throws {
     for (label, rejected) in [("directory", subdir), ("symlink", link), ("Finder alias", alias), ("FIFO", pipe)] {
         let pb = dropPasteboard(urls: [rejected])
         defer { pb.releaseGlobally() }
-        expect(MacFileDrop.singleFileURL(from: pb) == nil, label + " rejected by drop validation")
+        let source = MacFileDrop.singleFileURL(from: pb)!
+        expect((try? MacFileDrop.validatedURL(source, suffixes: [], maxBytes: 64)) == nil, label + " rejected by drop validation")
     }
 
     // Screen FileDropAction target decoding and commit rejection.
@@ -173,10 +177,6 @@ func checkFileDropWiring(in dir: URL) throws {
     try Data("nope".utf8).write(to: badExtFile)
     let hugeFile = dir.appendingPathComponent("Oversized.txt")
     try Data(repeating: 0x41, count: 100 << 10).write(to: hugeFile)
-    let subdir = dir.appendingPathComponent("DropFolder", isDirectory: true)
-    try FileManager.default.createDirectory(at: subdir, withIntermediateDirectories: true)
-    let symlink = dir.appendingPathComponent("DropLink.txt")
-    try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: validFile)
 
     let chunkSize = 32 << 10
     let interrupted = DispatchSemaphore(value: 0)
@@ -278,7 +278,20 @@ func checkFileDropWiring(in dir: URL) throws {
         }
     }, fileStreams: streams)
 
-    let renderer = GofastrMacRenderer(backend: backend)
+    let validationStarted = DispatchGroup()
+    validationStarted.enter()
+    let resumeValidation = DispatchSemaphore(value: 0)
+    var stallFirstLookup = true
+    let filePanel = MacFilePanel(validateDrop: { url, suffixes, limit in
+        expect(!Thread.isMainThread, "file metadata is checked on the worker")
+        if stallFirstLookup {
+            stallFirstLookup = false
+            validationStarted.leave()
+            expect(resumeValidation.wait(timeout: .now() + 5) == .success, "UI releases the stalled lookup")
+        }
+        return try MacFileDrop.validatedURL(url, suffixes: suffixes, maxBytes: limit)
+    })
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: filePanel)
     renderer.start(directory: dir.path, title: "Drop Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer {
@@ -319,11 +332,9 @@ func checkFileDropWiring(in dir: URL) throws {
     let restoredRoot = try decodeReply(#"{"version":1,"instance":"root-1","screen":"# + rootScreen + "}").screen!
     contentPane.show(MacSession(instance: "root-1", screen: restoredRoot, editor: nil))
 
-    // 2. Reject invalid payloads without dispatching any Go action.
+    // 2. Reject malformed payloads without dispatching any Go action.
     for (label, pb) in [
         ("multi-file", dropPasteboard(urls: [validFile, badExtFile])),
-        ("directory", dropPasteboard(urls: [subdir])),
-        ("symlink", dropPasteboard(urls: [symlink])),
         ("non-file URL", dropPasteboard(items: [(.fileURL, "https://example.com/a.txt")])),
     ] {
         defer { pb.releaseGlobally() }
@@ -338,6 +349,13 @@ func checkFileDropWiring(in dir: URL) throws {
     expect(contentPane.dropView.draggingEntered(validDrag) == .copy, "valid drag ready to drop")
     expect(contentPane.dropView.performDragOperation(validDrag), "valid drop accepted")
     expect(!contentPane.dropView.isDropHighlighted, "highlight cleared on performDragOperation")
+    awaitUI("file metadata lookup is stalled") { validationStarted.wait(timeout: .now()) == .success }
+    var uiUpdated = false
+    DispatchQueue.main.async { uiUpdated = true }
+    awaitUI("AppKit remains responsive while the file lookup is stalled") { uiUpdated }
+    expect(host.attachedSheet != nil && !contentPane.dropView.isDropRegistered, "stalled lookup has a cancellable sheet")
+    expect(streamLock.withLock { beginCount == 0 }, "metadata is checked before opening the transfer")
+    resumeValidation.signal()
     awaitUI("drop-1 completed and settled") {
         log.matching("file-result").contains { $0["fileId"] as? String == "drop-1" } &&
             host.attachedSheet == nil && contentPane.dropView.isDropRegistered
@@ -467,7 +485,7 @@ func checkFileDropWiring(in dir: URL) throws {
         let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
         closeLog.record(input)
         switch input["kind"] as? String {
-        case "hello": return #"{"version":1,"connection":"close-drop"}"#
+        case "hello": return #"{"version":1,"connection":"close-drop","contract":{"capabilities":{"files/v1":"available"},"operations":{"files/v1":["stream","drop"]}}}"#
         case "open": return #"{"version":1,"instance":"close-root","screen":"# + rootScreen + #","editor":"# + draft + "}"
         case "action": return #"{"version":1,"response":{"version":1}}"#
         case "complete":
@@ -517,7 +535,7 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
     )
     let rootScreen = #"{"route":"/","title":"Legacy","fileDropAction":"import","actions":[{"id":"import","label":"Import"}],"text":"Legacy host."}"#
 
-    for mode in ["protocol-error", "invalid-command", "contract-omitted"] {
+    for mode in ["protocol-error", "invalid-command", "stream-only", "contract-omitted"] {
         let log = FileWireLog()
         let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
             let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
@@ -531,10 +549,14 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
                 if mode == "invalid-command", ops?.contains("drop") == true {
                     throw MacFailure(message: "nativeui: invalid command")
                 }
-                if mode == "contract-omitted" {
+                if mode == "stream-only" {
                     return #"{"version":1,"connection":"legacy-conn","contract":{"version":1,"renderer":"appkit","capabilities":{"files/v1":"available"},"operations":{"files/v1":["stream"]}}}"#
                 }
-                expect(ops == ["stream"], "downgraded hello advertises stream only for " + mode)
+                if mode == "contract-omitted" {
+                    expect(ops == ["stream", "drop"], "legacy peer accepted the original hello")
+                } else {
+                    expect(ops == ["stream"], "downgraded hello advertises stream only for " + mode)
+                }
                 return #"{"version":1,"connection":"legacy-conn"}"#
             case "open":
                 return #"{"version":1,"instance":"legacy-1","screen":"# + rootScreen + "}"
@@ -550,7 +572,7 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
         let split = host.contentViewController as! NSSplitViewController
         let contentPane = split.splitViewItems[1].viewController as! MacPaneController
         awaitUI("legacy root opened for " + mode) { contentPane.screen?.route == "/" }
-        let expectedHellos = mode == "contract-omitted" ? 1 : 2
+        let expectedHellos = ["stream-only", "contract-omitted"].contains(mode) ? 1 : 2
         expect(log.matching("hello").count == expectedHellos, "hello count for " + mode)
         let pb = dropPasteboard(urls: [validFile])
         defer { pb.releaseGlobally() }
@@ -644,11 +666,16 @@ func containsText(_ view: NSView, _ text: String) -> Bool {
 }
 
 let args = CommandLine.arguments
-expect(args.count == 5, "expected dataDir, validPath, badExtPath, oversizedPath")
+expect(args.count == 6, "expected dataDir, validPath, badExtPath, oversizedPath, scenario")
 let dataDir = args[1]
 let validURL = URL(fileURLWithPath: args[2])
 let badExtURL = URL(fileURLWithPath: args[3])
 let oversizedURL = URL(fileURLWithPath: args[4])
+let scenario = args[5]
+let admissionReplied = DispatchSemaphore(value: 0)
+let resumeAdmission = DispatchSemaphore(value: 0)
+let copyBlocked = DispatchSemaphore(value: 0)
+let resumeCopy = DispatchSemaphore(value: 0)
 
 let rpc = RuntimeRPC()
 
@@ -660,6 +687,10 @@ func makeBackend(legacyRejectDrop: Bool) -> GofastrMacBackend {
         },
         writeImport: { id, data in
             _ = try rpc.call(["op": "writeImport", "id": id, "data": data.base64EncodedString()])
+            if scenario == "stop-copy" {
+                copyBlocked.signal()
+                expect(resumeCopy.wait(timeout: .now() + 5) == .success, "stop unblocks the copy")
+            }
         },
         finishImport: { id in
             _ = try rpc.call(["op": "finishImport", "id": id])
@@ -670,6 +701,7 @@ func makeBackend(legacyRejectDrop: Bool) -> GofastrMacBackend {
         },
         cancel: { id in
             _ = try? rpc.call(["op": "cancel", "id": id])
+            if scenario == "stop-copy" { resumeCopy.signal() }
         },
         release: { id in
             _ = try? rpc.call(["op": "release", "id": id])
@@ -677,18 +709,30 @@ func makeBackend(legacyRejectDrop: Bool) -> GofastrMacBackend {
     )
     return GofastrMacBackend(
         start: { _ in },
-        stop: {},
+        stop: { _ = try rpc.call(["op": "stop"]) },
         root: { "/" },
         command: { payload in
             let res = try rpc.call(["op": "command", "payload": payload, "legacyRejectDrop": legacyRejectDrop])
-            return res["reply"] as! String
+            let reply = res["reply"] as! String
+            if scenario == "stop-admission", try decodeReply(reply).fileId != nil {
+                admissionReplied.signal()
+                expect(resumeAdmission.wait(timeout: .now() + 5) == .success, "stop drains the admission reply")
+            }
+            return reply
         },
         fileStreams: streams
     )
 }
 
-// Phase 1: Full end-to-end drop against real nativeui.NewRuntime + macfilebind.
-do {
+if scenario == "round-trip" {
+    try checkRoundTrip()
+    try checkLegacyRuntime()
+} else {
+    try checkAdmissionAndStop()
+}
+_ = try rpc.call(["op": "done"])
+
+func checkRoundTrip() throws {
     let renderer = GofastrMacRenderer(backend: makeBackend(legacyRejectDrop: false))
     renderer.start(directory: dataDir, title: "Runtime Drop")
     let host = NSApp.windows.first { $0.delegate === renderer }!
@@ -727,8 +771,8 @@ do {
     }
 }
 
-// Phase 2: Legacy runtime rejects "drop", renderer downgrades cleanly to ["stream"].
-do {
+// Legacy runtime rejects "drop", so the renderer downgrades to ["stream"].
+func checkLegacyRuntime() throws {
     let renderer = GofastrMacRenderer(backend: makeBackend(legacyRejectDrop: true))
     renderer.start(directory: dataDir, title: "Legacy Runtime Drop")
     let host = NSApp.windows.first { $0.delegate === renderer }!
@@ -745,12 +789,97 @@ do {
     expect(!contentPane.dropView.performDragOperation(validDrag), "legacy downgrade rejects drop")
 }
 
-_ = try rpc.call(["op": "done"])
+func checkAdmissionAndStop() throws {
+    let filePanel = MacFilePanel()
+    let renderer = GofastrMacRenderer(backend: makeBackend(legacyRejectDrop: false), filePanel: filePanel)
+    renderer.start(directory: dataDir, title: "Drop Admission")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer { host.orderOut(nil); renderer.stop() }
+    let split = host.contentViewController as! NSSplitViewController
+    let pane = split.splitViewItems[1].viewController as! MacPaneController
+    let view = pane.dropView
+    awaitUI("root opened") { pane.screen?.route == "/" }
+    let pb = makePB(validURL)
+    defer { pb.releaseGlobally() }
+    let drag = DriverDraggingInfo(pasteboard: pb, window: host)
+
+    switch scenario {
+    case "missing-contract":
+        expect(!view.isDropRegistered, "hello without a contract leaves drops unregistered")
+        expect(view.draggingEntered(drag) == [], "hello without a contract refuses hover")
+        expect(!view.performDragOperation(drag), "hello without a contract refuses drop")
+    case "hover":
+        let unavailablePB = makePB(validURL.deletingLastPathComponent().appendingPathComponent("unavailable.txt"))
+        defer { unavailablePB.releaseGlobally() }
+        let unavailableDrag = DriverDraggingInfo(pasteboard: unavailablePB, window: host)
+        expect(view.draggingEntered(unavailableDrag) == .copy, "hover admits a local file URL without checking its path")
+        expect(view.draggingUpdated(unavailableDrag) == .copy, "drag update leaves path lookup to the worker")
+        expect(view.prepareForDragOperation(unavailableDrag), "drag preparation leaves path lookup to the worker")
+        expect(view.performDragOperation(unavailableDrag), "drop starts asynchronous path validation")
+        awaitUI("unavailable path settles without opening a stream") {
+            containsText(host.contentView!, "File access is unavailable") && view.isDropRegistered
+        }
+    case "modal":
+        let modal = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+                            backing: .buffered, defer: false)
+        let session = NSApp.beginModalSession(for: modal)
+        expect(NSApp.modalWindow === modal && host.attachedSheet == nil, "standalone application-modal window is active")
+        expect(view.draggingEntered(drag) == [], "application-modal window refuses hover")
+        expect(!view.prepareForDragOperation(drag), "application-modal window refuses preparation")
+        expect(!view.performDragOperation(drag), "application-modal window refuses final admission")
+        NSApp.updateWindows()
+        awaitUI("application-modal window unregisters the pane") { !view.isDropRegistered }
+        NSApp.endModalSession(session)
+        modal.orderOut(nil)
+        host.makeKeyAndOrderFront(nil)
+        NSApp.updateWindows()
+        awaitUI("dismissing the modal restores registration") { view.isDropRegistered }
+        renderer.stop()
+        expect(!view.isDropRegistered, "stop unregisters an idle pane")
+    case "stop-admission":
+        expect(view.performDragOperation(drag), "admission starts")
+        var replied = false
+        awaitUI("Go issued a transfer ticket") {
+            if !replied { replied = admissionReplied.wait(timeout: .now()) == .success }
+            return replied
+        }
+        // Leave the reply queued for AppKit until synchronous stop returns.
+        resumeAdmission.signal()
+        renderer.stop()
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        awaitUI("main queue drained the admission reply") { drained }
+        expect(host.attachedSheet == nil, "late admission reply cannot open a copy sheet")
+        expect(!view.isDropRegistered && !view.performDragOperation(drag), "stopped renderer refuses further drops")
+    case "stop-copy":
+        expect(view.performDragOperation(drag), "copy starts")
+        var blocked = false
+        awaitUI("a chunk was written to the Go ticket") {
+            if !blocked { blocked = copyBlocked.wait(timeout: .now()) == .success }
+            return blocked
+        }
+        let stopped = DispatchGroup()
+        stopped.enter()
+        DispatchQueue.global().async { renderer.stop(); stopped.leave() }
+        awaitUI("off-main stop returns") { stopped.wait(timeout: .now()) == .success }
+        expect(host.attachedSheet == nil, "off-main stop dismisses the copy sheet")
+        awaitUI("cancel unblocks the worker and clears the transfer") { !filePanel.isBusy }
+        expect(!view.isDropRegistered && !view.performDragOperation(drag), "stopped renderer refuses further drops")
+    default:
+        expect(false, "unknown admission scenario")
+    }
+}
 `
 
 func TestFileDropRoundTripWithRuntime(t *testing.T) {
 	exe := compileMacSwift(t, runtimeDropDriver)
+	for _, scenario := range []string{"round-trip", "missing-contract", "hover", "modal", "stop-admission", "stop-copy"} {
+		t.Run(scenario, func(t *testing.T) { testFileDropWithRuntime(t, exe, scenario) })
+	}
+}
 
+func testFileDropWithRuntime(t *testing.T, exe, scenario string) {
+	t.Helper()
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -846,7 +975,7 @@ func TestFileDropRoundTripWithRuntime(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, dataDir, validPath, badExtPath, oversizedPath)
+	cmd := exec.CommandContext(ctx, exe, dataDir, validPath, badExtPath, oversizedPath, scenario)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -874,6 +1003,9 @@ func TestFileDropRoundTripWithRuntime(t *testing.T) {
 	}
 
 	doneReceived := false
+	stopped := false
+	tickets := make(map[string]int)
+	var actions, results, cancels, finishes, stops int
 	for scanner.Scan() {
 		var req struct {
 			Op               string `json:"op"`
@@ -890,9 +1022,21 @@ func TestFileDropRoundTripWithRuntime(t *testing.T) {
 		}
 		switch req.Op {
 		case "command":
+			var parsed nativeui.Command
+			if err := json.Unmarshal([]byte(req.Payload), &parsed); err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "round-trip" && stopped {
+				t.Errorf("command %q reached stopped backend", parsed.Kind)
+			}
+			switch parsed.Kind {
+			case "action":
+				actions++
+			case "file-result":
+				results++
+			}
 			if req.LegacyRejectDrop {
-				var parsed nativeui.Command
-				if err := json.Unmarshal([]byte(req.Payload), &parsed); err == nil && parsed.Kind == "hello" && parsed.Hello != nil {
+				if parsed.Kind == "hello" && parsed.Hello != nil {
 					for _, op := range parsed.Hello.Operations[nativeui.CapabilityFiles] {
 						if op == nativeui.FileDropOperation {
 							mu.Lock()
@@ -911,6 +1055,24 @@ func TestFileDropRoundTripWithRuntime(t *testing.T) {
 			if err != nil {
 				writeResp(map[string]any{"ok": false, "error": err.Error()})
 			} else {
+				var decoded nativeui.Reply
+				if err := json.Unmarshal([]byte(reply), &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if decoded.FileID != "" {
+					if _, exists := tickets[decoded.FileID]; !exists {
+						tickets[decoded.FileID] = 0
+						t.Cleanup(func() { macfilebind.Release(decoded.FileID) })
+					}
+				}
+				if scenario == "missing-contract" && parsed.Kind == "hello" {
+					decoded.Contract = nil
+					data, err := json.Marshal(decoded)
+					if err != nil {
+						t.Fatal(err)
+					}
+					reply = string(data)
+				}
 				writeResp(map[string]any{"ok": true, "reply": reply})
 			}
 		case "beginImport":
@@ -932,6 +1094,7 @@ func TestFileDropRoundTripWithRuntime(t *testing.T) {
 				writeResp(map[string]any{"ok": true})
 			}
 		case "finishImport":
+			finishes++
 			if err := macfilebind.FinishImport(req.ID); err != nil {
 				writeResp(map[string]any{"ok": false, "error": err.Error()})
 			} else {
@@ -944,10 +1107,22 @@ func TestFileDropRoundTripWithRuntime(t *testing.T) {
 				writeResp(map[string]any{"ok": true})
 			}
 		case "cancel":
+			cancels++
 			macfilebind.Cancel(req.ID)
 			writeResp(map[string]any{"ok": true})
 		case "release":
+			if _, exists := tickets[req.ID]; !exists {
+				t.Errorf("release for an unknown ticket")
+			}
+			if scenario != "round-trip" && stopped {
+				t.Error("ticket released after backend stop")
+			}
+			tickets[req.ID]++
 			macfilebind.Release(req.ID)
+			writeResp(map[string]any{"ok": true})
+		case "stop":
+			stops++
+			stopped = true
 			writeResp(map[string]any{"ok": true})
 		case "done":
 			doneReceived = true
@@ -965,6 +1140,33 @@ finished:
 	}
 	if !doneReceived {
 		t.Fatalf("driver stopped before done\nstderr:\n%s", stderr.String())
+	}
+
+	for id, releases := range tickets {
+		if releases != 1 {
+			t.Errorf("ticket %s released %d times, want one", id, releases)
+		}
+	}
+	if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary files left in dataDir: %v, %v", entries, err)
+	}
+	if scenario != "round-trip" {
+		wantActions, wantTickets, wantResults, wantBegin, wantCancel := 0, 0, 0, 0, 0
+		switch scenario {
+		case "hover":
+			wantActions, wantTickets, wantResults = 1, 1, 1
+		case "stop-admission":
+			wantActions, wantTickets = 1, 1
+		case "stop-copy":
+			wantActions, wantTickets, wantBegin, wantCancel = 1, 1, 1, 1
+		}
+		if actions != wantActions || len(tickets) != wantTickets || results != wantResults ||
+			beginImportCnt != wantBegin || cancels != wantCancel || finishes != 0 || importedCount != 0 || stops != 1 {
+			t.Fatalf("%s: actions/tickets/results/begins/cancels/finishes/imports/stops = %d/%d/%d/%d/%d/%d/%d/%d, want %d/%d/%d/%d/%d/0/0/1",
+				scenario, actions, len(tickets), results, beginImportCnt, cancels, finishes, importedCount, stops,
+				wantActions, wantTickets, wantResults, wantBegin, wantCancel)
+		}
+		return
 	}
 
 	mu.Lock()
@@ -986,8 +1188,5 @@ finished:
 	}
 	if !legacyDowngrade {
 		t.Fatal("legacy downgrade path did not execute")
-	}
-	if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
-		t.Fatalf("temporary files left in dataDir: %v, %v", entries, err)
 	}
 }

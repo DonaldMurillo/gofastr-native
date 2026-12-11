@@ -108,14 +108,20 @@ window or sheet owns both the chooser and the copy dialog. Use Cancel in
 the copy dialog to stop the transfer. AppKit cancels if the owner closes or
 the owning sheet ends before the export starts its final rename. Open
 rechecks the selected file's extension and byte limit before streaming it.
-On AppKit, a pane or modal sheet whose screen sets `Screen.FileDropAction`
-also accepts a single local regular file drop through `NSDraggingDestination`.
-AppKit rejects multi-file drags, non-file URLs, directories, symlinks, Finder
-aliases, special files, disallowed extensions, oversized files, and drags
-while busy or covered by a modal sheet or alert. It verifies the front pane
-and editor revision before opening the chunked stream, keeps the cancellable
-copy sheet attached to the owning window or sheet, and preserves the live
-editor draft on success, cancellation, or rejection.
+On AppKit, a pane or app sheet whose screen sets `Screen.FileDropAction`
+accepts a single local file drop when the renderer and runtime have negotiated
+both `stream` and `drop` under `files/v1`. Drop admission requires the
+front pane and its current editor revision. It is blocked while busy or
+while an alert sheet or standalone application-modal window covers the pane.
+Drag hover checks only the pasteboard payload and pane eligibility. After
+a drop, the worker resolves Finder file references and checks for a regular
+file, rejecting directories, symlinks, Finder aliases, special files,
+disallowed extensions, and oversized files. The worker checks the opened
+file descriptor again before streaming. The owning window or sheet holds
+the cancellable copy sheet, and the live editor draft is preserved on
+success, cancellation, or rejection. Stopping the renderer disables drops,
+cancels an active copy, and releases outstanding stream tickets before
+backend shutdown.
 Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy

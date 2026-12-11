@@ -8,20 +8,6 @@ struct MacFileDropTarget: Equatable {
     let revision: Int
     let actionID: String
     let actionLabel: String
-    let extensions: [String]
-    let maxBytes: Int64?
-
-    init(column: MacColumn, instance: String, route: String, revision: Int, actionID: String, actionLabel: String,
-         extensions: [String] = [], maxBytes: Int64? = nil) {
-        self.column = column
-        self.instance = instance
-        self.route = route
-        self.revision = revision
-        self.actionID = actionID
-        self.actionLabel = actionLabel
-        self.extensions = extensions
-        self.maxBytes = maxBytes
-    }
 }
 
 struct MacPendingDrop {
@@ -47,10 +33,8 @@ func macFileDropTarget(for session: MacSession, in column: MacColumn) -> MacFile
 }
 
 func macContractSupportsFileDrop(_ contract: MacContract?, advertised: Bool) -> Bool {
-    guard advertised else { return false }
-    guard let contract else { return true }
-    guard contract.capabilities?["files/v1"] == "available",
-          let operations = contract.operations?["files/v1"] else {
+    guard advertised, contract?.capabilities?["files/v1"] == "available",
+          let operations = contract?.operations?["files/v1"] else {
         return false
     }
     return operations.contains("stream") && operations.contains("drop")
@@ -66,41 +50,35 @@ func macShouldDowngradeFileDrop(_ result: Result<MacReply, Error>) -> Bool {
     }
 }
 
-/// Validates a single dragged local regular file without following symlinks.
 enum MacFileDrop {
-    /// Extracts exactly one local `file://` URL from a dragging pasteboard.
-    /// Rejects multi-item drags, non-file URLs, directories, symlinks, Finder
-    /// aliases, and special files (pipes, sockets, devices).
-    static func singleFileURL(from pasteboard: NSPasteboard, suffixes: [String] = [], maxBytes: Int64? = nil) -> URL? {
+    /// Reads the drag payload without resolving file references or inspecting the file.
+    static func singleFileURL(from pasteboard: NSPasteboard) -> URL? {
         guard let items = pasteboard.pasteboardItems, items.count == 1,
               let raw = items[0].string(forType: .fileURL),
-              let parsed = URL(string: raw), parsed.isFileURL else {
+              let parts = URLComponents(string: raw), parts.scheme?.lowercased() == "file",
+              parts.percentEncodedPath.hasPrefix("/"),
+              let url = parts.url else {
             return nil
         }
-        let nsURL = parsed as NSURL
-        let url: URL
-        if nsURL.isFileReferenceURL() {
-            guard let pathURL = nsURL.filePathURL else { return nil }
-            url = pathURL
-        } else {
-            url = parsed
-        }
-        guard url.isFileURL, !url.path.isEmpty else { return nil }
-        if let host = url.host, !host.isEmpty, host != "localhost" {
-            return nil
-        }
-        guard (try? validate(url, suffixes: suffixes, maxBytes: maxBytes)) != nil else {
+        if let host = parts.host, !host.isEmpty, host.lowercased() != "localhost" {
             return nil
         }
         return url
     }
 
-    /// Validates that `url` refers to a local regular file (not a directory,
-    /// symlink, Finder alias, package, pipe, socket, or device), satisfies any
-    /// declared extension filter, and fits within `maxBytes` when specified.
-    static func validate(_ url: URL, suffixes: [String] = [], maxBytes: Int64? = nil) throws {
-        guard url.isFileURL, !url.path.isEmpty else { throw MacFileAccess.Failure.invalid }
-        if let host = url.host, !host.isEmpty, host != "localhost" {
+    /// Resolves Finder file references and checks metadata on the file worker.
+    /// The stream checks the opened descriptor again before reading.
+    static func validatedURL(_ source: URL, suffixes: [String], maxBytes: Int64) throws -> URL {
+        let reference = source as NSURL
+        let url: URL
+        if reference.isFileReferenceURL() {
+            guard let pathURL = reference.filePathURL else { throw MacFileAccess.Failure.unsupported }
+            url = pathURL
+        } else {
+            url = source
+        }
+        guard url.isFileURL, !url.path.isEmpty, maxBytes > 0 else { throw MacFileAccess.Failure.invalid }
+        if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
             throw MacFileAccess.Failure.unsupported
         }
         let name = url.lastPathComponent
@@ -111,12 +89,6 @@ enum MacFileDrop {
                 throw MacFileAccess.Failure.unsupported
             }
         }
-        if let limit = maxBytes, limit <= 0 {
-            throw MacFileAccess.Failure.invalid
-        }
-
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
         // lstat inspects the path itself without following symlinks.
         var info = stat()
@@ -140,9 +112,8 @@ enum MacFileDrop {
               values.isPackage != true else {
             throw MacFileAccess.Failure.unsupported
         }
-        if let limit = maxBytes, info.st_size > limit {
-            throw MacFileAccess.Failure.tooLarge
-        }
+        guard info.st_size <= maxBytes else { throw MacFileAccess.Failure.tooLarge }
+        return url
     }
 }
 
