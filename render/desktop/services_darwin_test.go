@@ -137,6 +137,18 @@ func TestDarwinMacServiceClipboardNeverInfersPasteboardType(t *testing.T) {
 			t.Fatalf("plain-text read after writing %q: %+v", text, got)
 		}
 	}
+
+	if got := write(""); got.Status != nativeui.EffectCompleted {
+		t.Fatalf("clear did not complete: %s", got.Status)
+	}
+	items := board.Send(objc.RegisterName("pasteboardItems"))
+	if count := objc.Send[uint](items, selCount); count != 0 {
+		t.Fatalf("clear left %d pasteboard items", count)
+	}
+	if got := read(); got.Status != nativeui.EffectFailed || got.Clipboard != nil {
+		t.Fatalf("clear left readable clipboard text: status=%s, payload=%t", got.Status, got.Clipboard != nil)
+	}
+
 	externalText := strings.Repeat("é", sharing.MaxTextBytes/2)
 	for _, text := range []string{externalText, externalText + "a"} {
 		board.Send(objc.RegisterName("clearContents"))
@@ -151,16 +163,5 @@ func TestDarwinMacServiceClipboardNeverInfersPasteboardType(t *testing.T) {
 		} else if got.Status != nativeui.EffectFailed || got.Clipboard != nil {
 			t.Fatalf("read above the byte limit: status=%s, payload=%t", got.Status, got.Clipboard != nil)
 		}
-	}
-
-	if got := write(""); got.Status != nativeui.EffectCompleted {
-		t.Fatalf("clear did not complete: %s", got.Status)
-	}
-	items := board.Send(objc.RegisterName("pasteboardItems"))
-	if count := objc.Send[uint](items, selCount); count != 0 {
-		t.Fatalf("clear left %d pasteboard items", count)
-	}
-	if got := read(); got.Status != nativeui.EffectFailed || got.Clipboard != nil {
-		t.Fatalf("clear left readable clipboard text: status=%s, payload=%t", got.Status, got.Clipboard != nil)
 	}
 }

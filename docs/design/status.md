@@ -2053,7 +2053,9 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   action admission, foreground checks, URL validation and argument separation,
   text size and validity, redaction, cancellation and draft retention. Tests
   on macOS used a private pasteboard to reject RTF-only and EPS-only data and
-  verify that text with RTF or EPS headers is published as plain text.
+  verify that text with RTF or EPS headers is published as plain text. An
+  empty write clears the pasteboard through AppKit. The test checks that
+  the clear removes every item and subsequent reads return no text.
   Interactive macOS GPU window launch, general pasteboard access, browser
   handoff, and VoiceOver checks for these services: **NOT RUN**.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
