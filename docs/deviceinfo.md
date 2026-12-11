@@ -1,7 +1,8 @@
 # Device information, battery, thermal and locale status
 
 `device/deviceinfo` defines bounded snapshot reads. Native Android API 24+,
-UIKit, and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
+UIKit, trusted [iOS WKWebView hosts](webview-hosting.md#ios-native-services),
+and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
 implement `deviceinfo/v1` without permissions or build flags. The Android WebView
 host requires engine support for the origin-scoped AndroidX listener. Snapshot
 reads run in the foreground. Native Android also supports locale and time zone
