@@ -9,12 +9,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.view.Gravity;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
-import android.widget.VideoView;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
@@ -27,10 +28,10 @@ import org.json.JSONObject;
 
 /**
  * Bounded foreground video player backed by standard Android SDK views and
- * MediaPlayer/VideoView controls, with strict source validation, transient
+ * MediaPlayer and SurfaceView, with strict source validation, transient
  * audio focus, TalkBack descriptions, and deterministic fenced release.
  */
-final class VideoPlayer {
+final class VideoPlayer implements SurfaceHolder.Callback {
     static final String CAPABILITY = "video/v1";
     static final String PLAY_LOCAL = "play-local", PLAY_STREAM = "play-stream", SEEK = "seek";
 
@@ -52,7 +53,7 @@ final class VideoPlayer {
 
     private final LinearLayout root;
     private final TextView titleView;
-    private final VideoView videoView;
+    private final VideoSurface videoSurface;
     private final Button playPauseButton;
     private final Button muteButton;
     private final SeekBar seekBar;
@@ -60,7 +61,9 @@ final class VideoPlayer {
     private final TextView statusView;
 
     private Consumer<JSONObject> eventListener;
+    private SurfaceHolder surface;
     private MediaPlayer mediaPlayer;
+    private Uri sourceUri;
     private Object focusRequest;
     private boolean hasAudioFocus;
     private boolean released;
@@ -69,6 +72,7 @@ final class VideoPlayer {
     private boolean playRequested;
     private boolean autoPlay;
     private boolean autoPlayStarted;
+    private boolean modelMuted;
     private boolean muted;
     private boolean loop;
     private boolean streamSource;
@@ -114,11 +118,14 @@ final class VideoPlayer {
         this.root.addView(this.titleView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        this.videoView = new VideoView(context);
-        this.videoView.setTag("native.video.surface");
-        this.videoView.setContentDescription("Video player");
-        this.root.addView(this.videoView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(220)));
+        this.videoSurface = new VideoSurface(context);
+        this.videoSurface.setTag("native.video.surface");
+        this.videoSurface.setContentDescription("Video player");
+        LinearLayout.LayoutParams videoLayout = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(220));
+        videoLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        this.root.addView(this.videoSurface, videoLayout);
+        this.videoSurface.getHolder().addCallback(this);
 
         LinearLayout controls = new LinearLayout(context);
         controls.setOrientation(LinearLayout.HORIZONTAL);
@@ -181,8 +188,8 @@ final class VideoPlayer {
         return root;
     }
 
-    VideoView videoView() {
-        return videoView;
+    SurfaceView videoSurface() {
+        return videoSurface;
     }
 
     Button playPauseButton() {
@@ -317,9 +324,12 @@ final class VideoPlayer {
         applyMetadataViews();
 
         if (nextKey.equals(this.sourceKey) && !STATE_ERROR.equals(this.state) && !STATE_IDLE.equals(this.state)) {
-            setMuted(nextMuted);
+            if (nextMuted != modelMuted) {
+                modelMuted = nextMuted;
+                setMuted(nextMuted);
+            }
             this.loop = nextLoop;
-            if (mediaPlayer != null) {
+            if (prepared) {
                 mediaPlayer.setLooping(nextLoop);
             }
             return;
@@ -328,7 +338,9 @@ final class VideoPlayer {
         // Source swap: fence all in-flight callbacks and release previous playback resources.
         resetPlayback();
         this.sourceKey = nextKey;
+        this.sourceUri = resolvedLocal != null ? Uri.fromFile(resolvedLocal) : Uri.parse(validatedStream);
         this.streamSource = hasStream;
+        this.modelMuted = nextMuted;
         this.muted = nextMuted;
         this.loop = nextLoop;
         this.pendingPositionMillis = (int) rawInitial;
@@ -347,20 +359,53 @@ final class VideoPlayer {
         this.statusView.setText("");
         this.statusView.setVisibility(View.GONE);
         updateTimeView();
+        videoSurface.setVideoSize(0, 0);
+        emitEvent();
+        prepareSource();
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        if (released) return;
+        surface = holder;
+        prepareSource();
+    }
+
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        if (released) return;
+        surface = null;
+        pause();
+        if (prepared) {
+            pendingPositionMillis = positionMillis;
+        }
+        clearMediaPlayer();
+    }
+
+    private void prepareSource() {
+        if (surface == null || sourceUri == null || mediaPlayer != null || STATE_ERROR.equals(state)) return;
 
         final int token = ++generation;
-        videoView.setOnPreparedListener(mp -> onPrepared(token, mp));
-        videoView.setOnCompletionListener(mp -> onCompleted(token));
-        videoView.setOnErrorListener((mp, what, extra) -> onError(token, what, extra));
-
+        // VideoView takes its own audio focus when opening a source on API 24–25.
+        // MediaPlayer lets play() be the sole focus owner on every API level.
         try {
-            if (resolvedLocal != null) {
-                videoView.setVideoPath(resolvedLocal.getPath());
-            } else {
-                videoView.setVideoURI(Uri.parse(validatedStream));
-            }
-            emitEvent();
-        } catch (RuntimeException ignored) {
+            MediaPlayer player = new MediaPlayer();
+            mediaPlayer = player;
+            player.setOnPreparedListener(mp -> onPrepared(token, mp));
+            player.setOnCompletionListener(mp -> onCompleted(token));
+            player.setOnErrorListener((mp, what, extra) -> onError(token, what, extra));
+            player.setOnVideoSizeChangedListener((mp, width, height) -> {
+                if (token == generation) videoSurface.setVideoSize(width, height);
+            });
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build());
+            player.setDataSource(context, sourceUri);
+            player.setDisplay(surface);
+            player.setScreenOnWhilePlaying(true);
+            player.prepareAsync();
+        } catch (IOException | RuntimeException ignored) {
             failRuntime(token, ERROR_FAILED, "Video playback failed.");
         }
     }
@@ -386,12 +431,11 @@ final class VideoPlayer {
         visible = false;
         playRequested = false;
         autoPlayStarted = false;
-        generation++;
         cancelTick();
         abandonAudioFocus();
-        clearVideoView();
-        mediaPlayer = null;
-        prepared = false;
+        videoSurface.getHolder().removeCallback(this);
+        surface = null;
+        clearMediaPlayer();
         state = STATE_IDLE;
         errorCode = "";
     }
@@ -405,7 +449,7 @@ final class VideoPlayer {
     }
 
     void play() {
-        if (released || STATE_ERROR.equals(state) || STATE_IDLE.equals(state)) return;
+        if (released || !visible || STATE_ERROR.equals(state) || STATE_IDLE.equals(state)) return;
         if (STATE_PLAYING.equals(state)) return;
         if (!prepared) {
             playRequested = true;
@@ -417,12 +461,17 @@ final class VideoPlayer {
             return;
         }
         playRequested = false;
-        if (STATE_ENDED.equals(state)) {
-            positionMillis = 0;
-            seekBar.setProgress(0);
-            videoView.seekTo(0);
+        try {
+            if (STATE_ENDED.equals(state)) {
+                mediaPlayer.seekTo(0);
+                positionMillis = 0;
+                seekBar.setProgress(0);
+            }
+            mediaPlayer.start();
+        } catch (IllegalStateException ignored) {
+            failRuntime(generation, ERROR_FAILED, "Video playback failed.");
+            return;
         }
-        videoView.start();
         state = STATE_PLAYING;
         errorCode = "";
         updatePlayPauseButton();
@@ -437,10 +486,10 @@ final class VideoPlayer {
         abandonAudioFocus();
         if (released) return;
         if (prepared) {
-            if (videoView.isPlaying()) {
-                videoView.pause();
+            if (STATE_PLAYING.equals(state)) {
+                mediaPlayer.pause();
             }
-            positionMillis = clampPosition(videoView.getCurrentPosition(), durationMillis);
+            positionMillis = clampPosition(mediaPlayer.getCurrentPosition(), durationMillis);
             seekBar.setProgress(positionMillis);
         }
         if (STATE_PLAYING.equals(state)) {
@@ -456,7 +505,7 @@ final class VideoPlayer {
     void setMuted(boolean nextMuted) {
         if (released) return;
         this.muted = nextMuted;
-        if (mediaPlayer != null) {
+        if (prepared) {
             float volume = muted ? 0f : 1f;
             mediaPlayer.setVolume(volume, volume);
         }
@@ -475,7 +524,7 @@ final class VideoPlayer {
             pendingPositionMillis = clamped;
             return clamped;
         }
-        videoView.seekTo(clamped);
+        mediaPlayer.seekTo(clamped);
         if (STATE_ENDED.equals(state) && (durationMillis == 0 || clamped < durationMillis)) {
             state = STATE_PAUSED;
             updatePlayPauseButton();
@@ -486,25 +535,25 @@ final class VideoPlayer {
 
     private void onPrepared(int token, MediaPlayer mp) {
         if (released || token != generation) return;
-        this.mediaPlayer = mp;
         this.prepared = true;
-        int rawDuration = mp != null ? mp.getDuration() : videoView.getDuration();
+        int rawDuration = mp.getDuration();
         this.durationMillis = rawDuration > 0 ? rawDuration : 0;
         this.seekBar.setMax(this.durationMillis);
         this.seekBar.setEnabled(this.durationMillis > 0);
-        if (mp != null) {
-            float volume = muted ? 0f : 1f;
-            mp.setVolume(volume, volume);
-            mp.setLooping(loop);
-        }
+        float volume = muted ? 0f : 1f;
+        mp.setVolume(volume, volume);
+        mp.setLooping(loop);
+        videoSurface.setVideoSize(mp.getVideoWidth(), mp.getVideoHeight());
         int initial = clampPosition(pendingPositionMillis, durationMillis);
         pendingPositionMillis = 0;
         positionMillis = initial;
         seekBar.setProgress(initial);
         if (initial > 0) {
-            videoView.seekTo(initial);
+            mp.seekTo(initial);
         }
-        state = STATE_READY;
+        if (!STATE_PAUSED.equals(state) && !STATE_ENDED.equals(state)) {
+            state = STATE_READY;
+        }
         errorCode = "";
         updatePlayPauseButton();
         updateTimeView();
@@ -517,22 +566,11 @@ final class VideoPlayer {
     }
 
     private void onCompleted(int token) {
-        if (released || token != generation) return;
+        if (released || token != generation || !visible || !STATE_PLAYING.equals(state)) return;
         cancelTick();
-        if (loop && prepared) {
-            positionMillis = 0;
-            seekBar.setProgress(0);
-            videoView.seekTo(0);
-            if (requestAudioFocus()) {
-                videoView.start();
-                state = STATE_PLAYING;
-                scheduleTick(token);
-                emitEvent();
-            } else {
-                state = STATE_PAUSED;
-                updatePlayPauseButton();
-                emitEvent();
-            }
+        state = STATE_ENDED;
+        if (loop) {
+            play();
             return;
         }
         abandonAudioFocus();
@@ -540,7 +578,6 @@ final class VideoPlayer {
             positionMillis = durationMillis;
             seekBar.setProgress(durationMillis);
         }
-        state = STATE_ENDED;
         updatePlayPauseButton();
         updateTimeView();
         emitEvent();
@@ -555,8 +592,8 @@ final class VideoPlayer {
 
     private void failConfig(String code, String message) {
         resetPlayback();
-        generation++;
         sourceKey = "";
+        sourceUri = null;
         durationMillis = 0;
         positionMillis = 0;
         state = STATE_ERROR;
@@ -576,9 +613,7 @@ final class VideoPlayer {
         if (released || token != generation) return;
         cancelTick();
         abandonAudioFocus();
-        clearVideoView();
-        mediaPlayer = null;
-        prepared = false;
+        clearMediaPlayer();
         playRequested = false;
         state = STATE_ERROR;
         errorCode = code;
@@ -594,18 +629,21 @@ final class VideoPlayer {
     private void resetPlayback() {
         cancelTick();
         abandonAudioFocus();
-        clearVideoView();
-        mediaPlayer = null;
-        prepared = false;
+        clearMediaPlayer();
         playRequested = false;
         playPauseButton.setEnabled(true);
     }
 
-    private void clearVideoView() {
-        videoView.setOnPreparedListener(null);
-        videoView.setOnCompletionListener(null);
-        videoView.setOnErrorListener(null);
-        videoView.stopPlayback();
+    private void clearMediaPlayer() {
+        generation++;
+        prepared = false;
+        if (mediaPlayer == null) return;
+        mediaPlayer.setOnPreparedListener(null);
+        mediaPlayer.setOnCompletionListener(null);
+        mediaPlayer.setOnErrorListener(null);
+        mediaPlayer.setOnVideoSizeChangedListener(null);
+        mediaPlayer.release();
+        mediaPlayer = null;
     }
 
     private void scheduleTick(int token) {
@@ -613,10 +651,10 @@ final class VideoPlayer {
         if (mainHandler == null) return;
         tickTask = () -> {
             if (released || token != generation || !prepared || !STATE_PLAYING.equals(state)) return;
-            positionMillis = clampPosition(videoView.getCurrentPosition(), durationMillis);
+            positionMillis = clampPosition(mediaPlayer.getCurrentPosition(), durationMillis);
             seekBar.setProgress(positionMillis);
             updateTimeView();
-            if (videoView.isPlaying()) {
+            if (mediaPlayer.isPlaying()) {
                 mainHandler.postDelayed(tickTask, TICK_INTERVAL_MILLIS);
             }
         };
@@ -675,7 +713,7 @@ final class VideoPlayer {
             titleView.setVisibility(View.VISIBLE);
         }
         String description = !posterLabel.isEmpty() ? posterLabel : (!title.isEmpty() ? title : "Video player");
-        videoView.setContentDescription(description);
+        videoSurface.setContentDescription(description);
     }
 
     private void updatePlayPauseButton() {
@@ -848,6 +886,35 @@ final class VideoPlayer {
             target.put(key, value);
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private static final class VideoSurface extends SurfaceView {
+        private int videoWidth;
+        private int videoHeight;
+
+        VideoSurface(Context context) {
+            super(context);
+        }
+
+        void setVideoSize(int width, int height) {
+            if (videoWidth == width && videoHeight == height) return;
+            videoWidth = width;
+            videoHeight = height;
+            requestLayout();
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            int width = getMeasuredWidth();
+            int height = getMeasuredHeight();
+            if (videoWidth <= 0 || videoHeight <= 0 || width == 0 || height == 0) return;
+            if ((long) width * videoHeight > (long) height * videoWidth) {
+                width = Math.max(1, (int) ((long) height * videoWidth / videoHeight));
+            } else {
+                height = Math.max(1, (int) ((long) width * videoHeight / videoWidth));
+            }
+            setMeasuredDimension(width, height);
         }
     }
 

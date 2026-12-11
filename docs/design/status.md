@@ -33,10 +33,10 @@ operations. Go validates single-source exclusivity (relative app-private
 `.mp4`/`.webm`/`.m4v` key or credential-free `https://` URL), label and seek
 bounds, and bounded `video.PlaybackEvent` values with safe error codes, and
 gates `open` and `render-media` on capability and operation support. Native
-Android implements `render/android/VideoPlayer.java` with standard SDK views
-(`VideoView`, `MediaPlayer`, `SeekBar`, play/pause/mute controls, TalkBack
-descriptions), canonical app-directory sandbox enforcement, transient audio
-focus, deterministic fenced release, and legacy `hello` downgrade.
+Android implements `render/android/VideoPlayer.java` with `MediaPlayer`,
+`SurfaceView`, and `SeekBar` plus play/pause/mute controls and TalkBack
+descriptions. It validates app-private paths, owns transient audio focus
+during visible playback, and supports legacy `hello` downgrade.
 `GofastrActivity` drives playback controls locally and does not yet deliver
 `video.PlaybackEvent` transitions back to Go screens. See
 [foreground video playback](../video.md).
@@ -45,10 +45,10 @@ Go tests cover contract validation, capability/operation gating, and redacted
 outlines. Controlled JVM fixture checks compile unmodified `VideoPlayer.java`
 and `GofastrActivity.java` mount/visibility wiring against stubbed Android
 media/view classes and round-trip Go-marshaled JSON across sandbox/symlink
-rejection, stream URL validation, foreground-only autoplay gating, same-source
-update preservation, stop/cleanup on failed updates, bounded seek clamping,
-audio focus acquire/abandon across all external focus-loss modes, late-callback
-fencing, and legacy `hello` downgrade.
+rejection, stream URL validation, foreground-only playback, mute preservation
+on unchanged `render-media` replies, cleanup on failed updates, bounded seeks,
+focus-free preparation and audio focus release on pause, late completion after
+suspension, surface recreation, and legacy `hello` downgrade.
 `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed locally with
 an Android SDK and JDK 17; CI has no Android SDK job, so SDK compilation is
 **NOT RUN** in CI. Android emulator playback, physical-device
