@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- UIKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+  `progress/v1` with native `UITextField` numeric and masked controls, stepped
+  `UISlider` controls with VoiceOver adjustment, and determinate/indeterminate
+  progress indicators (`UIProgressView` / `UIActivityIndicatorView`). Secure
+  inputs stay in volatile memory, remain excluded from drafts and checkpoints,
+  block copy and cut, re-mask on resign-active/background/leave, and clear on
+  accepted action or unmount. Older Go runtimes that reject any of those
+  capabilities downgrade cleanly during `hello`. See
+  [UIKit controls](render/ios/docs/components.md).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
