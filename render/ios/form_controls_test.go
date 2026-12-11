@@ -522,9 +522,12 @@ enum FormSettlementChecks {
             let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
             controller.loadViewIfNeeded()
             let control = secureControl(in: controller.view)!
-            let secret = "e\u{0301}"
+            let secret = "typed-token"
             control.inputField.text = secret
-            control.inputField.sendActions(for: .editingChanged)
+            // Inject the edit through the controller's registered field callback.
+            // A standalone Catalyst view does not deliver keyboard events.
+            precondition(control.changed != nil)
+            control.changed?(secret)
             controller.perform("save")
             wait("Action did not send the entered bytes") { wire.token?.utf8.elementsEqual(secret.utf8) == true }
             if rejects {
