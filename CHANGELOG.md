@@ -14,7 +14,21 @@ This repository holds two Go modules, tagged separately:
 
 - Added the `extension/wallet` (`gofastr.wallet/v1`) compiled service extension
   for bounded wallet payment flows (`can-pay` no-UI readiness and `pay`
-  foreground payment sheet). See [wallet payments](docs/wallet-payments.md).
+  explicit foreground payment sheet) with registration-time merchant, gateway,
+  and `test`/`production` environment configuration (`wallet.Config` /
+  `WalletPolicy.ProviderConfig`), explicit foreground user-action admission in
+  Go (`extension.Definition.RequiresExplicitAction`) and Android
+  (`Extensions.ServiceFactory`), ISO 4217 currency/minor-unit exponent
+  validation and decimal formatting (`FormatMinorAmount` /
+  `WalletPolicy.formatDecimalAmount`), ISO 3166-1 alpha-2 country validation,
+  line-item total checks, fixed non-sensitive errors, and redaction helpers.
+  Ships a zero-dependency Android Google Pay provider seam
+  (`GofastrWallet.installProvider(config, provider)`) wired to `Services.java`
+  pause, stop, screen owner-loss, and dispose cancellation; there is no iOS /
+  Apple Pay adapter yet (iOS and WebView settle as `unsupported`). Completing a
+  wallet sheet returns a payment token for backend/PSP authorization and
+  capture rather than settling funds. See
+  [wallet payments](docs/wallet-payments.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

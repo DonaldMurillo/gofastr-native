@@ -1,6 +1,10 @@
 // Package wallet provides a compiled device service extension (gofastr.wallet/v1)
-// for bounded Apple Pay and Google Pay wallet payment flows with typed readiness,
-// cancellation, completion, and sensitive-result handling.
+// for bounded wallet payment flows with typed readiness, cancellation,
+// completion, and sensitive-result handling.
+//
+// Currently this package ships a native Android provider seam (Google Pay via
+// GofastrWallet.installProvider). There is no iOS / Apple Pay adapter yet; iOS
+// and WebView hosts settle wallet requests as unsupported.
 //
 // Completing a wallet payment sheet returns an opaque payment token (TokenJSON)
 // for the application's own backend or payment service provider (PSP) to
@@ -28,11 +32,10 @@ import (
 // Name is the compiled service extension identity and capability.
 const Name = "gofastr.wallet/v1"
 
-// Bounds enforced on every wallet request and payment result.
+// Bounds enforced on every wallet configuration, request, and payment result.
 const (
-	// MaxAmountMinor caps monetary amounts in positive integer minor units
-	// (e.g., cents) to prevent integer overflow. Floating-point amounts are
-	// never accepted.
+	// MaxAmountMinor caps monetary amounts in integer minor units (e.g., cents)
+	// to prevent integer overflow. Floating-point amounts are never accepted.
 	MaxAmountMinor int64 = 999_999_999_99
 
 	MaxMerchantNameBytes      = 128
@@ -64,7 +67,8 @@ const (
 )
 
 // Environment distinguishes sandbox/test wallet flows from live production.
-// It is always required so callers cannot accidentally default to live or test.
+// It is fixed once at registration time via Config so runtime requests cannot
+// switch between test and production wallets.
 type Environment string
 
 const (
@@ -102,38 +106,99 @@ var allowedNetworks = []Network{
 	NetworkInterac,
 }
 
-var (
-	currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
-	countryPattern  = regexp.MustCompile(`^[A-Z]{2}$`)
-	last4Pattern    = regexp.MustCompile(`^[0-9]{4}$`)
-)
+var last4Pattern = regexp.MustCompile(`^[0-9]{4}$`)
+
+// Config fixes the wallet environment, merchant display name, and payment
+// gateway parameters at application registration time. Runtime requests cannot
+// carry or override these fields.
+type Config struct {
+	Environment       Environment
+	MerchantName      string
+	Gateway           string
+	GatewayParameters map[string]string
+}
+
+// Validate checks every field and bound of cfg. Errors are fixed, non-sensitive
+// messages that never echo gateway parameter values.
+func (cfg Config) Validate() error {
+	if !validEnvironment(cfg.Environment) {
+		return errors.New("wallet: environment must be test or production")
+	}
+	if len(cfg.MerchantName) == 0 || strings.TrimSpace(cfg.MerchantName) == "" || !uitext.Plain(cfg.MerchantName, MaxMerchantNameBytes) {
+		return errors.New("wallet: invalid merchant name")
+	}
+	if len(cfg.Gateway) == 0 || !uitext.Token(cfg.Gateway, MaxGatewayBytes) {
+		return errors.New("wallet: invalid gateway")
+	}
+	if len(cfg.GatewayParameters) > MaxGatewayParameters {
+		return errors.New("wallet: too many gateway parameters")
+	}
+	for k, v := range cfg.GatewayParameters {
+		if len(k) == 0 || !uitext.Token(k, MaxGatewayParamKeyBytes) {
+			return errors.New("wallet: invalid gateway parameter key")
+		}
+		if len(v) == 0 || !uitext.Plain(v, MaxGatewayParamValueBytes) {
+			return errors.New("wallet: invalid gateway parameter value")
+		}
+	}
+	return nil
+}
+
+// Redacted returns a copy of cfg with gateway parameter values masked.
+func (cfg Config) Redacted() Config {
+	out := cfg.clone()
+	for k := range out.GatewayParameters {
+		out.GatewayParameters[k] = "[REDACTED]"
+	}
+	return out
+}
+
+// String formats cfg without exposing gateway parameter values.
+func (cfg Config) String() string {
+	return fmt.Sprintf("wallet.Config{environment:%q merchant:%q gateway:%q params:%d}",
+		cfg.Environment, cfg.MerchantName, cfg.Gateway, len(cfg.GatewayParameters))
+}
+
+// GoString formats cfg without exposing gateway parameter values.
+func (cfg Config) GoString() string {
+	return cfg.String()
+}
+
+func (cfg Config) clone() Config {
+	out := cfg
+	if cfg.GatewayParameters != nil {
+		out.GatewayParameters = maps.Clone(cfg.GatewayParameters)
+	}
+	return out
+}
 
 // LineItem describes one display line on the wallet payment sheet.
 // AmountMinor uses integer minor units and must be non-zero within
 // [-MaxAmountMinor, MaxAmountMinor] (negative values permit discounts).
+// When LineItems are present on a Pay request, their AmountMinor values must
+// sum to the request's AmountMinor.
 type LineItem struct {
 	Label       string `json:"label"`
 	AmountMinor int64  `json:"amountMinor"`
 }
 
 // Request is the typed payload for a gofastr.wallet/v1 service operation.
+// Environment, merchant, and gateway configuration are fixed at registration
+// time via Config and are never sent in runtime requests.
 type Request struct {
-	Operation         Operation         `json:"operation"`
-	Environment       Environment       `json:"environment"`
-	Networks          []Network         `json:"networks"`
-	MerchantName      string            `json:"merchantName,omitempty"`
-	CountryCode       string            `json:"countryCode,omitempty"`
-	CurrencyCode      string            `json:"currencyCode,omitempty"`
-	AmountMinor       int64             `json:"amountMinor,omitempty"`
-	Gateway           string            `json:"gateway,omitempty"`
-	GatewayParameters map[string]string `json:"gatewayParameters,omitempty"`
-	LineItems         []LineItem        `json:"lineItems,omitempty"`
-	TimeoutMillis     int               `json:"timeoutMillis,omitempty"`
+	Operation     Operation  `json:"operation"`
+	Networks      []Network  `json:"networks"`
+	CountryCode   string     `json:"countryCode,omitempty"`
+	CurrencyCode  string     `json:"currencyCode,omitempty"`
+	AmountMinor   int64      `json:"amountMinor,omitempty"`
+	LineItems     []LineItem `json:"lineItems,omitempty"`
+	TimeoutMillis int        `json:"timeoutMillis,omitempty"`
 }
 
 // PaymentResult carries the sensitive payment token produced by a completed
 // wallet payment sheet. Completing the sheet does not settle funds; pass
 // TokenJSON to the application's own backend or PSP to authorize and capture.
+// Last4 is card data and applications should not persist it.
 type PaymentResult struct {
 	Provider  Provider `json:"provider"`
 	TokenJSON string   `json:"tokenJSON"`
@@ -153,23 +218,27 @@ type Result struct {
 //go:embed gofastr-native.extension.json GofastrWallet.java WalletPolicy.java
 var assets embed.FS
 
-// Definition returns the compiled service extension definition and
-// authoritative Go request/result policy.
-func Definition() extension.Definition {
+// Definition validates cfg once at registration time and returns the compiled
+// service extension definition and authoritative Go request/result policy.
+func Definition(cfg Config) (extension.Definition, error) {
+	if err := cfg.Validate(); err != nil {
+		return extension.Definition{}, err
+	}
 	content, err := assets.ReadFile(extension.ManifestName)
 	if err != nil {
-		panic(err)
+		return extension.Definition{}, err
 	}
 	manifest, err := extension.ParseManifest(content)
 	if err != nil {
-		panic(err)
+		return extension.Definition{}, err
 	}
 	return extension.Definition{
-		Manifest:        manifest,
-		Assets:          assets,
-		ValidateService: validateService,
-		AcceptService:   acceptService,
-	}
+		Manifest:               manifest,
+		Assets:                 assets,
+		ValidateService:        validateService,
+		AcceptService:          acceptService,
+		RequiresExplicitAction: requiresExplicitAction,
+	}, nil
 }
 
 // Service validates req and encodes it as an extension.ServiceOperation for
@@ -224,59 +293,44 @@ func DecodeResult(res *nativeui.ServiceResult) (Result, error) {
 	return ParseResult(res.Extension)
 }
 
-// Validate checks every field and bound of req. Errors never echo sensitive
-// gateway parameter values.
+// Validate checks every field and bound of req.
 func (req Request) Validate() error {
-	if !validEnvironment(req.Environment) {
-		return errors.New("wallet: environment must be test or production")
-	}
 	if err := validateNetworks(req.Networks); err != nil {
 		return err
 	}
 	switch req.Operation {
 	case CanPay:
-		if req.MerchantName != "" || req.CountryCode != "" || req.CurrencyCode != "" ||
-			req.AmountMinor != 0 || req.Gateway != "" || len(req.GatewayParameters) > 0 ||
-			len(req.LineItems) > 0 || req.TimeoutMillis != 0 {
+		if req.CountryCode != "" || req.CurrencyCode != "" ||
+			req.AmountMinor != 0 || len(req.LineItems) > 0 || req.TimeoutMillis != 0 {
 			return errors.New("wallet: can-pay request must not include payment fields")
 		}
 		return nil
 	case Pay:
-		if len(req.MerchantName) == 0 || strings.TrimSpace(req.MerchantName) == "" || !uitext.Plain(req.MerchantName, MaxMerchantNameBytes) {
-			return errors.New("wallet: invalid merchant name")
-		}
-		if !countryPattern.MatchString(req.CountryCode) {
+		if !ValidCountryCode(req.CountryCode) {
 			return errors.New("wallet: invalid country code")
 		}
-		if !currencyPattern.MatchString(req.CurrencyCode) {
+		if _, ok := CurrencyMinorUnits(req.CurrencyCode); !ok {
 			return errors.New("wallet: invalid currency code")
 		}
 		if req.AmountMinor <= 0 || req.AmountMinor > MaxAmountMinor {
 			return errors.New("wallet: amountMinor must be positive and within bounds")
 		}
-		if len(req.Gateway) == 0 || !uitext.Token(req.Gateway, MaxGatewayBytes) {
-			return errors.New("wallet: invalid gateway")
-		}
-		if len(req.GatewayParameters) > MaxGatewayParameters {
-			return errors.New("wallet: too many gateway parameters")
-		}
-		for k, v := range req.GatewayParameters {
-			if len(k) == 0 || !uitext.Token(k, MaxGatewayParamKeyBytes) {
-				return errors.New("wallet: invalid gateway parameter key")
-			}
-			if len(v) == 0 || !uitext.Plain(v, MaxGatewayParamValueBytes) {
-				return errors.New("wallet: invalid gateway parameter value")
-			}
-		}
 		if len(req.LineItems) > MaxLineItems {
 			return errors.New("wallet: too many line items")
 		}
-		for _, item := range req.LineItems {
-			if len(item.Label) == 0 || strings.TrimSpace(item.Label) == "" || !uitext.Plain(item.Label, MaxLineItemLabelBytes) {
-				return errors.New("wallet: invalid line item label")
+		if len(req.LineItems) > 0 {
+			var sum int64
+			for _, item := range req.LineItems {
+				if len(item.Label) == 0 || strings.TrimSpace(item.Label) == "" || !uitext.Plain(item.Label, MaxLineItemLabelBytes) {
+					return errors.New("wallet: invalid line item label")
+				}
+				if item.AmountMinor == 0 || item.AmountMinor < -MaxAmountMinor || item.AmountMinor > MaxAmountMinor {
+					return errors.New("wallet: invalid line item amount")
+				}
+				sum += item.AmountMinor
 			}
-			if item.AmountMinor == 0 || item.AmountMinor < -MaxAmountMinor || item.AmountMinor > MaxAmountMinor {
-				return errors.New("wallet: invalid line item amount")
+			if sum != req.AmountMinor {
+				return errors.New("wallet: line items must sum to amountMinor")
 			}
 		}
 		if req.TimeoutMillis < 0 || req.TimeoutMillis > MaxTimeoutMillis {
@@ -302,7 +356,7 @@ func (req Request) EffectiveTimeoutMillis() int {
 
 // Accept validates that res is a valid completed result matching req,
 // including operation identity and allowed card network enforcement.
-// Returned errors never include raw token JSON, card digits, or gateway secrets.
+// Returned errors never include raw token JSON or card digits.
 func (req Request) Accept(res Result) error {
 	if err := req.Validate(); err != nil {
 		return err
@@ -430,23 +484,18 @@ func (res Result) GoString() string {
 	return res.String()
 }
 
-// Redacted returns a copy of req with gateway parameter values masked.
+// Redacted returns a copy of req.
 func (req Request) Redacted() Request {
-	out := req.clone()
-	for k := range out.GatewayParameters {
-		out.GatewayParameters[k] = "[REDACTED]"
-	}
-	return out
+	return req.clone()
 }
 
-// String formats req without exposing gateway parameter values.
+// String formats req safely for logs and debugging.
 func (req Request) String() string {
-	r := req.Redacted()
-	return fmt.Sprintf("wallet.Request{operation:%q environment:%q networks:%v amountMinor:%d currency:%q country:%q gateway:%q params:%d}",
-		r.Operation, r.Environment, r.Networks, r.AmountMinor, r.CurrencyCode, r.CountryCode, r.Gateway, len(r.GatewayParameters))
+	return fmt.Sprintf("wallet.Request{operation:%q networks:%v amountMinor:%d currency:%q country:%q lineItems:%d}",
+		req.Operation, req.Networks, req.AmountMinor, req.CurrencyCode, req.CountryCode, len(req.LineItems))
 }
 
-// GoString formats req without exposing gateway parameter values.
+// GoString formats req safely for logs and debugging.
 func (req Request) GoString() string {
 	return req.String()
 }
@@ -458,9 +507,6 @@ func (req Request) clone() Request {
 	}
 	if req.LineItems != nil {
 		out.LineItems = slices.Clone(req.LineItems)
-	}
-	if req.GatewayParameters != nil {
-		out.GatewayParameters = maps.Clone(req.GatewayParameters)
 	}
 	return out
 }
@@ -494,6 +540,14 @@ func acceptService(operation extension.ServiceOperation, raw string) error {
 		return err
 	}
 	return req.Accept(res)
+}
+
+func requiresExplicitAction(operation extension.ServiceOperation) bool {
+	req, err := decodeRequest(operation)
+	if err != nil {
+		return true
+	}
+	return req.Operation == Pay
 }
 
 func validEnvironment(env Environment) bool {

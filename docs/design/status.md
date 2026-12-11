@@ -27,7 +27,47 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 
 ## Wallet payments service extension (`gofastr.wallet/v1`)
 
-See [wallet payments](../wallet-payments.md).
+`extension/wallet` adds an opt-in compiled service extension
+(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows. There is
+**no iOS / Apple Pay adapter yet** (the manifest declares Android only; iOS and
+WebView settle as `unsupported`). On Android, `WalletPolicy.java` and
+`GofastrWallet.java` compile with zero external dependencies against Android SDK
+API 24+ and provide a **provider seam** (`GofastrWallet.installProvider(config, provider)`)
+where the host app supplies the Google Play Services Wallet (`PaymentsClient`)
+integration once before the activity starts (and must not swap it while a
+payment is in flight).
+
+Merchant, gateway, gateway parameters, and `test`/`production` environment are
+fixed at registration time (`wallet.Config` in Go, `WalletPolicy.ProviderConfig`
+on Android), not in runtime requests, and Android refuses a provider whose
+`environment()` does not match `config.environment`. Wallet `pay` requires an
+explicit foreground user action in both Go (`RequiresExplicitAction` on
+`extension.Definition`, refusing continuations and file-drop replies) and
+Android (`Services.run` passes `admittedAction && foreground` and screen
+`owner` to `Extensions.ServiceFactory.perform`, settling unadmitted or
+non-foreground `pay` requests as `cancelled`). Both Go and Java validate active
+ISO 4217 currency codes with exact minor-unit exponents (`0`, `2`, `3`), format
+decimal price strings deterministically (`FormatMinorAmount` /
+`WalletPolicy.formatDecimalAmount`), validate ISO 3166-1 alpha-2 country codes,
+enforce that optional line items sum to `AmountMinor`, accept only `google-pay`
+on Android, zero sensitive `char[]` buffers, and wire `Services.java`
+`pause()`/`stopped()`/`ownerLost(owner)`/`dispose()` to cancel in-flight wallet
+operations. Completing a wallet sheet returns an opaque payment token for
+backend/PSP authorization and capture (not server-side settlement); `Last4` is
+card data and apps should not persist it. See
+[wallet payments](../wallet-payments.md).
+
+Go tests (`extensiontest.Check`, `extensionlint.Static`, registration-time
+config, ISO 4217/3166 and formatting checks, continuation/file-drop refusal,
+redaction/non-sensitive errors, and `nativeuitest` admission) and pure-JVM
+checks of unmodified `WalletPolicy.java` (`TestAndroidWalletPolicyJVM`) and
+unmodified `GofastrWallet.java` + `Services.java` extension dispatch and
+lifecycle hooks (`TestAndroidGofastrWalletAdapterJVM`) passed and run in CI on
+a standard JDK. Android SDK `javac --release 11` compilation
+(`TestAndroidWalletSDKCompilation` and `extension check --java`) passed locally
+with Android SDK 36 and is **SKIPPED in CI** (no Android SDK in CI). Android
+emulator runs, live Google Pay test-environment payment sheet runs, Apple Pay /
+iOS runs, physical-device checks, and TalkBack checks are **NOT RUN**.
 
 ## Android store review handoff
 

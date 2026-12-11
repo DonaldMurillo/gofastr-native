@@ -59,6 +59,30 @@ public final class Extensions {
         /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
         default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+        /**
+         * Foreground-admission-aware perform overload. Renderers pass
+         * {@code admittedAction && foreground} so interactive services can
+         * refuse background, deferred, or continuation launches.
+         */
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedForegroundAction, Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
+        /**
+         * Owner-scoped foreground-admission-aware perform overload. Renderers
+         * pass the initiating screen frame as {@code owner} (or {@code null})
+         * so extensions can cancel in-flight work on {@link #ownerLost(Object)}.
+         */
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedForegroundAction, Object owner, Consumer<JSONObject> result) throws Exception {
+            perform(host, request, admittedForegroundAction, result);
+        }
+        /** Called when the host Activity pauses while this service has work in flight. */
+        default void onPause() {}
+        /** Called when the host Activity stops while this service has work in flight. */
+        default void onStop() {}
+        /** Called when an initiating screen frame is retired or replaced. */
+        default void ownerLost(Object owner) {}
+        /** Called when the host Activity is disposed. */
+        default void dispose() {}
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }

@@ -11,7 +11,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,13 +21,16 @@ import java.util.function.Consumer;
  * (adapter API 2).
  *
  * <p>Compiles against standard Android SDK API 24+ with zero external
- * dependencies. Applications linking Google Play Services Wallet
- * ({@code PaymentsClient}) bind their Google Pay implementation via
- * {@link #installProvider(Provider)} before app startup.
+ * dependencies. This class is a provider seam: applications linking Google Play
+ * Services Wallet ({@code PaymentsClient}) bind their Google Pay implementation
+ * and registration-time {@link WalletPolicy.ProviderConfig} via
+ * {@link #installProvider(WalletPolicy.ProviderConfig, Provider)} once before
+ * the activity starts and must not swap it while a payment is in flight.
  *
  * <p>Uses only {@link ExtensionHost} and {@link Extensions} from the renderer.
  * Never displays payment UI during capability discovery or {@code can-pay},
- * and never logs payment tokens, card digits, or gateway parameters.
+ * enforces explicit foreground user-action admission on {@code pay}, and never
+ * logs payment tokens, card digits, or gateway parameters.
  */
 public final class GofastrWallet implements Extensions.ServiceFactory {
     /**
@@ -38,12 +40,19 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
      */
     public interface Provider {
         /**
+         * Wallet environment this provider's {@code PaymentsClient} is
+         * configured for: {@code "test"} or {@code "production"}. Must match
+         * the registered {@link WalletPolicy.ProviderConfig#environment}.
+         */
+        String environment();
+
+        /**
          * Synchronous, no-UI support check for capability discovery. Must never
          * launch an Activity, dialog, or payment sheet.
          */
         boolean isSupported(Activity activity);
 
-        /** Provider token reported in results; defaults to {@code "google-pay"}. */
+        /** Provider token reported in results; must be {@code "google-pay"} on Android. */
         default String providerName() {
             return WalletPolicy.PROVIDER_GOOGLE_PAY;
         }
@@ -54,25 +63,28 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
          */
         WalletPolicy.Cancellable canPay(
             Activity activity,
+            WalletPolicy.ProviderConfig config,
             WalletPolicy.Request request,
             Consumer<WalletPolicy.ReadinessReply> callback
         );
 
         /**
          * Explicit foreground payment sheet request
-         * ({@code PaymentsClient.loadPaymentData}). Completing the sheet
+         * ({@code PaymentsClient.loadPaymentData}). {@code request.decimalAmount}
+         * and {@code request.currencyExponent} carry the validated ISO 4217
+         * decimal price string and minor-unit exponent. Completing the sheet
          * returns a payment token for backend/PSP authorization and capture.
          */
         WalletPolicy.Cancellable pay(
             Activity activity,
+            WalletPolicy.ProviderConfig config,
             WalletPolicy.Request request,
             Consumer<WalletPolicy.PaymentReply> callback
         );
     }
 
     private static final Set<String> REQUEST_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "operation", "environment", "networks", "merchantName", "countryCode",
-        "currencyCode", "amountMinor", "gateway", "gatewayParameters",
+        "operation", "networks", "countryCode", "currencyCode", "amountMinor",
         "lineItems", "timeoutMillis"
     )));
 
@@ -80,10 +92,12 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         "label", "amountMinor"
     )));
 
+    private static WalletPolicy.ProviderConfig installedConfig;
     private static Provider installedProvider;
 
     private WalletPolicy policy;
     private Activity boundActivity;
+    private WalletPolicy.ProviderConfig boundConfig;
     private Provider boundProvider;
     private Application registeredApplication;
     private Application.ActivityLifecycleCallbacks lifecycleCallbacks;
@@ -92,10 +106,30 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
     public GofastrWallet() {}
 
     /**
-     * Installs or clears (when {@code null}) the Android Google Pay provider
-     * implementation used by {@code gofastr.wallet/v1}.
+     * Installs registration-time configuration and the Android Google Pay
+     * provider used by {@code gofastr.wallet/v1}, or clears both when both
+     * arguments are {@code null}.
+     *
+     * <p>Must be called once before the activity starts and must not be swapped
+     * while a payment is in flight.
+     *
+     * @throws IllegalArgumentException if only one argument is {@code null} or
+     *         {@code config} violates policy bounds.
      */
-    public static synchronized void installProvider(Provider provider) {
+    public static synchronized void installProvider(WalletPolicy.ProviderConfig config, Provider provider) {
+        if (config == null && provider == null) {
+            installedConfig = null;
+            installedProvider = null;
+            return;
+        }
+        if (config == null || provider == null) {
+            throw new IllegalArgumentException("wallet: config and provider must both be non-null");
+        }
+        WalletPolicy.ProviderConfig validated = WalletPolicy.validateConfig(config);
+        if (validated == null) {
+            throw new IllegalArgumentException("wallet: invalid provider configuration");
+        }
+        installedConfig = validated;
         installedProvider = provider;
     }
 
@@ -104,15 +138,20 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         return installedProvider;
     }
 
+    /** Returns the currently installed registration-time wallet config, or {@code null}. */
+    public static synchronized WalletPolicy.ProviderConfig installedConfig() {
+        return installedConfig;
+    }
+
     @Override
     public Map<String, String> capabilities(ExtensionHost host) {
-        boolean available = isProviderAvailable(host, installedProvider());
+        boolean available = isProviderAvailable(host, installedConfig(), installedProvider());
         return Collections.singletonMap(WalletPolicy.NAME, available ? "available" : "unavailable");
     }
 
     @Override
     public Map<String, List<String>> supportedOperations(ExtensionHost host) {
-        if (!isProviderAvailable(host, installedProvider())) {
+        if (!isProviderAvailable(host, installedConfig(), installedProvider())) {
             return Collections.emptyMap();
         }
         return Collections.singletonMap(
@@ -121,15 +160,29 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         );
     }
 
+    /**
+     * Legacy 3-argument entry point. Always treats {@code admittedForegroundAction}
+     * as {@code false} so an unadmitted caller cannot launch {@code pay}.
+     */
     @Override
     public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
+        perform(host, request, false, null, result);
+    }
+
+    @Override
+    public void perform(ExtensionHost host, JSONObject request, boolean admittedForegroundAction, Consumer<JSONObject> result) {
+        perform(host, request, admittedForegroundAction, host == null ? null : host.activity(), result);
+    }
+
+    @Override
+    public void perform(
+        ExtensionHost host,
+        JSONObject request,
+        boolean admittedForegroundAction,
+        Object owner,
+        Consumer<JSONObject> result
+    ) {
         if (result == null) {
-            return;
-        }
-        Provider provider = installedProvider();
-        Activity activity = host == null ? null : host.activity();
-        if (!isProviderAvailable(host, provider) || activity == null) {
-            result.accept(statusOutcome("unsupported", WalletPolicy.ERR_UNAVAILABLE));
             return;
         }
         WalletPolicy.Request parsed = parseRequest(request);
@@ -137,22 +190,55 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
             result.accept(statusOutcome("failed", WalletPolicy.ERR_INVALID_REQUEST));
             return;
         }
-        WalletPolicy current = ensurePolicy(host, activity, provider);
-        current.perform(parsed, activity, outcome -> result.accept(serializeOutcome(outcome)));
+        Activity activity = host == null ? null : host.activity();
+        if (WalletPolicy.OP_PAY.equals(parsed.operation)) {
+            if (!admittedForegroundAction || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                result.accept(statusOutcome("cancelled", WalletPolicy.ERR_CANCELLED));
+                return;
+            }
+        }
+        WalletPolicy.ProviderConfig config;
+        Provider provider;
+        synchronized (GofastrWallet.class) {
+            config = installedConfig;
+            provider = installedProvider;
+        }
+        if (!isProviderAvailable(host, config, provider) || activity == null) {
+            result.accept(statusOutcome("unsupported", WalletPolicy.ERR_UNAVAILABLE));
+            return;
+        }
+        WalletPolicy current = ensurePolicy(host, activity, config, provider);
+        Object taskOwner = owner != null ? owner : activity;
+        current.perform(parsed, taskOwner, outcome -> result.accept(serializeOutcome(outcome)));
     }
 
     /** Cancels any in-flight wallet operation on host pause. */
+    @Override
     public void onPause() {
         if (policy != null) {
             policy.pause();
         }
     }
 
-    /** Cancels any in-flight wallet operation owned by the departing owner. */
-    public void onOwnerLost(Object owner) {
+    /** Cancels any in-flight wallet operation on host stop. */
+    @Override
+    public void onStop() {
+        if (policy != null) {
+            policy.pause();
+        }
+    }
+
+    /** Cancels any in-flight wallet operation owned by the departing screen frame. */
+    @Override
+    public void ownerLost(Object owner) {
         if (policy != null) {
             policy.ownerLost(owner);
         }
+    }
+
+    /** Compatibility alias for {@link #ownerLost(Object)}. */
+    public void onOwnerLost(Object owner) {
+        ownerLost(owner);
     }
 
     /** Cancels any in-flight wallet operation. */
@@ -161,6 +247,7 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
     }
 
     /** Disposes the active coordinator and unregisters lifecycle observers. */
+    @Override
     public void dispose() {
         if (policy != null) {
             policy.dispose();
@@ -168,20 +255,35 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         }
         unregisterLifecycle();
         boundActivity = null;
+        boundConfig = null;
         boundProvider = null;
     }
 
-    private WalletPolicy ensurePolicy(ExtensionHost host, Activity activity, Provider provider) {
-        if (policy != null && !policy.isDisposed() && boundActivity == activity && boundProvider == provider) {
+    private WalletPolicy ensurePolicy(
+        ExtensionHost host,
+        Activity activity,
+        WalletPolicy.ProviderConfig config,
+        Provider provider
+    ) {
+        if (policy != null && !policy.isDisposed()
+            && boundActivity == activity
+            && boundConfig == config
+            && boundProvider == provider) {
             return policy;
         }
         dispose();
         boundActivity = activity;
+        boundConfig = config;
         boundProvider = provider;
         WalletPolicy.Provider bridge = new WalletPolicy.Provider() {
             @Override
+            public String environment() {
+                return provider.environment();
+            }
+
+            @Override
             public boolean isSupported() {
-                return isProviderAvailable(host, provider);
+                return isProviderAvailable(host, config, provider);
             }
 
             @Override
@@ -191,13 +293,21 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
             }
 
             @Override
-            public WalletPolicy.Cancellable canPay(WalletPolicy.Request req, Consumer<WalletPolicy.ReadinessReply> cb) {
-                return provider.canPay(activity, req, reply -> host.post(() -> cb.accept(reply)));
+            public WalletPolicy.Cancellable canPay(
+                WalletPolicy.ProviderConfig cfg,
+                WalletPolicy.Request req,
+                Consumer<WalletPolicy.ReadinessReply> cb
+            ) {
+                return provider.canPay(activity, cfg, req, reply -> host.post(() -> cb.accept(reply)));
             }
 
             @Override
-            public WalletPolicy.Cancellable pay(WalletPolicy.Request req, Consumer<WalletPolicy.PaymentReply> cb) {
-                return provider.pay(activity, req, reply -> host.post(() -> cb.accept(reply)));
+            public WalletPolicy.Cancellable pay(
+                WalletPolicy.ProviderConfig cfg,
+                WalletPolicy.Request req,
+                Consumer<WalletPolicy.PaymentReply> cb
+            ) {
+                return provider.pay(activity, cfg, req, reply -> host.post(() -> cb.accept(reply)));
             }
         };
         WalletPolicy.Timer timer = (delayMillis, action) -> {
@@ -205,7 +315,7 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
             host.postDelayed(runnable, delayMillis);
             return () -> host.removeCallbacks(runnable);
         };
-        policy = new WalletPolicy(bridge, timer);
+        policy = new WalletPolicy(config, bridge, timer);
         registerLifecycle(activity);
         return policy;
     }
@@ -259,8 +369,12 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         lifecycleCallbacks = null;
     }
 
-    private static boolean isProviderAvailable(ExtensionHost host, Provider provider) {
-        if (host == null || provider == null) {
+    private static boolean isProviderAvailable(
+        ExtensionHost host,
+        WalletPolicy.ProviderConfig config,
+        Provider provider
+    ) {
+        if (host == null || config == null || provider == null) {
             return false;
         }
         Activity activity = host.activity();
@@ -330,28 +444,21 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
             }
         }
         String operation = optStringStrict(json, "operation");
-        String environment = optStringStrict(json, "environment");
-        if (operation == null || environment == null) {
+        if (operation == null) {
             return null;
         }
         List<String> networks = parseNetworks(json.opt("networks"));
         if (networks == null) {
             return null;
         }
-        String merchantName = optOptionalString(json, "merchantName");
         String countryCode = optOptionalString(json, "countryCode");
         String currencyCode = optOptionalString(json, "currencyCode");
-        String gateway = optOptionalString(json, "gateway");
-        if (merchantName == null || countryCode == null || currencyCode == null || gateway == null) {
+        if (countryCode == null || currencyCode == null) {
             return null;
         }
         Long amountMinor = optOptionalLong(json, "amountMinor");
         Long timeoutLong = optOptionalLong(json, "timeoutMillis");
         if (amountMinor == null || timeoutLong == null || timeoutLong < Integer.MIN_VALUE || timeoutLong > Integer.MAX_VALUE) {
-            return null;
-        }
-        Map<String, String> gatewayParams = parseGatewayParams(json);
-        if (gatewayParams == null) {
             return null;
         }
         List<WalletPolicy.LineItem> lineItems = parseLineItems(json);
@@ -360,14 +467,10 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         }
         return new WalletPolicy.Request(
             operation,
-            environment,
             networks,
-            merchantName,
             countryCode,
             currencyCode,
             amountMinor,
-            gateway,
-            gatewayParams,
             lineItems,
             timeoutLong.intValue()
         );
@@ -412,31 +515,6 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
                 return null;
             }
             out.add((String) item);
-        }
-        return out;
-    }
-
-    private static Map<String, String> parseGatewayParams(JSONObject json) {
-        if (!json.has("gatewayParameters") || json.isNull("gatewayParameters")) {
-            return Collections.emptyMap();
-        }
-        Object raw = json.opt("gatewayParameters");
-        if (!(raw instanceof JSONObject)) {
-            return null;
-        }
-        JSONObject obj = (JSONObject) raw;
-        if (obj.length() > WalletPolicy.MAX_GATEWAY_PARAMS) {
-            return null;
-        }
-        Map<String, String> out = new LinkedHashMap<>();
-        Iterator<String> it = obj.keys();
-        while (it.hasNext()) {
-            String k = it.next();
-            Object v = obj.opt(k);
-            if (!(v instanceof String)) {
-                return null;
-            }
-            out.put(k, (String) v);
         }
         return out;
     }
