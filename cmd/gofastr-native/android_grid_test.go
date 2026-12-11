@@ -311,10 +311,19 @@ func TestAndroidGridRendererBehavior(t *testing.T) {
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android grid fixture: %v\n%s", err, output)
 	}
-	runArgs := append([]string{"-cp", dir, "dev.gofastr.nativeui.AndroidGridFixture"}, jsonArgs...)
-	if output, err := exec.Command(java, runArgs...).CombinedOutput(); err != nil {
-		t.Fatalf("Android grid fixture failed: %v\n%s", err, output)
+	runFixture := func(t *testing.T, args ...string) {
+		t.Helper()
+		runArgs := append([]string{"-cp", dir, "dev.gofastr.nativeui.AndroidGridFixture"}, args...)
+		if output, err := exec.Command(java, runArgs...).CombinedOutput(); err != nil {
+			t.Fatalf("Android grid fixture failed: %v\n%s", err, output)
+		}
 	}
+	t.Run("render_and_interact", func(t *testing.T) {
+		runFixture(t, jsonArgs...)
+	})
+	t.Run("queued_reflow_uses_latest_width", func(t *testing.T) {
+		runFixture(t, "queued-reflow", jsonArgs[0])
+	})
 }
 
 func TestAndroidGridActivityGating(t *testing.T) {
