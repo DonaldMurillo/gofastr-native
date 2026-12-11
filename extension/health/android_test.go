@@ -57,10 +57,10 @@ func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const first = "private static void appendHeartRateSamples("
+	const first = "private static HealthConnectManager manager("
 	_, methods, found := strings.Cut(string(source), first)
 	if !found {
-		t.Fatal("Health Connect sample conversion method missing")
+		t.Fatal("Health Connect read dispatch methods missing")
 	}
 	methods, _, found = strings.Cut(methods, "static void writeRecord(")
 	if !found {
@@ -72,7 +72,7 @@ func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "HealthConnectRecordMappingsTest.java")
-	program := strings.Replace(string(fixture), "/* record conversion methods */", first+methods, 1)
+	program := strings.Replace(string(fixture), "/* adapter methods */", first+methods, 1)
 	if err := os.WriteFile(path, []byte(program), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +81,13 @@ func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
 	}
 	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest").CombinedOutput(); err != nil {
 		t.Fatalf("run Health Connect record mappings: %v\n%s", err, output)
+	}
+	for _, name := range []string{"later-page", "end-of-results", "page-limit", "continuation-error"} {
+		t.Run(name, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest", name).CombinedOutput(); err != nil {
+				t.Fatalf("run Health Connect read dispatch: %v\n%s", err, output)
+			}
+		})
 	}
 }
 

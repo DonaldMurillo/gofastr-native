@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -318,6 +319,7 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
         @Override
         public void readRecords(
             HealthConnectPolicy.ReadQuery query,
+            BooleanSupplier isActive,
             Consumer<List<HealthConnectPolicy.Record>> onSuccess,
             Consumer<HealthConnectPolicy.ProviderError> onError
         ) {
@@ -325,7 +327,13 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
                 onError.accept(HealthConnectPolicy.ProviderError.UNSUPPORTED);
                 return;
             }
-            Api34.readRecords(activity, host::execute, query, onSuccess, onError);
+            Executor callbacks = work -> {
+                if (!isActive.getAsBoolean()) return;
+                host.execute(() -> {
+                    if (isActive.getAsBoolean()) work.run();
+                });
+            };
+            Api34.readRecords(activity, callbacks, query, onSuccess, onError);
         }
 
         @Override
@@ -420,29 +428,9 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
                         });
                         return;
                     }
-                    case HealthConnectPolicy.TYPE_HEART_RATE: {
-                        ReadRecordsRequestUsingFilters<HeartRateRecord> req =
-                            new ReadRecordsRequestUsingFilters.Builder<>(HeartRateRecord.class)
-                                .setTimeRangeFilter(range)
-                                .setPageSize(query.maxRecords)
-                                .build();
-                        mgr.readRecords(req, executor, new OutcomeReceiver<ReadRecordsResponse<HeartRateRecord>, HealthConnectException>() {
-                            @Override public void onResult(ReadRecordsResponse<HeartRateRecord> response) {
-                                List<HealthConnectPolicy.Record> out = new ArrayList<>();
-                                if (response != null && response.getRecords() != null) {
-                                    for (HeartRateRecord r : response.getRecords()) {
-                                        if (out.size() >= query.maxRecords) break;
-                                        appendHeartRateSamples(r, query, out);
-                                    }
-                                }
-                                onSuccess.accept(out);
-                            }
-                            @Override public void onError(HealthConnectException error) {
-                                onError.accept(mapException(error));
-                            }
-                        });
+                    case HealthConnectPolicy.TYPE_HEART_RATE:
+                        readHeartRate(mgr, executor, range, query, onSuccess, onError);
                         return;
-                    }
                     case HealthConnectPolicy.TYPE_WEIGHT: {
                         ReadRecordsRequestUsingFilters<WeightRecord> req =
                             new ReadRecordsRequestUsingFilters.Builder<>(WeightRecord.class)
@@ -517,6 +505,60 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
             } catch (RuntimeException e) {
                 onError.accept(HealthConnectPolicy.ProviderError.FAILED);
             }
+        }
+
+        private static final int MAX_HEART_RATE_PAGES = 16;
+        private static final long NO_PAGE_TOKEN = -1L;
+
+        private static void readHeartRate(
+            HealthConnectManager manager,
+            Executor executor,
+            TimeInstantRangeFilter range,
+            HealthConnectPolicy.ReadQuery query,
+            Consumer<List<HealthConnectPolicy.Record>> onSuccess,
+            Consumer<HealthConnectPolicy.ProviderError> onError
+        ) {
+            class PageReader implements OutcomeReceiver<ReadRecordsResponse<HeartRateRecord>, HealthConnectException> {
+                private final List<HealthConnectPolicy.Record> samples = new ArrayList<>();
+                private int pagesRequested;
+
+                void readPage(long token) {
+                    try {
+                        ReadRecordsRequestUsingFilters.Builder<HeartRateRecord> request =
+                            new ReadRecordsRequestUsingFilters.Builder<>(HeartRateRecord.class)
+                                .setTimeRangeFilter(range)
+                                .setPageSize(query.maxRecords);
+                        if (token != NO_PAGE_TOKEN) request.setPageToken(token);
+                        pagesRequested++;
+                        manager.readRecords(request.build(), executor, this);
+                    } catch (SecurityException e) {
+                        onError.accept(HealthConnectPolicy.ProviderError.SECURITY);
+                    } catch (RuntimeException e) {
+                        onError.accept(HealthConnectPolicy.ProviderError.FAILED);
+                    }
+                }
+
+                @Override public void onResult(ReadRecordsResponse<HeartRateRecord> response) {
+                    if (response != null && response.getRecords() != null) {
+                        for (HeartRateRecord record : response.getRecords()) {
+                            if (samples.size() >= query.maxRecords) break;
+                            appendHeartRateSamples(record, query, samples);
+                        }
+                    }
+                    long next = response == null ? NO_PAGE_TOKEN : response.getNextPageToken();
+                    if (samples.size() >= query.maxRecords || next == NO_PAGE_TOKEN
+                        || pagesRequested >= MAX_HEART_RATE_PAGES) {
+                        onSuccess.accept(samples);
+                        return;
+                    }
+                    readPage(next);
+                }
+
+                @Override public void onError(HealthConnectException error) {
+                    onError.accept(mapException(error));
+                }
+            }
+            new PageReader().readPage(NO_PAGE_TOKEN);
         }
 
         private static void appendHeartRateSamples(HeartRateRecord record, HealthConnectPolicy.ReadQuery query,

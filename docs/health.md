@@ -71,6 +71,10 @@ rejected) and per-operation required/forbidden field checks:
   Heart-rate results use equal start and end timestamps for each sample. A
   sample counts toward `MaxRecords` only if its timestamp is at or after
   `StartTime` and before `EndTime`, even when its source record spans the boundary.
+  For heart-rate reads, Android follows Health Connect page tokens until it
+  collects `MaxRecords` samples, exhausts the results, or reads 16 provider pages.
+  At the page limit, the read completes with the samples collected so far, even
+  if more are available.
 - `write`: Inserts one validated record (no caller-supplied `ID`) and returns
   `written: true` with an opaque `recordId`. Refuses with `denied` if the
   required write permission is missing or revoked; never prompts implicitly.
