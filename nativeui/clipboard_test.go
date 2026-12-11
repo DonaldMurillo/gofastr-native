@@ -208,6 +208,7 @@ func TestUIKitClipboardImageAdmissionGatingAndPrivacy(t *testing.T) {
 			operation string
 			image     *sharing.ClipboardImage
 			status    EffectStatus
+			conflict  bool
 		}{
 			{name: "read-image/completed", operation: sharing.ClipboardReadImage, status: EffectCompleted},
 			{name: "read-image/cancelled", operation: sharing.ClipboardReadImage, status: EffectCancelled},
@@ -217,6 +218,7 @@ func TestUIKitClipboardImageAdmissionGatingAndPrivacy(t *testing.T) {
 			{name: "write-image/completed", operation: sharing.ClipboardWriteImage, image: sample, status: EffectCompleted},
 			{name: "write-image/cancelled", operation: sharing.ClipboardWriteImage, image: sample, status: EffectCancelled},
 			{name: "write-image/failed", operation: sharing.ClipboardWriteImage, image: sample, status: EffectFailed},
+			{name: "write-image/conflicting-admission", operation: sharing.ClipboardWriteImage, image: sample, conflict: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ctx := context.Background()
@@ -292,6 +294,27 @@ func TestUIKitClipboardImageAdmissionGatingAndPrivacy(t *testing.T) {
 				}
 
 				cmd.Kind = "complete"
+				if tc.conflict {
+					cmd.Values = map[string]string{"body": "draft-2"}
+					refused := serviceCommand(t, ctx, runtime, cmd)
+					if refused.Error == nil || refused.Error.Code != "conflict" || refused.ServiceID != "" ||
+						refused.Response == nil || refused.Response.Service != nil {
+						t.Fatal("changed inputs did not refuse the clipboard service")
+					}
+					session := runtime.sessions[opened.Instance]
+					if session.actions[cmd.RequestID].response.Service != nil || session.service != nil {
+						t.Fatal("refused admission retained clipboard service data")
+					}
+					assertNoImageLeak(t, "refused complete reply", refused)
+					cmd.Values = map[string]string{"body": "draft-1"}
+					replay := serviceCommand(t, ctx, runtime, cmd)
+					if replay.Error == nil || replay.Error.Code != "conflict" || replay.ServiceID != "" ||
+						replay.Response == nil || replay.Response.Service != nil {
+						t.Fatal("replayed completion changed the refused clipboard service")
+					}
+					assertNoImageLeak(t, "replayed refused complete reply", replay)
+					return
+				}
 				admitted := serviceCommand(t, ctx, runtime, cmd)
 				if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil {
 					t.Fatalf("uikit clipboard image operation was not admitted: %+v", admitted)

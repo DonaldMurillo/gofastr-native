@@ -126,6 +126,8 @@ type runtimeAction struct {
 	submitted      *behavior.Submission
 	response       Response
 	failure        *ActionError
+	serviceFailure *ActionError
+	admittingImage bool
 	finished       bool
 	settled        bool
 	unknown        bool
@@ -657,6 +659,10 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
 		return reply
 	}
+	if record.admittingImage {
+		reply.Error = commandFailure("pending", "The clipboard image is being admitted.")
+		return reply
+	}
 	if !record.settled && record.submitted != nil {
 		outcome := behavior.SaveSucceeded
 		if record.failure != nil {
@@ -692,6 +698,16 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		}
 	}
 	record.settled = true
+	if service := record.response.Service; service != nil && service.Clipboard != nil && service.Clipboard.Image != nil {
+		record.admittingImage = true
+		defer func() {
+			record.admittingImage = false
+			if reply.Error != nil {
+				record.response.Service = nil
+				record.serviceFailure = reply.Error
+			}
+		}()
+	}
 	if record.resolves != "" && session.presentation != nil && session.presentation.id == record.resolves {
 		runtime.releasePresentation(session)
 	}
@@ -703,6 +719,9 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	}
 	persistFailure := runtime.persist(ctx, session)
 	reply.Editor, reply.Error = runtime.editorState(session), record.failure
+	if record.serviceFailure != nil {
+		reply.Error = record.serviceFailure
+	}
 	response := record.response
 	if persistFailure != nil {
 		reply.Error = persistFailure

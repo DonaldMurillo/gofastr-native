@@ -152,7 +152,6 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 				message = "This window cannot read clipboard images."
 			case sharing.ClipboardWriteImage:
 				message = "This window cannot copy images to the clipboard."
-				clipboard.Image = nil
 			}
 			reply.Error = commandFailure("unsupported", message)
 			return
