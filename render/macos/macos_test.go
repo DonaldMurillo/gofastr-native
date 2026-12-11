@@ -1,6 +1,7 @@
 package macos
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
 	"os"
@@ -201,7 +202,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + printChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
@@ -209,6 +210,8 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+try checkPrintAdapter()
+try checkPrintWiring(in: filesTemp)
 print("ok")
 `
 
@@ -247,9 +250,13 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, exe)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err != nil || strings.TrimSpace(stdout.String()) != "ok" {
+		t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	}
 }
 

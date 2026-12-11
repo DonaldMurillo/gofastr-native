@@ -236,6 +236,31 @@ and note draft stay in place when the print result is shown. Document scanning
 and PDF OCR are tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
 
+### Print a PDF on macOS (AppKit)
+
+AppKit advertises `print/v1` with the `pdf` operation. It uses the same
+`nativeui.PrintRequest`, `Route.Services` continuation, non-committing explicit
+action rule, and 1 MiB / `application/pdf` / `%PDF-` snapshot contract as
+Windows.
+
+Before constructing or presenting print UI, the AppKit adapter validates the
+operation (`pdf`), exact `application/pdf` media type, canonical leaf filename
+(up to 200 UTF-8 bytes without path separators, control characters, traversal,
+or reserved names), strict base64 payload within 1 MiB, `%PDF-` signature, and
+in-memory `PDFDocument(data:)`. It refuses encrypted or locked documents,
+zero-page documents, documents with more than 64 pages, and pages wider or
+taller than 16,384 points with `EffectFailed` without echoing raw PDF bytes.
+
+For a valid document on the foreground owning window or app sheet, AppKit
+builds an `NSPrintOperation` from `PDFDocument` with the filename as
+`jobTitle`, fit pagination, and both print and progress panels enabled, and
+presents it modally as a sheet attached to that owner. A non-foreground owner
+settles as `EffectDenied`, concurrent print requests fail without disturbing
+the active operation, and loss of the owning window or sheet dismisses the
+print sheet and settles once as `EffectCancelled`. Completion confirms handoff
+to macOS printing; physical printer delivery remains unverified. Outcomes keep
+the mounted editor, live draft, text selection, and pane focus in place.
+
 ### Local text recognition on Windows
 
 The Windows GPU renderer advertises `ocr/v1` with the `recognize` operation
