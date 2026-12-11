@@ -107,6 +107,13 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	audioObserver := read("render/android/AudioObserver.java")
+	audioRouteOp := regexp.MustCompile(`\bOBSERVE_ROUTE\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
+	audioIntOp := regexp.MustCompile(`\bOBSERVE_INTERRUPTIONS\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
+	if len(audioRouteOp) != 2 || len(audioIntOp) != 2 {
+		t.Fatal("could not find the Android audio observation operation declarations")
+	}
+	audioOps := []string{audioRouteOp[1], audioIntOp[1]}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -210,6 +217,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations["audio/v1"]; !slices.Equal(modes, audioOps) {
+					t.Errorf("audio operations are %v in the profile and %v in the renderer", modes, audioOps)
 				}
 			}
 			if profile.Name == "uikit" {

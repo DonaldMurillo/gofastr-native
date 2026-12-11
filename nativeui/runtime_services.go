@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
@@ -120,6 +121,13 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", message)
 			return
 		}
+	}
+	if definition.Audio != nil && session.contract.Renderer == "android" &&
+		(session.contract.Capabilities[CapabilityAudio] != SupportAvailable ||
+			len(session.contract.Operations[CapabilityAudio]) > 0 &&
+				session.contract.OperationSupport(CapabilityAudio, audio.Record) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Audio recording is unavailable in this build.")
+		return
 	}
 	if definition.KeepAwake != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {

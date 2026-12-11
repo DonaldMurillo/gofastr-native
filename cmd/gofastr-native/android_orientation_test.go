@@ -210,6 +210,7 @@ public class OrientationActivityChecks extends Activity {
         void invalidate() {}
     }
     final class Events {
+        void audioVisibility(boolean visible) {}
         void motionVisibility(boolean visible) {}
         void close() {}
     }

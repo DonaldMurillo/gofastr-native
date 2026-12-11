@@ -12,6 +12,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android apps can subscribe to foreground audio output route changes
+  and audio focus interruptions through `nativeui.AppEvents`
+  (`SubscribeAudioRoute` and `SubscribeAudioInterruptions`) using
+  `device/audio` operations `observe-route` and `observe-interruptions` under
+  `audio/v1`. Observation requires no extra permissions or build flags, reports
+  only coarse output categories without hardware addresses or device names, and
+  releases callbacks and audio focus on unsubscribe, pause, stop, destroy, or
+  disconnect. Existing `audio/v1` voice-note recording remains opt-in via
+  `--microphone-usage` (`audio.Record`). See
+  [audio route and interruption observation](docs/android.md#audio-route-and-interruption-observation).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned
