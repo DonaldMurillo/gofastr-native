@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,14 +50,14 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 		wantOpenArgs  []string
 	}{
 		{
-			name:          "wayland prefers wl-clipboard and resolves xdg-open",
+			name:          "wayland prefers wl-clipboard and resolves gio",
 			env:           map[string]string{"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"},
-			installed:     []string{"wl-copy", "wl-paste", "xclip", "xsel", "xdg-open"},
+			installed:     []string{"wl-copy", "wl-paste", "xclip", "xsel", "gio"},
 			wantReadPath:  "/usr/bin/wl-paste",
 			wantReadArgs:  []string{"--no-newline", "--type", "text/plain;charset=utf-8"},
 			wantWritePath: "/usr/bin/wl-copy",
 			wantWriteArgs: []string{"--type", "text/plain;charset=utf-8"},
-			wantOpenPath:  "/usr/bin/xdg-open",
+			wantOpenPath:  "/usr/bin/gio",
 		},
 		{
 			name:         "wayland read-only advertises only read",
@@ -75,22 +76,22 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 		{
 			name:          "wayland falls back to xclip over XWayland when wl-clipboard is absent",
 			env:           map[string]string{"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"},
-			installed:     []string{"xclip", "xdg-open"},
+			installed:     []string{"xclip", "gio"},
 			wantReadPath:  "/usr/bin/xclip",
 			wantReadArgs:  []string{"-selection", "clipboard", "-out"},
 			wantWritePath: "/usr/bin/xclip",
 			wantWriteArgs: []string{"-selection", "clipboard", "-in"},
-			wantOpenPath:  "/usr/bin/xdg-open",
+			wantOpenPath:  "/usr/bin/gio",
 		},
 		{
 			name:          "x11 ignores wl-clipboard and prefers xclip over xsel",
 			env:           map[string]string{"DISPLAY": ":0"},
-			installed:     []string{"wl-copy", "wl-paste", "xclip", "xsel", "xdg-open"},
+			installed:     []string{"wl-copy", "wl-paste", "xclip", "xsel", "gio"},
 			wantReadPath:  "/usr/bin/xclip",
 			wantReadArgs:  []string{"-selection", "clipboard", "-out"},
 			wantWritePath: "/usr/bin/xclip",
 			wantWriteArgs: []string{"-selection", "clipboard", "-in"},
-			wantOpenPath:  "/usr/bin/xdg-open",
+			wantOpenPath:  "/usr/bin/gio",
 		},
 		{
 			name:          "x11 uses xsel when xclip is absent",
@@ -104,7 +105,7 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 		{
 			name:      "headless advertises nothing even when tools are installed",
 			env:       map[string]string{},
-			installed: []string{"wl-copy", "wl-paste", "xclip", "xsel", "xdg-open"},
+			installed: []string{"wl-copy", "wl-paste", "xclip", "xsel", "gio"},
 		},
 		{
 			name:      "display without tools advertises nothing",
@@ -148,7 +149,7 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 
 	if got := newLinuxDesktopServices(t.Context(), nil, nil, linuxServiceHost{
 		getenv:     fakeLinuxGetenv(map[string]string{"WAYLAND_DISPLAY": "wayland-0"}),
-		lookPath:   fakeLinuxLookPath("wl-copy", "wl-paste", "xdg-open"),
+		lookPath:   fakeLinuxLookPath("wl-copy", "wl-paste", "gio"),
 		foreground: func() bool { return true },
 		run: func(context.Context, linuxCommandRequest) (linuxCommandResult, error) {
 			return linuxCommandResult{}, nil
@@ -171,7 +172,7 @@ func TestLinuxServiceAdvertisementMatchesDiscoveredTools(t *testing.T) {
 		{
 			name:             "wayland full",
 			env:              map[string]string{"WAYLAND_DISPLAY": "wayland-0"},
-			installed:        []string{"wl-copy", "wl-paste", "xdg-open"},
+			installed:        []string{"wl-copy", "wl-paste", "gio"},
 			wantClipboardCap: nativeui.SupportAvailable,
 			wantClipboardOps: []string{sharing.ClipboardRead, sharing.ClipboardWrite},
 			wantOpenURLCap:   nativeui.SupportAvailable,
@@ -194,14 +195,14 @@ func TestLinuxServiceAdvertisementMatchesDiscoveredTools(t *testing.T) {
 		{
 			name:           "open-url only",
 			env:            map[string]string{"DISPLAY": ":0"},
-			installed:      []string{"xdg-open"},
+			installed:      []string{"gio"},
 			wantOpenURLCap: nativeui.SupportAvailable,
 			wantOpenURLOps: []string{links.OpenOperation},
 		},
 		{
 			name:      "headless none",
 			env:       map[string]string{},
-			installed: []string{"wl-copy", "wl-paste", "xclip", "xdg-open"},
+			installed: []string{"wl-copy", "wl-paste", "xclip", "gio"},
 		},
 	}
 
@@ -272,6 +273,11 @@ func TestLinuxServiceEnvSanitization(t *testing.T) {
 		"XAUTHORITY":               "/run/user/1000/Xauthority",
 		"WAYLAND_DISPLAY":          "wayland-0",
 		"XDG_RUNTIME_DIR":          "/run/user/1000",
+		"XDG_CONFIG_HOME":          "/home/example/.config",
+		"XDG_CONFIG_DIRS":          "/etc/xdg",
+		"XDG_DATA_HOME":            "/home/example/.local/share",
+		"XDG_DATA_DIRS":            "/usr/share",
+		"XDG_CURRENT_DESKTOP":      "GNOME",
 		"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
 		"LANG":                     "en_US.ISO-8859-1",
 		"LC_ALL":                   "C",
@@ -287,6 +293,11 @@ func TestLinuxServiceEnvSanitization(t *testing.T) {
 		"XAUTHORITY=/run/user/1000/Xauthority",
 		"WAYLAND_DISPLAY=wayland-0",
 		"XDG_RUNTIME_DIR=/run/user/1000",
+		"XDG_CONFIG_HOME=/home/example/.config",
+		"XDG_CONFIG_DIRS=/etc/xdg",
+		"XDG_DATA_HOME=/home/example/.local/share",
+		"XDG_DATA_DIRS=/usr/share",
+		"XDG_CURRENT_DESKTOP=GNOME",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
 	}
 	if !slices.Equal(env, want) {
@@ -608,7 +619,7 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 		done := make(chan struct{})
 		services := newLinuxDesktopServices(t.Context(), func(fn func()) { fn() }, &workers, linuxServiceHost{
 			getenv:     fakeLinuxGetenv(env),
-			lookPath:   fakeLinuxLookPath("xdg-open"),
+			lookPath:   fakeLinuxLookPath("gio"),
 			foreground: func() bool { return true },
 			run: func(_ context.Context, req linuxCommandRequest) (linuxCommandResult, error) {
 				captured = req
@@ -624,12 +635,12 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 		if got.Status != nativeui.EffectCompleted || got.Message != msgLinuxOpenURLCompleted {
 			t.Fatalf("unexpected open-url outcome: %+v", got)
 		}
-		if captured.path != "/usr/bin/xdg-open" || !slices.Equal(captured.args, []string{validURL}) {
+		if captured.path != "/usr/bin/gio" || !slices.Equal(captured.args, []string{"open", validURL}) {
 			t.Fatalf("open-url did not pass the URL as a single argument: path=%q args=%v", captured.path, captured.args)
 		}
 		for _, entry := range captured.env {
 			if strings.HasPrefix(entry, "LANG=") || strings.HasPrefix(entry, "SECRET=") {
-				t.Fatalf("unsanitized env leaked to xdg-open: %q", entry)
+				t.Fatalf("unsanitized env leaked to gio: %q", entry)
 			}
 		}
 
@@ -644,7 +655,7 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 			var runs atomic.Int32
 			s := newLinuxDesktopServices(t.Context(), func(fn func()) { fn() }, nil, linuxServiceHost{
 				getenv:     fakeLinuxGetenv(env),
-				lookPath:   fakeLinuxLookPath("xdg-open"),
+				lookPath:   fakeLinuxLookPath("gio"),
 				foreground: func() bool { return true },
 				run: func(context.Context, linuxCommandRequest) (linuxCommandResult, error) {
 					runs.Add(1)
@@ -661,7 +672,7 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 		var runs atomic.Int32
 		bg := newLinuxDesktopServices(t.Context(), func(fn func()) { fn() }, nil, linuxServiceHost{
 			getenv:     fakeLinuxGetenv(env),
-			lookPath:   fakeLinuxLookPath("xdg-open"),
+			lookPath:   fakeLinuxLookPath("gio"),
 			foreground: func() bool { return false },
 			run: func(context.Context, linuxCommandRequest) (linuxCommandResult, error) {
 				runs.Add(1)
@@ -676,7 +687,7 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 		done = make(chan struct{})
 		failing := newLinuxDesktopServices(t.Context(), func(fn func()) { fn() }, &workers, linuxServiceHost{
 			getenv:     fakeLinuxGetenv(env),
-			lookPath:   fakeLinuxLookPath("xdg-open"),
+			lookPath:   fakeLinuxLookPath("gio"),
 			foreground: func() bool { return true },
 			run: func(context.Context, linuxCommandRequest) (linuxCommandResult, error) {
 				return linuxCommandResult{}, errors.New("failed to launch " + validURL)
@@ -695,7 +706,7 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 		done = make(chan struct{})
 		timedOut := newLinuxDesktopServices(t.Context(), func(fn func()) { fn() }, &workers, linuxServiceHost{
 			getenv:         fakeLinuxGetenv(env),
-			lookPath:       fakeLinuxLookPath("xdg-open"),
+			lookPath:       fakeLinuxLookPath("gio"),
 			foreground:     func() bool { return true },
 			openURLTimeout: 25 * time.Millisecond,
 			run: func(ctx context.Context, _ linuxCommandRequest) (linuxCommandResult, error) {
@@ -729,7 +740,7 @@ func TestLinuxServicesRunWindowCancelsAndWaitsForWorkers(t *testing.T) {
 
 	host := linuxServiceHost{
 		getenv:     fakeLinuxGetenv(map[string]string{"WAYLAND_DISPLAY": "wayland-0", "PATH": "/usr/bin"}),
-		lookPath:   fakeLinuxLookPath("wl-paste", "wl-copy", "xdg-open"),
+		lookPath:   fakeLinuxLookPath("wl-paste", "wl-copy", "gio"),
 		foreground: func() bool { return true },
 		run: func(ctx context.Context, _ linuxCommandRequest) (linuxCommandResult, error) {
 			close(started)
@@ -825,7 +836,7 @@ func TestLinuxServicesControllerShutdownCancelsInFlightRequest(t *testing.T) {
 			// can cancel the in-flight runner context.
 			h.w.services = newLinuxDesktopServices(context.Background(), h.w.post, &h.w.serviceWorkers, linuxServiceHost{
 				getenv:     fakeLinuxGetenv(map[string]string{"WAYLAND_DISPLAY": "wayland-0", "PATH": "/usr/bin"}),
-				lookPath:   fakeLinuxLookPath("wl-paste", "wl-copy", "xdg-open"),
+				lookPath:   fakeLinuxLookPath("wl-paste", "wl-copy", "gio"),
 				foreground: func() bool { return true },
 				run: func(ctx context.Context, _ linuxCommandRequest) (linuxCommandResult, error) {
 					close(started)
@@ -913,7 +924,7 @@ func TestLinuxServicesScreenRoundTrip(t *testing.T) {
 	var openedURLs []string
 	h.w.services = newLinuxDesktopServices(t.Context(), h.w.post, &h.w.serviceWorkers, linuxServiceHost{
 		getenv:     fakeLinuxGetenv(map[string]string{"WAYLAND_DISPLAY": "wayland-0", "PATH": "/usr/bin"}),
-		lookPath:   fakeLinuxLookPath("wl-paste", "wl-copy", "xdg-open"),
+		lookPath:   fakeLinuxLookPath("wl-paste", "wl-copy", "gio"),
 		foreground: func() bool { return true },
 		run: func(_ context.Context, req linuxCommandRequest) (linuxCommandResult, error) {
 			mu.Lock()
@@ -924,10 +935,11 @@ func TestLinuxServicesScreenRoundTrip(t *testing.T) {
 				return linuxCommandResult{}, nil
 			case "/usr/bin/wl-paste":
 				return linuxCommandResult{stdout: []byte(clipboardText)}, nil
-			case "/usr/bin/xdg-open":
-				if len(req.args) == 1 {
-					openedURLs = append(openedURLs, req.args[0])
+			case "/usr/bin/gio":
+				if len(req.args) != 2 || req.args[0] != "open" {
+					return linuxCommandResult{}, errors.New("expected gio open with one URL")
 				}
+				openedURLs = append(openedURLs, req.args[1])
 				return linuxCommandResult{}, nil
 			default:
 				return linuxCommandResult{}, errors.New("unexpected binary")
@@ -1017,36 +1029,64 @@ func TestExecLinuxCommandDeadlineWithInheritedStdout(t *testing.T) {
 	}
 }
 
-func TestLinuxOpenURLWithInstalledXDGParser(t *testing.T) {
-	xdgOpen, err := exec.LookPath("xdg-open")
+func TestLinuxOpenURLCompletesWhileHandlerIsRunning(t *testing.T) {
+	gio, err := exec.LookPath("gio")
 	if err != nil {
-		t.Skip("xdg-open unavailable")
+		t.Skip("gio unavailable")
 	}
-	browser := filepath.Join(t.TempDir(), "browser")
-	const url = "https://example.org/path?one=1&two=2"
-	if err := os.WriteFile(browser, []byte("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = '"+url+"' ]\n"), 0700); err != nil {
+	dir := t.TempDir()
+	applications := filepath.Join(dir, "applications")
+	if err := os.Mkdir(applications, 0700); err != nil {
 		t.Fatal(err)
 	}
+	write := func(path, contents string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const target = "https://example.org/path?one=1&two=2"
+	browser := filepath.Join(dir, "browser")
+	write(browser, "#!/bin/sh\ntrap 'touch \"$0.exited\"' EXIT\nprintf '%s' \"$1\" > \"$0.received\"\n"+
+		"for i in $(seq 1 100); do [ -e \"$0.stop\" ] && exit 0; sleep .05; done\n", 0700)
+	t.Cleanup(func() { _ = os.WriteFile(browser+".stop", nil, 0600) })
+	write(filepath.Join(applications, "test-browser.desktop"), "[Desktop Entry]\nType=Application\n"+
+		"Name=Test Browser\nExec="+strconv.Quote(browser)+" %u\nMimeType=x-scheme-handler/https;\n", 0600)
+	write(filepath.Join(dir, "mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=test-browser.desktop;\n", 0600)
+
+	const dispatchTimeout = 700 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	outcomes := make(chan nativeui.ServiceResult, 1)
+	results := make(chan nativeui.ServiceResult, 1)
 	services := newLinuxDesktopServices(ctx, func(fn func()) { fn() }, nil, linuxServiceHost{
-		getenv:     fakeLinuxGetenv(map[string]string{"DISPLAY": ":0"}),
-		lookPath:   func(string) (string, error) { return xdgOpen, nil },
-		foreground: func() bool { return true },
-		run: func(ctx context.Context, req linuxCommandRequest) (linuxCommandResult, error) {
-			// Exercise the installed parser without launching a real browser.
-			req.env = []string{"HOME=" + filepath.Dir(browser), "BROWSER=" + browser, "PATH=" + os.Getenv("PATH")}
-			return execLinuxCommand(ctx, req)
-		},
+		getenv: fakeLinuxGetenv(map[string]string{"DISPLAY": ":99", "PATH": "/usr/bin:/bin", "HOME": dir,
+			"XDG_CONFIG_HOME": dir, "XDG_CONFIG_DIRS": dir, "XDG_DATA_HOME": dir, "XDG_DATA_DIRS": dir}),
+		lookPath:       func(string) (string, error) { return gio, nil },
+		foreground:     func() bool { return true },
+		openURLTimeout: dispatchTimeout,
+		run:            execLinuxCommand,
 	})
-	services.OpenURLAsync(ctx, url, func(outcome nativeui.ServiceResult) { outcomes <- outcome })
+	services.OpenURLAsync(ctx, target, func(result nativeui.ServiceResult) { results <- result })
 	select {
-	case outcome := <-outcomes:
-		if outcome.Status != nativeui.EffectCompleted {
-			t.Fatalf("xdg-open did not hand off the URL: %+v", outcome)
+	case result := <-results:
+		if result.Status != nativeui.EffectCompleted {
+			t.Fatalf("gio did not report dispatch while the handler was running: %s", result.Status)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	for {
+		if payload, err := os.ReadFile(browser + ".received"); err == nil && string(payload) == target {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("default handler did not receive the validated URL")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	time.Sleep(dispatchTimeout)
+	if _, err := os.Stat(browser + ".exited"); !os.IsNotExist(err) {
+		t.Fatal("test handler exited before the dispatch deadline")
 	}
 }
