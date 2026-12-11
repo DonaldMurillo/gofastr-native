@@ -1482,7 +1482,9 @@ quitting checks dirty secondary windows before the primary window and checks
 all windows again after each leave decision. New edits need a leave decision.
 Discard takes effect after all windows approve. Keep Editing or a busy window
 cancels the close, preserves the edits and draft of any window that chose
-Discard, and leaves every window and connection open.
+Discard, and leaves every window and connection open. A failed draft clear
+also cancels the close. AppKit re-checkpoints all attempted discards and
+reports any recovery write that fails.
 
 Image clipboard, drag and drop, application-defined menus and key equivalents,
 and a menu-bar item remain under
@@ -1640,9 +1642,11 @@ and busy secondary windows, `disconnect` cleanup across all connections, and
 weak-reference deallocation without retain cycles. The Apple silicon fixtures
 also check that cancellation after an earlier Discard keeps both editors dirty,
 preserves the stored draft, and leaves all runtime connections and sessions
-open. A subsequent quit with both Discard decisions clears the stored draft.
-The fixtures also check that primary-window close handles new edits and work
-started while the primary leave prompt is open.
+open. The live runtime fixture then fails the second of two draft clears
+after unlink and checks that quit is cancelled, both editors stay dirty,
+and both drafts are recoverable from the file store. A successful retry
+clears both drafts. The fixtures also check that primary-window close handles
+new edits and work started while the primary leave prompt is open.
 NOT RUN for secondary windows: interactive multi-window macOS UI runs,
 interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
 Intel Mac runtime checks.

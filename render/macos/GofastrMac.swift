@@ -2073,7 +2073,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     /// Shows message under the open form, or as an alert.
-    private func notify(_ session: MacSession, _ message: String) {
+    func notify(_ session: MacSession, _ message: String) {
         if session.isForm, let pane = pane(session) {
             pane.showMessage(message)
             NSAccessibility.post(element: window as Any, notification: .announcementRequested,
@@ -2323,30 +2323,45 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }, deferDiscard: { finish(true) })
     }
 
-    func applyCloseDiscards(_ approvals: [MacCloseApproval]) -> Bool {
-        for session in closeSessions where session.dirty && approvals.contains(where: { $0.discard && $0.matches(session) }) {
-            let payload: [String: Any] = [
-                "version": 1, "connection": connection, "kind": "leave", "instance": session.instance,
-                "revision": session.revision, "values": session.values, "choice": "discard",
-            ]
-            // Finish on the main thread with the other close work so windows
-            // cannot take new edits between the final approval and teardown.
-            let result = Result {
-                try queue.sync {
-                    let data = try JSONSerialization.data(withJSONObject: payload)
-                    return try decodeReply(backend.command(String(decoding: data, as: UTF8.self)))
-                }
-            }
-            guard case .success(let reply) = result, reply.error == nil, let editor = reply.editor,
-                  editor.canLeave, !editor.pending, !editor.unknown else {
-                notify(session, (try? result.get())?.error?.message ?? "The draft could not be discarded. Try again.")
-                return false
-            }
-            // Keep the live buffer dirty if another discard fails and the
-            // windows stay open. A subsequent leave checkpoints it again.
-            session.leftAt = session.revision
+    func approvedCloseDiscards(_ approvals: [MacCloseApproval]) -> [MacSession] {
+        closeSessions.filter { session in
+            session.dirty && approvals.contains { $0.discard && $0.matches(session) }
         }
-        return true
+    }
+
+    func discardForClose(_ session: MacSession) throws {
+        let reply = try? closeCommand("leave", for: session, choice: "discard")
+        if let error = reply?.error { throw error }
+        guard let editor = reply?.editor, editor.canLeave, !editor.pending, !editor.unknown else {
+            throw MacFailure(message: "The draft could not be discarded. Try again.")
+        }
+    }
+
+    func checkpointAfterFailedClose(_ session: MacSession) throws {
+        // Keep the live form dirty if the recovery write also fails.
+        session.changed = true
+        guard let reply = try? closeCommand("checkpoint", for: session),
+              reply.error == nil, reply.revision == session.revision, let editor = reply.editor,
+              session.editor?.draftStored != true || editor.draftStored else {
+            throw MacFailure(message: "The draft could not be restored. Your text is still here. Save it or try again.")
+        }
+        session.editor = editor
+        session.changed = false
+        pane(session)?.showStatus(session)
+    }
+
+    private func closeCommand(_ kind: String, for session: MacSession, choice: String? = nil) throws -> MacReply {
+        var payload: [String: Any] = [
+            "version": 1, "connection": connection, "kind": kind, "instance": session.instance,
+            "revision": session.revision, "values": session.values,
+        ]
+        payload["choice"] = choice
+        // Finish on the main thread so editors cannot change between the
+        // final approval and teardown or recovery.
+        return try queue.sync {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return try decodeReply(backend.command(String(decoding: data, as: UTF8.self)))
+        }
     }
 
     private func checkLeaveBeforeClose(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {

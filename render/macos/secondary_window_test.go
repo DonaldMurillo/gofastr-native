@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1199,8 +1200,8 @@ func inspect() -> (connections: Int, sessions: Int) {
     return (resp["connections"] as? Int ?? -1, resp["sessions"] as? Int ?? -1)
 }
 
-func inspectDraft() throws -> (dirty: Bool, text: String?) {
-    let resp = try bridge.call(["op": "inspect-draft"])
+func inspectDraft(_ key: String = "gallery-draft") throws -> (dirty: Bool, text: String?) {
+    let resp = try bridge.call(["op": "inspect-draft", "key": key])
     if let err = resp["error"] as? String { throw MacFailure(message: err) }
     return (resp["dirty"] as? Bool ?? false, resp["text"] as? String)
 }
@@ -1267,14 +1268,14 @@ promptAnswers = ["keep"]
 expect(!secondary.windowShouldClose(secondaryWindow), "secondary asks again")
 awaitUI("secondary closes and disconnects") { primary.secondaryWindowRenderers.isEmpty && inspect().connections == 1 }
 
-// Open the document first so the draft window is asked first during quit.
-primary.openSecondaryWindow(route: "/gallery/document")
-awaitUI("document window opens") {
+// Open the stock note first so the draft window is asked first during quit.
+primary.openSecondaryWindow(route: "/gallery/table/boxes")
+awaitUI("stock note window opens") {
     primary.secondaryWindowRenderers.count == 1 && primary.secondaryWindowRenderers[0].isStarted
 }
-let document = primary.secondaryWindowRenderers[0]
-let documentWindow = document.hostWindow!
-let documentBody = findViews(MacTextView.self, in: documentWindow.contentView!).first { $0.identifier?.rawValue == "doc-body" }!
+let stockNote = primary.secondaryWindowRenderers[0]
+let stockNoteWindow = stockNote.hostWindow!
+let stockNoteField = findViews(MacTextView.self, in: stockNoteWindow.contentView!).first { $0.identifier?.rawValue == "note" }!
 
 // Reopening the draft restores its text from the file store.
 expect(NSApp.sendAction(openBtn!.action!, to: openBtn!.target, from: openBtn!), "reopen draft window")
@@ -1296,9 +1297,9 @@ expect(promptLog[0].window === reopenedWindow && !terminated && primary.secondar
        "secondary Keep Editing keeps every window open")
 
 // Discard the stored draft, then cancel quit from the other dirty window.
-documentBody.string = "document edit"
-documentBody.didChangeText()
-expect(reopened.hasUnsavedEdits && document.hasUnsavedEdits, "both secondary windows are dirty")
+stockNoteField.string = "order more boxes"
+stockNoteField.didChangeText()
+expect(reopened.hasUnsavedEdits && stockNote.hasUnsavedEdits, "both secondary windows are dirty")
 let beforeQuitDraft = try inspectDraft()
 expect(beforeQuitDraft.dirty && beforeQuitDraft.text == reopenedField.string,
        "the first window has a dirty runtime editor and a recoverable draft before quit")
@@ -1309,19 +1310,47 @@ let beforeCancelledQuit = inspect()
 expect(primary.shouldTerminate() == .terminateLater, "quit waits for both secondary leave decisions")
 awaitUI("quit cancellation reply arrives") { terminateReplies.count == 1 }
 expect(terminateReplies == [false] && promptLog.count == 2 &&
-       promptLog[0].window === reopenedWindow && promptLog[0].hasDraft && promptLog[1].window === documentWindow,
+       promptLog[0].window === reopenedWindow && promptLog[0].hasDraft && promptLog[1].window === stockNoteWindow && promptLog[1].hasDraft,
        "the second secondary cancels after Discard on the draft-backed form")
-expect(!primary.isClosingOrClosed && !document.isClosingOrClosed && !reopened.isClosingOrClosed &&
+expect(!primary.isClosingOrClosed && !stockNote.isClosingOrClosed && !reopened.isClosingOrClosed &&
        primary.secondaryWindowRenderers.count == 2 &&
-       documentBody.string == "document edit" && reopenedField.string == "a draft in the second window",
+       stockNoteField.string == "order more boxes" && reopenedField.string == "a draft in the second window",
        "a later quit cancellation keeps every window and its live text open")
 let afterCancelledQuit = inspect()
 expect(beforeCancelledQuit.connections == 3 && afterCancelledQuit == beforeCancelledQuit,
        "a later quit cancellation keeps every runtime connection and session open")
 let afterCancelledQuitDraft = try inspectDraft()
-expect(reopened.hasUnsavedEdits && document.hasUnsavedEdits && afterCancelledQuitDraft.dirty &&
+expect(reopened.hasUnsavedEdits && stockNote.hasUnsavedEdits && afterCancelledQuitDraft.dirty &&
        afterCancelledQuitDraft.text == beforeQuitDraft.text,
        "a later quit cancellation keeps both editors dirty and preserves the recoverable draft")
+
+// Fail the second clear after the file is removed, as a directory sync can fail after unlink.
+let beforeFailedClear = try inspectDraft("stock-note-boxes")
+expect(beforeFailedClear.dirty && beforeFailedClear.text == stockNoteField.string,
+       "the second window has a distinct recoverable draft before the clear failure")
+_ = try bridge.call(["op": "fail-clear", "key": "stock-note-boxes"])
+promptLog.removeAll()
+terminateReplies.removeAll()
+promptAnswers = ["discard", "discard"]
+expect(primary.shouldTerminate() == .terminateLater, "quit waits for both draft discard decisions")
+awaitUI("failed draft clear cancels quit") { terminateReplies.count == 1 }
+let clearLog = try bridge.call(["op": "clear-log"])
+expect(clearLog["keys"] as? [String] == ["gallery-draft", "stock-note-boxes"] &&
+       clearLog["failed"] as? Bool == true, "the second clear failed after the first clear succeeded")
+expect(terminateReplies == [false] && promptLog.count == 2 &&
+       promptLog[0].window === reopenedWindow && promptLog[1].window === stockNoteWindow,
+       "the clear error cancels the approved quit after both prompts")
+expect(!primary.isClosingOrClosed && !reopened.isClosingOrClosed && !stockNote.isClosingOrClosed &&
+       primary.secondaryWindowRenderers.count == 2 && inspect() == beforeCancelledQuit,
+       "failed clear keeps all windows, connections and sessions open")
+let recoveredDraft = try inspectDraft()
+let recoveredNote = try inspectDraft("stock-note-boxes")
+expect(reopened.hasUnsavedEdits && recoveredDraft.dirty &&
+       recoveredDraft.text == beforeQuitDraft.text && reopenedField.string == recoveredDraft.text,
+       "failed second clear restores the first dirty editor and its stored draft")
+expect(stockNote.hasUnsavedEdits && recoveredNote.dirty &&
+       recoveredNote.text == beforeFailedClear.text && stockNoteField.string == recoveredNote.text,
+       "failed clear preserves the second dirty editor and its stored draft")
 
 promptLog.removeAll()
 terminateReplies.removeAll()
@@ -1329,16 +1358,35 @@ promptAnswers = ["discard", "discard"]
 expect(primary.shouldTerminate() == .terminateLater, "quit waits for both discard decisions")
 awaitUI("approved quit reply arrives") { terminateReplies.count == 1 }
 expect(terminateReplies == [true], "quit proceeds after both discard decisions")
-expect(promptLog.count == 2 && promptLog[0].window === reopenedWindow && promptLog[1].window === documentWindow,
+expect(promptLog.count == 2 && promptLog[0].window === reopenedWindow && promptLog[1].window === stockNoteWindow,
        "the next close asks both dirty editors again")
 let discardedDraft = try inspectDraft()
-expect(discardedDraft.text == nil, "approved close removes the stored draft")
+let discardedNote = try inspectDraft("stock-note-boxes")
+expect(discardedDraft.text == nil && discardedNote.text == nil, "approved close removes both stored drafts")
 primary.stop()
 let finalSnap = inspect()
 expect(finalSnap.connections == 0 && finalSnap.sessions == 0, "all connections and sessions cleaned up on shutdown")
 
 _ = try bridge.call(["op": "done"])
 `
+
+type quitDraftStore struct {
+	*behavior.FileDraftStore
+	failKey string
+	clears  []string
+	failed  bool
+}
+
+func (store *quitDraftStore) ClearIfRevision(ctx context.Context, key string, revision behavior.DraftRevision) (bool, error) {
+	store.clears = append(store.clears, key)
+	cleared, err := store.FileDraftStore.ClearIfRevision(ctx, key, revision)
+	if cleared && err == nil && key == store.failKey {
+		store.failKey = ""
+		store.failed = true
+		return true, errors.New("simulated draft directory sync failure")
+	}
+	return cleared, err
+}
 
 func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 	if runtime.GOOS != "darwin" {
@@ -1382,7 +1430,7 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var rt *nativeui.Runtime
-	var drafts *behavior.FileDraftStore
+	var drafts *quitDraftStore
 	var starts, stops int
 
 	cmd := exec.CommandContext(ctx, exe, t.TempDir())
@@ -1408,6 +1456,7 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 		var req struct {
 			Op      string `json:"op"`
 			Dir     string `json:"dir"`
+			Key     string `json:"key"`
 			Payload string `json:"payload"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
@@ -1418,11 +1467,11 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 		case "start":
 			mu.Lock()
 			starts++
-			var derr error
-			drafts, derr = behavior.NewFileDraftStore(req.Dir)
+			fileStore, derr := behavior.NewFileDraftStore(req.Dir)
 			if derr != nil {
 				resp["error"] = derr.Error()
 			} else {
+				drafts = &quitDraftStore{FileDraftStore: fileStore}
 				var rerr error
 				rt, rerr = nativeui.NewRuntime(screens, nativeui.RuntimeOptions{Drafts: drafts, MaxSessions: 16})
 				if rerr != nil {
@@ -1453,15 +1502,25 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 			snap := currentRT.Inspect()
 			resp["connections"] = len(snap.Connections)
 			resp["sessions"] = len(snap.Sessions)
+		case "fail-clear":
+			drafts.failKey = req.Key
+			drafts.clears = nil
+			drafts.failed = false
+		case "clear-log":
+			resp["keys"], resp["failed"] = drafts.clears, drafts.failed
 		case "inspect-draft":
-			snapshot, found, err := drafts.Load(ctx, "gallery-draft")
+			route, field := "/gallery/draft", "draft-text"
+			if req.Key == "stock-note-boxes" {
+				route, field = "/gallery/table/{id}", "note"
+			}
+			snapshot, found, err := drafts.Load(ctx, req.Key)
 			if err != nil {
 				resp["error"] = err.Error()
 			} else if found {
-				resp["text"] = snapshot.Current["draft-text"]
+				resp["text"] = snapshot.Current[field]
 			}
 			for _, session := range rt.Inspect().Sessions {
-				if session.Route == "/gallery/draft" && session.Editor != nil {
+				if session.Route == route && session.Editor != nil {
 					resp["dirty"] = session.Editor.Dirty
 				}
 			}
