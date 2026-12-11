@@ -659,6 +659,9 @@ public final class SnapshotChecks {
                 "My Note".equals(context.launchedIntent.chooserTarget.getStringExtra(Intent.EXTRA_SUBJECT)),
                 "share-text launched ACTION_SEND text/plain chooser");
         int shareCode = context.lastActivityCode;
+        int repliesBeforeMismatch = reply.replies.size();
+        require(!bridge.activityResult(shareCode + 1, Activity.RESULT_OK, null), "mismatched request code ignored while share open");
+        require(reply.replies.size() == repliesBeforeMismatch && view.checks.isEmpty(), "mismatched request code does not settle share");
         bridge.pause();
         require(bridge.activityResult(shareCode, Activity.RESULT_OK, null), "share result routed");
         require(view.checks.isEmpty(), "share result waits for resume");

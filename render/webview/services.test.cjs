@@ -1612,3 +1612,48 @@ test('Android WebView refuses unadvertised operations, unsupported payloads, hid
     assert.equal(settled, 0, mode + ' must discard late interactive reply');
   }
 });
+
+test('Android WebView cancels or drops openURL, appSettings, and share when hidden or retired while supported() is pending', async () => {
+  const cases = [
+    { name: 'openURL', service: request('openURL', { url: 'https://example.com' }) },
+    { name: 'appSettings', service: request('appSettings', { operation: 'open-app' }) },
+    { name: 'share', service: request('share', { text: 'hello' }) },
+  ];
+  for (const item of cases) {
+    for (const mode of ['hidden', 'retired']) {
+      const hostOps = [];
+      let resolveCaps;
+      let settled;
+      const fixture = harness({ setup({ window }) {
+        window.top = window;
+        window.__gofastrAndroidSnapshotDocument = 'pending-cap-doc';
+        window.__gofastrAndroidSnapshots = {
+          postMessage(wire) {
+            const [, id, op] = JSON.parse(wire);
+            hostOps.push(op);
+            if (op === 'capabilities') {
+              resolveCaps = () => this.onmessage({ data: JSON.stringify({ id, result: {
+                'open-url/v1': ['open'],
+                'app-settings/v1': ['open-app'],
+                'sharing/v1': ['text'],
+              } }) });
+            }
+          },
+        };
+      } });
+      const root = fixture.open(item.service, async outcome => { settled = plain(outcome); }, `pending-${item.name}-${mode}`);
+      root.querySelector('[data-gfw-service-perform]').click();
+      assert.equal(typeof resolveCaps, 'function', `${item.name} ${mode}: capabilities requested`);
+      if (mode === 'hidden') fixture.document.hidden = true;
+      else { fixture.root.remove(); fixture.mutate(); }
+      resolveCaps();
+      await flush();
+      assert.deepEqual(hostOps, ['capabilities'], `${item.name} ${mode}: must not message Android host after ${mode}`);
+      if (mode === 'hidden') {
+        assert.equal(settled?.status, 'cancelled', `${item.name} hidden: expected cancelled settlement`);
+      } else {
+        assert.equal(settled, undefined, `${item.name} retired: retired screen must not settle`);
+      }
+    }
+  }
+});

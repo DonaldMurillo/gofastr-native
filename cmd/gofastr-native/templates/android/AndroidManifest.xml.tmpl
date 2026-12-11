@@ -37,9 +37,13 @@
 {{if .Calendar}}        <provider android:authorities="com.android.calendar" />
 {{end}}
 {{if .ARCoreAAR}}        <package android:name="com.google.ar.core" />
-        <package android:name="com.android.vending" />
         <intent><action android:name="com.google.android.play.core.install.BIND_INSTALL_SERVICE" /></intent>
 {{end}}
+        <package android:name="com.android.vending" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" android:host="details" />
+        </intent>
 {{.LibraryQueries}}
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent>
