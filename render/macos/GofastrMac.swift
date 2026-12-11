@@ -626,6 +626,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         menuBar: { [weak self] in self?.activeMainMenu },
         isAvailable: { [weak self] in self?.isAppMenuAvailable == true },
         canDispatch: { [weak self] in self?.canDispatchAppMenu == true },
+        onKeyEquivalent: { [weak self] event in
+            guard let self, let window = self.window,
+                  event.window == nil || event.window === window else { return false }
+            return self.handleKeyEquivalent(in: window, event: event)
+        },
         onAction: { [weak self] column, actionId, instance, route in
             self?.runMenuBarAction(column: column, actionId: actionId, instance: instance, route: route)
         }
@@ -915,9 +920,6 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
            let actionId = macScreenShortcutActions(target.session.screen.actions, blocked: appMenu.standardChords)[shortcut] {
             if event.isARepeat { return true }
             perform(actionId, extra: [:], from: target.column)
-            return true
-        }
-        if event.isARepeat && sheets.isEmpty && appMenu.hasShortcut(shortcut) {
             return true
         }
         return false

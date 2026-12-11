@@ -1400,6 +1400,8 @@ AppKit synchronizes the top main-window screen's `Screen.AppMenu` groups into
 `NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, and
 maps `nativeui.Action.Shortcut` (`Ctrl+` / `Ctrl+Shift+`) to Command and
 Command+Shift key equivalents for the focused pane or active app sheet.
+Main-menu fallback uses the same focus and key-repeat rules as the window.
+Explicit selection of an enabled menu entry invokes the top screen's action.
 Standard text-editing shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`,
 `Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`)
 are preserved. Triggering an enabled menu item or shortcut routes through the
@@ -1553,10 +1555,13 @@ mapping, preservation of standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`,
 `Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) while a text editor is first responder,
 suppression during marked-text IME composition in both multiline and
 single-line text inputs, live unsaved draft and multi-selection submission,
-split-view focus routing and active-sheet ownership, blocking under busy
-commands, modal presentations, leave prompts, background state, and deferred
-rebuild while a menu is open, and target/item cleanup across navigation,
-in-place screen replacement, and window close.
+split-view focus routing and active-sheet ownership, application dispatch
+of an installed detail shortcut with sidebar focus, main-menu routing of a
+shared chord to the focused pane, key-repeat suppression, explicit selection
+with sidebar focus, and guards for busy commands, modal presentations, leave
+prompts and background state. The fixtures also checked deferred rebuilds
+during menu tracking and target/item cleanup across navigation, in-place
+screen replacement and window close.
 NOT RUN for AppKit menus and shortcuts: live interactive macOS menu-bar
 tracking, physical keyboard and IME input, VoiceOver, and Intel Mac checks.
 

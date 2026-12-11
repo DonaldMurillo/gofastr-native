@@ -312,6 +312,16 @@ private final class MacMenuActionToken: NSObject {
     }
 }
 
+/// Keeps the displayed key equivalents while routing keyboard invocation
+/// through the host. AppKit handles explicit selection through the item target.
+private final class MacScreenMenu: NSMenu {
+    var onKeyEquivalent: ((NSMenu, NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        onKeyEquivalent?(self, event) == true
+    }
+}
+
 /// Synchronizes Go-declared top-level Screen.AppMenu groups into NSApp.mainMenu
 /// (or an injected test menu bar) alongside the standard App, Edit, Go and
 /// Window menus without leaking targets or dispatching stale actions.
@@ -319,6 +329,7 @@ final class MacAppMenuController: NSObject, NSMenuDelegate {
     private let menuBarProvider: () -> NSMenu?
     private let isAvailable: () -> Bool
     private let canDispatch: () -> Bool
+    private let onKeyEquivalent: (NSEvent) -> Bool
     private let onAction: (MacColumn, String, String, String) -> Void
 
     private var managedItems: [NSMenuItem] = []
@@ -333,10 +344,12 @@ final class MacAppMenuController: NSObject, NSMenuDelegate {
     init(menuBar: @escaping () -> NSMenu?,
          isAvailable: @escaping () -> Bool,
          canDispatch: @escaping () -> Bool,
+         onKeyEquivalent: @escaping (NSEvent) -> Bool,
          onAction: @escaping (MacColumn, String, String, String) -> Void) {
         self.menuBarProvider = menuBar
         self.isAvailable = isAvailable
         self.canDispatch = canDispatch
+        self.onKeyEquivalent = onKeyEquivalent
         self.onAction = onAction
         super.init()
     }
@@ -344,11 +357,6 @@ final class MacAppMenuController: NSObject, NSMenuDelegate {
     /// Standard menu chords owned by non-managed items in the active menu bar.
     var standardChords: Set<MacShortcut> {
         macStandardMenuChords(in: menuBarProvider(), excluding: managedIDs)
-    }
-
-    /// Reports whether the currently installed screen app menu binds shortcut.
-    func hasShortcut(_ shortcut: MacShortcut) -> Bool {
-        currentBinding?.shortcuts.values.contains(shortcut) == true
     }
 
     /// Reconciles the managed menu groups and enabled state with the active screen.
@@ -398,9 +406,12 @@ final class MacAppMenuController: NSObject, NSMenuDelegate {
         guard let binding, !binding.groups.isEmpty, let main = menuBarProvider() else { return }
 
         let built: [(group: MacMenuGroup, item: NSMenuItem)] = binding.groups.map { group in
-            let submenu = NSMenu(title: group.label)
+            let submenu = MacScreenMenu(title: group.label)
             submenu.autoenablesItems = false
             submenu.delegate = self
+            submenu.onKeyEquivalent = { [weak self] menu, event in
+                self?.performKeyEquivalent(in: menu, event: event) == true
+            }
             for entry in group.entries {
                 let shortcut = binding.shortcuts[entry.actionId]
                 let entryItem = NSMenuItem(
@@ -489,6 +500,7 @@ final class MacAppMenuController: NSObject, NSMenuDelegate {
     private func detachManagedItems() {
         for topItem in managedItems {
             if let submenu = topItem.submenu {
+                (submenu as? MacScreenMenu)?.onKeyEquivalent = nil
                 submenu.delegate = nil
                 for entry in submenu.items {
                     entry.target = nil
@@ -517,21 +529,21 @@ final class MacAppMenuController: NSObject, NSMenuDelegate {
         }
     }
 
+    private func performKeyEquivalent(in menu: NSMenu, event: NSEvent) -> Bool {
+        menuNeedsUpdate(menu)
+        guard currentEnabled, let shortcut = MacShortcut.from(event: event),
+              menu.items.contains(where: {
+                  $0.keyEquivalent == shortcut.keyEquivalent && $0.keyEquivalentModifierMask == shortcut.modifierMask
+              }) else { return false }
+        return onKeyEquivalent(event)
+    }
+
     // MARK: NSMenuDelegate
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let available = pendingSync == nil && isAvailable()
         let enabled = available && canDispatch()
         applyState(available: available, enabled: enabled)
-    }
-
-    func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent,
-                              target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
-                              action: UnsafeMutablePointer<Selector?>) -> Bool {
-        let available = pendingSync == nil && isAvailable()
-        let enabled = available && canDispatch()
-        applyState(available: available, enabled: enabled)
-        return false
     }
 
     func menuWillOpen(_ menu: NSMenu) {

@@ -205,6 +205,7 @@ func checkMenuLogic() throws {
         menuBar: { bar },
         isAvailable: { allow },
         canDispatch: { allow },
+        onKeyEquivalent: { _ in false },
         onAction: { col, id, _, _ in dispatched.append((col, id)) }
     )
     expect(controller.standardChords.contains(MacShortcut(letter: "Q", shift: false)), "standard chords include Cmd+Q")
@@ -550,6 +551,8 @@ func checkMenuWiring(in dir: URL) throws {
     awaitUI("list reloads after count action") {
         mainMenu.item(withTitle: "File")?.isEnabled == true && submenu("File")?.items.first?.isEnabled == true
     }
+    let contentTable = mediaViews(MacTableView.self, in: host.contentView!).first!
+    expect(host.makeFirstResponder(contentTable), "focus the list before opening a sheet by shortcut")
     expect(host.performKeyEquivalent(with: makeKeyEvent("s", modifiers: [.command, .shift], windowNumber: host.windowNumber)),
            "Cmd+Shift+S triggers Open Sheet")
     awaitUI("sheet attaches") { host.attachedSheet != nil }
@@ -661,9 +664,11 @@ func checkMenuWiring(in dir: URL) throws {
 
     // 8. Auto-repeat Cmd+S is consumed without firing; fresh Cmd+S submits live unsaved form values.
     let actionsBeforeSave = recordedActions().count
-    expect(host.performKeyEquivalent(with: makeKeyEvent("s", modifiers: [.command], windowNumber: host.windowNumber, isRepeat: true)),
-           "auto-repeat Cmd+S is consumed")
-    expect(recordedActions().count == actionsBeforeSave, "auto-repeat Cmd+S does not dispatch")
+    let repeatingCmdS = makeKeyEvent("s", modifiers: [.command], windowNumber: host.windowNumber, isRepeat: true)
+    expect(host.performKeyEquivalent(with: repeatingCmdS), "window consumes auto-repeat Cmd+S")
+    expect(mainMenu.performKeyEquivalent(with: repeatingCmdS), "main menu consumes auto-repeat Cmd+S")
+    NSApp.sendEvent(repeatingCmdS)
+    expect(editorSaveItem.isEnabled && recordedActions().count == actionsBeforeSave, "auto-repeat Cmd+S does not dispatch")
 
     expect(host.makeFirstResponder(titleField), "focus detail title for edit")
     titleField.stringValue = "Updated Title"
@@ -671,7 +676,7 @@ func checkMenuWiring(in dir: URL) throws {
     expect(host.makeFirstResponder(bodyView), "focus detail body for edit")
     bodyView.string = "Draft via shortcut"
     bodyView.didChangeText()
-    expect(host.performKeyEquivalent(with: cmdS), "fresh Cmd+S dispatches detail save")
+    NSApp.sendEvent(cmdS)
     awaitUI("shortcut save completes") {
         recordedActions().count == actionsBeforeSave + 1 &&
         log.matching("complete").count >= recordedActions().count &&
@@ -699,11 +704,10 @@ func checkMenuWiring(in dir: URL) throws {
            "File -> Save note submits current unsaved draft values")
 
     // 9. Split-view focus routing: Cmd+E runs content's "count" when list focused, detail's "export" when detail focused.
-    let contentTable = mediaViews(MacTableView.self, in: host.contentView!).first!
     expect(host.makeFirstResponder(contentTable), "focus content list table")
     let actionsBeforeContentE = recordedActions().count
-    expect(host.performKeyEquivalent(with: makeKeyEvent("e", modifiers: [.command], windowNumber: host.windowNumber)),
-           "Cmd+E in focused content pane dispatches")
+    expect(mainMenu.performKeyEquivalent(with: makeKeyEvent("e", modifiers: [.command], windowNumber: host.windowNumber)),
+           "main-menu Cmd+E dispatches to focused content pane")
     awaitUI("content Cmd+E completes") {
         recordedActions().count == actionsBeforeContentE + 1 &&
         log.matching("complete").count >= recordedActions().count &&
@@ -722,13 +726,25 @@ func checkMenuWiring(in dir: URL) throws {
     }
     expect(recordedActions().last!["action"] as? String == "export", "Cmd+E in detail pane ran detail action")
 
-    // Focus in sidebar: non-menu shortcut must not fire on either pane.
+    // Check shortcut dispatch and explicit menu selection with sidebar focus.
     let sidebarTable = mediaViews(NSTableView.self, in: host.contentView!).first { !($0 is MacTableView) }!
     expect(host.makeFirstResponder(sidebarTable), "focus sidebar")
     let actionsBeforeSidebar = recordedActions().count
+    expect(editorSaveItem.isEnabled && editorSaveItem.keyEquivalent == "s",
+           "File -> Save note still shows an enabled Cmd+S in the sidebar")
+    NSApp.sendEvent(cmdS)
+    expect(editorSaveItem.isEnabled && recordedActions().count == actionsBeforeSidebar,
+           "application Cmd+S cannot save from the sidebar")
+    _ = mainMenu.performKeyEquivalent(with: cmdS)
+    expect(editorSaveItem.isEnabled && recordedActions().count == actionsBeforeSidebar,
+           "main-menu Cmd+S cannot save from the sidebar")
     expect(!host.performKeyEquivalent(with: makeKeyEvent("r", modifiers: [.command], windowNumber: host.windowNumber)),
-           "sidebar focus does not trigger detail shortcut")
-    expect(recordedActions().count == actionsBeforeSidebar, "no action ran from sidebar focus")
+           "sidebar focus does not trigger a detail shortcut without a menu item")
+    editorFile.performActionForItem(at: 0)
+    awaitUI("explicit File -> Save note completes with sidebar focus") {
+        recordedActions().count == actionsBeforeSidebar + 1 && editorSaveItem.isEnabled
+    }
+    expect(recordedActions().last?["action"] as? String == "save", "explicit menu selection saves with sidebar focus")
     expect(host.makeFirstResponder(bodyView), "refocus detail editor")
 
     // 10. Busy state disables menu and blocks both menu items and shortcuts.

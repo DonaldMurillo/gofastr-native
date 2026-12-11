@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit menu key equivalents
+- Scope: AppKit application menus and pane focus.
+- Trigger: after the window declines a chord, AppKit can try the same chord against the installed main menu.
+- Approach: override key-equivalent dispatch in managed submenus and reuse the window's shortcut handler. Keep the menu item target for explicit selection.
+- Evidence: `GOWORK=off go test -run 'TestRendererCompilesAndDecides/app-menu' ./render/macos` exercises application dispatch, main-menu fallback and explicit selection.
+- Next time: send a chord displayed in the installed menu through `NSApp.sendEvent` with another pane focused.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

@@ -21,6 +21,14 @@ func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
 
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--app-menu" {
+    _ = NSApplication.shared
+    try checkMenuLogic()
+    try checkMenuWiring(in: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+    print("ok")
+    exit(0)
+}
+
 func response(_ json: String) throws -> MacResponse {
     try decodeReply(#"{"version":1,"response":"# + json + "}").response!
 }
@@ -209,8 +217,6 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
-try checkMenuLogic()
-try checkMenuWiring(in: filesTemp)
 print("ok")
 `
 
@@ -249,9 +255,19 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	for _, fixture := range []struct {
+		name string
+		args []string
+	}{
+		{name: "renderer"},
+		{name: "app-menu", args: []string{"--app-menu", dir}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			out, err := exec.CommandContext(ctx, exe, fixture.args...).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "ok" {
+				t.Fatalf("check: %v\n%s", err, out)
+			}
+		})
 	}
 }
 
