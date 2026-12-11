@@ -84,11 +84,11 @@ The root has four tabs.
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
-| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (Win32 and Windows GPU) |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (native Android, Win32, and Windows GPU) |
 | `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
-| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (Win32 and Windows GPU) |
+| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (native Android, Win32, and Windows GPU) |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
 | `/feedback/effects/{effect}` | haptic, announcement and share effects | haptics or share fallback; announcement |
 | `/feedback/navigation` | Push and pop | navigation |
@@ -111,7 +111,9 @@ note, then sort or use **Refresh counts** while the editor is still open.
 In **Sectioned list**, pick a task and choose **Reverse sections** to see
 the selection follow it. On Win32, right-click **Review budget** or use
 Shift+F10 on the row to choose **Mark done**. On Windows GPU, use the
-row's **Actions for Review budget** menu.
+row's **Actions for Review budget** menu. On native Android, swipe left on
+**Review budget** or open its **Actions for Review budget** menu to choose
+**Mark done**.
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,

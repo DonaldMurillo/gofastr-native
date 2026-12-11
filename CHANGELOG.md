@@ -12,6 +12,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android advertises `sectioned-list/v1` and `list-reorder/v1`.
+  Sectioned lists group rows under declared headers in order, omit empty
+  sections, mark headers as accessibility headings on API 28+ (with a safe
+  no-op on API 24–27), and preserve row selection and focus by stable ID while
+  pruning removed or disabled IDs. Reorderable lists expose accessible
+  **Move up** and **Move down** buttons with boundary and disabled-neighbor
+  disabling, busy/navigation/modal gating, and focus return on the moved row.
+  See [sectioned lists](docs/design/component-contracts.md#sectioned-lists),
+  [list reordering](docs/design/component-contracts.md#list-reordering), and
+  [native Android](docs/android.md#renderer-and-services).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).

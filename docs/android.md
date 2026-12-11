@@ -31,10 +31,19 @@ independent one-shot or periodic Go handlers. Declare their names with
 `--android-background-jobs`.
 
 - Native lists, search, collapsed filters, refresh, accumulated paging,
-  stable-ID selection, row action menus, and declared swipe actions.
+  stable-ID selection, row action menus, declared swipe actions, sectioned
+  lists (`sectioned-list/v1`), and list reordering (`list-reorder/v1`).
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
   only a declared non-destructive action; destructive actions require a button.
   One row stays open at a time, with the action menu available as a fallback.
+  Sectioned lists display declared headers in slice order, omit headers for
+  empty sections, mark headers as TalkBack accessibility headings on API 28+
+  (no-op on API 24–27), and keep row selection and focus by stable ID across
+  reorders and cross-section moves while pruning removed or disabled IDs.
+  Reorderable lists add accessible **Move up** and **Move down** row buttons
+  disabled at boundaries and adjacent disabled rows, gated while commands,
+  navigation, presentations, or device services are active, and restore focus
+  to the moved row ID after refresh.
 - Native editors keep their controls while saves, presentations, and media
   updates complete. Text, IME, and focus stay local. Go owns validation, drafts,
   save outcomes, and departure policy. Background snapshots persist through Go.

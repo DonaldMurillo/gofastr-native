@@ -637,13 +637,16 @@ master-detail in a wide window.
 
 ### Sectioned lists
 
-Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
-list-view groups. Windows GPU exposes read-only heading nodes and scrolls
-the keyed row controls with their headers. Both keep selection and focus on
-the same row when sections reorder. Win32 offers row actions in a context
-menu. Windows GPU offers them next to the row. See the
-[sectioned list contract](component-contracts.md#sectioned-lists) and the
-Gallery's **Sectioned list**.
+Native Android, Win32, and Windows GPU advertise `sectioned-list/v1`. Win32
+uses native list-view groups. Windows GPU exposes read-only heading nodes and
+scrolls the keyed row controls with their headers. Native Android renders
+declared non-empty sections in order, marks section headers as accessibility
+headings on API 28+ (safe no-op on API 24–27), and keeps row selection and
+focus by stable ID across section reorders and moves while pruning removed or
+disabled IDs. Win32 offers row actions in a context menu, Windows GPU offers
+them next to the row, and native Android offers swipe rails and a row actions
+menu. See the [sectioned list contract](component-contracts.md#sectioned-lists)
+and the Gallery's **Sectioned list**.
 
 The hidden Win32 fixture read the native group names and tested keyboard
 navigation and row menus. Portable GPU tests check heading roles, row actions,
@@ -652,11 +655,19 @@ reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
 Controller tests cover pending opens, duplicate destinations, modal guards,
 and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opened the Gallery demo under Win32 and Windows
-GPU and refused it under the other seven profiles. The WebView Gallery
-confirmed the refusal in both phone shapes.
+Controlled JVM tests compile unmodified `render/android/SectionedLists.java`
+against stubbed Android views and round-trip Go-marshaled Gallery and
+synthetic screens to check section order, empty-section omission, all-empty
+fallback, API 28+ headings and API 24–27 fallback, selection and focus
+preservation across cross-section moves and section reversal, removed/disabled
+ID pruning, and legacy-hello downgrade. The native Android renderer compiled
+against the Android SDK and generated Go bindings.
+The all-profile inspection opened the Gallery demo under native Android, Win32,
+and Windows GPU and refused it under the other six profiles. The WebView
+Gallery confirmed the refusal in both phone shapes.
 
-Interactive Gallery runs, end-to-end UI Automation, and screen readers are
+Interactive Gallery runs, end-to-end UI Automation, screen readers, Android
+emulator runs, physical-device layout and interaction, and TalkBack checks are
 **NOT RUN** for sectioned lists.
 
 ### Live updates
@@ -1240,12 +1251,17 @@ and screen-reader speech are **NOT RUN**.
 
 ### List reordering
 
-Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
-list sends adjacent moves through a registered Go action. It keeps the
-moved row selected by ID and restores focus to that row. An open detail
-keeps its draft. While an action or presentation runs, a leave question
-is open, a sheet covers the list or the screen is blocked, the list offers
-no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+Native Android, Win32, and Windows GPU advertise `list-reorder/v1`. An
+opted-in ordinary list sends adjacent moves through a registered Go action.
+Win32 and Windows GPU keep the moved row selected by ID, restore focus to that
+row, and preserve an open detail's draft. Native Android renders accessible
+**Move up** and **Move down** buttons on reorderable rows, disables boundary
+moves and moves across disabled neighbors, gates moves while commands,
+navigation, modal presentations, or device services are active, and restores
+focus to the moved row ID after refresh. While an action or presentation runs,
+a leave question is open, a sheet covers the list or the screen is blocked,
+the list offers no moves and refuses them. See the Gallery's
+**Lists → Reorder a list**.
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
@@ -1253,9 +1269,17 @@ and the move announcement, and verified that the original detail session
 kept its edits. Win32 tests checked button text, disabled state, Enter
 activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
 checked the button and row semantics, and verified stable row identity
-and focus return after a move. Manual keyboard and pointer
-checks, external UI Automation clients and screen-reader speech are
-**NOT RUN**.
+and focus return after a move. Controlled JVM tests compile unmodified
+`render/android/SectionedLists.java`, round-trip Gallery's reorderable list
+from Go, verify boundary and disabled-neighbor disabling, TalkBack content
+descriptions, busy/navigation/modal gating, moved-row focus preservation, and
+legacy-hello downgrade, and dispatch Java-emitted reorder payloads back into a
+fresh Gallery `nativeui.Runtime`. The native Android renderer compiled against
+the Android SDK and generated Go bindings, and the all-profile inspection
+opened the Gallery demo under native Android, Win32, and Windows GPU. Manual
+keyboard and pointer checks, external UI Automation clients, screen-reader
+speech, Android emulator runs, physical-device layout and interaction, and
+TalkBack checks are **NOT RUN**.
 
 ### Live updates
 
