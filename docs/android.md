@@ -38,6 +38,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 - Native editors keep their controls while saves, presentations, and media
   updates complete. Text, IME, and focus stay local. Go owns validation, drafts,
   save outcomes, and departure policy. Background snapshots persist through Go.
+  Forms also render native [number fields, secure text fields, bounded sliders,
+  and screen progress indicators](#form-and-status-controls).
 - Each tab retains its stack and scroll position. Media navigation checkpoints
   dirty buffers. Back and tab departure use Go's keep/discard policy. Android 13+
   Back callbacks call the same guard. Restarts reopen the current saved-state
@@ -158,6 +160,39 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Form and status controls
+
+Native Android advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` at connection time and omits any capability an
+older Go runtime rejects during handshake downgrade. Controls live in
+`render/android/FormControls.java` using standard Android SDK views (API 24+,
+no external libraries):
+
+- **Numeric fields (`number-field/v1`)**: single-line `EditText` using
+  `TYPE_CLASS_NUMBER` with `TYPE_NUMBER_FLAG_SIGNED` and
+  `TYPE_NUMBER_FLAG_DECIMAL` derived from `field.number` bounds (and optional
+  integer `decimals` or `step` metadata). Disabled and read-only states refuse
+  edits, validation errors appear inline and on the field, and exact user text
+  propagates to Go for validation and draft recovery.
+- **Secure text fields (`secure-text-field/v1`)**: single-line masked
+  `EditText` (`TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD |
+  TYPE_TEXT_FLAG_NO_SUGGESTIONS`), with view state saving disabled, autofill
+  disabled, and personalized IME learning disabled on API 26+. An adjacent
+  Show/Hide toggle announces `"Show <label>"` and `"Hide <label>"` for TalkBack
+  without echoing entered text, and automatically re-masks when the screen
+  suspends or the activity pauses. Entered values stay in volatile memory, are
+  omitted from drafts, checkpoints, continuations, and accessibility labels,
+  and are cleared when Go accepts the explicit action or the screen closes.
+- **Sliders (`slider/v1`)**: `SeekBar` mapped onto zero-based step increments
+  for API 24 compatibility (`min`, `max`, `step`), clamping and snapping values
+  to valid steps, displaying the formatted current value alongside the label,
+  exposing `"<label>: <value>"` for TalkBack, and gating edits while disabled,
+  busy, or blocked by a modal presentation.
+- **Progress indicators (`progress/v1`)**: horizontal `ProgressBar` rendered
+  above screen content for `Screen.Progress`, supporting determinate bounded
+  progress (`value / max` and percentage) as well as indeterminate progress,
+  with updated TalkBack descriptions across refreshes.
 
 ## App settings
 

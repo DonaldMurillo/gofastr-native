@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android renders the shared form and status controls:
+  `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and `progress/v1`.
+  Numeric fields select signed/decimal keyboard input types from field bounds;
+  secure text fields stay masked by default with an accessible show/hide toggle
+  that re-masks on pause or navigation and keep values out of drafts and
+  checkpoints; sliders map bounded steps onto native `SeekBar` controls; and
+  screen progress displays horizontal determinate or indeterminate `ProgressBar`
+  indicators. See [form and status controls](docs/android.md#form-and-status-controls).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
