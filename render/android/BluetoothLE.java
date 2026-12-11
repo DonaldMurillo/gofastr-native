@@ -34,6 +34,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** One foreground BLE operation (scan or GATT). Lifecycle, permission, and platform callbacks run on main. */
 final class BluetoothLE {
     static final String CAPABILITY = "bluetooth-le/v1";
+    static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
     static final String SCAN = "scan";
     static final String CONNECT = "connect";
     static final String DISCONNECT = "disconnect";

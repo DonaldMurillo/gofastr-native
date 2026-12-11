@@ -389,9 +389,10 @@ showing a Bluetooth LE action (`bluetoothle.Scan`, `bluetoothle.Connect`,
 `bluetoothle.Disconnect`, `bluetoothle.Read`, `bluetoothle.Write`, or
 `bluetoothle.ReadNotifications`). Android advertises `bluetooth-le/v1` and its
 supported operations when the build opts in and the device has BLE hardware on
-API 31 or later. Discovery of support does not request permission or check
-whether the radio is on. Older renderers that advertise only `scan` continue to
-run scans while refusing GATT operations as `unsupported`.
+API 31 or later. Capability discovery does not request permission or check
+whether the radio is on. GATT requires both peers to recognize
+`bluetooth-le-gatt/v1`. A scan-only Go runtime or renderer negotiates
+`scan` under `bluetooth-le/v1`.
 
 Return a `nativeui.ServiceRequest` from an explicit non-committing screen action
 and register the matching ID in the route's `Services` map:
@@ -430,7 +431,9 @@ GATT session using its opaque `DeviceID`:
 - `read-notifications` enables notifications or indications on one
   characteristic's CCCD (`00002902-0000-1000-8000-00805f9b34fb`) for at most
   15,000 ms or 32 notifications (each up to 512 bytes with a monotonic
-  `TimestampNanos`), then disables notifications before returning.
+  `TimestampNanos`). The operation waits up to 5 seconds for the disable write
+  to complete. If Android cannot confirm the write, the operation fails and
+  closes the session.
 - `disconnect` explicitly closes an active `SessionID` and releases OS GATT
   resources.
 
@@ -441,11 +444,12 @@ feature only for accessory discovery and communication. Android can filter some
 beacons under `BLUETOOTH_SCAN`. `unsupported` means Bluetooth LE is unavailable
 on the build or device. `failed` with a radio message means Bluetooth is off or
 unavailable. `denied` means the required Nearby devices permission was denied or
-lost. Back, Cancel scan, unexpected peripheral disconnect, timeout,
-backgrounding (`pause` / `stop`), loss of the owning screen, and activity
-disposal cancel in-flight work, disable active CCCD notifications, and close
-`BluetoothGatt` handles. Unsuccessful and `cancelled` outcomes carry no device
-or characteristic data.
+lost. Android cancels BLE action replies when their screen or foreground session
+has ended. Back cancels the active operation and closes its GATT session. A
+timed-out read or write also closes its session. Connect again before retrying
+on a closed session. Backgrounding, loss of the owning screen, and activity
+disposal release their GATT sessions. Unsuccessful outcomes carry no device or
+characteristic data.
 [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
 
 ## Clipboard

@@ -3,6 +3,7 @@ package nativeui
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
@@ -35,6 +36,9 @@ func bluetoothLEHello(renderer string, operations ...string) *Hello {
 		return hello
 	}
 	hello.Capabilities[CapabilityBluetoothLE] = SupportAvailable
+	if slices.Contains(operations, bluetoothle.Connect) {
+		hello.Capabilities[CapabilityBluetoothLEGATT] = SupportAvailable
+	}
 	hello.Operations = map[Capability][]string{CapabilityBluetoothLE: operations}
 	return hello
 }
@@ -59,6 +63,17 @@ func TestBluetoothLECapability(t *testing.T) {
 		t.Fatalf("scan-only contract: %+v %v", contract, err)
 	}
 	hello.Operations = map[Capability][]string{CapabilityBluetoothLE: allBluetoothLEOperations()}
+	contract, err = Negotiate(hello)
+	if err != nil || contract.OperationSupport(CapabilityBluetoothLE, bluetoothle.Scan) != SupportAvailable {
+		t.Fatalf("unmarked BLE hello lost scan: %+v %v", contract, err)
+	}
+	for _, op := range allBluetoothLEOperations()[1:] {
+		if contract.OperationSupport(CapabilityBluetoothLE, op) != SupportUnavailable {
+			t.Errorf("unmarked BLE hello enabled %q", op)
+		}
+	}
+	// Use the wire name so this test also exercises the old negotiator.
+	hello.Capabilities["bluetooth-le-gatt/v1"] = SupportAvailable
 	contract, err = Negotiate(hello)
 	if err != nil {
 		t.Fatalf("full BLE contract: %v", err)

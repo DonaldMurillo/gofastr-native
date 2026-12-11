@@ -207,6 +207,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 		}
 		if definition.BluetoothLE != nil {
 			hello.Capabilities[CapabilityBluetoothLE] = SupportAvailable
+			hello.Capabilities[CapabilityBluetoothLEGATT] = SupportAvailable
 			hello.Operations = map[Capability][]string{CapabilityBluetoothLE: {
 				bluetoothle.Scan, bluetoothle.Connect, bluetoothle.Disconnect,
 				bluetoothle.Read, bluetoothle.Write, bluetoothle.ReadNotifications,

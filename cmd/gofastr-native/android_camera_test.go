@@ -137,7 +137,7 @@ func androidJavaSection(t *testing.T, source, start, end string) string {
 	return start + body
 }
 
-func runAndroidJavaFixture(t *testing.T, class, source string) {
+func runAndroidJavaFixture(t *testing.T, class, source string, args ...string) {
 	t.Helper()
 	java, err := exec.LookPath("java")
 	if err != nil {
@@ -147,7 +147,7 @@ func runAndroidJavaFixture(t *testing.T, class, source string) {
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, append([]string{path}, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("Java fixture %s: %v\n%s", class, err, output)
 	}
 }

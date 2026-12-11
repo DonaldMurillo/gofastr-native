@@ -106,6 +106,12 @@ public class BluetoothLEHelloDowngrade {
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+    static class BluetoothLE {
+        static final String CAPABILITY = "bluetooth-le/v1";
+        static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
+        static final String SCAN = "scan";
+        static final String CONNECT = "connect";
+    }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -134,15 +140,13 @@ public class BluetoothLEHelloDowngrade {
         JSONObject hello = request.getJSONObject("hello");
         if (mode == 3 && hello.has("operations")) throw new Exception("nativeui: invalid command");
         JSONObject caps = hello.getJSONObject("capabilities");
-        JSONObject ops = hello.optJSONObject("operations");
         if (mode == 2 && caps.has("bluetooth-le/v1")) {
             return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"bluetooth-le/v1\""));
         }
-        if (mode == 1 && ops != null && ops.has("bluetooth-le/v1")) {
-            Object listed = ops.get("bluetooth-le/v1");
-            if (!List.of("scan").equals(listed)) {
-                return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"bluetooth-le/v1\""));
-            }
+        // The scan-only runtime at d7fc656c rejects unknown capabilities.
+        // It echoes all valid operation names, including GATT names.
+        if (mode == 1 && caps.has("bluetooth-le-gatt/v1")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"bluetooth-le-gatt/v1\""));
         }
         return hello;
     }
@@ -154,7 +158,8 @@ public class BluetoothLEHelloDowngrade {
 
         BluetoothLEHelloDowngrade modern = new BluetoothLEHelloDowngrade(0);
         JSONObject modernAccepted = modern.connect(caps, ops);
-        if (modern.calls != 1 || !allOps.equals(modernAccepted.getJSONObject("operations").get("bluetooth-le/v1"))) {
+        if (modern.calls != 1 || !modernAccepted.getJSONObject("capabilities").has("bluetooth-le-gatt/v1")
+                || !allOps.equals(modernAccepted.getJSONObject("operations").get("bluetooth-le/v1"))) {
             throw new AssertionError("modern connect failed: " + modernAccepted);
         }
 
@@ -167,6 +172,7 @@ public class BluetoothLEHelloDowngrade {
         BluetoothLEHelloDowngrade noBle = new BluetoothLEHelloDowngrade(2);
         JSONObject noBleAccepted = noBle.connect(caps, ops);
         if (noBle.calls != 2 || noBleAccepted.getJSONObject("capabilities").has("bluetooth-le/v1")
+                || noBleAccepted.getJSONObject("capabilities").has("bluetooth-le-gatt/v1")
                 || noBleAccepted.getJSONObject("operations").has("bluetooth-le/v1")) {
             throw new AssertionError("unknown bluetooth-le capability was not omitted: " + noBleAccepted);
         }
@@ -174,6 +180,7 @@ public class BluetoothLEHelloDowngrade {
         BluetoothLEHelloDowngrade ancient = new BluetoothLEHelloDowngrade(3);
         JSONObject ancientAccepted = ancient.connect(caps, ops);
         if (ancient.calls != 2 || ancientAccepted.has("operations")
+                || ancientAccepted.getJSONObject("capabilities").has("bluetooth-le-gatt/v1")
                 || ancientAccepted.getJSONObject("capabilities").has("bluetooth-le/v1")) {
             throw new AssertionError("ancient hello downgrade failed: " + ancientAccepted);
         }
@@ -212,6 +219,38 @@ func TestAndroidBluetoothLEProvider(t *testing.T) {
 	if !ok {
 		t.Fatal("missing BluetoothLEGatt adapter")
 	}
-	runAndroidJavaFixture(t, "BluetoothLEFixture",
-		imports.String()+string(fixture)+"\nfinal class BluetoothLE"+scanBody+"\nfinal class BluetoothLEGatt"+gattBody)
+	activitySource, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serviceSource, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity, services := string(activitySource), string(serviceSource)
+	mutate := androidJavaSection(t, activity, "    private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt) {", "    private void fenceNavigation")
+	apply := androidJavaSection(t, activity, "    private void apply(Frame f,", "    private void settleService(")
+	lifecycle := androidJavaSection(t, activity, "    private void endForegroundScreen()", "    private boolean orientationForeground(") +
+		androidJavaSection(t, activity, "    @Override protected void onPause()", "    @Override protected void onSaveInstanceState(") +
+		androidJavaSection(t, activity, "    @Override protected void onResume()", "    @Override public void onConfigurationChanged(") +
+		"    long actionGeneration(String kind) {\n" +
+		strings.ReplaceAll(androidJavaSection(t, mutate, "        boolean activeWindow", "        KeepAwake.Scope scope"), "android.os.Build", "Build") +
+		"        return actionGeneration;\n    }\n" +
+		"    boolean admitted(Frame f, long actionGeneration) {\n" +
+		androidJavaSection(t, apply, "        boolean admittedAction", "        if(response.has(\"files\"))") +
+		"        return admittedAction;\n    }\n"
+	admission := androidJavaSection(t, services,
+		"long orientationLease,Consumer<JSONObject> callback) {\n", "        try {\n            if(request.has(\"calendar\"))")
+	admission = strings.TrimPrefix(admission, "long orientationLease,Consumer<JSONObject> callback) {\n")
+	dispatch := androidJavaSection(t, services, "            else if(request.has(\"bluetoothLE\"))", "            else if(request.has(\"secureStorage\"))")
+	body := strings.NewReplacer(
+		"    // Production activity lifecycle and action lease\n", lifecycle,
+		"        // Production service admission\n", admission,
+		"        // Production BLE dispatch\n", dispatch,
+	).Replace(string(fixture))
+	source := imports.String() + body + "\nfinal class BluetoothLE" + scanBody + "\nfinal class BluetoothLEGatt" + gattBody
+	t.Run("provider", func(t *testing.T) { runAndroidJavaFixture(t, "BluetoothLEFixture", source) })
+	for _, scenario := range []string{"read-retry", "write-retry", "notification-cleanup", "stale-action"} {
+		t.Run(scenario, func(t *testing.T) { runAndroidJavaFixture(t, "BluetoothLEFixture", source, scenario) })
+	}
 }
