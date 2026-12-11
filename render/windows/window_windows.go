@@ -168,6 +168,7 @@ type window struct {
 	checkingClose                bool
 	closeErr                     error
 	appWindows                   *appWindows
+	keepAwake                    *winhost.KeepAwakeGroup
 	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
@@ -272,6 +273,7 @@ func newWindow(app App) (*window, error) {
 		return nil, err
 	}
 	active = w
+	w.keepAwake = winhost.NewKeepAwakeGroup()
 	w.services = w.platformServices()
 	return w, nil
 }
@@ -1805,7 +1807,7 @@ func (w *window) close() {
 }
 
 func (w *window) destroy() {
-	if w.controller != nil {
+	if w.owner == nil && w.controller != nil {
 		w.controller.ReleaseKeepAwake()
 	}
 	w.work.Lock()

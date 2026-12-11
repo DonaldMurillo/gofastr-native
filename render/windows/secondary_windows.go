@@ -62,6 +62,7 @@ func (app *appWindows) openSecondary(route string, ready func(error)) {
 	}
 	app.secondary, app.route = w, route
 	w.appWindows = app
+	w.keepAwake = app.main.keepAwake
 	w.services = w.platformServices()
 	w.attachController(app.dataDir)
 	w.controller.Connect(route, func(err error) {

@@ -190,19 +190,41 @@ func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
 		outcomes[3].Status != nativeui.EffectCompleted {
 		t.Fatalf("unexpected GPU outcomes: %+v", outcomes)
 	}
+	t.Setenv("NO_AT_BRIDGE", "1")
 	if !slices.Equal(awakeCalls, []bool{true}) {
 		t.Fatalf("keep-awake calls before teardown = %v", awakeCalls)
 	}
-	// Minimizing or hiding the GPU window releases keep-awake; restoring does not re-acquire.
+	// Minimizing or hiding the GPU window during Update releases keep-awake;
+	// restoring does not re-acquire it until a fresh action asks.
 	ctx, cancel := context.WithCancel(context.Background())
-	gw := &gpuWindow{ctx: ctx, current: h.view}
-	gw.syncVisibility(false)
-	gw.syncVisibility(true)
+	gw, err := newGPUWindow(ctx, h.w.view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible := true
+	gw.windowVisible = func() bool { return visible }
+	if err := gw.Update(); err != nil {
+		t.Fatalf("gpuWindow.Update while visible = %v", err)
+	}
+	if !slices.Equal(awakeCalls, []bool{true}) {
+		t.Fatalf("keep-awake calls while visible = %v", awakeCalls)
+	}
+	visible = false
+	if err := gw.Update(); err != nil {
+		t.Fatalf("gpuWindow.Update while hidden = %v", err)
+	}
 	if !slices.Equal(awakeCalls, []bool{true, false}) {
-		t.Fatalf("keep-awake calls after GPU hide/restore = %v", awakeCalls)
+		t.Fatalf("keep-awake calls after GPU hide = %v", awakeCalls)
+	}
+	visible = true
+	if err := gw.Update(); err != nil {
+		t.Fatalf("gpuWindow.Update after restore = %v", err)
+	}
+	if !slices.Equal(awakeCalls, []bool{true, false}) {
+		t.Fatalf("keep-awake calls after GPU restore = %v", awakeCalls)
 	}
 	// A fresh action after restore enables keep-awake, and gpuWindow.Update's
-	// exit path invokes teardown before Ebiten terminates.
+	// exit path invokes teardown before Ebiten terminates and before Shutdown.
 	h.w.controller.Action(0, "awake")
 	if !slices.Equal(awakeCalls, []bool{true, false, true}) {
 		t.Fatalf("keep-awake calls after re-enable = %v", awakeCalls)
@@ -211,10 +233,13 @@ func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
 	if err := gw.Update(); !errors.Is(err, ebiten.Termination) {
 		t.Fatalf("gpuWindow.Update on cancelled context = %v, want ebiten.Termination", err)
 	}
+	if !slices.Equal(awakeCalls, []bool{true, false, true, false}) {
+		t.Fatalf("keep-awake calls after gpuWindow.Update exit = %v, want [true false true false]", awakeCalls)
+	}
 	if err := h.w.controller.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(awakeCalls, []bool{true, false, true, false}) {
-		t.Fatalf("keep-awake calls after gpuWindow.Update exit/shutdown = %v", awakeCalls)
+		t.Fatalf("keep-awake calls after Shutdown = %v, want no extra call", awakeCalls)
 	}
 }
