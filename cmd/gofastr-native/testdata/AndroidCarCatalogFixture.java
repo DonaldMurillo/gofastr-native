@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.json.JSONArray;
@@ -17,6 +18,7 @@ public final class AndroidCarCatalogFixture {
 
     private static final class Bridge implements GofastrCar.CarHostBridge {
         Runnable duringApply = () -> {};
+        Runnable duringRelease = () -> {};
         List<CarTemplatePolicy.RenderedTemplate> rendered = Collections.emptyList();
         CarTemplatePolicy.Session appliedSession;
         int releases;
@@ -38,6 +40,7 @@ public final class AndroidCarCatalogFixture {
         @Override
         public void onTeardown() {
             releases++;
+            duringRelease.run();
         }
 
         CarTemplatePolicy.RenderedTemplate top() {
@@ -174,6 +177,48 @@ public final class AndroidCarCatalogFixture {
         check(bridge.releases == 1 && Extensions.service(null, CAPABILITY) == null, "teardown releases the bridge");
     }
 
+    private static void testReuseDuringRelease() throws Exception {
+        for (boolean explicitTeardown : new boolean[]{true, false}) {
+            Bridge bridge = new Bridge();
+            check(GofastrCar.installHostBridge(bridge).get().onConnected(), "connect original bridge");
+            CountDownLatch releasing = new CountDownLatch(1);
+            CountDownLatch finish = new CountDownLatch(1);
+            bridge.duringRelease = () -> {
+                releasing.countDown();
+                try {
+                    check(finish.await(5, TimeUnit.SECONDS), "release should be unblocked by the test");
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(error);
+                }
+            };
+            CompletableFuture<Void> oldRelease = CompletableFuture.runAsync(
+                    explicitTeardown ? GofastrCar::teardown : GofastrCar::clearHostBridge);
+            try {
+                check(releasing.await(5, TimeUnit.SECONDS), "old bridge teardown started");
+                boolean rejected = false;
+                try {
+                    GofastrCar.installHostBridge(bridge);
+                } catch (IllegalStateException expected) {
+                    rejected = true;
+                }
+                check(rejected, "cannot reinstall the same bridge until release finishes");
+                Bridge other = new Bridge();
+                check(GofastrCar.installHostBridge(other).get().onConnected(), "another bridge can connect during release");
+                completed(perform(factory(), "set-root", "other"));
+            } finally {
+                finish.countDown();
+                oldRelease.get(5, TimeUnit.SECONDS);
+            }
+            check(bridge.releases == 1, "the old installation releases only once");
+            bridge.duringRelease = () -> {};
+            check(GofastrCar.installHostBridge(bridge).get().onConnected(), "released bridge can connect again");
+            completed(perform(factory(), "set-root", "reused"));
+            check("reused".equals(bridge.top().template.id), "catalog uses the new installation");
+            GofastrCar.clearHostBridge();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         CompiledExtensions.install();
         switch (args[0]) {
@@ -182,6 +227,7 @@ public final class AndroidCarCatalogFixture {
             case "replacement": testReplacement(); break;
             case "in-flight-replacement": testReplacementDuringApply(); break;
             case "teardown": testTeardownDuringApply(); break;
+            case "reuse": testReuseDuringRelease(); break;
             default: throw new AssertionError(args[0]);
         }
     }

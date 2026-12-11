@@ -91,6 +91,8 @@ when the new template uses the same action ID. Head-unit back pops enqueue
 SDK API 24+ with zero external Play or Jetpack dependencies:
 
 - Install a `GofastrCar.CarHostBridge` with `GofastrCar.installHostBridge`.
+  Reinstall the same bridge instance after its teardown returns. Other bridge
+  instances can be installed while the previous instance is being released.
   Call `get()` on the returned session factory as each Car App Library session
   is created. Keep that callback object with the host session and use its
   `onConnected`, `onForeground`, `onBackground`, and `onDisconnected` methods.

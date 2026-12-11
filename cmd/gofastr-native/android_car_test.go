@@ -47,7 +47,7 @@ func TestAndroidCarCatalogLifecycle(t *testing.T) {
 		t.Fatalf("compile car catalog fixture: %v\n%s", err, output)
 	}
 	classpath := strings.Join([]string{dir, sdk.androidJar}, string(os.PathListSeparator))
-	for _, scenario := range []string{"stale", "disconnect", "replacement", "in-flight-replacement", "teardown"} {
+	for _, scenario := range []string{"stale", "disconnect", "replacement", "in-flight-replacement", "teardown", "reuse"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
