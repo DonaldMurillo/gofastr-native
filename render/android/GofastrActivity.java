@@ -435,10 +435,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
         JSONObject advertised = new JSONObject(capabilities);
+        List<String> bluetoothOperations = operations.get(BluetoothLE.CAPABILITY);
+        if (bluetoothOperations != null && bluetoothOperations.contains(BluetoothLE.CONNECT)) {
+            advertised.put(BluetoothLE.GATT_CAPABILITY, "available");
+        }
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         try {
-            boolean bluetoothDowngraded = false;
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
                 JSONObject error = result.optJSONObject("error");
@@ -455,13 +458,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
-                if (omitUnknownCapability(hello, "bluetooth-le/v1", message)) continue;
-                if (!bluetoothDowngraded
-                        && ("nativeui: invalid operation for capability \"bluetooth-le/v1\"".equals(message)
-                            || "nativeui: invalid operations for capability \"bluetooth-le/v1\"".equals(message))
-                        && operations.containsKey("bluetooth-le/v1")) {
-                    bluetoothDowngraded = true;
-                    hello.getJSONObject("operations").put("bluetooth-le/v1", new JSONArray(Collections.singletonList("scan")));
+                if (omitUnknownCapability(hello, BluetoothLE.CAPABILITY, message)) {
+                    advertised.remove(BluetoothLE.GATT_CAPABILITY);
+                    continue;
+                }
+                // A scan-only runtime echoes operation names it cannot handle.
+                if (omitUnknownCapability(hello, BluetoothLE.GATT_CAPABILITY, message)) {
+                    hello.getJSONObject("operations").put(BluetoothLE.CAPABILITY,
+                            new JSONArray(Collections.singletonList(BluetoothLE.SCAN)));
                     continue;
                 }
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
@@ -483,7 +487,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("lifecycle/v1");
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
-            advertised.remove("bluetooth-le/v1");
+            advertised.remove(BluetoothLE.CAPABILITY);
+            advertised.remove(BluetoothLE.GATT_CAPABILITY);
             advertised.remove("background-jobs/v1");
             omitMotion(hello);
             omitWindowBrightness(hello);

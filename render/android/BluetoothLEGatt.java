@@ -43,6 +43,7 @@ final class BluetoothLEGatt {
     private static final int MAX_VALUE_BYTES = 512;
     private static final int MAX_NOTIFICATION_MILLIS = 15000;
     private static final int MAX_NOTIFICATIONS = 32;
+    private static final int NOTIFICATION_CLEANUP_TIMEOUT_MILLIS = 5000;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final GofastrActivity host;
@@ -103,10 +104,10 @@ final class BluetoothLEGatt {
                 host.requestPermissions(new String[]{PERMISSION}, task.permissionCode);
             }
         } catch (SecurityException error) {
-            cleanupFailedStart(task);
+            closeSession(task.session);
             finish(task, BluetoothLE.denied());
         } catch (RuntimeException error) {
-            cleanupFailedStart(task);
+            closeSession(task.session);
             finish(task, Services.outcome("failed", "The Bluetooth GATT operation failed."));
         }
     }
@@ -143,11 +144,9 @@ final class BluetoothLEGatt {
     boolean cancel() {
         GattTask task = active;
         if (task == null) return false;
-        if (BluetoothLE.CONNECT.equals(task.operation) && task.session != null) {
-            closeSession(task.session);
-        } else if (BluetoothLE.READ_NOTIFICATIONS.equals(task.operation) && task.session != null) {
-            disableNotifications(task.session);
-        }
+        // Android callbacks identify the GATT handle and attribute, so an
+        // abandoned operation's callback could otherwise settle a retry.
+        closeSession(task.session);
         finish(task, BluetoothLE.cancelled());
         return true;
     }
@@ -236,6 +235,7 @@ final class BluetoothLEGatt {
         task.session = session;
         task.deadline = () -> {
             if (active != task || task.settled) return;
+            closeSession(session);
             finish(task, Services.outcome("failed", "The Bluetooth read timed out."));
         };
         host.main.postDelayed(task.deadline, task.timeoutMillis);
@@ -258,6 +258,7 @@ final class BluetoothLEGatt {
         task.session = session;
         task.deadline = () -> {
             if (active != task || task.settled) return;
+            closeSession(session);
             finish(task, Services.outcome("failed", "The Bluetooth write timed out."));
         };
         host.main.postDelayed(task.deadline, task.timeoutMillis);
@@ -289,17 +290,17 @@ final class BluetoothLEGatt {
             finish(task, Services.outcome("failed", "The Bluetooth characteristic has no notification descriptor."));
             return;
         }
+        task.session = session;
         if (!session.gatt.setCharacteristicNotification(ch, true)) {
             finish(task, Services.outcome("failed", "Bluetooth notifications could not be enabled."));
             return;
         }
-        session.notifyingCharacteristic = ch;
-        session.notifyingDescriptor = cccd;
-        task.session = session;
+        task.notifyingCharacteristic = ch;
+        task.notifyingDescriptor = cccd;
         task.deadline = () -> {
-            if (active != task || task.settled) return;
+            if (active != task || task.settled || task.notificationOutcome != null) return;
             if (!task.cccdEnabled) {
-                disableNotifications(session);
+                closeSession(session);
                 finish(task, Services.outcome("failed", "Enabling Bluetooth notifications timed out."));
                 return;
             }
@@ -307,7 +308,7 @@ final class BluetoothLEGatt {
         };
         host.main.postDelayed(task.deadline, task.durationMillis);
         if (!writeDescriptorValue(session.gatt, cccd, enableValue)) {
-            disableNotifications(session);
+            closeSession(session);
             finish(task, Services.outcome("failed", "Bluetooth notification descriptor write failed."));
         }
     }
@@ -470,9 +471,15 @@ final class BluetoothLEGatt {
         if (session.closed || session.gatt != gatt) return;
         GattTask task = active;
         if (task == null || task.session != session || !BluetoothLE.READ_NOTIFICATIONS.equals(task.operation)) return;
-        if (descriptor == null || !CCCD_UUID.equals(descriptor.getUuid()) || task.cccdEnabled) return;
+        if (descriptor == null || descriptor != task.notifyingDescriptor) return;
+        if (task.notificationOutcome != null) {
+            if (status == BluetoothGatt.GATT_SUCCESS) finish(task, checkedOutcome(task, task.notificationOutcome));
+            else notificationCleanupFailed(task);
+            return;
+        }
+        if (task.cccdEnabled) return;
         if (status != BluetoothGatt.GATT_SUCCESS) {
-            disableNotifications(session);
+            closeSession(session);
             finish(task, checkedOutcome(task, Services.outcome("failed", "Bluetooth notifications could not be enabled.")));
             return;
         }
@@ -486,10 +493,15 @@ final class BluetoothLEGatt {
         if (session.closed || session.gatt != gatt) return;
         GattTask task = active;
         if (task == null || task.session != session || !BluetoothLE.READ_NOTIFICATIONS.equals(task.operation)) return;
-        if (!matchesCharacteristic(characteristic, task.serviceUUID, task.characteristicUUID)) return;
+        if (characteristic != task.notifyingCharacteristic || task.notificationOutcome != null) return;
         if (value.length > MAX_VALUE_BYTES) {
-            disableNotifications(session);
-            finish(task, checkedOutcome(task, Services.outcome("failed", "A Bluetooth notification exceeded the size limit.")));
+            JSONObject failure = Services.outcome("failed", "A Bluetooth notification exceeded the size limit.");
+            if (task.cccdEnabled) {
+                disableNotifications(task, failure);
+            } else {
+                closeSession(session);
+                finish(task, checkedOutcome(task, failure));
+            }
             return;
         }
         if (task.notifications.size() < task.maxNotifications) {
@@ -504,32 +516,37 @@ final class BluetoothLEGatt {
     }
 
     private void completeNotifications(GattTask task) {
-        if (active != task || task.settled) return;
-        disableNotifications(task.session);
         JSONArray items = new JSONArray(task.notifications);
-        finish(task, checkedOutcome(task, JSON.object("status", "completed", "bluetoothLE", JSON.object("notifications", items))));
+        disableNotifications(task, JSON.object("status", "completed", "bluetoothLE", JSON.object("notifications", items)));
     }
 
-    private void disableNotifications(GattSession session) {
-        if (session == null || session.gatt == null) return;
-        BluetoothGattCharacteristic ch = session.notifyingCharacteristic;
-        BluetoothGattDescriptor cccd = session.notifyingDescriptor;
-        session.notifyingCharacteristic = null;
-        session.notifyingDescriptor = null;
-        if (ch == null) return;
+    private void disableNotifications(GattTask task, JSONObject outcome) {
+        // The provider keeps the GATT connection busy until the CCCD write completes.
+        task.notificationOutcome = outcome;
+        host.main.removeCallbacks(task.deadline);
+        task.deadline = () -> {
+            if (active == task && !task.settled) notificationCleanupFailed(task);
+        };
+        BluetoothGatt gatt = task.session.gatt;
         try {
-            session.gatt.setCharacteristicNotification(ch, false);
-            if (cccd != null && !session.closed && session.connected) {
-                writeDescriptorValue(session.gatt, cccd, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE);
+            if (gatt.setCharacteristicNotification(task.notifyingCharacteristic, false)
+                    && writeDescriptorValue(gatt, task.notifyingDescriptor, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)) {
+                host.main.postDelayed(task.deadline, NOTIFICATION_CLEANUP_TIMEOUT_MILLIS);
+                return;
             }
         } catch (RuntimeException ignored) {
             // The radio, connection, or permission may already have gone away.
         }
+        notificationCleanupFailed(task);
+    }
+
+    private void notificationCleanupFailed(GattTask task) {
+        closeSession(task.session);
+        finish(task, checkedOutcome(task, Services.outcome("failed", "Bluetooth notifications could not be disabled.")));
     }
 
     private void closeSession(GattSession session) {
         if (session == null || session.closed) return;
-        disableNotifications(session);
         session.closed = true;
         session.connected = false;
         if (session.id != null) sessions.remove(session.id, session);
@@ -538,14 +555,6 @@ final class BluetoothLEGatt {
         if (gatt != null) {
             try { gatt.disconnect(); } catch (RuntimeException ignored) {}
             try { gatt.close(); } catch (RuntimeException ignored) {}
-        }
-    }
-
-    private void cleanupFailedStart(GattTask task) {
-        if (BluetoothLE.CONNECT.equals(task.operation) && task.session != null) {
-            closeSession(task.session);
-        } else if (BluetoothLE.READ_NOTIFICATIONS.equals(task.operation) && task.session != null) {
-            disableNotifications(task.session);
         }
     }
 
@@ -649,8 +658,6 @@ final class BluetoothLEGatt {
         BluetoothGatt gatt;
         boolean connected;
         boolean closed;
-        BluetoothGattCharacteristic notifyingCharacteristic;
-        BluetoothGattDescriptor notifyingDescriptor;
 
         GattSession(Object owner) {
             this.owner = owner;
@@ -677,7 +684,10 @@ final class BluetoothLEGatt {
         boolean settled;
         Runnable deadline;
         GattSession session;
+        BluetoothGattCharacteristic notifyingCharacteristic;
+        BluetoothGattDescriptor notifyingDescriptor;
         boolean cccdEnabled;
+        JSONObject notificationOutcome;
         final List<JSONObject> notifications = new ArrayList<>();
 
         GattTask(JSONObject request, BluetoothAdapter adapter, Object owner, Consumer<JSONObject> callback) {

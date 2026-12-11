@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 )
 
 // ProtocolVersion identifies the compiled mobile command contract, not an app release.
@@ -40,6 +42,8 @@ const (
 	CapabilityNotifications   Capability = "notifications/v1"
 	CapabilitySharing         Capability = "sharing/v1"
 	CapabilityBluetoothLE     Capability = "bluetooth-le/v1"
+	// CapabilityBluetoothLEGATT confirms peer support for GATT under CapabilityBluetoothLE.
+	CapabilityBluetoothLEGATT Capability = "bluetooth-le-gatt/v1"
 	CapabilityBrowser         Capability = "browser/v1"
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
@@ -172,7 +176,13 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 			}
 			seen[operation] = true
 		}
-		contract.Operations[capability] = slices.Clone(operations)
+		if capability == CapabilityBluetoothLE && contract.Capabilities[CapabilityBluetoothLEGATT] != SupportAvailable {
+			if seen[bluetoothle.Scan] {
+				contract.Operations[capability] = []string{bluetoothle.Scan}
+			}
+		} else {
+			contract.Operations[capability] = slices.Clone(operations)
+		}
 	}
 	if contract.OperationSupport(CapabilityFiles, FileDropOperation) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
@@ -248,7 +258,7 @@ func BuiltinCapabilities() []Capability {
 
 var builtinCapabilities = map[Capability]bool{
 	CapabilityAnnouncement: true, CapabilityAppSettings: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
-	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
+	CapabilityBluetoothLE: true, CapabilityBluetoothLEGATT: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,

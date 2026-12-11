@@ -215,6 +215,10 @@ public final class Services {
         run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, callback);
     }
     void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
+        if (request.has("bluetoothLE") && (!admittedAction || !foreground)) {
+            callback.accept(BluetoothLE.cancelled());
+            return;
+        }
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));

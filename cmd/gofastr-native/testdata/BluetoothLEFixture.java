@@ -14,6 +14,15 @@ public class BluetoothLEFixture {
     private final Object owner = new Object();
 
     public static void main(String[] args) {
+        if (args.length != 0) {
+            switch (args[0]) {
+                case "read-retry": new BluetoothLEFixture().gattLateCallback("read", false); return;
+                case "write-retry": new BluetoothLEFixture().gattLateCallback("write", true); return;
+                case "notification-cleanup": new BluetoothLEFixture().gattNotificationCleanup(); return;
+                case "stale-action": new BluetoothLEFixture().staleAction(); return;
+                default: throw new AssertionError("unexpected test case " + args[0]);
+            }
+        }
         new BluetoothLEFixture().capabilityAndBounds();
         new BluetoothLEFixture().discovery();
         new BluetoothLEFixture().permission();
@@ -240,7 +249,7 @@ public class BluetoothLEFixture {
                 "durationMillis", 3000, "maxNotifications", 2), owner, outcomes::add);
         require(gatt.notifyEnabled && Arrays.equals(gatt.lastDescriptorData, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE),
                 "CCCD notify enable was not written");
-        gatt.callback.onDescriptorWrite(gatt, cccd, BluetoothGatt.GATT_SUCCESS);
+        gatt.completeDescriptor(cccd, BluetoothGatt.GATT_SUCCESS);
         SystemClock.now = 1000L;
         deliverChanged(gatt, notifyCh, new byte[]{0x10, 0x48});
         require(outcomes.isEmpty(), "settled before reaching maxNotifications");
@@ -248,6 +257,7 @@ public class BluetoothLEFixture {
         deliverChanged(gatt, notifyCh, new byte[]{0x10, 0x49});
         // Late notification after cap must be ignored.
         deliverChanged(gatt, notifyCh, new byte[]{0x10, 0x4a});
+        gatt.completeDescriptor(cccd, BluetoothGatt.GATT_SUCCESS);
         JSONObject notifOutcome = expect("completed");
         JSONArray items = ((JSONObject) notifOutcome.opt("bluetoothLE")).optJSONArray("notifications");
         require(items != null && items.length() == 2, "expected 2 notifications, got " + notifOutcome);
@@ -266,8 +276,9 @@ public class BluetoothLEFixture {
                 "durationMillis", 1000, "maxNotifications", 4), owner, outcomes::add);
         require(Arrays.equals(gatt.lastDescriptorData, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE),
                 "CCCD indication enable was not written");
-        gatt.callback.onDescriptorWrite(gatt, indicateCccd, BluetoothGatt.GATT_SUCCESS);
+        gatt.completeDescriptor(indicateCccd, BluetoothGatt.GATT_SUCCESS);
         host.main.deadline.run();
+        gatt.completeDescriptor(indicateCccd, BluetoothGatt.GATT_SUCCESS);
         JSONArray emptyItems = ((JSONObject) expect("completed").opt("bluetoothLE")).optJSONArray("notifications");
         require(emptyItems != null && emptyItems.length() == 0 && !gatt.notifyEnabled
                 && Arrays.equals(gatt.lastDescriptorData, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE),
@@ -358,27 +369,28 @@ public class BluetoothLEFixture {
         gTimeout.callback.onConnectionStateChange(gTimeout, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED);
         require(outcomes.isEmpty(), "late connect callback fired after timeout");
 
-        // 3. Cancel (Back) during read-notifications disables CCCD and settles cancelled
+        // 3. Cancel (Back) during read-notifications closes the session and settles cancelled
         String sid2 = connectDevice(peripheral, deviceID);
         BluetoothGatt g2 = peripheral.lastGatt;
         BluetoothGattCharacteristic notifyCh = g2.getService(UUID.fromString(SERVICE)).getCharacteristic(UUID.fromString(CHAR_NOTIFY));
         ble.perform(JSON.object("operation", "read-notifications", "sessionID", sid2,
                 "serviceUUID", SERVICE, "characteristicUUID", CHAR_NOTIFY,
                 "durationMillis", 3000, "maxNotifications", 5), owner, outcomes::add);
-        g2.callback.onDescriptorWrite(g2, notifyCh.getDescriptor(UUID.fromString(CCCD)), BluetoothGatt.GATT_SUCCESS);
+        g2.completeDescriptor(notifyCh.getDescriptor(UUID.fromString(CCCD)), BluetoothGatt.GATT_SUCCESS);
         require(ble.cancel(), "cancel did not return true for active read-notifications");
         expect("cancelled");
-        require(!g2.notifyEnabled && Arrays.equals(g2.lastDescriptorData, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE),
-                "cancel did not disable CCCD");
+        require(!g2.notifyEnabled && g2.closes == 1, "cancel left an open notification session");
         deliverChanged(g2, notifyCh, new byte[]{9});
         require(outcomes.isEmpty(), "late notification settled after cancel");
 
         // 4. Pause cancels active GATT op AND closes all open sessions
-        ble.perform(JSON.object("operation", "read", "sessionID", sid2,
+        String pausedID = connectDevice(peripheral, deviceID);
+        BluetoothGatt pausedGatt = peripheral.lastGatt;
+        ble.perform(JSON.object("operation", "read", "sessionID", pausedID,
                 "serviceUUID", SECOND, "characteristicUUID", CHAR_RW, "timeoutMillis", 2000), owner, outcomes::add);
         ble.pause();
         expect("cancelled");
-        require(g2.disconnects == 1 && g2.closes == 1, "pause did not close open GATT session");
+        require(pausedGatt.disconnects == 1 && pausedGatt.closes == 1, "pause did not close open GATT session");
 
         // 5. ownerLost only closes sessions belonging to that owner
         String sid3 = connectDevice(peripheral, deviceID);
@@ -397,6 +409,118 @@ public class BluetoothLEFixture {
         require(g4.disconnects == 1 && g4.closes == 1 && outcomes.isEmpty(), "dispose leaked GATT or fired callback");
         deliverRead(g4, g4.getService(UUID.fromString(SECOND)).getCharacteristic(UUID.fromString(CHAR_RW)), new byte[]{7}, BluetoothGatt.GATT_SUCCESS);
         require(outcomes.isEmpty(), "late callback fired after dispose");
+    }
+
+    private void staleAction() {
+        Services services = new Services(ble);
+        host.services = services;
+        host.onResume();
+        GofastrActivity.Frame frame = host.current;
+        long generation = host.actionGeneration("action");
+        host.onPause();
+        host.onResume();
+        require(host.current == frame && host.foreground && services.foreground, "lifecycle did not resume the same frame");
+        JSONObject request = JSON.object("bluetoothLE", request(1));
+        services.run(request, host.admitted(frame, generation), frame, outcomes::add);
+        expect("cancelled");
+        require(host.permissionChecks == 0 && host.permissionRequests == 0 && host.scanner().starts == 0,
+                "stale BLE action reached the provider");
+        services.run(request, host.admitted(frame, host.actionGeneration("action")), frame, outcomes::add);
+        require(host.permissionRequests == 1 && outcomes.isEmpty(), "fresh BLE action did not reach the permission prompt");
+        ble.permissionsResult(host.permissionCode, new int[0]);
+        expect("cancelled");
+    }
+
+    private void gattLateCallback(String operation, boolean cancel) {
+        host.scanGranted = host.connectGranted = true;
+        BluetoothDevice peripheral = makePeripheral(ADDRESS);
+        String deviceID = scanSingleDevice(peripheral);
+        String oldID = connectDevice(peripheral, deviceID);
+        BluetoothGatt oldGatt = peripheral.lastGatt;
+        JSONObject request = JSON.object("operation", operation, "sessionID", oldID,
+                "serviceUUID", SECOND, "characteristicUUID", CHAR_RW);
+        if (cancel) request.put("data", "AQ==");
+        ble.perform(request, owner, outcomes::add);
+        if (cancel) require(ble.cancel(), "Back did not cancel the write");
+        else host.main.deadline.run();
+        expect(cancel ? "cancelled" : "failed");
+
+        // A retired session requires reconnecting. If it survived, retry using its handle.
+        String retryID = oldGatt.closes == 0 ? oldID : connectDevice(peripheral, deviceID);
+        BluetoothGatt retryGatt = peripheral.lastGatt;
+        request.put("sessionID", retryID);
+        if (cancel) request.put("data", "Ag==");
+        ble.perform(request, owner, outcomes::add);
+        BluetoothGattCharacteristic rw = oldGatt.getService(UUID.fromString(SECOND)).getCharacteristic(UUID.fromString(CHAR_RW));
+        if (cancel) oldGatt.callback.onCharacteristicWrite(oldGatt, rw, BluetoothGatt.GATT_SUCCESS);
+        else deliverRead(oldGatt, rw, new byte[]{1}, BluetoothGatt.GATT_SUCCESS);
+        require(outcomes.isEmpty(), "late " + operation + " callback settled the retry");
+        require(oldGatt.closes == 1, "abandoned " + operation + " leaked its GATT handle");
+        if (cancel) {
+            require(Arrays.equals(retryGatt.lastWriteData, new byte[]{2}), "retry wrote the wrong value");
+            retryGatt.callback.onCharacteristicWrite(retryGatt, rw, BluetoothGatt.GATT_SUCCESS);
+        } else {
+            deliverRead(retryGatt, rw, new byte[]{2}, BluetoothGatt.GATT_SUCCESS);
+        }
+        JSONObject payload = (JSONObject) expect("completed").opt("bluetoothLE");
+        if (!cancel) require("Ag==".equals(payload.opt("data")), "retry returned the stale read value");
+    }
+
+    private void gattNotificationCleanup() {
+        host.scanGranted = host.connectGranted = true;
+        BluetoothDevice peripheral = makePeripheral(ADDRESS);
+        String deviceID = scanSingleDevice(peripheral);
+        for (String cleanup : List.of("confirmed", "timeout", "rejected", "failed", "enable-timeout")) {
+            String sessionID = connectDevice(peripheral, deviceID);
+            BluetoothGatt gatt = peripheral.lastGatt;
+            BluetoothGattService service = gatt.getService(UUID.fromString(SERVICE));
+            BluetoothGattCharacteristic ch = service.getCharacteristic(UUID.fromString(CHAR_NOTIFY));
+            BluetoothGattDescriptor cccd = ch.getDescriptor(UUID.fromString(CCCD));
+            BluetoothGattDescriptor other = service.getCharacteristic(UUID.fromString(CHAR_INDICATE)).getDescriptor(UUID.fromString(CCCD));
+            ble.perform(JSON.object("operation", "read-notifications", "sessionID", sessionID,
+                    "serviceUUID", SERVICE, "characteristicUUID", CHAR_NOTIFY,
+                    "durationMillis", 1000, "maxNotifications", 1), owner, outcomes::add);
+            deliverChanged(gatt, ch, new byte[]{1});
+            gatt.completeDescriptor(other, BluetoothGatt.GATT_SUCCESS);
+            require(outcomes.isEmpty() && gatt.pendingDescriptor == cccd && gatt.notifyEnabled,
+                    "another characteristic's CCCD completed enable");
+
+            if ("enable-timeout".equals(cleanup)) {
+                host.main.deadline.run();
+            } else {
+                gatt.rejectDescriptor = "rejected".equals(cleanup);
+                gatt.completeDescriptor(cccd, BluetoothGatt.GATT_SUCCESS);
+                if (!gatt.rejectDescriptor) {
+                    require(outcomes.isEmpty() && gatt.pendingDescriptor == cccd && !gatt.notifyEnabled,
+                            "notification task settled before CCCD disable completed");
+                    JSONObject read = JSON.object("operation", "read", "sessionID", sessionID,
+                            "serviceUUID", SECOND, "characteristicUUID", CHAR_RW);
+                    List<JSONObject> competing = new ArrayList<>();
+                    ble.perform(read, owner, competing::add);
+                    require(competing.size() == 1 && "failed".equals(competing.get(0).opt("status")) && gatt.reads == 0,
+                            "a competing read reached the busy provider");
+                    gatt.completeDescriptor(other, BluetoothGatt.GATT_SUCCESS);
+                    require(outcomes.isEmpty(), "another characteristic's CCCD completed disable");
+                    if ("timeout".equals(cleanup)) host.main.deadline.run();
+                    else gatt.completeDescriptor(cccd, "confirmed".equals(cleanup) ? BluetoothGatt.GATT_SUCCESS : 1);
+                    if ("confirmed".equals(cleanup)) {
+                        expect("completed");
+                        ble.perform(read, owner, outcomes::add);
+                        require(outcomes.isEmpty() && gatt.reads == 1, "read could not start after confirmed CCCD disable");
+                        deliverRead(gatt, gatt.getService(UUID.fromString(SECOND)).getCharacteristic(UUID.fromString(CHAR_RW)),
+                                new byte[]{2}, BluetoothGatt.GATT_SUCCESS);
+                        expect("completed");
+                        ble.perform(JSON.object("operation", "disconnect", "sessionID", sessionID), owner, outcomes::add);
+                        expect("completed");
+                        continue;
+                    }
+                }
+            }
+            expect("failed");
+            require(gatt.closes == 1, cleanup + " left the GATT session open");
+            gatt.completeDescriptor(cccd, BluetoothGatt.GATT_SUCCESS);
+            require(outcomes.isEmpty(), cleanup + " settled twice");
+        }
     }
 
     private void gattBoundsAndSessionLimit() {
@@ -527,11 +651,15 @@ public class BluetoothLEFixture {
     }
 }
 
-final class GofastrActivity {
+class Activity {
+    protected void onPause() {}
+    protected void onResume() {}
+}
+final class GofastrActivity extends Activity {
     final PackageManager packages = new PackageManager();
     final Handler main = new Handler();
     BluetoothManager manager = new BluetoothManager();
-    boolean enabled = true, foreground = true, scanGranted, connectGranted;
+    boolean enabled = true, foreground = true, topResumed = true, scanGranted, connectGranted;
     String expectedPermission = Manifest.permission.BLUETOOTH_SCAN;
     int permissionRequests, permissionCode, permissionChecks;
     AlertDialog dialog;
@@ -551,6 +679,33 @@ final class GofastrActivity {
     }
     BluetoothAdapter adapter() { return manager.adapter; }
     BluetoothLeScanner scanner() { return adapter().scanner; }
+    final class Frame {
+        boolean recovered, busy;
+        JSONObject deferredResponse;
+        void suspend() {}
+        void resumeComponents() {}
+    }
+    Frame current = new Frame();
+    Services services;
+    long foregroundGeneration, clipboardGeneration;
+    final class KeepAwake {
+        void pause() {}
+        void resume() {}
+    }
+    final KeepAwake keepAwake = new KeepAwake();
+    final class Events { void motionVisibility(boolean visible) {} }
+    Events events;
+    final class StatusBar { void clearOverride() {} }
+    final StatusBar statusBar = new StatusBar();
+    void releaseOrientation() {}
+    void stopWatch() {}
+    void checkpoint(Frame frame, Object done) {}
+    void lockProtectedFrames() {}
+    void reopenLocked() {}
+    boolean hasWindowFocus() { return true; }
+    void applyDeferred(Frame frame) {}
+    void watch(Frame frame) {}
+    // Production activity lifecycle and action lease
 }
 final class Handler {
     Runnable deadline;
@@ -646,6 +801,8 @@ final class BluetoothGatt {
     int discoveries, reads, disconnects, closes, lastWriteType;
     byte[] lastWriteData, lastDescriptorData;
     boolean notifyEnabled;
+    BluetoothGattDescriptor pendingDescriptor;
+    boolean rejectDescriptor;
     BluetoothGatt(boolean autoConnect, BluetoothGattCallback callback, int transport, List<BluetoothGattService> services) {
         this.autoConnect = autoConnect;
         this.callback = callback;
@@ -658,7 +815,7 @@ final class BluetoothGatt {
         for (BluetoothGattService s : services) if (uuid.equals(s.getUuid())) return s;
         return null;
     }
-    boolean readCharacteristic(BluetoothGattCharacteristic ch) { reads++; return true; }
+    boolean readCharacteristic(BluetoothGattCharacteristic ch) { reads++; return pendingDescriptor == null; }
     int writeCharacteristic(BluetoothGattCharacteristic ch, byte[] value, int writeType) {
         lastWriteType = writeType;
         lastWriteData = Arrays.copyOf(value, value.length);
@@ -674,15 +831,23 @@ final class BluetoothGatt {
         return true;
     }
     int writeDescriptor(BluetoothGattDescriptor d, byte[] value) {
-        lastDescriptorData = Arrays.copyOf(value, value.length);
-        return BluetoothStatusCodes.SUCCESS;
+        return startDescriptor(d, value) ? BluetoothStatusCodes.SUCCESS : 1;
     }
     boolean writeDescriptor(BluetoothGattDescriptor d) {
-        lastDescriptorData = d.value == null ? null : Arrays.copyOf(d.value, d.value.length);
+        return startDescriptor(d, d.value);
+    }
+    private boolean startDescriptor(BluetoothGattDescriptor descriptor, byte[] value) {
+        if (rejectDescriptor || pendingDescriptor != null) return false;
+        pendingDescriptor = descriptor;
+        lastDescriptorData = Arrays.copyOf(value, value.length);
         return true;
     }
+    void completeDescriptor(BluetoothGattDescriptor descriptor, int status) {
+        if (pendingDescriptor == descriptor) pendingDescriptor = null;
+        callback.onDescriptorWrite(this, descriptor, status);
+    }
     void disconnect() { disconnects++; }
-    void close() { closes++; }
+    void close() { closes++; notifyEnabled = false; pendingDescriptor = null; }
 }
 abstract class BluetoothGattCallback {
     public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {}
@@ -796,6 +961,23 @@ final class AlertDialog {
     }
 }
 final class Services {
+    final BluetoothLE bluetoothLE;
+    boolean foreground;
+    Consumer<JSONObject> result;
+    final class Brightness { void invalidate() {} }
+    final Brightness brightness = new Brightness();
+    Services(BluetoothLE bluetoothLE) { this.bluetoothLE = bluetoothLE; }
+    void pause() { foreground = false; bluetoothLE.pause(); }
+    void resume() { foreground = true; bluetoothLE.resume(); }
+    boolean begin(Consumer<JSONObject> callback) { result = callback; return true; }
+    void finish(JSONObject outcome) { Consumer<JSONObject> callback = result; result = null; callback.accept(outcome); }
+    Consumer<JSONObject> taskCallback(Consumer<JSONObject> callback) { return callback; }
+    void run(JSONObject request, boolean admittedAction, Object owner, Consumer<JSONObject> callback) {
+        // Production service admission
+        if (false) {}
+        // Production BLE dispatch
+        else throw new AssertionError("missing BLE dispatch");
+    }
     static JSONObject outcome(String status, String message) { return JSON.object("status", status, "message", message); }
 }
 final class JSON {
@@ -809,6 +991,8 @@ final class JSONObject {
     final Map<String, Object> data = new LinkedHashMap<>();
     JSONObject put(String key, Object value) { data.put(key, value); return this; }
     Object opt(String key) { return data.get(key); }
+    boolean has(String key) { return data.containsKey(key); }
+    JSONObject getJSONObject(String key) { return (JSONObject) opt(key); }
     JSONArray optJSONArray(String key) { return data.get(key) instanceof JSONArray ? (JSONArray) data.get(key) : null; }
     @Override public String toString() { return data.toString(); }
 }
