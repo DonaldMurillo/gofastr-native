@@ -576,7 +576,7 @@ public final class CarTemplatePolicy {
                 return Outcome.failed("Car adapter has been torn down.");
             }
             if (OP_STATUS.equals(request.operation)) {
-                return Outcome.completed(baseSnapshot(available));
+                return Outcome.completed(statusSnapshot(available, bridgeReady));
             }
             if (!bridgeReady) {
                 return Outcome.unsupported("Car projection host bridge is unavailable.");
@@ -666,12 +666,12 @@ public final class CarTemplatePolicy {
         callback.accept(execute(request, inCarUiMode));
     }
 
-    private Snapshot baseSnapshot(boolean available) {
-        boolean connected = !STATE_DISCONNECTED.equals(state);
+    private Snapshot statusSnapshot(boolean available, boolean bridgeReady) {
+        boolean connected = bridgeReady && activeSession != null;
         return new Snapshot(
                 available,
                 connected,
-                state,
+                connected ? state : STATE_DISCONNECTED,
                 connected ? sessionId : "",
                 connected ? stack.size() : 0,
                 inbox.size(),
