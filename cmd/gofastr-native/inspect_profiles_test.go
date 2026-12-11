@@ -107,6 +107,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	clipboardSource := read("render/android/ClipboardAccess.java")
+	var clipboardOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(clipboardSource, "private static final String READ", ";"), -1) {
+		clipboardOps = append(clipboardOps, match[1])
+	}
+	if len(clipboardOps) == 0 || !strings.Contains(activity, `operations.put("clipboard/v1", clipboardModes)`) {
+		t.Fatal("could not find the Android clipboard operation declaration")
+	}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -210,6 +218,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations["clipboard/v1"]; !slices.Equal(modes, clipboardOps) {
+					t.Errorf("clipboard operations are %v in the profile and %v in the renderer", modes, clipboardOps)
 				}
 			}
 			if profile.Name == "uikit" {
