@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
@@ -20,15 +21,16 @@ const (
 // Pass its address in RuntimeOptions.Events and call Close from the binding's
 // Stop. The zero value is ready to use.
 type AppEvents struct {
-	mu        sync.Mutex
-	closed    bool
-	sources   map[string]*appEventSource
-	lifecycle latestEvent[LifecycleState]
-	network   latestEvent[network.Result]
-	battery   latestEvent[deviceinfo.Battery]
-	locale    latestEvent[deviceinfo.Locale]
-	thermal   latestEvent[deviceinfo.Thermal]
-	motion    motionEvents
+	mu            sync.Mutex
+	closed        bool
+	sources       map[string]*appEventSource
+	lifecycle     latestEvent[LifecycleState]
+	network       latestEvent[network.Result]
+	battery       latestEvent[deviceinfo.Battery]
+	locale        latestEvent[deviceinfo.Locale]
+	thermal       latestEvent[deviceinfo.Thermal]
+	mediaControls mediaControlEvents
+	motion        motionEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -124,6 +126,7 @@ func (events *AppEvents) Close() {
 	for ch := range events.thermal.subscribers {
 		events.thermal.cancel(ch)
 	}
+	events.mediaControls.close()
 	events.motion.close()
 	for _, source := range events.sources {
 		source.close()
@@ -196,12 +199,13 @@ func (event *latestEvent[T]) clearPending() {
 }
 
 type appEventSource struct {
-	phase   LifecycleState
-	network *appEventWatch
-	battery *appEventWatch
-	locale  *appEventWatch
-	thermal *appEventWatch
-	motion  *motionSource
+	phase         LifecycleState
+	network       *appEventWatch
+	battery       *appEventWatch
+	locale        *appEventWatch
+	thermal       *appEventWatch
+	mediaControls *appEventWatch
+	motion        *motionSource
 }
 
 type appEventWatch struct {
@@ -226,6 +230,9 @@ func (source *appEventSource) close() {
 	}
 	if source.thermal != nil {
 		close(source.thermal.changed)
+	}
+	if source.mediaControls != nil {
+		close(source.mediaControls.changed)
 	}
 }
 
@@ -255,6 +262,12 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable {
 			source.thermal = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
+			source.mediaControls = newAppEventWatch()
+			if len(events.mediaControls.subscribers) > 0 {
+				source.mediaControls.watch = NetworkWatch{Generation: 2, Active: true}
+			}
 		}
 	}
 	events.sources[id] = source

@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Shared bounded background audio and OS media controls contract
+  (`device/mediacontrols`, capability `media-controls/v1` with `publish`,
+  `clear`, and `observe-controls` operations) plus an opt-in native Android
+  adapter (`--android-background-audio`) backed by standard Android SDK
+  `MediaSession`, `Notification.MediaStyle`, and a non-exported
+  `mediaPlayback` foreground service. Remote transport commands flow through
+  `nativeui.AppEvents.SubscribeMediaControls()` across background playback
+  while keeping `audio/v1` unchanged. See
+  [background audio and media controls](docs/android.md#background-audio-and-media-controls).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network

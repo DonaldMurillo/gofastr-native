@@ -29,6 +29,8 @@
 {{if .Location}}    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />{{end}}
 {{if and .SecureStorage .BiometricUsage}}    <uses-permission android:name="android.permission.USE_BIOMETRIC" />{{end}}
+{{if .AndroidBackgroundAudio}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />{{end}}
 {{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
 {{end}}{{.LibraryPermissions}}{{end}}
 
@@ -158,6 +160,7 @@
 {{if .PushConfig}}        <service android:name="dev.gofastr.nativeui.fcm.GofastrMessagingService" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
+{{end}}{{if .AndroidBackgroundAudio}}        <service android:name="dev.gofastr.nativeui.MediaPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
 {{end}}{{.LibraryComponents}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
 {{end}}{{if .ARCoreAAR}}        <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity android:name="dev.gofastr.nativeui.arcore.ARSessionActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />

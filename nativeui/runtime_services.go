@@ -47,6 +47,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
 		return
 	}
+	if controls := definition.MediaControls; controls != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityMediaControls, string(controls.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Media controls are unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to update media controls.")
+			return
+		}
+	}
 	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")

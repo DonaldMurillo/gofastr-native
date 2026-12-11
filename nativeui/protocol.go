@@ -48,6 +48,7 @@ const (
 	CapabilityAppSettings     Capability = "app-settings/v1"
 	CapabilityKeepAwake       Capability = "keep-awake/v1"
 	CapabilityAudio           Capability = "audio/v1"
+	CapabilityMediaControls   Capability = "media-controls/v1"
 	CapabilityLive            Capability = "live/v1"
 	CapabilityMotion          Capability = "motion/v1"
 	CapabilityProgress        Capability = "progress/v1"
@@ -183,6 +184,15 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
 	}
+	if ops := contract.Operations[CapabilityMediaControls]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case "publish", "clear", "observe-controls":
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityMediaControls)
+			}
+		}
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -248,7 +258,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
-	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMediaControls: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
 	CapabilityListReorder:   true,
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
