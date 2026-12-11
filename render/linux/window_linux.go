@@ -166,6 +166,8 @@ var (
 	onPainted uintptr
 	// onCollection handles table and grid button/toggle signals.
 	onCollection uintptr
+	// onTableOpen handles the Enter shortcut on a selected row toggle.
+	onTableOpen uintptr
 )
 
 // Handler user data.
@@ -325,6 +327,15 @@ func makeHandlers() {
 		if w := current; w != nil {
 			w.collectionEvent(widget, data)
 		}
+	})
+	onTableOpen = purego.NewCallback(func(widget, args, data uintptr) uintptr {
+		if w := current; w != nil && !w.reconciling {
+			p := w.pane(data)
+			if p != nil && p.table != nil && gtkToggleButtonGetActive(widget) && w.openTableRow(p, p.table.selectButtons[widget]) {
+				return 1
+			}
+		}
+		return 0
 	})
 	onIdle = purego.NewCallback(func(data uintptr) uintptr {
 		runPosted()
@@ -543,7 +554,7 @@ func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
 		w.updateGrid(p, c, owner)
 	}
 	if c.Table != nil && p.table != nil {
-		w.updateTable(p, c.Table)
+		w.updateTable(p, c.Table, owner)
 	}
 	if c.RichText != nil && p.richText != nil {
 		w.updateRichText(p, c.RichText)

@@ -266,11 +266,14 @@ GTK 4 widgets (zero cgo) in both main panes and modal sheets:
   scrolled row list with single-row `GtkToggleButton` selection and Open
   buttons for navigable rows. Disabled rows are insensitive and refused; sort
   order and selection survive same-route refreshes and Back, and reset on route
-  changes.
+  changes. Selection and sort updates keep keyboard focus on the same row or
+  its Open button. Enter on a selected row opens its detail when declared.
 - Collection grids use a responsive `GtkFlowBox` inside a scrolled viewport
   with plain-text title, subtitle and badge labels, optional list query
   controls, multi-select `GtkToggleButton`s bounded by `SelectionMax`, and Open
-  buttons for navigable tiles.
+  buttons for navigable tiles. Selection and refresh keep focus on the same
+  tile or its Open button while the tile remains available. Refresh also keeps
+  focus in the search field when it has focus.
 - Read-only rich text renders flat `TextSpan` runs in a selectable `GtkLabel`
   via `gtk_label_set_markup` after escaping XML/Pango characters so literal
   markup never injects tags and URLs are never auto-linked; text is cleared
@@ -285,8 +288,11 @@ escaping, real Gallery routes (`/gallery/table`, `/lists/grid`,
 `/gallery/rich-text`) through `nativeframe.Controller`, and legacy `hello`
 downgrade. Synthetic inspect profiles match the renderer declaration, and
 `GOOS=linux CGO_ENABLED=0` `go vet` and test binary compilation passed for both
-`amd64` and `arm64`. Live Linux GTK 4 desktop runs (Wayland and X11) and Orca
-screen-reader accessibility checks are **NOT RUN**.
+`amd64` and `arm64`. The GTK 4.14 keyboard regression test under Xvfb on
+Linux `amd64` covers Space selection in a table and a searchable grid,
+focus after sort or refresh, and Enter and keypad Enter opening the selected
+table row. Interactive desktop runs on Wayland and X11 and Orca screen-reader
+checks are **NOT RUN**.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and

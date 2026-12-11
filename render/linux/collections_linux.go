@@ -139,16 +139,8 @@ func (w *window) collectionEvent(widget, data uintptr) {
 			w.Changed()
 		}
 	case collectionTableOpen:
-		if p.table == nil || modal {
-			return
-		}
-		rowID, ok := p.table.openButtons[widget]
-		if !ok {
-			return
-		}
-		// Allow deferred activation while busy via nativeframe.Controller.
-		if tableCanActivateRow(p.shown.Table, rowID, false, modal) {
-			w.controller.OpenTableRow(p.shown.Level, p.shown.Key, rowID)
+		if p.table != nil {
+			w.openTableRow(p, p.table.openButtons[widget])
 		}
 	case collectionGridToggle:
 		if p.grid == nil {
@@ -186,6 +178,15 @@ func (w *window) collectionEvent(widget, data uintptr) {
 		w.controller.FocusGridItem(p.shown.Level, p.grid.key, tile.ID)
 		w.controller.OpenGridItem(p.shown.Level, p.grid.key, tile.ID)
 	}
+}
+
+func (w *window) openTableRow(p *pane, id string) bool {
+	// Allow deferred activation while busy via nativeframe.Controller.
+	if id == "" || !tableCanActivateRow(p.shown.Table, id, false, w.paneBlocked(p)) {
+		return false
+	}
+	w.controller.OpenTableRow(p.shown.Level, p.shown.Key, id)
+	return true
 }
 
 // buildTable adds tv's sortable header bar, scrollable row list, and empty
@@ -241,12 +242,12 @@ func (w *window) buildTable(p *pane, tv *tableView) {
 	gtkWidgetSetValign(t.empty, alignCenter)
 	gtkBoxAppend(p.box, t.empty)
 
-	w.updateTable(p, tv)
+	w.updateTable(p, tv, 0)
 }
 
 // updateTable updates p's sortable table headers, rows, selection, and empty
 // state in place.
-func (w *window) updateTable(p *pane, tv *tableView) {
+func (w *window) updateTable(p *pane, tv *tableView, owner uintptr) {
 	t := p.table
 	if t == nil || tv == nil {
 		return
@@ -270,6 +271,15 @@ func (w *window) updateTable(p *pane, tv *tableView) {
 	if slices.EqualFunc(t.rows, tv.Rows, sameTableRowView) {
 		return
 	}
+	var focusedID string
+	var focusedOpen bool
+	if owner != 0 {
+		focus := gtkWindowGetFocus(owner)
+		focusedID, focusedOpen = t.openButtons[focus]
+		if !focusedOpen {
+			focusedID = t.selectButtons[focus]
+		}
+	}
 	disconnectSignals(&t.rowSignals)
 	removeChildren(t.rowsBox)
 	clear(t.selectButtons)
@@ -279,6 +289,7 @@ func (w *window) updateTable(p *pane, tv *tableView) {
 
 	was := w.reconciling
 	w.reconciling = true
+	var restoreFocus uintptr
 	for _, r := range tv.Rows {
 		rowBox := gtkBoxNew(orientationHorizontal, 6)
 		toggle := gtkToggleButtonNew()
@@ -307,8 +318,21 @@ func (w *window) updateTable(p *pane, tv *tableView) {
 		t.selectButtons[toggle] = r.ID
 		t.rowWidgets = append(t.rowWidgets, toggle)
 		gtkBoxAppend(rowBox, toggle)
+		if r.ID == focusedID && r.Selectable {
+			restoreFocus = toggle
+		}
 
 		if r.Enabled {
+			if r.Selected {
+				shortcuts := gtkShortcutControllerNew()
+				gtkEventControllerSetPropagationPhase(shortcuts, phaseCapture)
+				for _, key := range []string{"Return", "KP_Enter"} {
+					trigger := gtkShortcutTriggerParseString(key)
+					action := gtkCallbackActionNew(onTableOpen, uintptr(p.index), 0)
+					gtkShortcutControllerAddShortcut(shortcuts, gtkShortcutNew(trigger, action))
+				}
+				gtkWidgetAddController(toggle, shortcuts)
+			}
 			open := gtkButtonNewWithLabel("Open")
 			gtkWidgetSetValign(open, alignCenter)
 			gtkAccessibleUpdateProperty(open, accessibleLabel, "Open "+r.Summary, -1)
@@ -316,10 +340,16 @@ func (w *window) updateTable(p *pane, tv *tableView) {
 			t.rowSignals = append(t.rowSignals, signalBinding{instance: open, id: openID})
 			t.openButtons[open] = r.ID
 			gtkBoxAppend(rowBox, open)
+			if r.ID == focusedID && focusedOpen {
+				restoreFocus = open
+			}
 		}
 		gtkBoxAppend(t.rowsBox, rowBox)
 	}
 	w.reconciling = was
+	if restoreFocus != 0 {
+		gtkWidgetGrabFocus(restoreFocus)
+	}
 }
 
 func sameTableRowView(a, b tableRow) bool {
@@ -461,9 +491,20 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 	if g == nil || gv == nil {
 		return
 	}
-	focus := uintptr(0)
+	var searchFocused, focusedOpen bool
+	var focusedID string
 	if owner != 0 {
-		focus = gtkWindowGetFocus(owner)
+		// GTK owns the focus widget. Replacing the tiles can destroy it.
+		focus := gtkWindowGetFocus(owner)
+		searchFocused = inside(focus, g.search)
+		index, ok := g.openButtons[focus]
+		focusedOpen = ok
+		if !ok {
+			index, ok = g.toggleButtons[focus]
+		}
+		if ok {
+			focusedID = g.tiles[index].ID
+		}
 	}
 	setLine(g.header, c.Header)
 	setLine(g.footer, c.Footer)
@@ -473,6 +514,7 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 	gtkFlowBoxSetMinChildrenPerLine(g.flow, uint32(gv.MinColumns))
 	gtkFlowBoxSetMaxChildrenPerLine(g.flow, uint32(gv.MaxColumns))
 
+	var restoreFocus uintptr
 	if !slices.Equal(g.tiles, gv.Tiles) {
 		disconnectSignals(&g.tileSignals)
 		removeFlowChildren(g.flow)
@@ -533,6 +575,9 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 			gtkWidgetSetVexpand(mainBtn, true)
 			gtkBoxAppend(card, mainBtn)
 			g.tileWidgets = append(g.tileWidgets, mainBtn)
+			if tile.ID == focusedID {
+				restoreFocus = mainBtn
+			}
 
 			if gv.Multiple && tile.Enabled {
 				open := gtkButtonNewWithLabel("Open")
@@ -541,6 +586,9 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 				g.tileSignals = append(g.tileSignals, signalBinding{instance: open, id: openID})
 				g.openButtons[open] = i
 				gtkBoxAppend(card, open)
+				if tile.ID == focusedID && focusedOpen {
+					restoreFocus = open
+				}
 			}
 			gtkFlowBoxAppend(g.flow, card)
 		}
@@ -563,7 +611,7 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 		if g.typed != nil && *g.typed == c.Search.Value {
 			g.typed = nil
 		}
-		if g.typed == nil && !inside(focus, g.search) && gtkEditableGetText(g.search) != c.Search.Value {
+		if g.typed == nil && !searchFocused && gtkEditableGetText(g.search) != c.Search.Value {
 			was := w.reconciling
 			w.reconciling = true
 			gtkEditableSetText(g.search, c.Search.Value)
@@ -574,6 +622,9 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 		if i < len(c.Filters) {
 			w.writeFilter(f, c.Filters[i].Value)
 		}
+	}
+	if restoreFocus != 0 {
+		gtkWidgetGrabFocus(restoreFocus)
 	}
 }
 
