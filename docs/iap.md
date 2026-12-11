@@ -144,11 +144,11 @@ still return an error if its account or storefront cannot complete a request.
 
 | Operation | Google Play behavior |
 | --- | --- |
-| `iap.Products` | Queries both `INAPP` and `SUBS` product details for requested IDs in the configured catalog. Maps one-time products to `iap.NonConsumable` and auto-renewable subscriptions to `iap.AutoRenewable` using the selected base plan's recurring `DisplayPrice`. Products without an eligible standard buy option or auto-renewing base plan (or with empty/missing offers) are omitted. |
-| `iap.Purchase` | Starts checkout for one catalog product (`INAPP` or `SUBS`) on an explicit foreground action. Subscription checkouts attach the selected base plan's validated `offerToken` and fail cleanly without launching checkout if no valid offer token exists. A verified owned purchase returns `iap.Purchased` with a transaction (`nonConsumable` or `autoRenewable`). A pending payment returns `iap.Pending` without a transaction. Play checkout cancellation returns `EffectCancelled`. |
-| `iap.Entitlements` | Queries both `INAPP` and `SUBS` purchases owned by the current Play account. Returns locally verified completed `nonConsumable` and `autoRenewable` transactions from the configured catalog. Pending and unlisted purchases are omitted. |
-| `iap.SubscriptionStatus` | Queries active `SUBS` purchases for one requested `ProductID`. Verified active `PURCHASED` subscriptions return `State: iap.Subscribed` with `AutoRenews` from Play's `Purchase.Product.isAutoRenewing()` and a verified `autoRenewable` transaction. Pending, unowned, expired, or unlisted products return an empty `Subscriptions` list. |
-| `iap.Finish` | After the app confirms durable delivery, looks up the transaction across current `INAPP` and `SUBS` Play ownership and acknowledges a matching, completed purchase. An already acknowledged purchase succeeds without another acknowledgement. |
+| `iap.Products` | Queries requested IDs as `INAPP` or `SUBS` according to their catalog section. Maps one-time products to `iap.NonConsumable` and auto-renewable subscriptions to `iap.AutoRenewable` using the selected base plan's recurring `DisplayPrice`. Products without an eligible offer are omitted. |
+| `iap.Purchase` | Queries the selected product's configured type. Checkout requires an explicit action from the current foreground screen. A pause or screen change ends that action's authorization. If authorization has expired when checkout is ready to open, the request returns `EffectCancelled`. Checkout that has already opened can still settle. Subscription checkout requires the selected base plan's validated `offerToken`. A verified purchase returns `iap.Purchased` with a transaction. A pending payment returns `iap.Pending` without a transaction. Play checkout cancellation returns `EffectCancelled`. |
+| `iap.Entitlements` | Queries purchases owned by the current Play account for each configured product type. Returns locally verified completed `nonConsumable` and `autoRenewable` transactions from the configured catalog. Pending and unlisted purchases are omitted. If a required query fails, the operation fails without returning partial entitlements. |
+| `iap.SubscriptionStatus` | Queries active `SUBS` purchases for a `ProductID` listed under `subscriptions`. Verified active `PURCHASED` subscriptions return `State: iap.Subscribed` with `AutoRenews` from Play's `Purchase.Product.isAutoRenewing()` and a verified `autoRenewable` transaction. One-time, pending, unowned, expired, or unlisted products return an empty `Subscriptions` list. |
+| `iap.Finish` | After the app confirms durable delivery, looks up the transaction across the configured product types and acknowledges a matching, completed purchase. An already acknowledged purchase succeeds without another acknowledgement. |
 
 Use `Entitlements` on launch, on return to the app, and when the outcome of a
 checkout is uncertain. A pending payment may complete while the app is closed.
@@ -201,26 +201,28 @@ the remaining work in [#112](https://github.com/DonaldMurillo/gofastr-native/iss
 
 ### Android verification
 
-The executable fake client and stub Billing Library adapter harness compile
+The fake client and Billing Library stub tests compile
 `PlayBilling.java`, `PlayPurchaseFlow.java`, and `PlayPurchaseVerifier.java`
 with JDK 17 (`--release 11`) and cover provider absence, mixed `INAPP` and
 `SUBS` catalog lookup, deterministic base-plan `offerToken` selection, empty or
 missing offer handling, checkout cancellation, pending payment, invalid RSA
-signature rejection, wrong-package rejection, foreground-loss and teardown
-guards, merged `INAPP` + `SUBS` entitlements, `subscriptionStatus` (`subscribed`
+signature rejection, wrong-package rejection, deferred replies, foreground or
+screen changes before checkout, and settlement after checkout opens. They also
+cover one-time-only catalogs when `SUBS` is unavailable, merged entitlements
+and required query failures, `subscriptionStatus` (`subscribed`
 with `autoRenews` true/false, pending, unowned, and unknown products),
-idempotent `INAPP` and `SUBS` acknowledgement, and repeated callbacks. Go contract tests validate emitted Play Billing wire payloads directly through
+idempotent `INAPP` and `SUBS` acknowledgement, and repeated callbacks. Go
+contract tests validate Play Billing wire payloads through
 `device/iap.Request.Accept`, `nativeui` operation negotiation, and
 explicit-action purchase admission.
 
-For the subscription (`SUBS`) changes, compilation against the real Android SDK
-36 and Google Play Billing Library 9.2.1 AAR, opt-in APK manifest/DEX
-inspection, Google Play Console test-storefront runs, emulator acceptance,
-physical-device subscription purchases, and TalkBack accessibility checks are
-**NOT RUN** (the stub harness compiles against hand-written Billing Library
-stubs). A
-storefront test requires a matching Play Console app ID, a published test
-catalog (with one-time products and auto-renewing base plans) and a registered
+JDK 17 compiled the opt-in Android host, renderer, and Play Billing adapter
+with generated Go bindings against Android SDK 36 and the pinned Google Play
+Billing Library 9.2.1 AAR. Opt-in APK manifest/DEX inspection, Google Play
+Console test-storefront runs, emulator acceptance, physical-device purchases,
+and TalkBack accessibility checks are **NOT RUN**. A storefront test requires
+a matching Play Console app ID, a published test catalog with one-time products
+and auto-renewing base plans, and a registered
 license tester on a device or emulator with Google Play Store. Use the Play test
 payment instruments to exercise approval, cancellation, delayed payment, renewal
 status and acknowledgement after durable delivery. [Google Play Billing test guide](https://developer.android.com/google/play/billing/test)

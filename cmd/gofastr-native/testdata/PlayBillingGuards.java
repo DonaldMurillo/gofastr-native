@@ -6,6 +6,7 @@ import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 class PlayBillingGuards {
@@ -13,7 +14,8 @@ class PlayBillingGuards {
     private static final String RECEIPT = "{\"productId\":\"demo.unlock\"}";
     private final String packageName = PACKAGE;
     private final PublicKey key;
-    private final Set<String> allowed = Set.of(PRODUCT, SUB);
+    private final Set<String> nonConsumables = Set.of(PRODUCT);
+    private final Set<String> subscriptionIDs = Set.of(SUB);
     private final Flow flow = new Flow();
 
     PlayBillingGuards(PublicKey key) { this.key = key; }
@@ -28,7 +30,7 @@ class PlayBillingGuards {
         check(flow.calls == 0 && "completed".equals(replies.remove(0).optString("status")), "unlisted product lookup reached Play");
         perform(JSON.object("operation", "products", "productIds", new JSONArray(PRODUCT, SUB, OTHER)), replies::add);
         check(flow.calls == 1 && flow.ids.equals(List.of(PRODUCT, SUB)), "unlisted catalog ID reached Play");
-        perform(JSON.object("operation", "purchase", "productId", OTHER), replies::add);
+        perform(JSON.object("operation", "purchase", "productId", OTHER), () -> true, replies::add);
         check(flow.calls == 1 && "unsupported".equals(replies.remove(0).optString("status")), "unlisted checkout reached Play");
         perform(JSON.object("operation", "subscriptionStatus", "productId", OTHER), replies::add);
         check(flow.calls == 1 && "completed".equals(replies.remove(0).optString("status")), "unlisted subscriptionStatus reached Play");
@@ -48,6 +50,8 @@ class PlayBillingGuards {
         check(purchases(Code.OK, List.of(valid), ProductType.NON_CONSUMABLE).get(0).state == State.PURCHASED, "valid signed purchase was refused");
         check(purchases(Code.OK, List.of(new Purchase(PACKAGE, signature, new Purchase.Product(OTHER, 1, false))), ProductType.NON_CONSUMABLE).isEmpty(),
             "unlisted purchase reached the result");
+        check(purchases(Code.OK, List.of(valid), ProductType.AUTO_RENEWABLE).isEmpty(),
+            "one-time catalog product was returned as a subscription");
         for (Purchase record : List.of(
                 new Purchase(PACKAGE, "", item),
                 new Purchase(PACKAGE, "bad signature", item),
@@ -145,7 +149,7 @@ class PlayBillingGuards {
         int calls;
         List<String> ids;
         String product;
-        void run(String op, List<String> ids, String product, String transaction, Consumer<Object> reply) {
+        void run(String op, List<String> ids, String product, String transaction, BooleanSupplier ownsAction, Consumer<Object> reply) {
             calls++;
             this.ids = ids;
             this.product = product;

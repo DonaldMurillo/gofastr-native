@@ -127,8 +127,9 @@ func TestAndroidPlayBillingPurchaseGuards(t *testing.T) {
 	}
 	fixture := readBillingTestFile(t, filepath.Join("testdata", "PlayBillingGuards.java"))
 	guards := extract(adapter, "public void perform(", "@Override public void close()") +
+		extract(adapter, "private boolean configured(", "private static JSONObject wire(") +
 		extract(adapter, "private List<Owned> purchases(", "private static Code response(")
-	fixture = strings.Replace(fixture, "// Adapter guards", guards, 1)
+	fixture = strings.Replace(fixture, "// Adapter guards", strings.ReplaceAll(guards, "@Override ", ""), 1)
 	verifier := readBillingTestFile(t, filepath.Join(dir, "PlayPurchaseVerifier.java"))
 	runAndroidJavaFixture(t, "PlayBillingGuards", fixture+"\n"+extract(verifier, "final class PlayPurchaseVerifier", ""))
 }
@@ -162,8 +163,10 @@ func TestAndroidPlayBillingOptIn(t *testing.T) {
 	base.PlayBilling.Products = []string{"demo.unlock"}
 	base.PlayBilling.Subscriptions = []string{"demo.monthly"}
 	_, activity, sources = render(base)
-	if !strings.Contains(activity, "PlayBilling.create") || !strings.Contains(activity, `"demo.unlock"`) || !strings.Contains(activity, `"demo.monthly"`) {
-		t.Fatal("opt-in activity did not wire the configured adapter")
+	if !strings.Contains(activity, "PlayBilling.create") ||
+		!strings.Contains(activity, `java.util.Arrays.asList("demo.unlock"),`) ||
+		!strings.Contains(activity, `java.util.Arrays.asList("demo.monthly"));`) {
+		t.Fatal("opt-in activity must pass separate one-time and subscription IDs")
 	}
 	found := false
 	for _, source := range sources {
@@ -218,6 +221,16 @@ func TestAndroidPlayBillingAdapterWithStubSDK(t *testing.T) {
 	work := t.TempDir()
 	stubs := filepath.Join(work, "stubs")
 	classes := filepath.Join(work, "classes")
+	androidSource := func(name string) string {
+		return readBillingTestFile(t, filepath.Join("..", "..", "render", "android", name))
+	}
+	activity := androidSource("GofastrActivity.java")
+	admission := androidJavaSection(t, activity, "    private void applyDeferred(", "    private void apply(Frame f,") +
+		androidJavaSection(t, activity, "    BooleanSupplier foregroundAction(", "    private boolean clipboardWindowFocused(")
+	admitted := androidJavaSection(t, activity, "        boolean admittedAction =", `        if(response.has("files"))`)
+	apply := androidJavaSection(t, activity, "                services.run(service,", "            } else if (!id.isEmpty())")
+	dispatch := androidJavaSection(t, androidSource("Services.java"), `            else if(request.has("iap")) {`, `            else if(request.has("contacts"))`)
+	dispatch = strings.Replace(dispatch, "else if", "if", 1)
 	writeStub := func(rel, content string) string {
 		t.Helper()
 		full := filepath.Join(stubs, filepath.FromSlash(rel))
@@ -249,6 +262,9 @@ public class JSONObject {
     public JSONObject put(String key, Object value) { map.put(key, value); return this; }
     public String optString(String key) { Object v = map.get(key); return v instanceof String ? (String) v : ""; }
     public Object opt(String key) { return map.get(key); }
+    public boolean has(String key) { return map.containsKey(key); }
+    public JSONObject optJSONObject(String key) { Object v = map.get(key); return v instanceof JSONObject ? (JSONObject) v : null; }
+    public JSONObject getJSONObject(String key) { return optJSONObject(key); }
     public String toString() {
         StringBuilder sb = new StringBuilder("{");
         boolean first = true;
@@ -304,8 +320,23 @@ final class JSON {
 }
 `),
 		writeStub("dev/gofastr/nativeui/Services.java", `package dev.gofastr.nativeui;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.json.JSONObject;
 final class Services {
+    final GofastrActivity host;
+    final IAP iap;
+    Consumer<JSONObject> reply;
+    Services(GofastrActivity host, IAP iap) { this.host = host; this.iap = iap; }
+    List<String> iapOperations() { return iap.operations(); }
+    void finish(JSONObject result) { reply.accept(result); }
+    Consumer<JSONObject> taskCallback(Consumer<JSONObject> callback) { return callback; }
+    void run(JSONObject request, boolean admittedAction, Object owner, KeepAwake.Scope scope, BooleanSupplier clipboardOwner,
+             long orientationLease, long actionGeneration, Consumer<JSONObject> callback) {
+        reply = callback;
+`+dispatch+`
+    }
     static JSONObject outcome(String status, String message) {
         return JSON.object("status", status, "message", message);
     }
@@ -313,7 +344,47 @@ final class Services {
 `),
 		writeStub("dev/gofastr/nativeui/GofastrActivity.java", `package dev.gofastr.nativeui;
 import android.content.Intent;
+import org.json.JSONObject;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+final class KeepAwake { static final class Scope {} }
+final class WindowBrightness { static final long INELIGIBLE = -1; }
+final class ScreenOrientation { static final long INELIGIBLE = -1; }
 public class GofastrActivity {
+    static final class Frame {
+        String instance = "screen";
+        boolean retired;
+        JSONObject deferredResponse, deferredReply;
+    }
+    Frame current = new Frame();
+    long foregroundGeneration;
+    boolean foreground = true, destroyed, navigationPending;
+    boolean isFinishing() { return false; }
+    Services services;
+    final List<JSONObject> replies = new ArrayList<>();
+    void settleService(Frame frame, String id, JSONObject result, Long lease) { replies.add(result); }
+    void pause() { foreground = false; foregroundGeneration++; }
+    void resume() { foreground = true; }
+    void purchase(String id) {
+        apply(current, purchaseResponse(id), new JSONObject(), foregroundGeneration, -1, false, null, null, -1, false);
+    }
+    void deferredPurchase(String id) {
+        current.deferredResponse = purchaseResponse(id);
+        current.deferredReply = new JSONObject();
+        applyDeferred(current);
+    }
+    private JSONObject purchaseResponse(String id) {
+        return JSON.object("service", JSON.object("iap", JSON.object("operation", "purchase", "productId", id)));
+    }
+`+admission+`
+    private void apply(Frame f, JSONObject response, JSONObject reply, long actionGeneration, long generation,
+                       boolean brightnessResult, KeepAwake.Scope scope, BooleanSupplier clipboardOwner,
+                       long orientationLease, boolean orientationReceipt) {
+        JSONObject service = response.optJSONObject("service");
+        Long lease = null;
+`+admitted+apply+`
+    }
     public static final class MainHandler {
         public void post(Runnable r) { r.run(); }
         public void postDelayed(Runnable r, long millis) {}
@@ -585,10 +656,13 @@ public class BillingClient {
         public static List<Purchase> subsPurchases = Collections.emptyList();
         public static int inappQueryCode = BillingResponseCode.OK;
         public static int subsQueryCode = BillingResponseCode.OK;
+        public static int subsDetailsCode = BillingResponseCode.OK;
         public static List<String> queriedProductTypes = new ArrayList<>();
+        public static List<String> queriedOwnershipTypes = new ArrayList<>();
         public static List<String> ackTokens = new ArrayList<>();
         public static int connectCount, launchCount, endCount;
         public static BiFunction<BillingClient, BillingFlowParams, BillingResult> onLaunch;
+        public static java.util.function.Consumer<Runnable> detailsCallback = Runnable::run;
         public static void reset() {
             inappProducts = Collections.emptyList();
             subsProducts = Collections.emptyList();
@@ -596,10 +670,13 @@ public class BillingClient {
             subsPurchases = Collections.emptyList();
             inappQueryCode = BillingResponseCode.OK;
             subsQueryCode = BillingResponseCode.OK;
+            subsDetailsCode = BillingResponseCode.OK;
             queriedProductTypes = new ArrayList<>();
+            queriedOwnershipTypes = new ArrayList<>();
             ackTokens = new ArrayList<>();
             connectCount = 0; launchCount = 0; endCount = 0;
             onLaunch = null;
+            detailsCallback = Runnable::run;
         }
     }
     public final PurchasesUpdatedListener listener;
@@ -623,7 +700,8 @@ public class BillingClient {
         List<ProductDetails> source = ProductType.INAPP.equals(type) ? Stub.inappProducts : Stub.subsProducts;
         List<ProductDetails> matched = new ArrayList<>();
         for (ProductDetails d : source) if (wanted.contains(d.getProductId())) matched.add(d);
-        l.onProductDetailsResponse(new BillingResult(BillingResponseCode.OK), new QueryProductDetailsResult(matched));
+        int code = ProductType.INAPP.equals(type) ? BillingResponseCode.OK : Stub.subsDetailsCode;
+        Stub.detailsCallback.accept(() -> l.onProductDetailsResponse(new BillingResult(code), new QueryProductDetailsResult(matched)));
     }
     public BillingResult launchBillingFlow(Object activity, BillingFlowParams params) {
         Stub.launchCount++;
@@ -631,6 +709,7 @@ public class BillingClient {
         return new BillingResult(BillingResponseCode.ERROR);
     }
     public void queryPurchasesAsync(QueryPurchasesParams params, PurchasesResponseListener l) {
+        Stub.queriedOwnershipTypes.add(params.type);
         boolean isInapp = ProductType.INAPP.equals(params.type);
         int code = isInapp ? Stub.inappQueryCode : Stub.subsQueryCode;
         List<Purchase> source = isInapp ? Stub.inappPurchases : Stub.subsPurchases;
@@ -660,18 +739,28 @@ public class BillingClient {
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("compile PlayBilling with Billing Library stubs: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-classpath", classes, "dev.gofastr.nativeui.PlayBillingAdapterTest").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run PlayBillingAdapterTest: %v\n%s", err, output)
+	var wire bytes.Buffer
+	for _, scenario := range []string{"expired", "legacy", "mixed"} {
+		t.Run(scenario, func(t *testing.T) {
+			output, err := exec.Command(java, "-classpath", classes, "dev.gofastr.nativeui.PlayBillingAdapterTest", scenario).CombinedOutput()
+			if err != nil {
+				t.Fatalf("run PlayBillingAdapterTest: %v\n%s", err, output)
+			}
+			wire.Write(output)
+		})
+	}
+	if t.Failed() {
+		return
 	}
 
 	// Verify every wire JSON emitted by PlayBilling.java passes Go's device/iap.Request.Accept
 	// and never leaks raw purchase tokens or receipts.
-	if strings.Contains(string(output), "secret-inapp-token-value") || strings.Contains(string(output), "secret-sub-token-value") {
+	output := wire.String()
+	if strings.Contains(output, "secret-inapp-token-value") || strings.Contains(output, "secret-sub-token-value") {
 		t.Fatalf("raw purchase token leaked into wire output:\n%s", output)
 	}
 	observed := map[string]nativeui.ServiceResult{}
-	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "WIRE|") {
 			continue
@@ -771,10 +860,32 @@ public class BillingClient {
 	checkWire("entitlements_inapp_failed", iap.Request{Operation: iap.Entitlements}, nativeui.EffectFailed, nil)
 	checkWire("entitlements_subs_failed", iap.Request{Operation: iap.Entitlements}, nativeui.EffectFailed, nil)
 	checkWire("purchase_unadmitted", iap.Request{Operation: iap.Purchase, ProductID: "demo.monthly"}, nativeui.EffectCancelled, nil)
-
-	// Verify Services.java passes admittedAction && foreground to iap.perform.
-	servicesSrc := readBillingTestFile(t, filepath.Join("..", "..", "render", "android", "Services.java"))
-	if !strings.Contains(servicesSrc, "iap.perform(operation,admittedAction && foreground,taskCallback(this::finish));") {
-		t.Fatal("Services.java must pass admittedAction && foreground to iap.perform")
-	}
+	checkWire("products_subs_failed", iap.Request{Operation: iap.Products, ProductIDs: []string{"demo.unlock", "demo.monthly"}}, nativeui.EffectFailed, nil)
+	checkWire("products_inapp_only", iap.Request{Operation: iap.Products, ProductIDs: []string{"demo.unlock"}}, nativeui.EffectCompleted, func(res nativeui.ServiceResult) {
+		if len(res.IAP.Products) != 1 || res.IAP.Products[0].ID != "demo.unlock" || res.IAP.Products[0].Type != iap.NonConsumable {
+			t.Fatalf("unexpected one-time product lookup: %+v", res.IAP.Products)
+		}
+	})
+	checkWire("legacy_products", iap.Request{Operation: iap.Products, ProductIDs: []string{"demo.unlock"}}, nativeui.EffectCompleted, func(res nativeui.ServiceResult) {
+		if len(res.IAP.Products) != 1 || res.IAP.Products[0].ID != "demo.unlock" || res.IAP.Products[0].Type != iap.NonConsumable {
+			t.Fatalf("unexpected legacy product lookup: %+v", res.IAP.Products)
+		}
+	})
+	checkWire("legacy_purchase", iap.Request{Operation: iap.Purchase, ProductID: "demo.unlock"}, nativeui.EffectCompleted, func(res nativeui.ServiceResult) {
+		if res.IAP.PurchaseState != iap.Purchased || res.IAP.Transaction == nil || res.IAP.Transaction.Type != iap.NonConsumable {
+			t.Fatalf("unexpected legacy purchase: %+v", res.IAP)
+		}
+	})
+	legacyTxID := observed["legacy_purchase"].IAP.Transaction.ID
+	checkWire("legacy_entitlements", iap.Request{Operation: iap.Entitlements}, nativeui.EffectCompleted, func(res nativeui.ServiceResult) {
+		if len(res.IAP.Transactions) != 1 || res.IAP.Transactions[0].ID != legacyTxID {
+			t.Fatalf("unexpected legacy entitlements: %+v", res.IAP.Transactions)
+		}
+	})
+	checkWire("legacy_finish", iap.Request{Operation: iap.Finish, TransactionID: legacyTxID}, nativeui.EffectCompleted, nil)
+	checkWire("legacy_sub_status", iap.Request{Operation: iap.SubscriptionStatus, ProductID: "demo.unlock"}, nativeui.EffectCompleted, func(res nativeui.ServiceResult) {
+		if len(res.IAP.Subscriptions) != 0 {
+			t.Fatalf("unexpected subscriptions for a one-time product: %+v", res.IAP.Subscriptions)
+		}
+	})
 }

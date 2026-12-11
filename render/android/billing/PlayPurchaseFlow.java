@@ -20,7 +20,7 @@ final class PlayPurchaseFlow {
     interface Client {
         void connect(Consumer<Code> reply);
         void products(List<String> ids, BiConsumer<Code,List<Product>> reply);
-        void owned(BiConsumer<Code,List<Owned>> reply);
+        void owned(String product, BiConsumer<Code,List<Owned>> reply);
         void subscriptions(BiConsumer<Code,List<Owned>> reply);
         void acknowledge(String token, Consumer<Code> reply);
         void close();
@@ -68,15 +68,14 @@ final class PlayPurchaseFlow {
     private static final String RECOVER = "Check owned purchases before trying again.";
     private final Factory factory;
     private final Timer timer;
-    private final BooleanSupplier foreground;
     private Task active;
     private boolean closed;
 
-    PlayPurchaseFlow(Factory factory, Timer timer, BooleanSupplier foreground) {
-        this.factory=factory; this.timer=timer; this.foreground=foreground;
+    PlayPurchaseFlow(Factory factory, Timer timer) {
+        this.factory=factory; this.timer=timer;
     }
 
-    void run(String op, List<String> ids, String product, String transaction, Consumer<Result> reply) {
+    void run(String op, List<String> ids, String product, String transaction, BooleanSupplier ownsAction, Consumer<Result> reply) {
         if (closed || active != null) { reply.accept(status("failed", "The purchase service is busy.")); return; }
         Task task = new Task(op, product, reply);
         active = task;
@@ -105,9 +104,11 @@ final class PlayPurchaseFlow {
                         }));
                         break;
                     case "purchase":
+                        task.client.owned(product, once(task, (result, records) -> prepareCheckout(task, result, records, ownsAction)));
+                        break;
                     case "entitlements":
                     case "finish":
-                        task.client.owned(once(task, (result, records) -> reconcile(task, op, transaction, result, records)));
+                        task.client.owned("", once(task, (result, records) -> reconcile(task, op, transaction, result, records)));
                         break;
                     case "subscriptionStatus":
                         task.client.subscriptions(once(task, (result, records) -> reconcileSubscriptions(task, result, records)));
@@ -119,18 +120,20 @@ final class PlayPurchaseFlow {
         });
     }
 
-    private void reconcile(Task task, String op, String transaction, Code code, List<Owned> records) {
+    private void prepareCheckout(Task task, Code code, List<Owned> records, BooleanSupplier ownsAction) {
         if (code != Code.OK) { failure(task, code); return; }
-        if (op.equals("purchase")) {
-            for (Owned item : records) {
-                if (!task.product.equals(item.product)) continue;
-                if (item.state == State.PENDING) bought(task, item);
-                else failure(task, item.state == State.PURCHASED ? Code.ALREADY_OWNED : Code.FAILED);
-                return;
-            }
-            task.client.products(Collections.singletonList(task.product), once(task, (result, products) -> launch(task, result, products)));
+        for (Owned item : records) {
+            if (!task.product.equals(item.product)) continue;
+            if (item.state == State.PENDING) bought(task, item);
+            else failure(task, item.state == State.PURCHASED ? Code.ALREADY_OWNED : Code.FAILED);
             return;
         }
+        task.client.products(Collections.singletonList(task.product),
+                once(task, (result, products) -> launch(task, result, products, ownsAction)));
+    }
+
+    private void reconcile(Task task, String op, String transaction, Code code, List<Owned> records) {
+        if (code != Code.OK) { failure(task, code); return; }
         Map<String,Owned> purchased = new LinkedHashMap<>();
         for (Owned item : records) {
             if (item.state == State.INVALID) { failure(task, Code.FAILED); return; }
@@ -170,14 +173,14 @@ final class PlayPurchaseFlow {
         finish(task, new Result("completed", "", null, null, new ArrayList<>(activeSubs.values()), null, false));
     }
 
-    private void launch(Task task, Code code, List<Product> products) {
+    private void launch(Task task, Code code, List<Product> products, BooleanSupplier ownsAction) {
+        if (!ownsAction.getAsBoolean()) {
+            failure(task, Code.CANCELLED);
+            return;
+        }
         if (code != Code.OK) { failure(task, code); return; }
         if (products.size() != 1 || !task.product.equals(products.get(0).id) || products.get(0).type == null) {
             finish(task, status("failed", "This product is unavailable on Google Play."));
-            return;
-        }
-        if (!foreground.getAsBoolean()) {
-            finish(task, status("failed", "Return to the app to start checkout."));
             return;
         }
         task.productType = products.get(0).type;
@@ -212,7 +215,7 @@ final class PlayPurchaseFlow {
         // ownership query before returning a transaction to Go.
         String expected = match.id;
         deadline(task, 30_000);
-        task.client.owned(once(task, (result, owned) -> {
+        task.client.owned(task.product, once(task, (result, owned) -> {
             if (result != Code.OK) { failure(task, result); return; }
             Owned confirmed = null;
             for (Owned item : owned) {

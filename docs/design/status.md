@@ -2949,8 +2949,9 @@ owned-purchase queries (`entitlements`), client-local `subscriptionStatus`
 (`subscribed` with `autoRenews`; server-side Play Developer API / RTDN is still
 required for `billingRetry`, `gracePeriod`, `expired`, and `revoked`), and
 explicit idempotent acknowledgement (`finish`) after durable delivery. The fake
-billing client, Billing Library stub compile-and-run harness, and Go contract
-tests pass. Default Android and WebView report the service as unavailable.
+billing client, Billing Library stub tests, and Go contract tests cover checkout
+authorization through launch and one-time catalog operations with subscriptions
+unavailable. Default Android and WebView report the service as unavailable.
 Google Play Console test-storefront runs, emulator acceptance, physical-device
 subscription purchases, and TalkBack checks are **NOT RUN**. Consumable
 purchases and `consume` remain open in
