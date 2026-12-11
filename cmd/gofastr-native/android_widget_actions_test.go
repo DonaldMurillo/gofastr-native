@@ -65,7 +65,6 @@ func TestAndroidWidgetLayoutAndWiring(t *testing.T) {
 	for _, want := range []string{
 		`caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");`,
 		`caps.put("widget-actions/v1", widgetsEnabled() ? "available" : "unavailable");`,
-		`if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return widgetsEnabled() ? HomeWidget.actionRoute(intent, urlScheme()) : "";`,
 		`if (omitUnknownCapability(hello, "widget-actions/v1", message)) continue;`,
 		`advertised.remove("widget-actions/v1");`,
 	} {
@@ -79,6 +78,23 @@ func TestAndroidWidgetLayoutAndWiring(t *testing.T) {
 	}
 	if !strings.Contains(string(servicesBytes), `if(!host.widgetsEnabled()){finish(outcome("unsupported","Widgets are disabled."));return;}`) {
 		t.Error("Services.java does not gate HomeWidget.perform on widgetsEnabled()")
+	}
+}
+
+func TestAndroidWidgetActionEntryValidatesTokens(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeFrom := androidJavaSection(t, string(activity), "    private String routeFrom(Intent intent)", "    private String localRoute(String route)")
+	ordinaryView := strings.Index(routeFrom, `if(!Intent.ACTION_VIEW.equals(intent.getAction()))`)
+	for _, check := range []string{
+		`if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return "";`,
+		`if(HomeWidget.OPEN_ACTION.equals(intent.getAction())) return widgetsEnabled() ? HomeWidget.actionRoute(this, intent) : "";`,
+	} {
+		if index := strings.Index(routeFrom, check); index < 0 || ordinaryView < index {
+			t.Errorf("widget admission must run before ordinary links: missing or misplaced %s", check)
+		}
 	}
 }
 
@@ -108,6 +124,8 @@ func TestAndroidWidgetActionsJVMFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	routeFrom := androidJavaSection(t, string(activity), "    private String routeFrom(Intent intent)", "    @Override protected void onDestroy()")
+	coldRoute := androidJavaSection(t, string(activity), "        pendingRoute = state != null", "        lifecycle.execute(() -> {")
+	warmRoute := androidJavaSection(t, string(activity), "    @Override protected void onNewIntent(Intent intent)", "    private void captureIncomingShare(")
 	connect := androidJavaSection(t, string(activity), "    private JSONObject connect(", "    private JSONObject request(")
 
 	dir := t.TempDir()
@@ -116,26 +134,64 @@ func TestAndroidWidgetActionsJVMFixture(t *testing.T) {
 		"dev/gofastr/nativeui/JSON.java":                        string(jsonHelper),
 		"dev/gofastr/nativeui/AndroidWidgetActionsFixture.java": string(fixture),
 		"dev/gofastr/nativeui/ActivityRouteHarness.java": `package dev.gofastr.nativeui;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
 import java.util.*;
 
 final class WebLinks {
     static String route(String value, List<String> hosts) { return ""; }
 }
 
-final class ActivityRouteHarness {
+class ActivityRouteBase extends Context {
+    private final Context app;
+    ActivityRouteBase(Context app, String scheme) {
+        super(app.getPackageName(), scheme);
+        this.app = app;
+    }
+    @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+        return app.getSharedPreferences(name, mode);
+    }
+    protected void onNewIntent(Intent intent) {}
+}
+
+final class ActivityRouteHarness extends ActivityRouteBase {
     private final String scheme;
     private final boolean widgets;
-    ActivityRouteHarness(String scheme, boolean widgets) {
+    private Intent intent;
+    private String pendingRoute;
+    private String navigatedRoute;
+    private final Object current = new Object();
+    private final RouteServices services = new RouteServices();
+    private static class RouteServices {
+        boolean isOAuthCallback(Intent intent) { return false; }
+    }
+    ActivityRouteHarness(Context context, String scheme, boolean widgets) {
+        super(context, scheme);
         this.scheme = scheme;
         this.widgets = widgets;
     }
     protected String urlScheme() { return scheme; }
     protected boolean widgetsEnabled() { return widgets; }
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
-    String coldLaunchRoute(Intent intent) { return routeFrom(intent); }
-    String warmLaunchRoute(Intent intent) { return routeFrom(intent); }
-` + routeFrom + "\n}\n",
+    protected boolean incomingSharesEnabled() { return false; }
+    private Intent getIntent() { return intent; }
+    private void setIntent(Intent intent) { this.intent = intent; }
+    private void navigate(String route) { navigatedRoute = route; }
+    private void captureIncomingShare(Intent intent, Bundle state) {}
+    String coldLaunchRoute(Intent intent) {
+        setIntent(intent);
+        Bundle state = null;
+` + coldRoute + `
+        return pendingRoute;
+    }
+    String warmLaunchRoute(Intent intent) {
+        navigatedRoute = "";
+        onNewIntent(intent);
+        return navigatedRoute;
+    }
+` + warmRoute + routeFrom + "\n}\n",
 		"dev/gofastr/nativeui/WidgetConnectHarness.java": `package dev.gofastr.nativeui;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -255,6 +311,7 @@ public class Color {
 import java.util.*;
 public class Bundle {
     private final Map<String, Object> values = new HashMap<>();
+    public boolean containsKey(String key) { return values.containsKey(key); }
     public void putString(String key, String value) { values.put(key, value); }
     public String getString(String key, String fallback) {
         Object v = values.get(key);
@@ -433,6 +490,7 @@ public class SharedPreferences {
         boolean commit();
     }
     private final Map<String, String> store = new HashMap<>();
+    public synchronized Map<String, ?> getAll() { return new HashMap<>(store); }
     public synchronized String getString(String key, String defValue) {
         return store.containsKey(key) ? store.get(key) : defValue;
     }

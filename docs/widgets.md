@@ -94,13 +94,15 @@ intent filter and `android.appwidget.provider` metadata pointing at
 `@layout/gofastr_widget`, enables horizontal and vertical resizing,
 and sets `updatePeriodMillis="0"`. The application metadata
 `dev.gofastr.nativeui.widgetScheme` supplies the configured URL scheme.
-Immutable pending intents (`FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE`) explicitly
-target the containing app's launcher component with `scheme:/local/route`: the
-widget body uses request code `0`, and each action slot uses a distinct stable
-request code (`1` through `3`) carrying `gofastr.widget.actionId`. Both cold
-launches (`onCreate`) and warm launches (`onNewIntent`) re-validate the scheme,
-action ID, and local route before handing the route to Go's normal route
-resolution, departure guard, and protected-screen locking. Older Go runtimes
+Immutable pending intents explicitly target the containing app's launcher
+component. The widget body opens `scheme:/local/route` as an ordinary deep
+link. Each action button carries an opaque random token in its intent data.
+Android stores the tokens and snapshot together in private app preferences.
+Both cold launches (`onCreate`) and warm launches (`onNewIntent`) resolve
+the token to an action in the current validated snapshot before handing its
+route to Go's normal route resolution, departure guard, and protected-screen
+locking. Clearing or replacing the snapshot retires all of its tokens, even
+if the launcher still holds an old pending intent. Older Go runtimes
 that reject `widget-actions/v1` during `hello` downgrade cleanly to `widgets/v1`
 alone.
 
@@ -133,14 +135,14 @@ contract.
 capability gating, registered-route resolution, and explicit non-committing
 action admission. Controlled JDK 17 JVM fixture tests in
 `cmd/gofastr-native/android_widget_actions_test.go` compile unmodified
-`HomeWidget.java` and extracted `GofastrActivity` routing/handshake logic
+`HomeWidget.java` and extracted `GofastrActivity` launch and handshake logic
 against stubbed Android APIs to verify 1-to-3 action rendering, hidden unused
-slots, invalid-publish state preservation, clear behavior, cold/warm route
-extraction, untrusted-intent rejection, and legacy-hello downgrade. On macOS,
-`TestWidgetSwiftContract` compiles and executes the actual Foundation DTOs against
-Go-produced JSON, including false state values, duplicate IDs, unsafe routes,
-and encoded path traversal. Android SDK compilation and `aapt2` widget resource
-linking are part of `go test ./cmd/gofastr-native`.
+slots, invalid-publish state preservation, cold and warm rejection of unverified
+markers and retired tokens, ordinary deep links, and legacy-hello downgrade. On
+macOS, `TestWidgetSwiftContract` compiles and executes the actual Foundation DTOs
+against Go-produced JSON, including false state values, duplicate IDs, unsafe
+routes, and encoded path traversal. Android SDK compilation and `aapt2` widget
+resource linking are part of `go test ./cmd/gofastr-native`.
 
 Android 14 x86-64 acceptance previously exercised plain snapshots with a
 separate AppWidgetHost to render the real RemoteViews, follow its tap into the

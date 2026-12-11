@@ -20,10 +20,10 @@ import android.widget.RemoteViews;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -32,9 +32,11 @@ import java.util.function.Consumer;
 public final class HomeWidget extends AppWidgetProvider {
     private static final String STORE = "gofastr.widget";
     private static final String SNAPSHOT = "snapshot";
+    private static final String ACTION_TOKEN_PREFIX = "actionToken.";
     public static final String SCHEME_METADATA = "dev.gofastr.nativeui.widgetScheme";
     public static final String ACTIONS_CAPABILITY = "widget-actions/v1";
-    public static final String ACTION_ID_EXTRA = "gofastr.widget.actionId";
+    static final String ACTION_ID_EXTRA = "gofastr.widget.actionId";
+    static final String OPEN_ACTION = "dev.gofastr.nativeui.OPEN_WIDGET_ACTION";
     static final int MAX_ACTIONS = 3;
     private static final int ACTION_REQUEST_CODE_BASE = 1;
     private static final String ACTIONS_CONTAINER_ID = "gofastr_widget_actions";
@@ -70,12 +72,12 @@ public final class HomeWidget extends AppWidgetProvider {
                     JSONObject snapshot = operation.optJSONObject(SNAPSHOT);
                     if ("publish".equals(action)) {
                         validate(snapshot);
-                        if (!store(app).edit().putString(SNAPSHOT, snapshot.toString()).commit()) throw new IllegalStateException("Widget snapshot could not be stored");
+                        write(app, snapshot);
                     } else if ("clear".equals(action) || "status".equals(action)) {
                         if (operation.has(SNAPSHOT) && !operation.isNull(SNAPSHOT)) throw new IllegalArgumentException("Only publishing accepts widget content");
-                        if ("clear".equals(action) && !store(app).edit().remove(SNAPSHOT).commit()) throw new IllegalStateException("Widget snapshot could not be removed");
+                        if ("clear".equals(action)) write(app, null);
                     } else throw new IllegalArgumentException("Unknown widget operation");
-                    boolean published = read(app) != null;
+                    boolean published = read(store(app).getString(SNAPSHOT, null)) != null;
                     if (!"status".equals(action)) updateAll(app);
                     result = JSON.object("status", "completed", "widget", JSON.object("published", published));
                 }
@@ -88,8 +90,21 @@ public final class HomeWidget extends AppWidgetProvider {
         });
     }
 
-    private static JSONObject read(Context context) throws Exception {
-        String saved = store(context).getString(SNAPSHOT, null);
+    private static void write(Context context, JSONObject snapshot) {
+        SharedPreferences.Editor editor = store(context).edit();
+        if (snapshot == null) editor.remove(SNAPSHOT);
+        else editor.putString(SNAPSHOT, snapshot.toString());
+        JSONArray actions = JSON.array(snapshot, "actions");
+        // Replace the snapshot and its tokens in one preferences transaction.
+        for (int index = 0; index < MAX_ACTIONS; index++) {
+            String key = ACTION_TOKEN_PREFIX + index;
+            if (index < actions.length()) editor.putString(key, UUID.randomUUID().toString());
+            else editor.remove(key);
+        }
+        if (!editor.commit()) throw new IllegalStateException("Widget snapshot could not be stored");
+    }
+
+    private static JSONObject read(String saved) throws Exception {
         if (saved == null) return null;
         if (saved.getBytes(StandardCharsets.UTF_8).length > 16384) throw new IllegalArgumentException("Widget snapshot exceeds 16 KiB");
         JSONObject value = new JSONObject(saved);
@@ -185,47 +200,38 @@ public final class HomeWidget extends AppWidgetProvider {
         } catch (Exception failure) { return false; }
     }
 
-    static Intent actionIntent(Intent baseLaunch, String scheme, String actionId, String actionRoute) {
-        if (baseLaunch == null || !validScheme(scheme) || !validToken(actionId) || !localRoute(actionRoute)) return null;
+    private static String actionData(String token) {
+        return "gofastr-widget-action:" + token;
+    }
+
+    private static Intent actionIntent(Intent baseLaunch, String token) {
+        if (baseLaunch == null || token == null) return null;
         ComponentName component = baseLaunch.getComponent();
         if (component == null) return null;
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(scheme + ":" + actionRoute));
+        // The token is part of the PendingIntent identity, so republishing cannot refresh an old handle.
+        Intent intent = new Intent(OPEN_ACTION, Uri.parse(actionData(token)));
         intent.setComponent(component);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        intent.putExtra(ACTION_ID_EXTRA, actionId);
         return intent;
     }
 
-    /** Extracts and re-validates a local route from a widget action intent. */
-    static String actionRoute(Intent intent, String expectedScheme) {
-        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !validScheme(expectedScheme)) return "";
-        if (!validToken(intent.getStringExtra(ACTION_ID_EXTRA))) return "";
-        Uri uri = intent.getData();
-        if (uri == null || !expectedScheme.equals(uri.getScheme()) || uri.getAuthority() != null || uri.getFragment() != null) return "";
-        String path = uri.getEncodedPath();
-        if (path == null || !path.startsWith("/")) return "";
-        String route = path;
-        String query = uri.getEncodedQuery();
-        if (query != null) route += "?" + query;
-        return localRoute(route) ? route : "";
-    }
-
-    private static List<JSONObject> validatedActions(JSONObject snapshot) {
-        List<JSONObject> result = new ArrayList<>();
-        if (snapshot == null) return result;
-        JSONArray actions = snapshot.optJSONArray("actions");
-        if (actions == null || actions.length() > MAX_ACTIONS) return result;
-        Set<String> ids = new HashSet<>();
-        for (int index = 0; index < actions.length(); index++) {
-            JSONObject action = actions.optJSONObject(index);
-            if (action == null) return new ArrayList<>();
-            Object rawId = action.opt("id"), rawLabel = action.opt("label"), rawRoute = action.opt("route");
-            if (!(rawId instanceof String) || !(rawLabel instanceof String) || !(rawRoute instanceof String)) return new ArrayList<>();
-            String id = (String) rawId, label = (String) rawLabel, actionRoute = (String) rawRoute;
-            if (!validToken(id) || !ids.add(id) || isBlank(label) || !text(label, 64, false) || !localRoute(actionRoute)) return new ArrayList<>();
-            result.add(action);
+    /** Resolves an issued token against the current validated snapshot. */
+    static String actionRoute(Context context, Intent intent) {
+        if (!OPEN_ACTION.equals(intent.getAction()) || intent.getData() == null) return "";
+        String data = intent.getData().toString();
+        try {
+            Map<String, ?> saved = store(context).getAll();
+            JSONArray actions = JSON.array(read((String) saved.get(SNAPSHOT)), "actions");
+            for (int index = 0; index < actions.length(); index++) {
+                Object token = saved.get(ACTION_TOKEN_PREFIX + index);
+                if (token instanceof String && data.equals(actionData((String) token))) {
+                    return actions.getJSONObject(index).getString("route");
+                }
+            }
+        } catch (Exception ignored) {
+            // Damaged storage cannot authorize an action.
         }
-        return result;
+        return "";
     }
 
     private static void updateAll(Context context) {
@@ -233,9 +239,10 @@ public final class HomeWidget extends AppWidgetProvider {
         for (int identifier : manager.getAppWidgetIds(new ComponentName(context, HomeWidget.class))) update(context, manager, identifier);
     }
 
-    private static void update(Context context, AppWidgetManager manager, int identifier) {
+    private static synchronized void update(Context context, AppWidgetManager manager, int identifier) {
+        Map<String, ?> saved = store(context).getAll();
         JSONObject snapshot = null;
-        try { snapshot = read(context); } catch (Exception ignored) { /* Render a safe empty state if storage is damaged. */ }
+        try { snapshot = read((String) saved.get(SNAPSHOT)); } catch (Exception ignored) { /* Render a safe empty state if storage is damaged. */ }
         String title = context.getApplicationInfo().loadLabel(context.getPackageManager()).toString();
         String summary = "Open the app to choose widget content.";
         String route = "/";
@@ -253,7 +260,7 @@ public final class HomeWidget extends AppWidgetProvider {
             }
             summary = body.toString();
         }
-        List<JSONObject> actions = validatedActions(snapshot);
+        JSONArray actions = JSON.array(snapshot, "actions");
         int layout=context.getResources().getIdentifier("gofastr_widget", "layout", context.getPackageName());
         if(layout==0)throw new IllegalStateException("Widget layout was not packaged");
         RemoteViews views = new RemoteViews(context.getPackageName(), layout);
@@ -262,8 +269,6 @@ public final class HomeWidget extends AppWidgetProvider {
         views.setInt(android.R.id.text1, "setMaxLines", 1);
         views.setBoolean(android.R.id.text2, "setSingleLine", false);
         int height = manager.getAppWidgetOptions(identifier).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110);
-        int reserved = actions.isEmpty() ? 35 : 88;
-        views.setInt(android.R.id.text2, "setMaxLines", Math.max(actions.isEmpty() ? 2 : 1, Math.min(12, (height - reserved) / 18)));
         boolean dark = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         for (int id : new int[]{android.R.id.text1, android.R.id.text2}) {
             views.setTextColor(id, dark ? Color.WHITE : Color.BLACK);
@@ -294,17 +299,17 @@ public final class HomeWidget extends AppWidgetProvider {
             if (buttonId == 0) continue;
             Intent actionLaunch = null;
             String label = "";
-            if (index < actions.size()) {
-                JSONObject action = actions.get(index);
-                label = action.optString("label", "");
-                actionLaunch = actionIntent(baseLaunch, scheme, action.optString("id", ""), action.optString("route", ""));
+            if (index < actions.length() && validScheme(scheme)) {
+                label = actions.optJSONObject(index).optString("label");
+                Object token = saved.get(ACTION_TOKEN_PREFIX + index);
+                if (token instanceof String) actionLaunch = actionIntent(baseLaunch, (String) token);
             }
-            if (actionLaunch != null && !isBlank(label)) {
+            if (actionLaunch != null) {
                 PendingIntent actionTap = PendingIntent.getActivity(
                     context,
                     ACTION_REQUEST_CODE_BASE + index,
                     actionLaunch,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                    PendingIntent.FLAG_IMMUTABLE
                 );
                 views.setViewVisibility(buttonId, View.VISIBLE);
                 views.setTextViewText(buttonId, label);
@@ -323,6 +328,8 @@ public final class HomeWidget extends AppWidgetProvider {
         if (actionsContainer != 0) {
             views.setViewVisibility(actionsContainer, visibleActions > 0 ? View.VISIBLE : View.GONE);
         }
+        int reserved = visibleActions == 0 ? 35 : 88;
+        views.setInt(android.R.id.text2, "setMaxLines", Math.max(visibleActions == 0 ? 2 : 1, Math.min(12, (height - reserved) / 18)));
         manager.updateAppWidget(identifier, views);
     }
 

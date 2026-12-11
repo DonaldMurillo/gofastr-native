@@ -15,8 +15,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android builds with `--widgets --url-scheme` advertise
   `widget-actions/v1` alongside `widgets/v1` so a `widgets.Snapshot` can include
   up to three interactive `widgets.Action` buttons (`MaxActions = 3`), each
-  bound to an explicit-component `PendingIntent` carrying a validated,
-  registered local route through the guarded cold- and warm-launch route entry.
+  bound to an immutable `PendingIntent`. On cold and warm launch, Android
+  resolves the token against the current snapshot before handing the registered
+  local route to Go. Clearing or replacing the snapshot invalidates its tokens.
   Plain snapshots without actions continue to require only `widgets/v1`.
   Interactive widget actions are not yet implemented on iOS, desktop, or
   WebView. See [home-screen widgets](docs/widgets.md).
