@@ -7,7 +7,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,13 +35,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure-Java state machine for bounded, resumable background file transfers.
+ * Pure-Java state machine for bounded, resumable in-process file transfers.
  *
  * <p>Owns strict request validation, durable checkpoint persistence and reload
  * across restarts, atomic {@code .part} staging with SHA-256 verification and
- * promotion, HTTP {@code 206 Partial Content} resume vs {@code 200 OK} restart,
- * {@code MaxBytes} enforcement, cancellation cleanup, and orphaned {@code .part}
- * crash-recovery sweeps.
+ * promotion, conditional HTTP {@code 206 Partial Content} resume with
+ * {@code If-Range} validation vs {@code 200 OK} restart, honest restart-from-0
+ * upload retries, {@code MaxBytes} enforcement, cancellation cleanup, orphaned
+ * {@code .part} crash-recovery sweeps, and HTTPS-only HTTP redirect/header
+ * transport handling.
  */
 public final class TransferPolicy {
     public static final int MAX_ACTIVE_TRANSFERS = 8;
@@ -49,6 +54,7 @@ public final class TransferPolicy {
     public static final int MAX_HEADER_NAME_LENGTH = 64;
     public static final int MAX_HEADER_VALUE_LENGTH = 1024;
     public static final int MAX_ERROR_LENGTH = 256;
+    public static final int MAX_VALIDATOR_LENGTH = 256;
 
     static final int CHUNK_SIZE = 16 * 1024;
     static final long CHECKPOINT_INTERVAL_BYTES = 64L * 1024L;
@@ -64,6 +70,7 @@ public final class TransferPolicy {
     public static final String STATE_FAILED = "failed";
 
     private static final String MANIFEST_HEADER = "GOFASTR_TRANSFERS_V1";
+    private static final long DEFAULT_AWAIT_WORKER_MS = 2_000L;
 
     private static final Pattern TRANSFER_ID_PATTERN = Pattern.compile("^xfer-[0-9a-f]{32}$");
     private static final Pattern SHA256_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
@@ -180,13 +187,28 @@ public final class TransferPolicy {
         public final int statusCode;
         public final long contentLength;
         public final String contentRange;
+        public final String etag;
+        public final String lastModified;
         public final InputStream stream;
         private final Closeable closer;
 
         public DownloadResponse(int statusCode, long contentLength, String contentRange, InputStream stream, Closeable closer) {
+            this(statusCode, contentLength, contentRange, null, null, stream, closer);
+        }
+
+        public DownloadResponse(
+                int statusCode,
+                long contentLength,
+                String contentRange,
+                String etag,
+                String lastModified,
+                InputStream stream,
+                Closeable closer) {
             this.statusCode = statusCode;
             this.contentLength = contentLength;
             this.contentRange = contentRange;
+            this.etag = etag;
+            this.lastModified = lastModified;
             this.stream = stream;
             this.closer = closer;
         }
@@ -231,7 +253,7 @@ public final class TransferPolicy {
 
     /** Injectable network transport seam for deterministic resume/interruption tests. */
     public interface ChunkTransport {
-        DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart) throws IOException;
+        DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange) throws IOException;
         UploadResponse upload(
             String url,
             Map<String, String> headers,
@@ -246,6 +268,178 @@ public final class TransferPolicy {
     @FunctionalInterface
     public interface NetworkPolicy {
         boolean isAllowed(boolean allowMetered);
+    }
+
+    /** Opens an {@link HttpURLConnection} for a validated HTTPS URL. */
+    @FunctionalInterface
+    public interface ConnectionOpener {
+        HttpURLConnection open(URL url) throws IOException;
+    }
+
+    /**
+     * Pure-Java {@link HttpURLConnection} transport enforcing HTTPS-only requests,
+     * strict redirect target re-validation, stripping all caller-supplied headers
+     * on cross-origin redirects, conditional {@code Range}/{@code If-Range} download
+     * resumes, and full-body byte-0 {@code PUT} uploads.
+     */
+    public static final class HttpChunkTransport implements ChunkTransport {
+        public static final int CONNECT_TIMEOUT_MS = 15_000;
+        public static final int READ_TIMEOUT_MS = 30_000;
+        public static final int MAX_REDIRECTS = 3;
+        private static final int UPLOAD_BUFFER_BYTES = 16 * 1024;
+
+        private final ConnectionOpener opener;
+
+        public HttpChunkTransport() {
+            this(url -> (HttpURLConnection) url.openConnection());
+        }
+
+        public HttpChunkTransport(ConnectionOpener opener) {
+            if (opener == null) {
+                throw new IllegalArgumentException("opener is required");
+            }
+            this.opener = opener;
+        }
+
+        @Override
+        public DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange) throws IOException {
+            String currentUrl = url;
+            Map<String, String> currentHeaders = headers == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(headers);
+            for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+                validateHttpsOrThrow(currentUrl);
+                HttpURLConnection conn = opener.open(new URL(currentUrl));
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setRequestMethod("GET");
+                for (Map.Entry<String, String> entry : currentHeaders.entrySet()) {
+                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+                if (rangeStart > 0) {
+                    conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+                    if (ifRange != null && !ifRange.isEmpty()) {
+                        conn.setRequestProperty("If-Range", ifRange);
+                    }
+                }
+                int code = conn.getResponseCode();
+                if (isRedirect(code)) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (redirect >= MAX_REDIRECTS) {
+                        throw new IOException("Too many redirects");
+                    }
+                    if (location == null || location.isEmpty()) {
+                        throw new IOException("Redirect without location");
+                    }
+                    URI base;
+                    URI next;
+                    try {
+                        base = URI.create(currentUrl);
+                        next = base.resolve(location);
+                    } catch (IllegalArgumentException e) {
+                        throw new IOException("Invalid redirect location");
+                    }
+                    String nextUrl = next.toString();
+                    validateHttpsOrThrow(nextUrl);
+                    if (!sameOrigin(base, next)) {
+                        // Strip ALL caller-supplied headers across origin boundaries.
+                        currentHeaders.clear();
+                    }
+                    currentUrl = nextUrl;
+                    continue;
+                }
+                long contentLength = conn.getContentLengthLong();
+                String contentRange = conn.getHeaderField("Content-Range");
+                String etag = conn.getHeaderField("ETag");
+                String lastModified = conn.getHeaderField("Last-Modified");
+                InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                return new DownloadResponse(code, contentLength, contentRange, etag, lastModified, stream, conn::disconnect);
+            }
+            throw new IOException("Too many redirects");
+        }
+
+        @Override
+        public UploadResponse upload(
+                String url,
+                Map<String, String> headers,
+                InputStream body,
+                long offset,
+                long totalBytes,
+                long maxBytes,
+                CancellationCheck cancelled) throws IOException {
+            validateHttpsOrThrow(url);
+            if (offset != 0L) {
+                throw new IOException("Uploads must start from byte 0");
+            }
+            if (totalBytes < 0L || totalBytes > maxBytes) {
+                throw new IOException("Upload exceeds maxBytes");
+            }
+            HttpURLConnection conn = opener.open(new URL(url));
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestMethod("PUT");
+            conn.setDoOutput(true);
+            if (headers != null) {
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+            }
+            conn.setFixedLengthStreamingMode(totalBytes);
+            long sent = 0L;
+            try {
+                try (OutputStream out = conn.getOutputStream()) {
+                    byte[] buffer = new byte[UPLOAD_BUFFER_BYTES];
+                    long left = totalBytes;
+                    while (left > 0) {
+                        if (cancelled != null && cancelled.shouldStop()) {
+                            return new UploadResponse(499, 0L);
+                        }
+                        int want = (int) Math.min(buffer.length, left);
+                        int read = body.read(buffer, 0, want);
+                        if (read == -1) {
+                            break;
+                        }
+                        out.write(buffer, 0, read);
+                        sent += read;
+                        left -= read;
+                    }
+                    out.flush();
+                }
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    return new UploadResponse(code, sent);
+                }
+                // Non-2xx PUT has no server offset-query protocol; report 0 acknowledged bytes.
+                return new UploadResponse(code, 0L);
+            } finally {
+                conn.disconnect();
+            }
+        }
+
+        private static void validateHttpsOrThrow(String raw) throws IOException {
+            try {
+                TransferPolicy.validateUrl(raw);
+            } catch (PolicyException e) {
+                throw new IOException(e.getMessage());
+            }
+        }
+
+        static boolean isRedirect(int code) {
+            return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+        }
+
+        static boolean sameOrigin(URI a, URI b) {
+            int portA = a.getPort() == -1 ? 443 : a.getPort();
+            int portB = b.getPort() == -1 ? 443 : b.getPort();
+            return "https".equals(a.getScheme())
+                && "https".equals(b.getScheme())
+                && a.getHost() != null
+                && a.getHost().equalsIgnoreCase(b.getHost())
+                && portA == portB;
+        }
     }
 
     private static final class ActiveRun {
@@ -286,8 +480,10 @@ public final class TransferPolicy {
         boolean resumable;
         String sha256;
         String error;
+        String validator;
         long generation;
         ActiveRun activeRun;
+        ActiveRun unwindingRun;
 
         TransferRecord(
                 String id,
@@ -303,7 +499,8 @@ public final class TransferPolicy {
                 long totalBytes,
                 boolean resumable,
                 String sha256,
-                String error) {
+                String error,
+                String validator) {
             this.id = id;
             this.direction = direction;
             this.url = url;
@@ -318,6 +515,7 @@ public final class TransferPolicy {
             this.resumable = resumable;
             this.sha256 = sha256 == null ? "" : sha256;
             this.error = error == null ? "" : error;
+            this.validator = validator == null ? "" : validator;
         }
 
         TransferSnapshot snapshot() {
@@ -341,6 +539,11 @@ public final class TransferPolicy {
     private final SecureRandom random = new SecureRandom();
     private final Map<String, TransferRecord> records = new LinkedHashMap<>();
     private boolean disposed;
+
+    // Package-private test seams (defaults keep production behavior deterministic and zero-overhead).
+    volatile long awaitWorkerTimeoutMs = DEFAULT_AWAIT_WORKER_MS;
+    volatile Runnable beforePromoteHook;
+    volatile Runnable beforeUploadCompleteHook;
 
     public TransferPolicy(File rootDir, ChunkTransport transport, NetworkPolicy networkPolicy, Executor executor) throws IOException {
         if (rootDir == null || transport == null || executor == null) {
@@ -393,13 +596,15 @@ public final class TransferPolicy {
             if (records.size() >= MAX_ACTIVE_TRANSFERS) {
                 throw new PolicyException("Maximum tracked transfers reached; run cleanup first.");
             }
-            if (DIRECTION_DOWNLOAD.equals(request.direction)) {
-                for (TransferRecord existing : records.values()) {
-                    if (DIRECTION_DOWNLOAD.equals(existing.direction)
-                            && existing.localPath.equals(request.localPath)
-                            && isActiveState(existing.state)) {
-                        throw new PolicyException("An active download already targets this local path.");
-                    }
+            for (TransferRecord existing : records.values()) {
+                if (!existing.localPath.equals(request.localPath) || !isActiveState(existing.state)) {
+                    continue;
+                }
+                if (DIRECTION_DOWNLOAD.equals(request.direction)) {
+                    throw new PolicyException("An active transfer already targets this local path.");
+                }
+                if (DIRECTION_DOWNLOAD.equals(existing.direction)) {
+                    throw new PolicyException("An active download already targets this local path.");
                 }
             }
             long initialTotal = 0;
@@ -428,6 +633,7 @@ public final class TransferPolicy {
                 0L,
                 initialTotal,
                 true,
+                "",
                 "",
                 ""
             );
@@ -487,6 +693,7 @@ public final class TransferPolicy {
             previousRun = record.activeRun;
             if (previousRun != null) {
                 previousRun.pauseRequested.set(true);
+                record.unwindingRun = previousRun;
             }
             record.generation++;
             record.activeRun = null;
@@ -501,24 +708,30 @@ public final class TransferPolicy {
                         record.bytesTransferred = len;
                     }
                 }
+            } else {
+                // Plain PUT has no server offset-query protocol; reset upload progress to byte 0.
+                record.bytesTransferred = 0L;
             }
             saveCheckpointsLocked();
         }
         if (previousRun != null) {
             previousRun.closeConnectionQuietly();
             if (previousRun.started.get()) {
-                awaitQuietly(previousRun.finished);
+                awaitQuietly(previousRun.finished, awaitWorkerTimeoutMs);
             }
             synchronized (lock) {
                 TransferRecord record = records.get(transferId);
-                if (record != null && STATE_PAUSED.equals(record.state) && DIRECTION_DOWNLOAD.equals(record.direction)) {
-                    File part = partFile(record.id);
-                    if (part.isFile() && part.length() <= record.maxBytes) {
-                        record.bytesTransferred = part.length();
-                        saveCheckpointsLocked();
-                    }
-                }
                 if (record != null) {
+                    if (record.unwindingRun == previousRun && previousRun.finished.getCount() == 0) {
+                        record.unwindingRun = null;
+                    }
+                    if (STATE_PAUSED.equals(record.state) && DIRECTION_DOWNLOAD.equals(record.direction)) {
+                        File part = partFile(record.id);
+                        if (part.isFile() && part.length() <= record.maxBytes) {
+                            record.bytesTransferred = part.length();
+                            saveCheckpointsLocked();
+                        }
+                    }
                     return record.snapshot();
                 }
             }
@@ -534,6 +747,19 @@ public final class TransferPolicy {
 
     public TransferSnapshot resume(String transferId) throws PolicyException, IOException {
         validateTransferId(transferId);
+        ActiveRun unwinding;
+        synchronized (lock) {
+            ensureNotDisposed();
+            TransferRecord record = records.get(transferId);
+            if (record == null) {
+                throw new PolicyException("Unknown transfer identifier.");
+            }
+            unwinding = record.unwindingRun;
+        }
+        if (unwinding != null && unwinding.started.get() && unwinding.finished.getCount() > 0) {
+            awaitQuietly(unwinding.finished, awaitWorkerTimeoutMs);
+        }
+
         long generation;
         ActiveRun run;
         synchronized (lock) {
@@ -541,6 +767,12 @@ public final class TransferPolicy {
             TransferRecord record = records.get(transferId);
             if (record == null) {
                 throw new PolicyException("Unknown transfer identifier.");
+            }
+            if (record.unwindingRun != null) {
+                if (record.unwindingRun.started.get() && record.unwindingRun.finished.getCount() > 0) {
+                    throw new PolicyException("Previous transfer worker is still stopping.");
+                }
+                record.unwindingRun = null;
             }
             if (STATE_QUEUED.equals(record.state) || STATE_RUNNING.equals(record.state)) {
                 return record.snapshot();
@@ -556,13 +788,22 @@ public final class TransferPolicy {
                         record.state = STATE_FAILED;
                         record.resumable = false;
                         record.bytesTransferred = 0;
+                        record.validator = "";
                         record.error = "Staged partial file exceeded limits.";
                         saveCheckpointsLocked();
                         return record.snapshot();
                     }
-                    record.bytesTransferred = part.length();
+                    if (part.length() > 0 && record.validator.isEmpty()) {
+                        // No persisted strong ETag or Last-Modified validator: restart cleanly from byte 0.
+                        deleteQuietly(part);
+                        record.bytesTransferred = 0;
+                        record.totalBytes = 0;
+                    } else {
+                        record.bytesTransferred = part.length();
+                    }
                 } else {
                     record.bytesTransferred = 0;
+                    record.validator = "";
                 }
             } else {
                 File source = resolveUnderFilesDir(record.localPath);
@@ -575,9 +816,8 @@ public final class TransferPolicy {
                     return record.snapshot();
                 }
                 record.totalBytes = source.length();
-                if (record.bytesTransferred > record.totalBytes) {
-                    record.bytesTransferred = 0;
-                }
+                // Always restart uploads cleanly from byte 0 until a server offset-query protocol exists.
+                record.bytesTransferred = 0L;
             }
             record.state = STATE_QUEUED;
             record.resumable = true;
@@ -614,19 +854,21 @@ public final class TransferPolicy {
             }
             record.generation++;
             record.activeRun = null;
+            record.unwindingRun = null;
             record.headers.clear();
             record.state = STATE_CANCELLED;
             record.resumable = false;
             record.bytesTransferred = 0;
             record.sha256 = "";
             record.error = "";
+            record.validator = "";
             deleteQuietly(partFile(transferId));
             saveCheckpointsLocked();
         }
         if (previousRun != null) {
             previousRun.closeConnectionQuietly();
             if (previousRun.started.get()) {
-                awaitQuietly(previousRun.finished);
+                awaitQuietly(previousRun.finished, awaitWorkerTimeoutMs);
             }
             deleteQuietly(partFile(transferId));
         }
@@ -692,6 +934,10 @@ public final class TransferPolicy {
                     runs.add(record.activeRun);
                     record.activeRun = null;
                 }
+                if (record.unwindingRun != null) {
+                    runs.add(record.unwindingRun);
+                    record.unwindingRun = null;
+                }
                 if (STATE_QUEUED.equals(record.state) || STATE_RUNNING.equals(record.state)) {
                     record.generation++;
                     record.state = STATE_PAUSED;
@@ -701,6 +947,8 @@ public final class TransferPolicy {
                         if (part.isFile() && part.length() <= record.maxBytes) {
                             record.bytesTransferred = part.length();
                         }
+                    } else {
+                        record.bytesTransferred = 0L;
                     }
                 }
             }
@@ -712,7 +960,7 @@ public final class TransferPolicy {
         for (ActiveRun run : runs) {
             run.closeConnectionQuietly();
             if (run.started.get()) {
-                awaitQuietly(run.finished);
+                awaitQuietly(run.finished, awaitWorkerTimeoutMs);
             }
         }
     }
@@ -735,6 +983,8 @@ public final class TransferPolicy {
         String expectedSha256;
         Map<String, String> headers;
         long startOffset;
+        long knownTotal;
+        String storedValidator;
 
         try {
             synchronized (lock) {
@@ -759,20 +1009,34 @@ public final class TransferPolicy {
                 maxBytes = record.maxBytes;
                 expectedSha256 = record.expectedSha256;
                 headers = new LinkedHashMap<>(record.headers);
+                knownTotal = record.totalBytes;
+                storedValidator = record.validator == null ? "" : record.validator;
                 if (DIRECTION_DOWNLOAD.equals(direction)) {
                     File part = partFile(transferId);
-                    startOffset = part.isFile() ? part.length() : 0L;
+                    long partLen = part.isFile() ? part.length() : 0L;
+                    if (partLen > 0 && storedValidator.isEmpty()) {
+                        // Refuse blind append without a persisted validator: truncate and restart at 0.
+                        deleteQuietly(part);
+                        partLen = 0L;
+                        knownTotal = 0L;
+                        record.totalBytes = 0L;
+                    }
+                    startOffset = partLen;
                     record.bytesTransferred = startOffset;
                 } else {
-                    startOffset = record.bytesTransferred;
+                    startOffset = 0L;
+                    record.bytesTransferred = 0L;
                 }
                 saveCheckpointsQuietlyLocked();
             }
 
             if (DIRECTION_DOWNLOAD.equals(direction)) {
-                executeDownload(transferId, generation, run, url, localPath, maxBytes, expectedSha256, headers, startOffset);
+                executeDownload(
+                    transferId, generation, run, url, localPath, maxBytes,
+                    expectedSha256, headers, startOffset, knownTotal, storedValidator
+                );
             } else {
-                executeUpload(transferId, generation, run, url, localPath, maxBytes, expectedSha256, headers, startOffset);
+                executeUpload(transferId, generation, run, url, localPath, maxBytes, expectedSha256, headers);
             }
         } finally {
             run.finished.countDown();
@@ -791,7 +1055,9 @@ public final class TransferPolicy {
             long maxBytes,
             String expectedSha256,
             Map<String, String> headers,
-            long startOffset) {
+            long startOffset,
+            long knownTotal,
+            String storedValidator) {
         File part = partFile(transferId);
         if (startOffset > maxBytes) {
             deleteQuietly(part);
@@ -802,73 +1068,130 @@ public final class TransferPolicy {
         DownloadResponse response = null;
         FileOutputStream out = null;
         try {
-            response = transport.openDownload(url, Collections.unmodifiableMap(headers), startOffset);
-            if (response == null) {
-                pauseTransfer(transferId, generation, part, maxBytes);
-                return;
-            }
-            run.connection = response;
-            if (run.cancelRequested.get()) {
-                return;
-            }
-            if (run.pauseRequested.get()) {
-                pauseTransfer(transferId, generation, part, maxBytes);
-                return;
+            long currentStart = startOffset;
+            long currentKnownTotal = knownTotal;
+            String currentValidator = storedValidator == null ? "" : storedValidator;
+            if (currentStart > 0 && currentValidator.isEmpty()) {
+                deleteQuietly(part);
+                currentStart = 0L;
+                currentKnownTotal = 0L;
+                updateDownloadValidator(transferId, generation, "", 0L, 0L);
             }
 
-            int status = response.statusCode;
+            boolean restartedForValidator = false;
+            int status;
             long expectedTotal = -1L;
+            long rangeEndExclusive = -1L;
             boolean append;
             long written;
 
-            if (status == 206) {
-                ContentRange range = parseContentRange(response.contentRange);
-                if (range == null || range.start != startOffset) {
-                    deleteQuietly(part);
-                    failTransfer(transferId, generation, "Server returned an invalid Content-Range response.", true);
+            while (true) {
+                String ifRangeToSend = currentStart > 0 ? currentValidator : "";
+                response = transport.openDownload(url, Collections.unmodifiableMap(headers), currentStart, ifRangeToSend);
+                if (response == null) {
+                    pauseTransfer(transferId, generation, part, maxBytes);
                     return;
                 }
-                if (range.total >= 0) {
-                    if (range.total > maxBytes) {
+                run.connection = response;
+                if (run.cancelRequested.get()) {
+                    return;
+                }
+                if (run.pauseRequested.get()) {
+                    pauseTransfer(transferId, generation, part, maxBytes);
+                    return;
+                }
+
+                status = response.statusCode;
+                if (status == 206) {
+                    ContentRange range = parseContentRange(response.contentRange);
+                    if (range == null || range.start != currentStart) {
+                        deleteQuietly(part);
+                        failTransfer(transferId, generation, "Server returned an invalid Content-Range response.", true);
+                        return;
+                    }
+                    // Verify validator and declared total consistency on 206 Partial Content.
+                    boolean representationChanged = false;
+                    if (currentStart > 0) {
+                        if (!validatorMatchesOnPartial(currentValidator, response.etag, response.lastModified)) {
+                            representationChanged = true;
+                        } else if (range.total >= 0 && currentKnownTotal > 0 && range.total != currentKnownTotal) {
+                            representationChanged = true;
+                        }
+                    }
+                    if (representationChanged) {
+                        closeQuietly(response);
+                        response = null;
+                        run.connection = null;
+                        deleteQuietly(part);
+                        updateDownloadValidator(transferId, generation, "", 0L, 0L);
+                        if (restartedForValidator) {
+                            failTransfer(transferId, generation, "Remote resource changed during resume.", true);
+                            return;
+                        }
+                        restartedForValidator = true;
+                        currentStart = 0L;
+                        currentKnownTotal = 0L;
+                        currentValidator = "";
+                        continue;
+                    }
+                    if (range.total >= 0) {
+                        if (range.total > maxBytes) {
+                            deleteQuietly(part);
+                            failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
+                            return;
+                        }
+                        expectedTotal = range.total;
+                    } else if (range.end + 1 > maxBytes) {
                         deleteQuietly(part);
                         failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
                         return;
                     }
-                    expectedTotal = range.total;
-                } else if (range.end + 1 > maxBytes) {
+                    if (response.contentLength >= 0 && currentStart + response.contentLength > maxBytes) {
+                        deleteQuietly(part);
+                        failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
+                        return;
+                    }
+                    rangeEndExclusive = range.end + 1;
+                    if (expectedTotal >= 0 && rangeEndExclusive > expectedTotal) {
+                        deleteQuietly(part);
+                        failTransfer(transferId, generation, "Server returned an invalid Content-Range response.", true);
+                        return;
+                    }
+                    if (currentValidator.isEmpty()) {
+                        String fresh = selectValidator(response.etag, response.lastModified);
+                        if (!fresh.isEmpty()) {
+                            currentValidator = fresh;
+                        }
+                    }
+                    append = currentStart > 0 && part.isFile();
+                    written = append ? currentStart : 0L;
+                    break;
+                } else if (status == 200) {
+                    if (response.contentLength > maxBytes) {
+                        deleteQuietly(part);
+                        failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
+                        return;
+                    }
+                    expectedTotal = response.contentLength >= 0 ? response.contentLength : -1L;
+                    rangeEndExclusive = expectedTotal;
+                    append = false;
+                    written = 0L;
+                    currentValidator = selectValidator(response.etag, response.lastModified);
+                    // Server returned full representation: reset staged partial file from byte 0.
                     deleteQuietly(part);
-                    failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
+                    break;
+                } else if (status >= 400 && status < 500 && status != 429) {
+                    deleteQuietly(part);
+                    failTransfer(transferId, generation, "Remote server rejected transfer with HTTP " + status + ".", true);
+                    return;
+                } else {
+                    // Transient 5xx or 429: keep checkpoint and pause for explicit resume.
+                    pauseTransfer(transferId, generation, part, maxBytes);
                     return;
                 }
-                if (response.contentLength >= 0 && startOffset + response.contentLength > maxBytes) {
-                    deleteQuietly(part);
-                    failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
-                    return;
-                }
-                append = startOffset > 0 && part.isFile();
-                written = append ? startOffset : 0L;
-            } else if (status == 200) {
-                if (response.contentLength > maxBytes) {
-                    deleteQuietly(part);
-                    failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
-                    return;
-                }
-                expectedTotal = response.contentLength >= 0 ? response.contentLength : -1L;
-                append = false;
-                written = 0L;
-                // Server returned full representation: reset staged partial file from byte 0.
-                deleteQuietly(part);
-            } else if (status >= 400 && status < 500 && status != 429) {
-                deleteQuietly(part);
-                failTransfer(transferId, generation, "Remote server rejected transfer with HTTP " + status + ".", true);
-                return;
-            } else {
-                // Transient 5xx or 429: keep checkpoint and pause for explicit resume.
-                pauseTransfer(transferId, generation, part, maxBytes);
-                return;
             }
 
-            updateProgress(transferId, generation, written, Math.max(0L, expectedTotal), true);
+            updateDownloadValidator(transferId, generation, currentValidator, written, Math.max(0L, expectedTotal));
 
             ensureDirectories();
             out = new FileOutputStream(part, append);
@@ -907,6 +1230,14 @@ public final class TransferPolicy {
                     out = null;
                     deleteQuietly(part);
                     failTransfer(transferId, generation, "Transfer exceeded maximum byte limit.", true);
+                    return;
+                }
+                if ((expectedTotal >= 0 && written + read > expectedTotal)
+                        || (rangeEndExclusive >= 0 && written + read > rangeEndExclusive)) {
+                    closeQuietly(out);
+                    out = null;
+                    deleteQuietly(part);
+                    failTransfer(transferId, generation, "Transfer response exceeded declared length.", true);
                     return;
                 }
                 out.write(buffer, 0, read);
@@ -948,6 +1279,11 @@ public final class TransferPolicy {
                 return;
             }
 
+            Runnable hook = beforePromoteHook;
+            if (hook != null) {
+                hook.run();
+            }
+
             synchronized (lock) {
                 TransferRecord record = records.get(transferId);
                 if (disposed || record == null || record.generation != generation || run.cancelRequested.get()) {
@@ -961,6 +1297,10 @@ public final class TransferPolicy {
                 if (parent != null && !parent.exists() && !parent.mkdirs()) {
                     throw new IOException("Could not create destination directory");
                 }
+                if (!isDirectoryInside(parent, filesDir) || Files.isSymbolicLink(target.toPath())) {
+                    deleteQuietly(part);
+                    throw new PolicyException("Destination path escapes app-private storage.");
+                }
                 moveAtomically(part.toPath(), target.toPath());
                 record.state = STATE_COMPLETED;
                 record.resumable = false;
@@ -968,6 +1308,7 @@ public final class TransferPolicy {
                 record.totalBytes = written;
                 record.sha256 = actualSha256;
                 record.error = "";
+                record.validator = "";
                 record.activeRun = null;
                 saveCheckpointsLocked();
             }
@@ -999,8 +1340,7 @@ public final class TransferPolicy {
             String localPath,
             long maxBytes,
             String expectedSha256,
-            Map<String, String> headers,
-            long startOffset) {
+            Map<String, String> headers) {
         FileInputStream input = null;
         try {
             File source = resolveUnderFilesDir(localPath);
@@ -1019,23 +1359,13 @@ public final class TransferPolicy {
                 return;
             }
 
-            long offset = Math.min(Math.max(0L, startOffset), totalLength);
+            // Always stream the full local file from byte 0; plain PUT has no server offset-query protocol.
             input = new FileInputStream(source);
-            long remainingSkip = offset;
-            while (remainingSkip > 0) {
-                long skipped = input.skip(remainingSkip);
-                if (skipped <= 0) {
-                    if (input.read() == -1) break;
-                    skipped = 1;
-                }
-                remainingSkip -= skipped;
-            }
-
             UploadResponse response = transport.upload(
                 url,
                 Collections.unmodifiableMap(headers),
                 input,
-                offset,
+                0L,
                 totalLength,
                 maxBytes,
                 () -> run.cancelRequested.get() || run.pauseRequested.get()
@@ -1045,19 +1375,22 @@ public final class TransferPolicy {
                 return;
             }
             if (run.pauseRequested.get()) {
-                long accepted = response != null ? Math.min(totalLength, Math.max(offset, response.bytesAccepted)) : offset;
-                pauseUpload(transferId, generation, accepted, totalLength);
+                pauseUpload(transferId, generation, 0L, totalLength);
                 return;
             }
             if (response == null) {
-                pauseUpload(transferId, generation, offset, totalLength);
+                pauseUpload(transferId, generation, 0L, totalLength);
                 return;
             }
             if (response.statusCode >= 200 && response.statusCode < 300) {
-                long accepted = response.bytesAccepted >= 0 ? Math.min(totalLength, response.bytesAccepted) : totalLength;
-                if (accepted < totalLength) {
-                    pauseUpload(transferId, generation, accepted, totalLength);
+                if (response.bytesAccepted >= 0 && response.bytesAccepted < totalLength) {
+                    // Never mark a truncated upload as completed; reset to byte 0 for clean retry.
+                    pauseUpload(transferId, generation, 0L, totalLength);
                     return;
+                }
+                Runnable hook = beforeUploadCompleteHook;
+                if (hook != null) {
+                    hook.run();
                 }
                 synchronized (lock) {
                     TransferRecord record = records.get(transferId);
@@ -1076,18 +1409,38 @@ public final class TransferPolicy {
             } else if (response.statusCode >= 400 && response.statusCode < 500 && response.statusCode != 429) {
                 failTransfer(transferId, generation, "Remote server rejected upload with HTTP " + response.statusCode + ".", false);
             } else {
-                long accepted = response.bytesAccepted >= 0 ? Math.min(totalLength, Math.max(offset, response.bytesAccepted)) : offset;
-                pauseUpload(transferId, generation, accepted, totalLength);
+                // Non-2xx transient error (5xx / 429 / 3xx): do NOT treat client socket bytes as server progress.
+                pauseUpload(transferId, generation, 0L, totalLength);
             }
         } catch (IOException e) {
             if (run.cancelRequested.get()) {
                 return;
             }
-            pauseUpload(transferId, generation, startOffset, -1L);
+            pauseUpload(transferId, generation, 0L, -1L);
         } catch (PolicyException e) {
             failTransfer(transferId, generation, sanitizeError(e.getMessage()), false);
         } finally {
             closeQuietly(input);
+        }
+    }
+
+    private void updateDownloadValidator(
+            String transferId,
+            long generation,
+            String validator,
+            long bytesTransferred,
+            long totalBytes) {
+        synchronized (lock) {
+            TransferRecord record = records.get(transferId);
+            if (disposed || record == null || record.generation != generation) {
+                return;
+            }
+            record.validator = validator == null ? "" : validator;
+            record.bytesTransferred = Math.max(0L, Math.min(bytesTransferred, record.maxBytes));
+            if (totalBytes >= 0) {
+                record.totalBytes = Math.min(totalBytes, record.maxBytes);
+            }
+            saveCheckpointsQuietlyLocked();
         }
     }
 
@@ -1119,6 +1472,7 @@ public final class TransferPolicy {
                 record.state = STATE_FAILED;
                 record.resumable = false;
                 record.bytesTransferred = 0;
+                record.validator = "";
                 record.error = "Transfer exceeded maximum byte limit.";
             } else {
                 record.state = STATE_PAUSED;
@@ -1139,7 +1493,8 @@ public final class TransferPolicy {
             }
             record.state = STATE_PAUSED;
             record.resumable = true;
-            record.bytesTransferred = Math.max(0L, Math.min(offset, record.maxBytes));
+            // Always reset upload offset to 0 until a server offset-query protocol exists.
+            record.bytesTransferred = 0L;
             if (totalLength >= 0) {
                 record.totalBytes = Math.min(totalLength, record.maxBytes);
             }
@@ -1162,6 +1517,7 @@ public final class TransferPolicy {
             record.resumable = false;
             record.bytesTransferred = 0;
             record.sha256 = "";
+            record.validator = "";
             record.error = sanitizeError(message);
             record.activeRun = null;
             saveCheckpointsQuietlyLocked();
@@ -1201,6 +1557,7 @@ public final class TransferPolicy {
                         record.state = STATE_FAILED;
                         record.resumable = false;
                         record.bytesTransferred = 0;
+                        record.validator = "";
                         record.error = "Interrupted transfer exceeded limits and was cleaned up.";
                     } else {
                         record.state = STATE_PAUSED;
@@ -1216,6 +1573,7 @@ public final class TransferPolicy {
                     record.state = STATE_FAILED;
                     record.resumable = false;
                     record.bytesTransferred = 0;
+                    record.validator = "";
                     record.error = "Staged partial file missing after restart.";
                 }
             } else {
@@ -1225,7 +1583,7 @@ public final class TransferPolicy {
                         record.state = STATE_PAUSED;
                         record.resumable = true;
                         record.totalBytes = source.length();
-                        record.bytesTransferred = Math.min(record.bytesTransferred, source.length());
+                        record.bytesTransferred = 0L;
                         record.error = "";
                     } else {
                         record.state = STATE_FAILED;
@@ -1244,6 +1602,7 @@ public final class TransferPolicy {
             // Terminal states must never retain a staged .part file or remain resumable.
             deleteRecursiveQuietly(part);
             record.resumable = false;
+            record.validator = "";
             if (!STATE_FAILED.equals(record.state)) {
                 record.error = "";
             }
@@ -1275,7 +1634,8 @@ public final class TransferPolicy {
               .append(r.resumable).append('\t')
               .append(encodeField(r.sha256)).append('\t')
               .append(encodeField(r.error)).append('\t')
-              .append(encodePersistableHeaders(r.headers)).append('\n');
+              .append(encodePersistableHeaders(r.headers)).append('\t')
+              .append(encodeField(r.validator)).append('\n');
         }
         byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
         try (FileOutputStream fos = new FileOutputStream(manifestTempFile, false)) {
@@ -1291,7 +1651,7 @@ public final class TransferPolicy {
 
     private TransferRecord parseRecordLine(String line) {
         String[] parts = line.split("\t", -1);
-        if (parts.length != 14) {
+        if (parts.length != 15) {
             return null;
         }
         try {
@@ -1309,6 +1669,7 @@ public final class TransferPolicy {
             String sha256 = decodeField(parts[11]);
             String error = sanitizeError(decodeField(parts[12]));
             Map<String, String> headers = decodePersistableHeaders(parts[13]);
+            String validator = decodeField(parts[14]);
 
             validateTransferId(id);
             validateDirection(direction);
@@ -1321,11 +1682,15 @@ public final class TransferPolicy {
             if (bytesTransferred < 0 || bytesTransferred > maxBytes) bytesTransferred = 0;
             if (totalBytes < 0 || totalBytes > maxBytes) totalBytes = 0;
             validateHeaders(headers);
+            if (!validator.isEmpty() && !isValidValidator(validator)) {
+                return null;
+            }
 
             return new TransferRecord(
                 id, direction, url, localPath, maxBytes, expectedSha256,
                 allowMetered, headers, state, bytesTransferred, totalBytes,
-                resumable, sha256, STATE_FAILED.equals(state) ? error : ""
+                resumable, sha256, STATE_FAILED.equals(state) ? error : "",
+                validator
             );
         } catch (Exception ignored) {
             return null;
@@ -1363,6 +1728,19 @@ public final class TransferPolicy {
         return resolved.toFile();
     }
 
+    private static boolean isDirectoryInside(File candidateDir, File baseDir) {
+        if (candidateDir == null) {
+            return false;
+        }
+        try {
+            Path baseReal = baseDir.toPath().toRealPath();
+            Path dirReal = candidateDir.toPath().toRealPath();
+            return dirReal.startsWith(baseReal) && Files.isDirectory(dirReal);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private static boolean isRegularFileInside(File candidate, File baseDir) {
         try {
             if (!candidate.exists() || !candidate.isFile()) {
@@ -1386,6 +1764,68 @@ public final class TransferPolicy {
             }
         }
         throw new IllegalStateException("Could not allocate unique transfer identifier");
+    }
+
+    // --- Validator helpers ---
+
+    /**
+     * Selects an RFC 9110 {@code If-Range} validator from download response headers,
+     * preferring a strong ETag (quoted, non-weak) and falling back to {@code Last-Modified}.
+     */
+    public static String selectValidator(String etag, String lastModified) {
+        if (etag != null && !hasControlChars(etag)) {
+            String trimmed = etag.trim();
+            if (isStrongEtag(trimmed)) {
+                return trimmed;
+            }
+        }
+        if (lastModified != null && !hasControlChars(lastModified)) {
+            String trimmed = lastModified.trim();
+            if (isValidLastModified(trimmed)) {
+                return trimmed;
+            }
+        }
+        return "";
+    }
+
+    static boolean isStrongEtag(String value) {
+        if (value == null || value.length() < 2 || value.length() > MAX_VALIDATOR_LENGTH) {
+            return false;
+        }
+        if (hasControlChars(value)) {
+            return false;
+        }
+        return value.startsWith("\"") && value.endsWith("\"");
+    }
+
+    static boolean isValidLastModified(String value) {
+        if (value == null || value.isEmpty() || value.length() > MAX_VALIDATOR_LENGTH) {
+            return false;
+        }
+        if (hasControlChars(value) || value.startsWith("\"") || value.startsWith("W/") || value.startsWith("w/")) {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean isValidValidator(String value) {
+        return isStrongEtag(value) || isValidLastModified(value);
+    }
+
+    static boolean validatorMatchesOnPartial(String storedValidator, String responseEtag, String responseLastModified) {
+        if (storedValidator == null || storedValidator.isEmpty()) {
+            return false;
+        }
+        if (isStrongEtag(storedValidator)) {
+            if (responseEtag != null && !responseEtag.trim().isEmpty()) {
+                return storedValidator.equals(responseEtag.trim());
+            }
+            return true;
+        }
+        if (responseLastModified != null && !responseLastModified.trim().isEmpty()) {
+            return storedValidator.equals(responseLastModified.trim());
+        }
+        return true;
     }
 
     // --- Validation helpers ---
@@ -1649,9 +2089,9 @@ public final class TransferPolicy {
         return file.delete();
     }
 
-    private static void awaitQuietly(CountDownLatch latch) {
+    private static void awaitQuietly(CountDownLatch latch, long timeoutMs) {
         try {
-            latch.await(2, TimeUnit.SECONDS);
+            latch.await(Math.max(0L, timeoutMs), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

@@ -23,6 +23,7 @@ func TestAndroidTransferPolicyJVM(t *testing.T) {
 		t.Skip("JDK java unavailable")
 	}
 	classes := t.TempDir()
+	workRoot := t.TempDir()
 	compile := exec.Command(
 		javac, "--release", "11", "-encoding", "UTF-8", "-d", classes,
 		"TransferPolicy.java",
@@ -31,10 +32,75 @@ func TestAndroidTransferPolicyJVM(t *testing.T) {
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile TransferPolicy and JVM test: %v\n%s", err, output)
 	}
-	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.TransferPolicyTest")
+	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.TransferPolicyTest", workRoot)
 	output, err := run.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run TransferPolicyTest: %v\n%s", err, output)
+	}
+	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
+func TestAndroidGofastrTransfersAdapterJVM(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+
+	work := t.TempDir()
+	stubsDir := filepath.Join(work, "stubs")
+	rendererDir := filepath.Join(work, "renderer")
+	classes := filepath.Join(work, "classes")
+	workRoot := t.TempDir()
+	for _, dir := range []string{stubsDir, rendererDir, classes} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var sources []string
+	for rel, src := range androidAdapterStubs {
+		dst := filepath.Join(stubsDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, dst)
+	}
+
+	// Copy unmodified adapter API 2 interfaces from render/android.
+	for _, name := range []string{"ExtensionHost.java", "Extensions.java"} {
+		content, err := renderandroid.Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(rendererDir, name)
+		if err := os.WriteFile(dst, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, dst)
+	}
+
+	sources = append(sources,
+		"TransferPolicy.java",
+		"GofastrTransfers.java",
+		filepath.Join("testdata", "GofastrTransfersAdapterTest.java"),
+	)
+
+	args := append([]string{"--release", "11", "-encoding", "UTF-8", "-d", classes}, sources...)
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile unmodified GofastrTransfers + TransferPolicy against JVM stubs: %v\n%s", err, output)
+	}
+
+	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrTransfersAdapterTest", workRoot)
+	output, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run GofastrTransfersAdapterTest: %v\n%s", err, output)
 	}
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
@@ -129,4 +195,194 @@ func findAndroidJar() string {
 		}
 	}
 	return ""
+}
+
+// Minimal Android SDK + org.json stubs so unmodified GofastrTransfers.java runs
+// directly on any JDK in CI without requiring an Android SDK installation.
+var androidAdapterStubs = map[string]string{
+	"android/os/Bundle.java": `package android.os;
+public class Bundle {}`,
+
+	"android/content/Context.java": `package android.content;
+import java.io.File;
+public abstract class Context {
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    public abstract File getFilesDir();
+    public abstract Object getSystemService(String name);
+    public abstract Context getApplicationContext();
+}`,
+
+	"android/content/Intent.java": `package android.content;
+public class Intent {}`,
+
+	"android/net/Uri.java": `package android.net;
+public class Uri {}`,
+
+	"android/net/Network.java": `package android.net;
+public class Network {}`,
+
+	"android/net/NetworkCapabilities.java": `package android.net;
+public class NetworkCapabilities {
+    public static final int NET_CAPABILITY_INTERNET = 12;
+    public static final int NET_CAPABILITY_NOT_METERED = 11;
+    private final boolean internet;
+    private final boolean notMetered;
+    public NetworkCapabilities(boolean internet, boolean notMetered) {
+        this.internet = internet;
+        this.notMetered = notMetered;
+    }
+    public boolean hasCapability(int capability) {
+        if (capability == NET_CAPABILITY_INTERNET) return internet;
+        if (capability == NET_CAPABILITY_NOT_METERED) return notMetered;
+        return false;
+    }
+}`,
+
+	"android/net/ConnectivityManager.java": `package android.net;
+public class ConnectivityManager {
+    private final Network active;
+    private final NetworkCapabilities caps;
+    public ConnectivityManager(Network active, NetworkCapabilities caps) {
+        this.active = active;
+        this.caps = caps;
+    }
+    public Network getActiveNetwork() { return active; }
+    public NetworkCapabilities getNetworkCapabilities(Network network) {
+        return network == active ? caps : null;
+    }
+}`,
+
+	"android/view/View.java": `package android.view;
+public class View {}`,
+
+	"android/widget/TextView.java": `package android.widget;
+import android.view.View;
+public class TextView extends View {}`,
+
+	"android/app/Application.java": `package android.app;
+import android.os.Bundle;
+import java.util.ArrayList;
+import java.util.List;
+public class Application {
+    public interface ActivityLifecycleCallbacks {
+        void onActivityCreated(Activity a, Bundle savedInstanceState);
+        void onActivityStarted(Activity a);
+        void onActivityResumed(Activity a);
+        void onActivityPaused(Activity a);
+        void onActivityStopped(Activity a);
+        void onActivitySaveInstanceState(Activity a, Bundle outState);
+        void onActivityDestroyed(Activity a);
+    }
+    private final List<ActivityLifecycleCallbacks> callbacks = new ArrayList<>();
+    public synchronized void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks cb) {
+        if (cb != null && !callbacks.contains(cb)) callbacks.add(cb);
+    }
+    public synchronized void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks cb) {
+        callbacks.remove(cb);
+    }
+    public synchronized int registeredCallbackCount() {
+        return callbacks.size();
+    }
+    public void dispatchActivityDestroyed(Activity a) {
+        List<ActivityLifecycleCallbacks> copy;
+        synchronized (this) { copy = new ArrayList<>(callbacks); }
+        for (ActivityLifecycleCallbacks cb : copy) {
+            cb.onActivityDestroyed(a);
+        }
+    }
+}`,
+
+	"android/app/Activity.java": `package android.app;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import java.io.File;
+public class Activity extends Context {
+    private final Application app;
+    private final File filesDir;
+    private final ConnectivityManager cm;
+    private boolean finishing;
+    public Activity(Application app, File filesDir, ConnectivityManager cm) {
+        this.app = app;
+        this.filesDir = filesDir;
+        this.cm = cm;
+    }
+    public Application getApplication() { return app; }
+    public boolean isFinishing() { return finishing; }
+    public void setFinishing(boolean finishing) { this.finishing = finishing; }
+    @Override public File getFilesDir() { return filesDir; }
+    @Override public Object getSystemService(String name) {
+        if (CONNECTIVITY_SERVICE.equals(name)) return cm;
+        return null;
+    }
+    @Override public Context getApplicationContext() { return this; }
+}`,
+
+	"org/json/JSONException.java": `package org.json;
+public class JSONException extends Exception {
+    public JSONException(String message) { super(message); }
+}`,
+
+	"org/json/JSONArray.java": `package org.json;
+import java.util.ArrayList;
+import java.util.List;
+public class JSONArray {
+    private final List<Object> items = new ArrayList<>();
+    public JSONArray put(Object value) { items.add(value); return this; }
+    public int length() { return items.size(); }
+    public Object opt(int index) { return (index >= 0 && index < items.size()) ? items.get(index) : null; }
+    public JSONObject optJSONObject(int index) {
+        Object v = opt(index);
+        return v instanceof JSONObject ? (JSONObject) v : null;
+    }
+    @Override public String toString() { return items.toString(); }
+}`,
+
+	"org/json/JSONObject.java": `package org.json;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String, Object> fields = new LinkedHashMap<>();
+    public JSONObject put(String name, Object value) throws JSONException {
+        if (name == null) throw new JSONException("null key");
+        fields.put(name, value);
+        return this;
+    }
+    public JSONObject put(String name, long value) throws JSONException {
+        return put(name, Long.valueOf(value));
+    }
+    public JSONObject put(String name, int value) throws JSONException {
+        return put(name, Integer.valueOf(value));
+    }
+    public JSONObject put(String name, boolean value) throws JSONException {
+        return put(name, Boolean.valueOf(value));
+    }
+    public boolean has(String name) { return fields.containsKey(name); }
+    public Object opt(String name) { return fields.get(name); }
+    public Iterator<String> keys() { return fields.keySet().iterator(); }
+    public String optString(String name, String fallback) {
+        Object v = fields.get(name);
+        if (v == null) return fallback;
+        return v instanceof String ? (String) v : String.valueOf(v);
+    }
+    public long optLong(String name, long fallback) {
+        Object v = fields.get(name);
+        if (v instanceof Number) return ((Number) v).longValue();
+        return fallback;
+    }
+    public boolean optBoolean(String name, boolean fallback) {
+        Object v = fields.get(name);
+        if (v instanceof Boolean) return ((Boolean) v).booleanValue();
+        return fallback;
+    }
+    public JSONObject optJSONObject(String name) {
+        Object v = fields.get(name);
+        return v instanceof JSONObject ? (JSONObject) v : null;
+    }
+    public JSONArray optJSONArray(String name) {
+        Object v = fields.get(name);
+        return v instanceof JSONArray ? (JSONArray) v : null;
+    }
+    @Override public String toString() { return fields.toString(); }
+}`,
 }

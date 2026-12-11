@@ -25,36 +25,68 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
-## Resumable background file transfers extension
+## Resumable file transfers extension
 
 `extension/transfers` (`gofastr.transfers/v1`) provides an opt-in compiled
-service extension (adapter API 2) for bounded, resumable background downloads
+service extension (adapter API 2) for bounded, resumable in-process downloads
 and uploads without modifying `nativeui` or core renderer packages. Apps select
 `transfers.Definition()` explicitly and issue `enqueue`, `status`, `pause`,
 `resume`, `cancel`, and `cleanup` requests bounded to 8 tracked transfers,
 64 MiB per transfer, `https://`-only credential-free URLs, app-private relative
-paths, and at most 8 allowlisted headers. The native Android adapter
-(`GofastrTransfers.java` and `TransferPolicy.java`) stages downloads into
-app-private `.part` files, persists durable checkpoints without writing
-`Authorization` headers, verifies optional SHA-256 digests before atomic
-promotion, handles `206 Partial Content` resume vs `200 OK` restart, enforces
-metered-network policy via `ConnectivityManager`, immediately deletes `.part`
-files on cancellation, checksum mismatch, or `MaxBytes` overflow, and sweeps
-orphaned `.part` files on `cleanup`. See
-[resumable transfers](../resumable-transfers.md).
+paths, and at most 8 custom headers filtered through a 12-header
+forbidden-header denylist. On native Android, `GofastrTransfers.java` shares
+one process-wide `TransferPolicy` per canonical storage root on two in-process
+daemon worker threads while the app process is alive (not a foreground service
+or system background job); work stops if the process is killed and pauses on
+finishing teardown. Downloads stage into app-private `.part` files, validate
+conditional `206 Partial Content` resumes with `If-Range` (strong `ETag` or
+`Last-Modified`, restarting from byte 0 if missing or changed), reject
+over-long bodies, verify optional SHA-256 digests before atomic promotion, and
+strip all caller-supplied headers across cross-origin redirects. Uploads
+restart cleanly from byte 0 on retry/resume because plain `PUT` has no server
+offset-query protocol. `Authorization` headers are never persisted across
+restarts (authenticated transfers must be re-enqueued after restart), while
+non-`Authorization` headers and URLs are persisted in app-private
+`checkpoints.dat`. `ConnectivityManager` metering is checked at start;
+unmetered-only transfers remain `paused` until an explicit `resume` on an
+eligible network. The manifest declares `INTERNET` and `ACCESS_NETWORK_STATE`.
+See [resumable transfers](../resumable-transfers.md).
 
-Go tests verify `extensiontest.Check`, `extensionlint.Static`, request/result
-validation, security bounds, and end-to-end `nativeui.NewWithExtensions`
-admission via `nativeuitest`. Controlled JVM tests exercise unmodified
-`TransferPolicy.java` across full download + SHA-256 promotion, mid-stream
-interruption + simulated restart + `206` resume, crash reconciliation, `200 OK`
-reset, checksum/size failures, cancellation cleanup, orphan sweeping, the
-8-transfer cap, metered-network gating, upload checkpoints, and teardown.
-Unmodified `GofastrTransfers.java` and `TransferPolicy.java` compile against
-the Android SDK (`android.jar`) and adapter API 2 via `go test` and
-`gofastr-native extension check --pkg ./extension/transfers --java`. Android
-emulator runtime execution, physical-device background transfers, live
-network-drop/resume runs, and TalkBack checks are **NOT RUN**.
+CI-runnable Go and JDK checks verify `extensiontest.Check`,
+`extensionlint.Static`, request/result validation, `nativeuitest` admission and
+settlement, unmodified `TransferPolicy.java` (`TestAndroidTransferPolicyJVM`,
+22 scenarios including `If-Range` splice prevention, byte-0 upload restart,
+cross-origin header stripping, symlink confinement, and real-executor
+stale-generation fence tests), and unmodified `GofastrTransfers.java` against
+minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`). Compilation
+against `android.jar` (`TestAndroidTransfersCompileAgainstSDK` and
+`gofastr-native extension check --pkg ./extension/transfers --java`) passes
+locally where an Android SDK is installed and is **SKIPPED in CI**. Android
+emulator runtime execution, physical-device transfers, real HTTPS servers,
+hardware network transitions, activity recreation on a device, and TalkBack
+checks are **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2212,6 +2244,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

@@ -1,9 +1,29 @@
-# Resumable background file transfers (`gofastr.transfers/v1`)
+# Resumable file transfers (`gofastr.transfers/v1`)
 
-`extension/transfers` is a compiled service extension (adapter API 2) that adds
-bounded, resumable background downloads and uploads with durable checkpoints,
-progress reporting, SHA-256 verification, cancellation, and crash-recovery
-cleanup without changing `nativeui` or core renderer packages.
+`extension/transfers` is an opt-in compiled service extension (adapter API 2)
+that adds bounded, resumable in-process file downloads and uploads with durable
+checkpoints, progress reporting, SHA-256 verification, cancellation, and
+crash-recovery cleanup without changing `nativeui` or core renderer packages.
+
+## Execution model and lifecycle
+
+- **In-process worker pool**: On native Android, transfers execute on two
+  bounded daemon threads inside the app process while the process is alive. This
+  extension does **not** run a foreground service, `WorkManager` job, or system
+  background scheduler. Work stops if the OS kills the app process.
+- **Process-wide manager per storage root**: `GofastrTransfers` maintains a
+  single process-wide `TransferPolicy` per canonical storage root
+  (`<filesDir>/gofastr-transfers`). Non-finishing activity recreations (such as
+  configuration changes) attach to the same live manager without pinning
+  destroyed activities or duplicating checkpoint writers. When the last tracked
+  activity finishes (`isFinishing()`), teardown pauses active workers cleanly
+  and preserves resumable checkpoints on disk.
+- **Manifest permissions**: The extension manifest
+  (`extension/transfers/gofastr-native.extension.json`) declares
+  `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE`.
+- **Continuation admission**: Like other compiled service extensions, `enqueue`
+  can be issued from a screen action, a continuation, or a deferred service
+  reply without requiring a fresh user gesture.
 
 ## Registration and usage
 
@@ -49,77 +69,117 @@ return nativeui.Result{
 
 | Operation | Purpose | Result |
 |---|---|---|
-| `enqueue` | Validates and registers a download or upload, persists its initial checkpoint, and starts background work. | `Transfer` metadata with opaque `xfer-<32 hex>` ID. |
+| `enqueue` | Validates and registers a download or upload, persists its initial checkpoint, and queues work on the in-process worker pool. | `Transfer` metadata with opaque `xfer-<32 hex>` ID. |
 | `status` | Queries one `TransferID` or lists all tracked transfers (at most 8 entries). | Single `Transfer` or bounded `Transfers` slice. |
-| `pause` | Stops an active transfer cleanly at a chunk boundary while keeping its `.part` file and byte offset checkpoint. | Updated `Transfer` metadata (`paused` or terminal if already finished). |
-| `resume` | Continues a `paused` transfer from its persisted byte offset (`Range: bytes=<offset>-` on downloads). | Updated `Transfer` metadata. |
+| `pause` | Stops an active transfer cleanly, preserving `.part` checkpoints on downloads and resetting upload offsets to `0`. | Updated `Transfer` metadata (`paused` or terminal if already finished). |
+| `resume` | Restarts a `paused` transfer: downloads send `Range` + `If-Range` when a persisted validator exists (or restart from byte `0` otherwise); uploads restart cleanly from byte `0`. | Updated `Transfer` metadata. |
 | `cancel` | Stops the transfer, deletes any staged `.part` file immediately, clears headers, and marks it `cancelled` (`resumable: false`). | Updated `Transfer` metadata. |
 | `cleanup` | Removes terminal (`completed`, `cancelled`, `failed`) records and sweeps orphaned `.part` files left in staging. | `RemovedEntries` and `RemovedPartFiles` counts. |
 
-## Security and storage guarantees
+## Security, integrity, and storage guarantees
 
-- **HTTPS only**: `URL` must be an absolute `https://` URL without userinfo,
-  control characters, spaces, or backslashes (`<= 2048` bytes). Redirects are
-  followed manually (up to 3 hops), restricted to `https://`, and strip
-  `Authorization` and `Proxy-Authorization` across origins.
-- **App-private relative paths**: `LocalPath` (`<= 256` bytes) must be a clean
-  relative path without leading/trailing `/`, `..`, `.`, `\`, `:`, or control
-  characters. On Android, files live under
-  `<filesDir>/gofastr-transfers/files/<LocalPath>` and staging lives under
-  `<filesDir>/gofastr-transfers/staging/<id>.part`. Raw OS paths never appear in
-  results or errors.
-- **Bounded capacity and size**: At most `8` tracked transfers
-  (`MaxActiveTransfers`) and at most `64 MiB` per transfer (`MaxBytes`).
-  Header and stream byte limits are enforced continuously; exceeding `MaxBytes`
-  aborts the transfer and deletes the `.part` file without writing `LocalPath`.
-- **Safe custom headers**: At most `8` custom headers (`MaxHeaders`), rejecting
+- **HTTPS only and URL trust**: `URL` must be an absolute `https://` URL without
+  userinfo, control characters, spaces, or backslashes (`<= 2048` bytes). The
+  app owns URL host trust: loopback and private-range HTTPS hosts are not
+  blocked by the extension. Malformed URL errors return a fixed message so
+  query-string tokens never leak into logs or error results.
+- **Cross-origin redirect header stripping**: Redirects are followed manually
+  (up to 3 hops), strictly re-validated as `https://` without userinfo, and
+  strip **all** caller-supplied headers (`Authorization`, `Proxy-Authorization`,
+  `X-Api-Key`, custom token headers, and any other caller header) whenever the
+  origin (scheme, host, or effective port) changes. Same-origin redirects
+  preserve validated headers.
+- **Forbidden-header denylist**: Custom headers are capped at `8` entries
+  (`MaxHeaders`) and filtered through a forbidden-header denylist rejecting
   framing, routing, cookie, and range headers (`Host`, `Content-Length`,
   `Transfer-Encoding`, `Connection`, `Cookie`, `Range`, `Content-Range`,
-  `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`), case-insensitive
-  duplicates, and CR/LF/control characters. `Authorization` and
-  `Proxy-Authorization` are never written to the checkpoint file or returned in
-  results.
-- **Atomic verified promotion**: Downloads stream into `staging/<id>.part`.
-  Before promotion to `files/<LocalPath>`, the full staged file is hashed with
-  SHA-256 and checked against `ExpectedSHA256` when supplied. Mismatches delete
-  the `.part` file immediately and never create or overwrite `LocalPath`.
-- **Honest resume and restart recovery**: Resuming a download validates HTTP
-  `206 Partial Content` and its `Content-Range` start offset and total size. If
-  the server responds with `200 OK`, staging resets cleanly from byte 0 so bytes
-  are never duplicated. On process restart, previously `running` or `queued`
-  downloads reconcile to `paused` when a valid `.part` file is present, or to
-  `failed` with `.part` deletion when staged data is missing or oversized.
+  `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`),
+  case-insensitive duplicates, and CR/LF/control characters.
+- **Checkpoint persistence and credentials**: `Authorization` and
+  `Proxy-Authorization` headers are never written to `checkpoints.dat` or
+  returned in results; authenticated transfers therefore cannot be resumed after
+  a process restart and must be re-enqueued. Non-`Authorization` custom headers
+  and the full transfer URL (including any presigned query tokens) are stored in
+  plain text inside app-private `<filesDir>/gofastr-transfers/checkpoints.dat`.
+- **App-private relative paths and symlink confinement**: `LocalPath`
+  (`<= 256` bytes) must be a clean relative path without leading/trailing `/`,
+  `..`, `.`, `\`, `:`, or control characters. On Android, verified files live
+  under `<filesDir>/gofastr-transfers/files/<LocalPath>` and staging lives under
+  `<filesDir>/gofastr-transfers/staging/<id>.part`. Upload sources and download
+  promotion targets reject symlinks escaping app-private storage, and active
+  transfers on the same `LocalPath` do not overwrite a file being read by an
+  active upload. Raw OS paths never appear in results or errors.
+- **Bounded capacity and size**: At most `8` tracked transfers
+  (`MaxActiveTransfers`) and at most `64 MiB` per transfer (`MaxBytes`).
+  Header, `Content-Range`, and stream byte limits are enforced continuously;
+  exceeding `MaxBytes` or streaming bytes beyond a declared `Content-Length` or
+  `Content-Range` total aborts the transfer and deletes `.part` without writing
+  `LocalPath`.
+- **Honest download resume with `If-Range`**: Downloads persist a response
+  validator from the first response (preferring a strong `ETag`, falling back to
+  `Last-Modified`; weak ETags are ignored). Resuming from a non-zero `.part`
+  offset requires a persisted validator and sends `Range: bytes=<offset>-` with
+  `If-Range: <validator>`. If no validator was persisted, if the server responds
+  `200 OK`, or if a `206 Partial Content` response echoes a mismatched validator
+  or conflicting total length, `.part` is truncated and the download restarts
+  cleanly from byte `0` so two representations are never spliced. Before atomic
+  promotion to `files/<LocalPath>`, the staged file is hashed with SHA-256 and
+  checked against `ExpectedSHA256` when supplied.
+- **Honest upload retries**: Plain HTTP `PUT` has no server offset-query
+  protocol, so client bytes written to the socket on a paused, interrupted, or
+  non-2xx upload are never treated as server-acknowledged progress. Pausing,
+  restarting, or resuming an upload resets `bytesTransferred` to `0` and streams
+  the full local file from byte `0` without sending partial `Content-Range`
+  tails.
 - **Metered networks**: `AllowMetered` defaults to `false`. The Android adapter
   checks `ConnectivityManager` (`NET_CAPABILITY_INTERNET` and
-  `NET_CAPABILITY_NOT_METERED`) on API 24+ and keeps unmetered-only transfers
-  `paused` until eligible.
+  `NET_CAPABILITY_NOT_METERED`) on API 24+ when a transfer starts. Unmetered-only
+  transfers started on a metered or offline network remain `paused` until the
+  app issues an explicit `resume` on an eligible network; nothing auto-resumes
+  them.
 
 ## Platform support and verification
 
 | Target | Status |
 |---|---|
-| Native Android (`GofastrTransfers`, `TransferPolicy`) | Compiled against Android SDK (`javac --release 11`) and adapter API 2; pure-Java policy verified in controlled JVM tests |
+| Native Android (`GofastrTransfers`, `TransferPolicy`) | Policy and unmodified Android adapter verified in CI-runnable JDK tests; Android SDK compilation verified locally when `android.jar` is installed (**SKIPPED in CI**) |
 | UIKit / WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
 
 ### Checks run
 
-- Go contract, validation, `extensiontest.Check`, `extensionlint.Static`, and
-  `nativeuitest` end-to-end admission/settlement tests (`extension/transfers`).
-- Controlled JVM tests of unmodified `TransferPolicy.java` covering full
-  download + SHA-256 atomic promotion, mid-stream drop + simulated restart +
-  HTTP `206` resume, abrupt crash reconciliation, HTTP `200 OK` reset without
-  duplication, SHA-256 mismatch cleanup, header and chunked `MaxBytes` overflow
-  cleanup, in-flight cancellation cleanup, orphan `.part` sweeping, 8-transfer
-  cap, security refusals, metered-network gating, resumable upload checkpoints,
-  and teardown.
-- Android SDK compilation of unmodified `GofastrTransfers.java` and
-  `TransferPolicy.java` against `android.jar` and `render/android` via
-  `go test ./extension/transfers` and
-  `gofastr-native extension check --pkg ./extension/transfers --java`.
+- **CI-runnable Go checks** (`GOWORK=off go test ./extension/transfers/...`):
+  `extensiontest.Check`, `extensionlint.Static`, exhaustive request/result
+  validation and `Accept` contract guards, URL error secret redaction, and
+  `nativeuitest` end-to-end admission/settlement.
+- **CI-runnable JDK policy tests** (`TestAndroidTransferPolicyJVM`, no Android
+  SDK required): runs unmodified `TransferPolicy.java` across 22 controlled
+  scenarios including download + SHA-256 promotion, `If-Range` strong `ETag` and
+  `Last-Modified` resume, version-A/version-B splice prevention (`200 OK`,
+  mismatched `206`, and missing/weak validator restart), `Content-Range`
+  start/over-long/short-body guards, HTTP 4xx/429 handling, restart
+  reconciliation branches, malformed checkpoint reload filtering, upload
+  503-after-full-body byte-0 restart, symlink confinement, pure-Java
+  `HttpChunkTransport` redirect re-validation and cross-origin stripping of all
+  caller headers, real-executor concurrency tests for all stale-generation
+  fences, static validators, and teardown.
+- **CI-runnable JDK adapter tests** (`TestAndroidGofastrTransfersAdapterJVM`, no
+  Android SDK required): compiles and runs unmodified `GofastrTransfers.java`
+  and `TransferPolicy.java` against minimal Android stubs covering capabilities,
+  single settlement, `rejectEnqueueFields`, `isNetworkAllowed`
+  (offline/metered/unmetered), process-wide shared policy across recreated
+  factories and non-canonical path aliases, cross-origin redirect header
+  stripping, and non-finishing vs finishing activity lifecycle teardown.
+- **Local Android SDK compilation** (`TestAndroidTransfersCompileAgainstSDK` and
+  `gofastr-native extension check --pkg ./extension/transfers --java`): compiles
+  unmodified `GofastrTransfers.java` and `TransferPolicy.java` against
+  `android.jar` and `render/android` when a local Android SDK is present;
+  **SKIPPED in CI** (no Android SDK installed in CI).
 
 ### Checks NOT RUN
 
 - Android emulator runtime execution: **NOT RUN**
-- Physical-device background transfer execution: **NOT RUN**
-- Live network-drop and resume on cellular/Wi-Fi hardware: **NOT RUN**
+- Physical-device transfer execution: **NOT RUN**
+- Real HTTPS servers (live redirects, `If-Range`, `206`, and `PUT` behavior): **NOT RUN**
+- Hardware network-drop and metered/unmetered transitions: **NOT RUN**
+- Activity recreation on a device: **NOT RUN**
 - TalkBack accessibility verification: **NOT RUN**

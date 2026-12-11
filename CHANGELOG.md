@@ -12,15 +12,25 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
-- Added the opt-in `extension/transfers` (`gofastr.transfers/v1`) compiled
-  service extension with a zero-dependency native Android adapter
-  (`GofastrTransfers.java`, `TransferPolicy.java`) for bounded, resumable
-  background file downloads and uploads (`enqueue`, `status`, `pause`,
-  `resume`, `cancel`, `cleanup`), durable checkpoints, SHA-256 verification
-  before atomic promotion, `206 Partial Content` resume vs `200 OK` reset,
-  `MaxBytes` enforcement (up to 64 MiB), metered-network gating, and orphaned
-  `.part` crash-recovery cleanup. See
+- Opt-in compiled service extension `extension/transfers` (`gofastr.transfers/v1`,
+  adapter API 2) adds bounded, resumable in-process file downloads and uploads
+  (`enqueue`, `status`, `pause`, `resume`, `cancel`, and `cleanup`) with a
+  process-wide native Android adapter running on bounded worker threads while
+  the app process is alive (not a foreground service or system background job).
+  Downloads resume from app-private `.part` byte offsets when the server
+  validates `If-Range` (strong `ETag` or `Last-Modified`), verify optional
+  SHA-256 checksums before atomic promotion, and strip all caller-supplied
+  headers on cross-origin redirects; uploads restart cleanly from byte 0 on
+  retry/resume because plain `PUT` has no server offset-query protocol. Enforces
+  at most 8 tracked transfers, 64 MiB per transfer, `https://`-only
+  credential-free URLs, a 12-header forbidden-header denylist, and start-time
+  metered-network checks via `ConnectivityManager`. See
   [resumable transfers](docs/resumable-transfers.md).
+- Native Android screens can request a [store review handoff](docs/store-review.md)
+  through `device/storereview` and `store-review/v1` (`request`) from an
+  explicit, non-committing foreground screen action when an enabled app store
+  resolves the running app's own `market://details` listing. `HandedOff: true`
+  reports only OS/store handoff acceptance, not prompt display or submission.
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
@@ -301,7 +311,8 @@ This repository holds two Go modules, tagged separately:
   Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
-- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+- Win32 and Windows GPU support `files/v1` multi-file import with the
+  `multi-import` operation.
   Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.

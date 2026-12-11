@@ -95,8 +95,24 @@ func TestRequestValidationSecurityAndBounds(t *testing.T) {
 		{"forbidden Connection header", func(r *transfers.Request) { r.Headers = map[string]string{"Connection": "close"} }},
 		{"forbidden Cookie header", func(r *transfers.Request) { r.Headers = map[string]string{"Cookie": "a=b"} }},
 		{"forbidden Range header", func(r *transfers.Request) { r.Headers = map[string]string{"Range": "bytes=0-10"} }},
+		{"forbidden Content-Range header", func(r *transfers.Request) { r.Headers = map[string]string{"Content-Range": "bytes 0-10/11"} }},
+		{"forbidden Keep-Alive header", func(r *transfers.Request) { r.Headers = map[string]string{"Keep-Alive": "timeout=5"} }},
+		{"forbidden Proxy-Connection header", func(r *transfers.Request) { r.Headers = map[string]string{"Proxy-Connection": "keep-alive"} }},
+		{"forbidden TE header", func(r *transfers.Request) { r.Headers = map[string]string{"TE": "trailers"} }},
+		{"forbidden Trailer header", func(r *transfers.Request) { r.Headers = map[string]string{"Trailer": "Expires"} }},
+		{"forbidden Upgrade header", func(r *transfers.Request) { r.Headers = map[string]string{"Upgrade": "h2c"} }},
 		{"CRLF in header value", func(r *transfers.Request) { r.Headers = map[string]string{"X-Test": "ok\r\nEvil: 1"} }},
+		{"DEL in header value", func(r *transfers.Request) { r.Headers = map[string]string{"X-Test": "ok\x7f"} }},
+		{"whitespace-only header value", func(r *transfers.Request) { r.Headers = map[string]string{"X-Test": "   "} }},
+		{"oversized header value", func(r *transfers.Request) {
+			r.Headers = map[string]string{"X-Test": strings.Repeat("v", transfers.MaxHeaderValueLength+1)}
+		}},
 		{"LF in header name", func(r *transfers.Request) { r.Headers = map[string]string{"X-Test\n": "ok"} }},
+		{"empty header name", func(r *transfers.Request) { r.Headers = map[string]string{"": "ok"} }},
+		{"oversized header name", func(r *transfers.Request) {
+			r.Headers = map[string]string{"X-" + strings.Repeat("a", transfers.MaxHeaderNameLength): "ok"}
+		}},
+		{"digit-leading header name", func(r *transfers.Request) { r.Headers = map[string]string{"1-Header": "ok"} }},
 		{"case-insensitive duplicate header", func(r *transfers.Request) { r.Headers = map[string]string{"X-Token": "a", "x-token": "b"} }},
 		{"too many headers", func(r *transfers.Request) {
 			r.Headers = map[string]string{}
@@ -105,6 +121,13 @@ func TestRequestValidationSecurityAndBounds(t *testing.T) {
 			}
 		}},
 		{"empty header value", func(r *transfers.Request) { r.Headers = map[string]string{"X-Test": ""} }},
+		{"empty url", func(r *transfers.Request) { r.URL = "" }},
+		{"port zero rejected", func(r *transfers.Request) { r.URL = "https://files.example.com:0/a.bin" }},
+		{"port 65536 rejected", func(r *transfers.Request) { r.URL = "https://files.example.com:65536/a.bin" }},
+		{"non-numeric port rejected", func(r *transfers.Request) { r.URL = "https://files.example.com:abc/a.bin" }},
+		{"empty localPath rejected", func(r *transfers.Request) { r.LocalPath = "" }},
+		{"dot localPath rejected", func(r *transfers.Request) { r.LocalPath = "." }},
+		{"leading space segment rejected", func(r *transfers.Request) { r.LocalPath = "reports/ a.bin" }},
 	}
 
 	for _, tc := range invalidCases {
@@ -115,6 +138,24 @@ func TestRequestValidationSecurityAndBounds(t *testing.T) {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+
+	// Valid explicit port should be accepted.
+	withPort := baseEnqueue()
+	withPort.URL = "https://files.example.com:8443/archive/report.bin"
+	if _, err := transfers.Service(withPort); err != nil {
+		t.Fatalf("valid explicit port rejected: %v", err)
+	}
+
+	// Malformed URL parse error must NOT leak query-string secrets into the returned error.
+	secretReq := baseEnqueue()
+	secretReq.URL = "https://host:abc/?token=SUPER_SECRET_TOKEN_999"
+	_, err := transfers.Service(secretReq)
+	if err == nil {
+		t.Fatal("expected error for malformed URL with invalid port")
+	}
+	if strings.Contains(err.Error(), "SUPER_SECRET_TOKEN_999") {
+		t.Fatalf("validateURL leaked query secret into error: %v", err)
 	}
 }
 
@@ -488,6 +529,255 @@ func TestNativeUIEndToEndAdmissionAndSettlement(t *testing.T) {
 	})
 	if mismatch.Error == nil || mismatch.Error.Code != "validation" {
 		t.Fatalf("expected validation error for mismatched transferId, got %+v", mismatch)
+	}
+}
+
+func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
+	validTr := func() transfers.Transfer {
+		return transfers.Transfer{
+			ID:               validID,
+			Direction:        transfers.Download,
+			LocalPath:        "downloads/a.bin",
+			State:            transfers.StatePaused,
+			BytesTransferred: 512,
+			TotalBytes:       1024,
+			Resumable:        true,
+		}
+	}
+
+	// Extension identity check in decodeRequest via Definition callbacks.
+	def := transfers.Definition()
+	cleanupOp, err := transfers.Service(transfers.Request{Operation: transfers.Cleanup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongIdentity := extension.ServiceOperation{Name: "other.extension/v1", Payload: cleanupOp.Payload}
+	if err := def.ValidateService(wrongIdentity); err == nil {
+		t.Fatal("ValidateService accepted wrong extension identity")
+	}
+	validCleanupJSON := mustJSON(t, transfers.Result{Operation: transfers.Cleanup})
+	if err := def.AcceptService(wrongIdentity, validCleanupJSON); err == nil {
+		t.Fatal("AcceptService accepted wrong extension identity")
+	}
+
+	// rejectEnqueueFields: every enqueue field must be rejected on non-enqueue ops.
+	for _, tc := range []struct {
+		name string
+		req  transfers.Request
+	}{
+		{"status direction", transfers.Request{Operation: transfers.Status, Direction: transfers.Download}},
+		{"status expectedSha256", transfers.Request{Operation: transfers.Status, ExpectedSHA256: validSHA}},
+		{"pause localPath", transfers.Request{Operation: transfers.Pause, TransferID: validID, LocalPath: "a.bin"}},
+		{"resume url", transfers.Request{Operation: transfers.Resume, TransferID: validID, URL: "https://files.example.com/a.bin"}},
+		{"cancel headers", transfers.Request{Operation: transfers.Cancel, TransferID: validID, Headers: map[string]string{"X-A": "1"}}},
+		{"cleanup allowMetered", transfers.Request{Operation: transfers.Cleanup, AllowMetered: true}},
+		{"cleanup maxBytes", transfers.Request{Operation: transfers.Cleanup, MaxBytes: 128}},
+	} {
+		t.Run("rejectEnqueue/"+tc.name, func(t *testing.T) {
+			if err := tc.req.Validate(); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+
+	// Invalid request passed directly to Accept must fail.
+	badReq := transfers.Request{Operation: "bogus"}
+	if err := badReq.Accept(transfers.Result{Operation: transfers.Cleanup}); err == nil {
+		t.Fatal("Accept accepted invalid request")
+	}
+
+	// Invalid result shapes passed directly to DecodeResult / Accept.
+	for _, tc := range []struct {
+		name string
+		res  transfers.Result
+	}{
+		{"invalid result operation", transfers.Result{Operation: "unknown"}},
+		{"negative removedEntries", transfers.Result{Operation: transfers.Cleanup, RemovedEntries: -1}},
+		{"negative removedPartFiles", transfers.Result{Operation: transfers.Cleanup, RemovedPartFiles: -1}},
+	} {
+		t.Run("shape/"+tc.name, func(t *testing.T) {
+			if _, err := transfers.DecodeResult(mustJSON(t, tc.res)); err == nil {
+				t.Fatalf("DecodeResult accepted %s", tc.name)
+			}
+		})
+	}
+
+	// Operation mismatch in Accept.
+	enqueueReq := transfers.Request{
+		Operation:      transfers.Enqueue,
+		Direction:      transfers.Download,
+		URL:            "https://files.example.com/a.bin",
+		LocalPath:      "downloads/a.bin",
+		MaxBytes:       1024,
+		ExpectedSHA256: validSHA,
+	}
+	statusOneReq := transfers.Request{Operation: transfers.Status, TransferID: validID}
+	statusListReq := transfers.Request{Operation: transfers.Status}
+	pauseReq := transfers.Request{Operation: transfers.Pause, TransferID: validID}
+	resumeReq := transfers.Request{Operation: transfers.Resume, TransferID: validID}
+	cancelReq := transfers.Request{Operation: transfers.Cancel, TransferID: validID}
+	cleanupReq := transfers.Request{Operation: transfers.Cleanup}
+
+	tr := validTr()
+	for _, tc := range []struct {
+		name string
+		req  transfers.Request
+		res  transfers.Result
+	}{
+		{"op mismatch enqueue vs status", enqueueReq, transfers.Result{Operation: transfers.Status, Transfer: &tr}},
+		{"op mismatch pause vs resume", pauseReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr}},
+		{"op mismatch cleanup vs status", cleanupReq, transfers.Result{Operation: transfers.Status}},
+
+		// Enqueue result shape & matching guards
+		{"enqueue nil transfer", enqueueReq, transfers.Result{Operation: transfers.Enqueue}},
+		{"enqueue with transfers slice", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
+		{"enqueue with removedEntries", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: &tr, RemovedEntries: 1}},
+		{"enqueue with removedPartFiles", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: &tr, RemovedPartFiles: 1}},
+		{"enqueue direction mismatch", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.Direction = transfers.Upload; return &t }()}},
+		{"enqueue localPath mismatch", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.LocalPath = "other.bin"; return &t }()}},
+		{"enqueue bytesTransferred > req.MaxBytes", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.BytesTransferred = 1025; t.TotalBytes = 0; return &t }()}},
+		{"enqueue totalBytes > req.MaxBytes", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.BytesTransferred = 0; t.TotalBytes = 1025; return &t }()}},
+
+		// Status result shape & matching guards
+		{"status with removedEntries", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: &tr, RemovedEntries: 1}},
+		{"status with removedPartFiles", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: &tr, RemovedPartFiles: 1}},
+		{"status single nil transfer", statusOneReq, transfers.Result{Operation: transfers.Status}},
+		{"status single with list", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
+		{"status single id mismatch", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: func() *transfers.Transfer { t := validTr(); t.ID = validID2; return &t }()}},
+		{"status list sets transfer", statusListReq, transfers.Result{Operation: transfers.Status, Transfer: &tr}},
+
+		// Pause result shape & state guards
+		{"pause nil transfer", pauseReq, transfers.Result{Operation: transfers.Pause}},
+		{"pause with list", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
+		{"pause with removedEntries", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: &tr, RemovedEntries: 1}},
+		{"pause with removedPartFiles", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: &tr, RemovedPartFiles: 1}},
+		{"pause id mismatch", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: func() *transfers.Transfer { t := validTr(); t.ID = validID2; return &t }()}},
+		{"pause still queued", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: func() *transfers.Transfer { t := validTr(); t.State = transfers.StateQueued; return &t }()}},
+		{"pause still running", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: func() *transfers.Transfer { t := validTr(); t.State = transfers.StateRunning; return &t }()}},
+
+		// Resume result shape & state guards
+		{"resume nil transfer", resumeReq, transfers.Result{Operation: transfers.Resume}},
+		{"resume with list", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
+		{"resume with removedEntries", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr, RemovedEntries: 1}},
+		{"resume with removedPartFiles", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr, RemovedPartFiles: 1}},
+		{"resume id mismatch", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: func() *transfers.Transfer { t := validTr(); t.ID = validID2; return &t }()}},
+		{"resume cancelled state", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: func() *transfers.Transfer {
+			t := validTr()
+			t.State = transfers.StateCancelled
+			t.Resumable = false
+			return &t
+		}()}},
+
+		// Cancel result shape & state guards
+		{"cancel nil transfer", cancelReq, transfers.Result{Operation: transfers.Cancel}},
+		{"cancel with list", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
+		{"cancel with removedEntries", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: &tr, RemovedEntries: 1}},
+		{"cancel with removedPartFiles", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: &tr, RemovedPartFiles: 1}},
+		{"cancel id mismatch", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: func() *transfers.Transfer {
+			t := validTr()
+			t.ID = validID2
+			t.State = transfers.StateCancelled
+			t.Resumable = false
+			return &t
+		}()}},
+		{"cancel not cancelled state", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: func() *transfers.Transfer {
+			t := validTr()
+			t.State = transfers.StatePaused
+			t.Resumable = false
+			return &t
+		}()}},
+		{"cancel resumable true", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: func() *transfers.Transfer {
+			t := validTr()
+			t.State = transfers.StateCancelled
+			t.Resumable = true
+			return &t
+		}()}},
+
+		// Cleanup result shape & count bounds
+		{"cleanup with transfer", cleanupReq, transfers.Result{Operation: transfers.Cleanup, Transfer: &tr}},
+		{"cleanup with transfers slice", cleanupReq, transfers.Result{Operation: transfers.Cleanup, Transfers: []transfers.Transfer{tr}}},
+		{"cleanup removedEntries > max", cleanupReq, transfers.Result{Operation: transfers.Cleanup, RemovedEntries: transfers.MaxActiveTransfers + 1}},
+		{"cleanup removedPartFiles > max", cleanupReq, transfers.Result{Operation: transfers.Cleanup, RemovedPartFiles: transfers.MaxCleanedPartFiles + 1}},
+	} {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			if err := tc.req.Accept(tc.res); err == nil {
+				t.Fatalf("Accept accepted invalid case %s", tc.name)
+			}
+		})
+	}
+
+	// Valid boundary acceptances.
+	if err := cleanupReq.Accept(transfers.Result{
+		Operation:        transfers.Cleanup,
+		RemovedEntries:   transfers.MaxActiveTransfers,
+		RemovedPartFiles: transfers.MaxCleanedPartFiles,
+	}); err != nil {
+		t.Fatalf("valid cleanup boundary rejected: %v", err)
+	}
+	if err := statusListReq.Accept(transfers.Result{
+		Operation: transfers.Status,
+		Transfers: []transfers.Transfer{tr},
+	}); err != nil {
+		t.Fatalf("valid list status rejected: %v", err)
+	}
+
+	// Transfer.validate exhaustive checks (both as single Transfer and inside Transfers slice).
+	badTransfers := []struct {
+		name   string
+		mutate func(*transfers.Transfer)
+	}{
+		{"invalid id", func(x *transfers.Transfer) { x.ID = "bad-id" }},
+		{"invalid direction", func(x *transfers.Transfer) { x.Direction = "mirror" }},
+		{"invalid localPath", func(x *transfers.Transfer) { x.LocalPath = "../escape.bin" }},
+		{"invalid state", func(x *transfers.Transfer) { x.State = "stalled" }},
+		{"negative bytesTransferred", func(x *transfers.Transfer) { x.BytesTransferred = -1 }},
+		{"bytesTransferred > MaxBytes", func(x *transfers.Transfer) { x.BytesTransferred = transfers.MaxBytes + 1; x.TotalBytes = 0 }},
+		{"negative totalBytes", func(x *transfers.Transfer) { x.TotalBytes = -1 }},
+		{"totalBytes > MaxBytes", func(x *transfers.Transfer) { x.TotalBytes = transfers.MaxBytes + 1 }},
+		{"bytesTransferred > totalBytes", func(x *transfers.Transfer) { x.TotalBytes = 500; x.BytesTransferred = 501 }},
+		{"failed resumable true", func(x *transfers.Transfer) { x.State = transfers.StateFailed; x.Resumable = true }},
+		{"cancelled resumable true", func(x *transfers.Transfer) { x.State = transfers.StateCancelled; x.Resumable = true }},
+		{"completed resumable true", func(x *transfers.Transfer) { x.State = transfers.StateCompleted; x.Resumable = true }},
+		{"invalid sha256", func(x *transfers.Transfer) { x.SHA256 = "not-a-sha" }},
+		{"error on non-failed state", func(x *transfers.Transfer) { x.State = transfers.StatePaused; x.Error = "transient" }},
+		{"error too long", func(x *transfers.Transfer) {
+			x.State = transfers.StateFailed
+			x.Resumable = false
+			x.Error = strings.Repeat("e", transfers.MaxErrorLength+1)
+		}},
+		{"error with control char", func(x *transfers.Transfer) {
+			x.State = transfers.StateFailed
+			x.Resumable = false
+			x.Error = "line1\nline2"
+		}},
+		{"error with windows path", func(x *transfers.Transfer) {
+			x.State = transfers.StateFailed
+			x.Resumable = false
+			x.Error = `cannot open C:\Users\you\file.bin`
+		}},
+		{"error with storage path", func(x *transfers.Transfer) {
+			x.State = transfers.StateFailed
+			x.Resumable = false
+			x.Error = "failed at /storage/emulated/0/foo"
+		}},
+	}
+	for _, tc := range badTransfers {
+		t.Run("transfer/single/"+tc.name, func(t *testing.T) {
+			bad := validTr()
+			tc.mutate(&bad)
+			res := transfers.Result{Operation: transfers.Status, Transfer: &bad}
+			if _, err := transfers.DecodeResult(mustJSON(t, res)); err == nil {
+				t.Fatalf("DecodeResult accepted invalid single transfer: %s", tc.name)
+			}
+		})
+		t.Run("transfer/list/"+tc.name, func(t *testing.T) {
+			bad := validTr()
+			tc.mutate(&bad)
+			res := transfers.Result{Operation: transfers.Status, Transfers: []transfers.Transfer{bad}}
+			if _, err := transfers.DecodeResult(mustJSON(t, res)); err == nil {
+				t.Fatalf("DecodeResult accepted invalid list element transfer: %s", tc.name)
+			}
+		})
 	}
 }
 

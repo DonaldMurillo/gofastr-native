@@ -1,5 +1,5 @@
 // Package transfers provides a compiled service extension for resumable
-// background file downloads and uploads with durable checkpoints, progress
+// in-process file downloads and uploads with durable checkpoints, progress
 // reporting, SHA-256 verification, cancellation, and crash-recovery cleanup.
 //
 // Apps explicitly select Definition with nativeui.NewWithExtensions and build
@@ -415,7 +415,7 @@ func validateURL(raw string) error {
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("transfers: invalid url: %w", err)
+		return errors.New("transfers: invalid url")
 	}
 	if parsed.Scheme != "https" || parsed.Opaque != "" || parsed.User != nil || parsed.Host == "" || parsed.Hostname() == "" {
 		return errors.New("transfers: url must be an absolute https:// URL without userinfo")
