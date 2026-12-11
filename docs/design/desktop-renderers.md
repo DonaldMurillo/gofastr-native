@@ -394,6 +394,18 @@ Platform pieces, against what macOS and Windows have:
   for a dark one through the `_GTK_THEME_VARIANT` window property, but
   Ebitengine does not expose the X11 window to set it on, so the title
   bar keeps the window manager's default.
+- File Open, Save, single-file streaming, and multi-file import
+  (`files/v1`, operations `stream` and `multi-import`) over XDG Desktop
+  Portal (`org.freedesktop.portal.FileChooser`) using `godbus` with no
+  cgo. Startup checks without prompting whether
+  `org.freedesktop.portal.Desktop` is owned (with `FileChooser`
+  `version >= 1`) or activatable on the D-Bus session bus, and leaves
+  `files/v1` unavailable when no session bus or portal is present.
+  Portal requests run off the Ebitengine UI thread, subscribe to
+  `org.freedesktop.portal.Request.Response` before invoking `OpenFile`
+  or `SaveFile`, decode only local `file://` URIs while keeping host
+  paths out of Go app code, and call `org.freedesktop.portal.Request.Close`
+  on window teardown or transfer cancellation.
 - Screen reader access over AT-SPI2. The window publishes its
   accessibility tree (`accessibility.go`) on the accessibility bus with
   godbus, as Windows does through UI Automation; see

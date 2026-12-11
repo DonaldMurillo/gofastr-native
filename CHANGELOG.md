@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Linux GPU (`render/desktop`) now implements `files/v1` bounded Open and Save,
+  single-file `stream`, and `multi-import` through XDG Desktop Portal
+  (`org.freedesktop.portal.FileChooser`) over `godbus` with zero cgo. Startup
+  performs prompt-free session-bus discovery and leaves `files/v1` unavailable
+  when no portal is present. Active portal requests run off the UI thread,
+  subscribe to `org.freedesktop.portal.Request.Response` before opening,
+  strictly decode local `file://` URIs without exposing host paths to Go app
+  code, and close via `org.freedesktop.portal.Request.Close` on window teardown
+  or transfer cancellation.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
