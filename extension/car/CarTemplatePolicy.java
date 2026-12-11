@@ -12,15 +12,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
  * Pure-Java distraction-optimization validator, 5-deep template stack machine,
- * session lifecycle tracker, action-ID allowlist filter, 32-entry FIFO event
- * inbox, and single-settlement guard for {@code gofastr.car/v1}.
+ * session lifecycle tracker, action-ID allowlist filter, and 32-entry FIFO
+ * event inbox for {@code gofastr.car/v1}.
  *
  * <p>Contains zero Android framework or external library dependencies so it can
  * be compiled and verified directly on the host JVM as well as against the
@@ -85,8 +83,11 @@ public final class CarTemplatePolicy {
         /** Read-only availability check; must never start a session or prompt. */
         boolean isProjectionAvailable();
 
-        /** Applies the validated template stack to the car host; returns true if applied. */
-        boolean applyStack(String operation, List<Template> stack);
+        /**
+         * Applies the validated stack to the given host session. Wire each screen's
+         * listeners to its RenderedTemplate and return true if the host applied the stack.
+         */
+        boolean applyStack(Session session, String operation, List<RenderedTemplate> stack);
 
         /** Releases any host bridge resources during teardown. */
         default void onTeardown() {}
@@ -97,34 +98,41 @@ public final class CarTemplatePolicy {
         String nextHex32();
     }
 
-    /** Ensures an operation callback settles at most once and never after teardown. */
-    public static final class SingleSettlement<T> {
-        private final Consumer<T> delegate;
-        private final BooleanSupplier disposed;
-        private final AtomicBoolean settled = new AtomicBoolean(false);
+    /** Lifecycle callbacks for one projection session on the installed bridge. */
+    public final class Session {
+        private Session() {}
 
-        public SingleSettlement(Consumer<T> delegate, BooleanSupplier disposed) {
-            this.delegate = Objects.requireNonNull(delegate, "delegate");
-            this.disposed = disposed != null ? disposed : () -> false;
+        public boolean onConnected() {
+            return CarTemplatePolicy.this.onConnected(this);
         }
 
-        public boolean settle(T value) {
-            if (disposed.getAsBoolean()) {
-                settled.set(true);
-                return false;
-            }
-            if (!settled.compareAndSet(false, true)) {
-                return false;
-            }
-            if (disposed.getAsBoolean()) {
-                return false;
-            }
-            delegate.accept(value);
-            return true;
+        public boolean onForeground() {
+            return onVisibilityChanged(this, STATE_FOREGROUND, EVENT_FOREGROUND);
         }
 
-        public boolean isSettled() {
-            return settled.get();
+        public boolean onBackground() {
+            return onVisibilityChanged(this, STATE_BACKGROUND, EVENT_BACKGROUND);
+        }
+
+        public boolean onDisconnected() {
+            return CarTemplatePolicy.this.onDisconnected(this);
+        }
+    }
+
+    /** Callback identity for one rendered instance of a validated template. */
+    public final class RenderedTemplate {
+        public final Template template;
+
+        private RenderedTemplate(Template template) {
+            this.template = template;
+        }
+
+        public boolean onAction(String actionId) {
+            return CarTemplatePolicy.this.onAction(this, actionId);
+        }
+
+        public boolean onHeadUnitPop() {
+            return CarTemplatePolicy.this.onHeadUnitPop(this);
         }
     }
 
@@ -339,13 +347,17 @@ public final class CarTemplatePolicy {
         }
     }
 
-    private HostBridge bridge;
+    private final HostBridge bridge;
     private final LongSupplier clock;
     private final IdGenerator ids;
-    private final List<Template> stack = new ArrayList<>();
+    private final List<RenderedTemplate> stack = new ArrayList<>();
     private final Deque<Event> inbox = new ArrayDeque<>();
     private String state = STATE_DISCONNECTED;
     private String sessionId = "";
+    private Session pendingSession;
+    private Session activeSession;
+    private long stackRevision;
+    private boolean applying;
     private boolean disposed = false;
 
     public CarTemplatePolicy(HostBridge bridge) {
@@ -373,14 +385,7 @@ public final class CarTemplatePolicy {
         };
     }
 
-    public synchronized void setBridge(HostBridge bridge) {
-        if (disposed) {
-            return;
-        }
-        this.bridge = bridge;
-    }
-
-    public synchronized HostBridge bridge() {
+    public HostBridge bridge() {
         return bridge;
     }
 
@@ -388,20 +393,30 @@ public final class CarTemplatePolicy {
         return disposed;
     }
 
-    public synchronized void teardown() {
+    public void teardown() {
+        if (dispose()) {
+            releaseBridge();
+        }
+    }
+
+    synchronized boolean dispose() {
         if (disposed) {
-            return;
+            return false;
         }
         disposed = true;
         state = STATE_DISCONNECTED;
         sessionId = "";
+        pendingSession = null;
+        activeSession = null;
         stack.clear();
         inbox.clear();
-        HostBridge current = bridge;
-        bridge = null;
-        if (current != null) {
+        return true;
+    }
+
+    void releaseBridge() {
+        if (bridge != null) {
             try {
-                current.onTeardown();
+                bridge.onTeardown();
             } catch (RuntimeException ignored) {
                 // Teardown must remain exception-safe.
             }
@@ -409,11 +424,15 @@ public final class CarTemplatePolicy {
     }
 
     /** Read-only capability discovery. Never starts a session or prompts. */
-    public synchronized List<String> operations(boolean inCarUiMode) {
-        if (disposed) {
+    public List<String> operations(boolean inCarUiMode) {
+        if (isDisposed()) {
             return Collections.emptyList();
         }
-        if (bridge != null && bridge.isProjectionAvailable()) {
+        boolean bridgeReady = bridge != null && bridge.isProjectionAvailable();
+        if (isDisposed()) {
+            return Collections.emptyList();
+        }
+        if (bridgeReady) {
             return ALL_OPERATIONS;
         }
         if (inCarUiMode) {
@@ -422,7 +441,7 @@ public final class CarTemplatePolicy {
         return Collections.emptyList();
     }
 
-    public synchronized String capabilityState(boolean inCarUiMode) {
+    public String capabilityState(boolean inCarUiMode) {
         return operations(inCarUiMode).isEmpty() ? "unavailable" : "available";
     }
 
@@ -439,51 +458,60 @@ public final class CarTemplatePolicy {
     }
 
     public synchronized List<Template> stackSnapshot() {
-        return Collections.unmodifiableList(new ArrayList<>(stack));
+        List<Template> templates = new ArrayList<>(stack.size());
+        for (RenderedTemplate rendered : stack) {
+            templates.add(rendered.template);
+        }
+        return Collections.unmodifiableList(templates);
     }
 
     public synchronized int pendingEventCount() {
         return inbox.size();
     }
 
-    public synchronized boolean onConnected() {
-        if (disposed || !STATE_DISCONNECTED.equals(state)) {
+    /** Creates the callbacks for a new host session before it connects. */
+    public synchronized Session newSession() {
+        Session session = new Session();
+        if (!disposed && bridge != null) {
+            pendingSession = session;
+        }
+        return session;
+    }
+
+    private synchronized boolean onConnected(Session session) {
+        if (session != pendingSession || activeSession != null) {
             return false;
         }
         String nextSession = "car-" + ids.nextHex32();
         if (!isValidSessionId(nextSession)) {
             throw new IllegalStateException("Generated invalid session ID");
         }
+        pendingSession = null;
+        activeSession = session;
         sessionId = nextSession;
         state = STATE_CONNECTED;
-        stack.clear();
         enqueue(new Event(nextEventId(), sessionId, EVENT_CONNECTED, "", "", positiveTimestamp()));
         return true;
     }
 
-    public synchronized boolean onForeground() {
-        if (disposed || STATE_DISCONNECTED.equals(state) || STATE_FOREGROUND.equals(state)) {
+    private synchronized boolean onVisibilityChanged(Session session, String nextState, String eventKind) {
+        if (session != activeSession || nextState.equals(state)) {
             return false;
         }
-        state = STATE_FOREGROUND;
-        enqueue(new Event(nextEventId(), sessionId, EVENT_FOREGROUND, "", "", positiveTimestamp()));
+        state = nextState;
+        enqueue(new Event(nextEventId(), sessionId, eventKind, "", "", positiveTimestamp()));
         return true;
     }
 
-    public synchronized boolean onBackground() {
-        if (disposed || STATE_DISCONNECTED.equals(state) || STATE_BACKGROUND.equals(state)) {
-            return false;
+    private synchronized boolean onDisconnected(Session session) {
+        if (session == pendingSession) {
+            pendingSession = null;
         }
-        state = STATE_BACKGROUND;
-        enqueue(new Event(nextEventId(), sessionId, EVENT_BACKGROUND, "", "", positiveTimestamp()));
-        return true;
-    }
-
-    public synchronized boolean onDisconnected() {
-        if (disposed || STATE_DISCONNECTED.equals(state)) {
+        if (session != activeSession) {
             return false;
         }
         String endedSessionId = sessionId;
+        activeSession = null;
         state = STATE_DISCONNECTED;
         sessionId = "";
         stack.clear();
@@ -495,11 +523,11 @@ public final class CarTemplatePolicy {
      * Records a driver action only when connected, a template is active, and
      * {@code actionId} is present on the current top template's allowlist.
      */
-    public synchronized boolean onAction(String actionId) {
-        if (disposed || STATE_DISCONNECTED.equals(state) || stack.isEmpty() || !isSafeToken(actionId)) {
+    private synchronized boolean onAction(RenderedTemplate rendered, String actionId) {
+        if (stack.isEmpty() || stack.get(stack.size() - 1) != rendered || !isSafeToken(actionId)) {
             return false;
         }
-        Template top = stack.get(stack.size() - 1);
+        Template top = rendered.template;
         if (!top.allowedActionIds().contains(actionId)) {
             return false;
         }
@@ -511,162 +539,131 @@ public final class CarTemplatePolicy {
      * Handles head-unit back navigation. Refuses to pop below root depth 1 and
      * records a {@code template-popped} event for the popped top template.
      */
-    public synchronized boolean onHeadUnitPop() {
-        if (disposed || STATE_DISCONNECTED.equals(state) || stack.size() <= 1) {
+    private synchronized boolean onHeadUnitPop(RenderedTemplate rendered) {
+        if (stack.size() <= 1 || stack.get(stack.size() - 1) != rendered) {
             return false;
         }
-        Template popped = stack.remove(stack.size() - 1);
-        enqueue(new Event(nextEventId(), sessionId, EVENT_TEMPLATE_POPPED, "", popped.id, positiveTimestamp()));
+        stack.remove(stack.size() - 1);
+        stackRevision++;
+        enqueue(new Event(nextEventId(), sessionId, EVENT_TEMPLATE_POPPED, "", rendered.template.id, positiveTimestamp()));
         return true;
     }
 
-    public synchronized Outcome execute(Request request, boolean inCarUiMode) {
-        if (disposed) {
-            return Outcome.failed("Car adapter has been torn down.");
+    public Outcome execute(Request request, boolean inCarUiMode) {
+        Session session;
+        synchronized (this) {
+            if (disposed) {
+                return Outcome.failed("Car adapter has been torn down.");
+            }
+            session = activeSession;
         }
         String validationError = validateRequest(request);
         if (validationError != null) {
             return Outcome.failed(validationError);
         }
-        boolean bridgeReady = bridge != null && bridge.isProjectionAvailable();
+        boolean bridgeReady;
+        try {
+            bridgeReady = bridge != null && bridge.isProjectionAvailable();
+        } catch (RuntimeException error) {
+            return Outcome.failed("Car host bridge could not report projection availability.");
+        }
         boolean available = bridgeReady || inCarUiMode;
 
-        if (OP_STATUS.equals(request.operation)) {
-            return Outcome.completed(baseSnapshot(available));
-        }
-        if (!bridgeReady) {
-            return Outcome.unsupported("Car projection host bridge is unavailable.");
+        List<RenderedTemplate> candidate;
+        long revision;
+        synchronized (this) {
+            if (disposed) {
+                return Outcome.failed("Car adapter has been torn down.");
+            }
+            if (OP_STATUS.equals(request.operation)) {
+                return Outcome.completed(baseSnapshot(available));
+            }
+            if (!bridgeReady) {
+                return Outcome.unsupported("Car projection host bridge is unavailable.");
+            }
+            if (OP_NEXT_EVENT.equals(request.operation)) {
+                return Outcome.completed(nextEventSnapshot(available, inbox.peekFirst()));
+            }
+            if (OP_ACKNOWLEDGE.equals(request.operation)) {
+                return Outcome.completed(acknowledgeSnapshot(available, removeEvent(request.eventId)));
+            }
+            if (session != activeSession) {
+                return Outcome.failed("Car session changed before the template operation.");
+            }
+            if (session == null) {
+                return Outcome.completed(appliedSnapshot(available, false));
+            }
+            if (applying) {
+                return Outcome.failed("A car template operation is still in progress.");
+            }
+
+            candidate = new ArrayList<>(stack);
+            switch (request.operation) {
+                case OP_SET_ROOT:
+                    candidate.clear();
+                    candidate.add(new RenderedTemplate(request.template));
+                    break;
+                case OP_PUSH:
+                    if (stack.isEmpty()) {
+                        return Outcome.failed("Set a root template before pushing.");
+                    }
+                    if (stack.size() >= MAX_STACK_DEPTH) {
+                        return Outcome.failed("Car template stack limit reached.");
+                    }
+                    candidate.add(new RenderedTemplate(request.template));
+                    break;
+                case OP_POP:
+                case OP_POP_TO_ROOT:
+                    if (stack.isEmpty()) {
+                        return Outcome.failed("No root template is active.");
+                    }
+                    if (stack.size() == 1) {
+                        return Outcome.completed(appliedSnapshot(available, false));
+                    }
+                    int keep = OP_POP.equals(request.operation) ? stack.size() - 1 : 1;
+                    candidate.subList(keep, candidate.size()).clear();
+                    break;
+                case OP_UPDATE:
+                    if (stack.isEmpty()) {
+                        return Outcome.failed("No active template to update.");
+                    }
+                    candidate.set(candidate.size() - 1, new RenderedTemplate(request.template));
+                    break;
+                default:
+                    return Outcome.failed("Unsupported car operation.");
+            }
+            applying = true;
+            revision = stackRevision;
         }
 
-        switch (request.operation) {
-            case OP_NEXT_EVENT: {
-                Event head = inbox.peekFirst();
-                return Outcome.completed(nextEventSnapshot(available, head));
-            }
-            case OP_ACKNOWLEDGE: {
-                boolean removed = removeEvent(request.eventId);
-                return Outcome.completed(acknowledgeSnapshot(available, removed));
-            }
-            case OP_SET_ROOT: {
-                if (STATE_DISCONNECTED.equals(state)) {
-                    return Outcome.completed(appliedSnapshot(available, false));
+        try {
+            // Host code can report lifecycle and navigation changes before it returns.
+            boolean applied = bridge.applyStack(session, request.operation, Collections.unmodifiableList(candidate));
+            synchronized (this) {
+                if (disposed) {
+                    return Outcome.failed("Car adapter has been torn down.");
                 }
-                List<Template> candidate = Collections.singletonList(request.template);
-                Boolean applied = applyToBridge(OP_SET_ROOT, candidate);
-                if (applied == null) {
-                    return Outcome.failed("Car host bridge failed while setting root template.");
+                if (session != activeSession || revision != stackRevision) {
+                    return Outcome.failed("Car session or template stack changed during the operation.");
                 }
                 if (applied) {
                     stack.clear();
-                    stack.add(request.template);
+                    stack.addAll(candidate);
+                    stackRevision++;
                 }
                 return Outcome.completed(appliedSnapshot(available, applied));
             }
-            case OP_PUSH: {
-                if (STATE_DISCONNECTED.equals(state)) {
-                    return Outcome.completed(appliedSnapshot(available, false));
-                }
-                if (stack.isEmpty()) {
-                    return Outcome.failed("Set a root template before pushing.");
-                }
-                if (stack.size() >= MAX_STACK_DEPTH) {
-                    return Outcome.failed("Car template stack limit reached.");
-                }
-                List<Template> candidate = new ArrayList<>(stack);
-                candidate.add(request.template);
-                Boolean applied = applyToBridge(OP_PUSH, Collections.unmodifiableList(candidate));
-                if (applied == null) {
-                    return Outcome.failed("Car host bridge failed while pushing template.");
-                }
-                if (applied) {
-                    stack.add(request.template);
-                }
-                return Outcome.completed(appliedSnapshot(available, applied));
+        } catch (RuntimeException error) {
+            return Outcome.failed("Car host bridge failed to apply the template stack.");
+        } finally {
+            synchronized (this) {
+                applying = false;
             }
-            case OP_POP: {
-                if (STATE_DISCONNECTED.equals(state)) {
-                    return Outcome.completed(appliedSnapshot(available, false));
-                }
-                if (stack.isEmpty()) {
-                    return Outcome.failed("No root template is active.");
-                }
-                if (stack.size() <= 1) {
-                    return Outcome.completed(appliedSnapshot(available, false));
-                }
-                List<Template> candidate = new ArrayList<>(stack.subList(0, stack.size() - 1));
-                Boolean applied = applyToBridge(OP_POP, Collections.unmodifiableList(candidate));
-                if (applied == null) {
-                    return Outcome.failed("Car host bridge failed while popping template.");
-                }
-                if (applied) {
-                    stack.remove(stack.size() - 1);
-                }
-                return Outcome.completed(appliedSnapshot(available, applied));
-            }
-            case OP_POP_TO_ROOT: {
-                if (STATE_DISCONNECTED.equals(state)) {
-                    return Outcome.completed(appliedSnapshot(available, false));
-                }
-                if (stack.isEmpty()) {
-                    return Outcome.failed("No root template is active.");
-                }
-                if (stack.size() <= 1) {
-                    return Outcome.completed(appliedSnapshot(available, false));
-                }
-                List<Template> candidate = Collections.singletonList(stack.get(0));
-                Boolean applied = applyToBridge(OP_POP_TO_ROOT, candidate);
-                if (applied == null) {
-                    return Outcome.failed("Car host bridge failed while popping to root.");
-                }
-                if (applied) {
-                    Template root = stack.get(0);
-                    stack.clear();
-                    stack.add(root);
-                }
-                return Outcome.completed(appliedSnapshot(available, applied));
-            }
-            case OP_UPDATE: {
-                if (STATE_DISCONNECTED.equals(state)) {
-                    return Outcome.completed(appliedSnapshot(available, false));
-                }
-                if (stack.isEmpty()) {
-                    return Outcome.failed("No active template to update.");
-                }
-                List<Template> candidate = new ArrayList<>(stack);
-                candidate.set(candidate.size() - 1, request.template);
-                Boolean applied = applyToBridge(OP_UPDATE, Collections.unmodifiableList(candidate));
-                if (applied == null) {
-                    return Outcome.failed("Car host bridge failed while updating template.");
-                }
-                if (applied) {
-                    stack.set(stack.size() - 1, request.template);
-                }
-                return Outcome.completed(appliedSnapshot(available, applied));
-            }
-            default:
-                return Outcome.failed("Unsupported car operation.");
         }
     }
 
     public void execute(Request request, boolean inCarUiMode, Consumer<Outcome> callback) {
-        if (isDisposed()) {
-            new SingleSettlement<>(callback, () -> false).settle(Outcome.failed("Car adapter has been torn down."));
-            return;
-        }
-        SingleSettlement<Outcome> settlement = new SingleSettlement<>(callback, this::isDisposed);
-        Outcome outcome = execute(request, inCarUiMode);
-        settlement.settle(outcome);
-    }
-
-    private Boolean applyToBridge(String operation, List<Template> candidate) {
-        if (bridge == null) {
-            return Boolean.FALSE;
-        }
-        try {
-            return bridge.applyStack(operation, candidate);
-        } catch (RuntimeException error) {
-            return null;
-        }
+        callback.accept(execute(request, inCarUiMode));
     }
 
     private Snapshot baseSnapshot(boolean available) {

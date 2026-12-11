@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -17,8 +16,9 @@ public final class CarTemplatePolicyTest {
         boolean acceptApply = true;
         boolean throwOnApply = false;
         int teardownCount = 0;
+        Runnable duringApply = () -> {};
         final List<String> operations = new ArrayList<>();
-        List<CarTemplatePolicy.Template> lastStack = Collections.emptyList();
+        List<CarTemplatePolicy.RenderedTemplate> lastStack = Collections.emptyList();
 
         @Override
         public boolean isProjectionAvailable() {
@@ -26,7 +26,8 @@ public final class CarTemplatePolicyTest {
         }
 
         @Override
-        public boolean applyStack(String operation, List<CarTemplatePolicy.Template> stack) {
+        public boolean applyStack(CarTemplatePolicy.Session session, String operation,
+                                  List<CarTemplatePolicy.RenderedTemplate> stack) {
             operations.add(operation);
             if (throwOnApply) {
                 throw new IllegalStateException("injected bridge failure");
@@ -35,6 +36,7 @@ public final class CarTemplatePolicyTest {
                 return false;
             }
             lastStack = new ArrayList<>(stack);
+            duringApply.run();
             return true;
         }
 
@@ -199,7 +201,7 @@ public final class CarTemplatePolicyTest {
         check("completed".equals(disconnectedRoot.status) && !disconnectedRoot.result.applied && disconnectedRoot.result.stackDepth == 0,
                 "set-root while disconnected should return applied=false");
 
-        check(policy.onConnected(), "connect should succeed");
+        check(policy.newSession().onConnected(), "connect should succeed");
         check(CarTemplatePolicy.isValidSessionId(policy.sessionId()), "valid session id");
 
         // Push / pop / update before root must fail cleanly.
@@ -270,40 +272,45 @@ public final class CarTemplatePolicyTest {
         AtomicInteger counter = new AtomicInteger(0);
         CarTemplatePolicy policy = new CarTemplatePolicy(bridge, clock::incrementAndGet, sequentialIds(counter));
 
+        CarTemplatePolicy.Session session = policy.newSession();
+
         // Invalid transitions while disconnected are ignored.
-        check(!policy.onForeground(), "foreground while disconnected ignored");
-        check(!policy.onBackground(), "background while disconnected ignored");
-        check(!policy.onDisconnected(), "disconnect while disconnected ignored");
-        check(!policy.onAction("anything"), "action while disconnected ignored");
+        check(!session.onForeground(), "foreground while disconnected ignored");
+        check(!session.onBackground(), "background while disconnected ignored");
+        check(!session.onDisconnected(), "disconnect before connect emits no event");
+        check(!session.onConnected(), "a session closed before connecting cannot be revived");
+        session = policy.newSession();
 
         // Connect -> foreground -> background -> foreground
-        check(policy.onConnected(), "connect");
+        check(session.onConnected(), "connect");
         String firstSessionId = policy.sessionId();
-        check(!policy.onConnected(), "duplicate connect ignored");
-        check(policy.onForeground(), "foreground");
-        check(!policy.onForeground(), "duplicate foreground ignored");
-        check(policy.onBackground(), "background");
-        check(policy.onForeground(), "foreground again");
+        check(!session.onConnected(), "duplicate connect ignored");
+        check(session.onForeground(), "foreground");
+        check(!session.onForeground(), "duplicate foreground ignored");
+        check(session.onBackground(), "background");
+        check(session.onForeground(), "foreground again");
 
         // Set root and push grid
         policy.execute(new CarTemplatePolicy.Request("set-root", listTemplate("root", "Root", "root-row", "root-bar"), ""), false);
-        check(policy.onAction("root-row"), "root row action allowed");
-        check(policy.onAction("root-bar"), "root bar action allowed");
-        check(!policy.onAction("unknown-action"), "unknown action refused");
+        CarTemplatePolicy.RenderedTemplate root = bridge.lastStack.get(0);
+        check(root.onAction("root-row"), "root row action allowed");
+        check(root.onAction("root-bar"), "root bar action allowed");
+        check(!root.onAction("unknown-action"), "unknown action refused");
 
         policy.execute(new CarTemplatePolicy.Request("push", gridTemplate("grid", "grid-fuel"), ""), false);
-        check(!policy.onAction("root-row"), "stale root action must be refused when grid is on top");
-        check(!policy.onAction("root-bar"), "stale root bar action must be refused when grid is on top");
-        check(policy.onAction("grid-fuel"), "top grid action allowed");
+        CarTemplatePolicy.RenderedTemplate grid = bridge.lastStack.get(1);
+        check(!root.onAction("root-row"), "root action must be refused when grid is on top");
+        check(!root.onAction("root-bar"), "stale root bar action must be refused when grid is on top");
+        check(grid.onAction("grid-fuel"), "top grid action allowed");
 
         // Head-unit pop removes grid and re-enables root actions; refuses below root.
-        check(policy.onHeadUnitPop(), "head-unit pop grid");
-        check(!policy.onHeadUnitPop(), "head-unit pop below root refused");
-        check(!policy.onAction("grid-fuel"), "popped grid action is now stale and refused");
-        check(policy.onAction("root-row"), "revealed root action allowed again");
+        check(grid.onHeadUnitPop(), "head-unit pop grid");
+        check(!root.onHeadUnitPop(), "head-unit pop below root refused");
+        check(!grid.onAction("grid-fuel"), "popped grid action is now stale and refused");
+        check(root.onAction("root-row"), "revealed root action allowed again");
 
         // Disconnect resets state & stack, enqueues disconnected with ended sessionId.
-        check(policy.onDisconnected(), "disconnect");
+        check(session.onDisconnected(), "disconnect");
         check("disconnected".equals(policy.state()) && policy.sessionId().isEmpty() && policy.stackDepth() == 0,
                 "disconnect resets state and stack");
 
@@ -336,40 +343,64 @@ public final class CarTemplatePolicyTest {
                 "drained inbox must be empty");
 
         // Verify 32-entry FIFO cap evicts oldest entries.
-        check(policy.onConnected(), "reconnect");
+        check(policy.newSession().onConnected(), "reconnect");
         policy.execute(new CarTemplatePolicy.Request("set-root", listTemplate("root2", "Root2", "act", ""), ""), false);
+        CarTemplatePolicy.RenderedTemplate secondRoot = bridge.lastStack.get(0);
         for (int i = 0; i < 40; i++) {
-            check(policy.onAction("act"), "enqueue action " + i);
+            check(secondRoot.onAction("act"), "enqueue action " + i);
         }
         check(policy.pendingEventCount() == CarTemplatePolicy.MAX_INBOX_EVENTS, "inbox capped at 32");
         CarTemplatePolicy.Outcome oldest = policy.execute(new CarTemplatePolicy.Request("next-event", null, ""), false);
         check("action".equals(oldest.result.event.kind), "oldest connected event was evicted by 32-entry cap");
     }
 
-    private static void testSingleSettlementTeardownAndRandomIds() {
+    private static void testDisconnectDuringStackMutation() {
+        CarTemplatePolicy.Template template = messageTemplate("details", "open");
+        for (String operation : Arrays.asList("set-root", "push", "update", "pop", "pop-to-root")) {
+            RecordingBridge bridge = new RecordingBridge();
+            CarTemplatePolicy policy = new CarTemplatePolicy(bridge);
+            CarTemplatePolicy.Session session = policy.newSession();
+            check(session.onConnected(), "connect before " + operation);
+            check(policy.execute(new CarTemplatePolicy.Request("set-root", template, ""), false).result.applied, "set root");
+            check(policy.execute(new CarTemplatePolicy.Request("push", template, ""), false).result.applied, "push");
+
+            bridge.duringApply = () -> check(session.onDisconnected(), "disconnect during " + operation);
+            CarTemplatePolicy.Template payload = operation.startsWith("pop") ? null : template;
+            List<CarTemplatePolicy.Outcome> results = new ArrayList<>();
+            policy.execute(new CarTemplatePolicy.Request(operation, payload, ""), false, results::add);
+            check(results.size() == 1 && "failed".equals(results.get(0).status), operation + " must fail once");
+            check(policy.stackDepth() == 0 && "disconnected".equals(policy.state()),
+                    operation + " must leave the disconnected stack empty");
+        }
+    }
+
+    private static void testHostPopDuringUpdate() {
+        RecordingBridge bridge = new RecordingBridge();
+        CarTemplatePolicy policy = new CarTemplatePolicy(bridge);
+        check(policy.newSession().onConnected(), "connect before update");
+        CarTemplatePolicy.Template root = messageTemplate("root", "open");
+        CarTemplatePolicy.Template details = messageTemplate("details", "open");
+        check(policy.execute(new CarTemplatePolicy.Request("set-root", root, ""), false).result.applied, "set root");
+        check(policy.execute(new CarTemplatePolicy.Request("push", details, ""), false).result.applied, "push");
+        CarTemplatePolicy.RenderedTemplate top = bridge.lastStack.get(1);
+
+        bridge.duringApply = () -> check(top.onHeadUnitPop(), "host pop during update");
+        CarTemplatePolicy.Outcome outcome = policy.execute(new CarTemplatePolicy.Request("update", details, ""), false);
+        check("failed".equals(outcome.status), "host pop supersedes update");
+        check(policy.stackSnapshot().equals(Collections.singletonList(root)), "host pop preserves original root");
+        check(policy.pendingEventCount() == 2, "connect and host pop are recorded once");
+    }
+
+    private static void testTeardownAndRandomIds() {
         RecordingBridge bridge = new RecordingBridge();
         CarTemplatePolicy policy = new CarTemplatePolicy(bridge);
 
         // Verify default SecureRandom ID generator produces valid opaque IDs.
-        check(policy.onConnected(), "connect with random id");
+        CarTemplatePolicy.Session session = policy.newSession();
+        check(session.onConnected(), "connect with random id");
         check(CarTemplatePolicy.isValidSessionId(policy.sessionId()), "random sessionId must match pattern");
         CarTemplatePolicy.Outcome ev = policy.execute(new CarTemplatePolicy.Request("next-event", null, ""), false);
         check(ev.result.hasEvent && CarTemplatePolicy.isValidEventId(ev.result.event.id), "random eventId must match pattern");
-
-        // SingleSettlement fires once and respects teardown.
-        AtomicInteger calls = new AtomicInteger(0);
-        AtomicBoolean disposed = new AtomicBoolean(false);
-        CarTemplatePolicy.SingleSettlement<String> guard =
-                new CarTemplatePolicy.SingleSettlement<>(v -> calls.incrementAndGet(), disposed::get);
-        check(guard.settle("first"), "first settle succeeds");
-        check(!guard.settle("second"), "second settle ignored");
-        check(calls.get() == 1, "callback invoked exactly once");
-
-        CarTemplatePolicy.SingleSettlement<String> lateGuard =
-                new CarTemplatePolicy.SingleSettlement<>(v -> calls.incrementAndGet(), disposed::get);
-        disposed.set(true);
-        check(!lateGuard.settle("after-teardown"), "post-teardown settle ignored");
-        check(calls.get() == 1, "post-teardown callback must not fire");
 
         // Policy teardown resets state, invokes bridge.onTeardown once, and fences further calls.
         policy.teardown();
@@ -378,7 +409,7 @@ public final class CarTemplatePolicyTest {
         check(bridge.teardownCount == 1, "bridge.onTeardown called once");
         check(policy.stackDepth() == 0 && policy.pendingEventCount() == 0 && policy.sessionId().isEmpty(),
                 "teardown clears all state");
-        check(!policy.onConnected(), "onConnected ignored after teardown");
+        check(!session.onConnected(), "onConnected ignored after teardown");
         check("failed".equals(policy.execute(new CarTemplatePolicy.Request("status", null, ""), false).status),
                 "execute after teardown fails cleanly");
         AtomicInteger callbackAfterTeardown = new AtomicInteger(0);
@@ -395,7 +426,9 @@ public final class CarTemplatePolicyTest {
         testTemplateValidationAndDistractionLimits();
         testStackDepthAndMutations();
         testLifecycleAllowlistAndFifoInbox();
-        testSingleSettlementTeardownAndRandomIds();
+        testDisconnectDuringStackMutation();
+        testHostPopDuringUpdate();
+        testTeardownAndRandomIds();
         System.out.println("CarTemplatePolicyTest: PASS");
     }
 }

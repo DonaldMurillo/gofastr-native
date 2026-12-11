@@ -80,8 +80,9 @@ Session states transition through `disconnected` -> `connected` ->
 `foreground` <-> `background` -> `disconnected`. Disconnecting clears the
 active stack and session ID while enqueueing a `disconnected` event so Go can
 observe and acknowledge the transition. Driver actions (`action`) are accepted
-only when the `actionId` appears on the current top template's allowlist;
-stale or unknown action IDs are dropped. Head-unit back pops enqueue
+only from the current top render and only when the `actionId` appears on its
+allowlist. Callbacks from ended sessions and replaced renders are dropped, even
+when the new template uses the same action ID. Head-unit back pops enqueue
 `template-popped` and never pop below root depth 1.
 
 ## Native Android adapter
@@ -89,11 +90,18 @@ stale or unknown action IDs are dropped. Head-unit back pops enqueue
 `GofastrCar.java` and `CarTemplatePolicy.java` compile against standard Android
 SDK API 24+ with zero external Play or Jetpack dependencies:
 
-- Applications integrating Android Auto's Car App Library wire their
-  `ScreenManager` and `Session` callbacks through `GofastrCar.CarHostBridge`
-  (`GofastrCar.installHostBridge`) and the static lifecycle methods
-  (`notifyConnected`, `notifyForeground`, `notifyBackground`,
-  `notifyDisconnected`, `notifyAction`, `notifyTemplatePopped`, `teardown`).
+- Install a `GofastrCar.CarHostBridge` with `GofastrCar.installHostBridge`.
+  Call `get()` on the returned session factory as each Car App Library session
+  is created. Keep that callback object with the host session and use its
+  `onConnected`, `onForeground`, `onBackground`, and `onDisconnected` methods.
+- `applyStack` receives the originating session and the validated stack.
+  Use each `RenderedTemplate.template` to build the screen and capture that
+  `RenderedTemplate` in its action and head-unit back listeners. Use
+  `onHeadUnitPop()` for head-unit-initiated back navigation.
+- If the host changes sessions or pops the active template during a stack operation, the
+  superseded operation returns `failed`. Replacing, clearing, or tearing down
+  the bridge retires its callbacks and stack. The installed service factory
+  picks up a new bridge on its next call.
 - Capability discovery (`capabilities` and `supportedOperations`) never starts
   a session or prompts. When a host bridge reports projection available, all
   eight operations are advertised. When no host bridge is active and
@@ -107,11 +115,15 @@ Verified automatically:
 - Go contract, distraction bounds, cross-operation/unknown-field validation,
   `extensiontest.Check`, `extensionlint.Static`, and `nativeuitest` end-to-end
   command admission (`extension/car/car_test.go`).
-- Unmodified `CarTemplatePolicy.java` JVM suite covering capability discovery,
+- The `CarTemplatePolicy.java` JVM suite covers capability discovery,
   all four template kinds, 5-deep stack transitions, session lifecycle,
   allowlist filtering of stale/unknown action IDs, 32-entry FIFO inbox,
-  single-settlement, and teardown (`extension/car/testdata/CarTemplatePolicyTest.java`).
-- Unmodified `GofastrCar.java` and `CarTemplatePolicy.java` compilation with
+  reentrant host disconnect and pop, and teardown
+  (`extension/car/testdata/CarTemplatePolicyTest.java`).
+- The JVM catalog test compiles the installed factory and exercises stale
+  callbacks, synchronous disconnect, bridge replacement, and teardown during
+  `perform` (`cmd/gofastr-native/android_car_test.go`).
+- `GofastrCar.java` and `CarTemplatePolicy.java` compilation with
   `javac --release 11` against `android.jar` and adapter API 2, plus
   `gofastr-native extension check --pkg ./extension/car --java`.
 
