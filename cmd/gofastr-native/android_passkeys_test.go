@@ -352,6 +352,7 @@ public class Services {
 		"WindowBrightness.java":  `package dev.gofastr.nativeui; class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }`,
 		"ScreenOrientation.java": `package dev.gofastr.nativeui; class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }`,
 		"StatusBar.java":         `package dev.gofastr.nativeui; class StatusBar { static final String CAPABILITY = "status-bar/v1"; }`,
+		"SystemHandoff.java":     `package dev.gofastr.nativeui; class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }`,
 	}
 	for name, source := range extra {
 		sources[name] = source
