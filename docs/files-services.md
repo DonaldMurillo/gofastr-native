@@ -53,9 +53,12 @@ Attachment storage is separate from the Notes repository.
 ## Stream a file
 
 AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
-`files/v1`. Check `nativeui.RendererContract(ctx)` and
+`files/v1`. AppKit, Win32 and Windows GPU also advertise the `drop` operation
+alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
+`nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
-for `nativeui.SupportAvailable` before offering a stream action.
+(or `nativeui.FileDropOperation`) for `nativeui.SupportAvailable` before offering
+a stream or drop action.
 
 Return a `StreamPick` from an action and register its ID in `Route.Files`.
 The application sets a positive `MaxBytes` for the private snapshot on disk.
@@ -105,6 +108,14 @@ window or sheet owns both the chooser and the copy dialog. Use Cancel in
 the copy dialog to stop the transfer. AppKit cancels if the owner closes or
 the owning sheet ends before the export starts its final rename. Open
 rechecks the selected file's extension and byte limit before streaming it.
+On AppKit, a pane or modal sheet whose screen sets `Screen.FileDropAction`
+also accepts a single local regular file drop through `NSDraggingDestination`.
+AppKit rejects multi-file drags, non-file URLs, directories, symlinks, Finder
+aliases, special files, disallowed extensions, oversized files, and drags
+while busy or covered by a modal sheet or alert. It verifies the front pane
+and editor revision before opening the chunked stream, keeps the cancellable
+copy sheet attached to the owning window or sheet, and preserves the live
+editor draft on success, cancellation, or rejection.
 Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy

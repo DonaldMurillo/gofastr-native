@@ -12,6 +12,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The macOS AppKit renderer (`render/macos`) now advertises `drop` alongside
+  `stream` under `files/v1` when the file stream bridge is configured (with
+  clean downgrade to `stream` on older Go runtimes). Screens that declare
+  `Screen.FileDropAction` accept single local regular file drops onto the
+  active front pane or modal sheet, reject multi-file drops, directories,
+  symlinks, Finder aliases, special files, disallowed extensions, oversized
+  files, and drops blocked by busy state or modal sheets/alerts, and stream
+  accepted files through the cancellable `macfilebind` pipeline while
+  preserving unsaved drafts. See [typed file services](docs/files-services.md#stream-a-file)
+  and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`

@@ -98,7 +98,7 @@ func checkFileStreams(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as? [String: Any]
             let operations = hello?["operations"] as? [String: [String]]
-            expect(operations?["files/v1"] == ["stream"], "the binary bridge enables stream negotiation")
+            expect(operations?["files/v1"] == ["stream", "drop"], "the binary bridge enables stream and drop negotiation")
             return reply(#""connection":"stream-fixture""#)
         case "open":
             if input["route"] as? String == "/sheet" { return reply(#""instance":"owner","screen":"# + sheet) }

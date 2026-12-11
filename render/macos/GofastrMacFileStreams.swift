@@ -37,6 +37,7 @@ final class MacFileStream {
     private let coordinator = NSFileCoordinator(filePresenter: nil)
     private let lock = NSLock()
     private var state = State.copying
+    private var released = false
 
     init(_ bridge: GofastrMacFileStreams, id: String, directory: String) {
         self.bridge = bridge
@@ -60,7 +61,14 @@ final class MacFileStream {
         return stopped
     }
 
-    func discard() { bridge.release(id) }
+    func discard() {
+        let shouldRelease = lock.withLock {
+            guard !released else { return false }
+            released = true
+            return true
+        }
+        if shouldRelease { bridge.release(id) }
+    }
 
     private func check() throws {
         if isCancelled { throw CocoaError(.userCancelled) }
@@ -126,7 +134,7 @@ final class MacFileStreamTask {
     private enum Phase { case choosing, selected, copying, finished }
     private var phase = Phase.choosing
     private let stream: MacFileStream
-    private let picker: NSSavePanel
+    private let picker: NSSavePanel?
     private weak var owner: NSWindow?
     private let worker: DispatchQueue
     private let title: String
@@ -136,7 +144,7 @@ final class MacFileStreamTask {
     private var observers: [NSObjectProtocol] = []
     private var progress: MacFileProgress?
 
-    init(stream: MacFileStream, picker: NSSavePanel, owner: NSWindow, worker: DispatchQueue, title: String,
+    init(stream: MacFileStream, picker: NSSavePanel? = nil, owner: NSWindow, worker: DispatchQueue, title: String,
          transfer: @escaping (URL) throws -> MacFileOutcome, done: @escaping (MacFileOutcome) -> Void) {
         self.stream = stream
         self.picker = picker
@@ -165,6 +173,12 @@ final class MacFileStreamTask {
         DispatchQueue.main.async { self.copy(url) }
     }
 
+    func start(_ url: URL) {
+        guard phase == .choosing else { return }
+        phase = .selected
+        copy(url)
+    }
+
     private func copy(_ url: URL) {
         guard phase == .selected else { return }
         guard let owner else { return finish(.cancelled) }
@@ -189,7 +203,14 @@ final class MacFileStreamTask {
     func ownerLost(_ window: NSWindow) {
         guard owners.contains(ObjectIdentifier(window)) else { return }
         cancel()
-        picker.sheetParent?.endSheet(picker, returnCode: .cancel)
+        if let picker { picker.sheetParent?.endSheet(picker, returnCode: .cancel) }
+        if let progress { progress.sheetParent?.endSheet(progress, returnCode: .cancel) }
+    }
+
+    func cancelForStop() {
+        cancel()
+        stream.discard()
+        if let picker { picker.sheetParent?.endSheet(picker, returnCode: .cancel) }
         if let progress { progress.sheetParent?.endSheet(progress, returnCode: .cancel) }
     }
 

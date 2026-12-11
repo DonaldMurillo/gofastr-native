@@ -1,6 +1,7 @@
 package macos
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
 	"os"
@@ -201,8 +202,11 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + dropChecks + mediaChecks + serviceChecks + sharingChecks + `
 try checkFileStreams(in: filesTemp)
+try checkFileDropPolicy(in: filesTemp)
+try checkFileDropWiring(in: filesTemp)
+try checkFileDropLegacyDowngrade(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
@@ -212,7 +216,8 @@ try checkFileShareWiring(in: filesTemp)
 print("ok")
 `
 
-func TestRendererCompilesAndDecides(t *testing.T) {
+func compileMacSwift(t *testing.T, mainSource string) string {
+	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("the AppKit renderer builds only on macOS")
 	}
@@ -237,7 +242,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		files = append(files, path)
 	}
 	main := filepath.Join(dir, "main.swift")
-	if err := os.WriteFile(main, []byte(checkProgram), 0o600); err != nil {
+	if err := os.WriteFile(main, []byte(mainSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "check")
@@ -247,9 +252,19 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	return exe
+}
+
+func TestRendererCompilesAndDecides(t *testing.T) {
+	exe := compileMacSwift(t, checkProgram)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if err != nil || strings.TrimSpace(stdout.String()) != "ok" {
+		t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	}
 }
 
