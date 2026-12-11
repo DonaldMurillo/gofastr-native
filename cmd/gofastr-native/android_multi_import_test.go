@@ -160,10 +160,10 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`List<String> fileOperations = services.fileOperations();`,
-		`if (!fileOperations.isEmpty()) operations.put("files/v1", fileOperations);`,
+		`if (services.supportsMultiImport()) fileOperations.add(MultiImport.OPERATION);`,
+		`operations.put("files/v1", fileOperations);`,
 		`if (!foreground && files != null && files.has("multiPick"))`,
-		`services.files(id,response.optJSONObject("files"),f==current && actionGeneration==foregroundGeneration,f==current?f:null,`,
+		`services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,`,
 		`services.fileSettled(id)`,
 	} {
 		if !bytes.Contains(activity, []byte(want)) {
@@ -176,7 +176,7 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`List<String> fileOperations() { return MultiImport.operations(host, fileBridge); }`,
+		`boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }`,
 		`void fileSettled(String id) { multiImport.settled(id); }`,
 		`multiImport.start(id, request.optJSONObject("multiPick"), admittedAction && foreground, owner, taskCallback(this::finish));`,
 		`if(multiImport.cancelCopy())return true;`,

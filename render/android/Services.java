@@ -10,7 +10,6 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.util.Log;
@@ -36,6 +35,7 @@ public final class Services {
     private final ClipboardAccess clipboard;
     private final StreamFiles.Bridge fileBridge;
     private final MultiImport multiImport;
+    private final DocumentScan documentScan;
     private StreamFiles stream;
     private AlertDialog streamDialog;
     private String streamId;
@@ -63,9 +63,11 @@ public final class Services {
         @Override public String cacheDirectory(){return host.getCacheDir().getAbsolutePath();}
         @Override public void runOnWorker(Runnable task){host.workers.execute(task);}
         @Override public void runOnMain(Runnable task){host.main.post(task);}
-    });this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
+    });this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
-    List<String> fileOperations() { return MultiImport.operations(host, fileBridge); }
+    boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }
+    boolean supportsDocumentScan() { return documentScan.available(); }
+    void cancelDocumentScan() { documentScan.cancel(); }
     void fileSettled(String id) { multiImport.settled(id); }
     boolean supportsOAuth() { return oauth.available(host); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
@@ -110,15 +112,18 @@ public final class Services {
         host.workers.execute(()->{try{JSONObject value=operation.get();host.main.post(()->finish(value));}catch(Exception e){host.main.post(()->failed(e));}});
     }
     interface ThrowingSupplier {JSONObject get() throws Exception;}
-    public void files(String id,JSONObject request,Consumer<JSONObject> callback) {
-        files(id,request,false,null,callback);
-    }
-    void files(String id,JSONObject request,boolean admittedAction,Object owner,Consumer<JSONObject> callback) {
+    public void files(String id,JSONObject request,boolean admittedAction,Object owner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         fileTask=true;
         try {
             if (request.has("multiPick")) {
                 multiImport.start(id, request.optJSONObject("multiPick"), admittedAction && foreground, owner, taskCallback(this::finish));
+                return;
+            }
+            JSONObject scan = request.optJSONObject("documentScan");
+            if (scan != null) {
+                documentScan.start(id, scan.optLong("maxPages", -1), scan.optLong("maxBytes", -1), admittedAction, owner,
+                    status -> finish(JSON.object("status", status)));
                 return;
             }
             if (request.has("streamPick") || request.has("streamExport")) {
@@ -182,18 +187,18 @@ public final class Services {
         if(result==null || picked!=null)throw new IllegalStateException("capturePhoto needs a running file or service task with no other picker open");
         try {
             if(!host.canUseCamera()){finish(JSON.object("status","unsupported"));return;}
-            if(host.checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED && declaresCameraPermission()){
+            if(needsCameraPermission(host)){
                 permissionGranted=()->capture(callback);
                 host.requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA);
                 return;
             }
             releaseCapture();
             cameraFile=TransferProvider.create(host,"capture.jpg");Uri uri=TransferProvider.uri(host,cameraFile);
-            Intent intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            intent.setClipData(ClipData.newRawUri("Photo",uri));picked=callback;activityCode=CAMERA;host.startActivityForResult(intent,CAMERA);
+            picked=callback;activityCode=CAMERA;host.startActivityForResult(DocumentScan.cameraIntent(uri),CAMERA);
         }catch(Exception e){failed(e);}
     }
-    private boolean declaresCameraPermission() throws PackageManager.NameNotFoundException {
+    static boolean needsCameraPermission(Context host) throws PackageManager.NameNotFoundException {
+        if (host.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return false;
         PackageInfo info=host.getPackageManager().getPackageInfo(host.getPackageName(),PackageManager.GET_PERMISSIONS);
         return info.requestedPermissions!=null && Arrays.asList(info.requestedPermissions).contains(Manifest.permission.CAMERA);
     }
@@ -435,14 +440,15 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel() || bluetoothLE.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;bluetoothLE.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;bluetoothLE.pause();multiImport.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || documentScan.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void pause(){foreground=false;bluetoothLE.pause();documentScan.pause();multiImport.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);multiImport.ownerLost(owner);}
-    void save(Bundle state){browser.save(state);}
-    void dispose(){disposed=true;brightness.invalidate();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);documentScan.ownerLost(owner);multiImport.ownerLost(owner);}
+    void save(Bundle state){browser.save(state);documentScan.save(state);}
+    void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
+        if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
         if(code==MULTI_PICK){if(code==activityCode)activityCode=0;if(multiImport.onActivityResult(status,data))return;}
@@ -461,6 +467,7 @@ public final class Services {
         callback.accept(uri);
     }
     void permissionsResult(int code,int[] grants) {
+        if(documentScan.permissionsResult(code,grants))return;
         bluetoothLE.permissionsResult(code,grants);
         if(code==CalendarEvents.PERMISSION_REQUEST){calendar.permissionsResult(grants);return;}
         if(code==DeviceLocation.PERMISSION_REQUEST){if(result!=null)location.permissionsResult(grants);return;}
