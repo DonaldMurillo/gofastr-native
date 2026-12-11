@@ -139,7 +139,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
+	if definition.OpenURL != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "External link handoffs require an explicit screen action.")
+			return
+		}
+	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
+		if clipboard.IsRead() && (record.resolves != "" || record.dropRevision != nil) {
+			reply.Error = commandFailure("invalid_request", "Clipboard reads require an explicit screen action.")
+			return
+		}
 		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			// Older hosts treat every clipboard request as a text write.
 			message := "This window cannot read the clipboard."
