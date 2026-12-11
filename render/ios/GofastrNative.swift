@@ -531,6 +531,7 @@ public final class GofastrNativeRenderer {
         }
         host.active = false
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
+        if !preservePermissionPrompts { host.foreground.cancelClipboardImage() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -1413,7 +1414,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func closeSession() {
         guard !privacyRevoked else { return }
         componentViews?.dispose()
-        guard !hasUncertainEditor, !busy else { return }
+        let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
+        guard !hasUncertainEditor, !busy || cancelledClipboard else { return }
         cancelWatch()
         attachmentList?.stop()
         pendingCheckpoint?.cancel()

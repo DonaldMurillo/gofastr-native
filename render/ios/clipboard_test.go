@@ -70,9 +70,14 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 			`operations["clipboard/v1"] = ["write", "read-image", "write-image"]`,
 			`MobileHelloDowngrade.Attempt(capabilities: capabilities, operations: operations)`,
 			`MobileHelloDowngrade.next(attempt,`,
+			`if !preservePermissionPrompts { host.foreground.cancelClipboardImage() }`,
+			`let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)`,
 		},
 		"GofastrForeground.swift": {
 			`GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true)`,
+			`func cancelClipboardImage(from source: UIViewController?) -> Bool`,
+			`reported = true
+        runner.cancel()`,
 		},
 		"GofastrServiceRunner.swift": {
 			`private let admittedAction: Bool`,
@@ -502,7 +507,7 @@ enum ClipboardChecks {
         precondition(asyncResult?.status == "cancelled" && pasteboard.writeDataCalls == 0 && pasteboard.items["public.utf8-plain-text"] == sentinel)
         foreground = true
 
-        // 3e. Mid-flight cancellation during async offMain read-image cancels WITHOUT delivering image bytes.
+        // 3e. A read cancelled in the background stays cancelled after foreground resume.
         pasteboard.items = ["public.png": validPNG]
         var active = true
         pendingWork = nil
@@ -516,7 +521,9 @@ enum ClipboardChecks {
             onMain: { $0() },
             completion: { asyncResult = $0 }
         )
+        foreground = false
         active = false
+        foreground = true
         pendingWork?()
         precondition(asyncResult?.status == "cancelled" && asyncResult?.clipboard == nil)
 

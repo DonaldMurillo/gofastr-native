@@ -22,6 +22,13 @@ final class MobileForegroundCoordinator {
         (active as? MobileServiceTask)?.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
     }
 
+    @discardableResult
+    func cancelClipboardImage(from source: UIViewController? = nil) -> Bool {
+        guard let task = active as? MobileServiceTask, task.cancelClipboardImage(from: source) else { return false }
+        if source != nil { finish(task.identifier, restoreFocus: false) {} }
+        return true
+    }
+
     /// Prepares presentation of a foreground task: refuses while another task
     /// is active, for an empty identifier, or over a presented controller, and
     /// returns the retained focus to build the task with.
@@ -115,6 +122,7 @@ final class MobileServiceTask: MobileForegroundTask {
                 case .success(let json):
                     self.started = true
                     self.runner.perform(requestJSON: json) { [weak self] json in
+                        guard self?.reported == false else { return }
                         Self.queue.async {
                             let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8))) ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")
                             DispatchQueue.main.async {
@@ -137,6 +145,16 @@ final class MobileServiceTask: MobileForegroundTask {
             reported = true
             respond(MobileServiceResult(status: "cancelled"))
         }
+    }
+
+    func cancelClipboardImage(from source: UIViewController?) -> Bool {
+        guard !reported, source == nil || self.source === source,
+              let operation = model.clipboard?.operation, operation == "read-image" || operation == "write-image" else { return false }
+        reported = true
+        runner.cancel()
+        // A removed screen releases its Go service when the session closes.
+        if source == nil { respond(MobileServiceResult(status: "cancelled")) }
+        return true
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {
