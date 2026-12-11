@@ -11,6 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
@@ -61,7 +62,12 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
 			return
 		}
-		if len(share.Files) != 0 || session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
+		if len(share.Files) != 0 {
+			if session.contract.OperationSupport(CapabilitySharing, sharing.ShareFiles) != SupportAvailable {
+				reply.Error = commandFailure("unsupported", "AppKit file sharing is unavailable for this request.")
+				return
+			}
+		} else if session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "AppKit text sharing is unavailable for this request.")
 			return
 		}
@@ -91,6 +97,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
+	}
+	if definition.AppSettings != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "App settings are unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to open app settings.")
+			return
+		}
 	}
 	if definition.OCR != nil && session.contract.Renderer != "gpu" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
@@ -170,8 +187,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil {
-		// The active task owns the PDF until it settles.
+	if definition.Print != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+		// The active task owns the document bytes until it settles.
 		record.response.Service = nil
 	}
 }

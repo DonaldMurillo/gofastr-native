@@ -46,7 +46,7 @@ func (c *Controller) shownLive() (screen *session, form bool) {
 		shown = append(shown, c.stack[n-2])
 	}
 	i := slices.IndexFunc(shown, func(s *session) bool {
-		return (s.screen.List != nil || s.screen.Progress != nil) && s.screen.Live != nil && c.renderer.blocked(s.screen) == ""
+		return (s.screen.List != nil || s.screen.Table != nil || s.screen.Progress != nil) && s.screen.Live != nil && c.renderer.blocked(s.screen) == ""
 	})
 	if i < 0 {
 		return nil, false
