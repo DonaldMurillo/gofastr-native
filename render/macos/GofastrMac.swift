@@ -862,13 +862,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         window.title = screen.title
         window.subtitle = screen.prompt ?? ""
-        let restoreFocus = content.hasPendingFocus
+        // A mounted list reconciles keyed rows itself. Legacy rows without
+        // IDs can still follow the open detail by destination.
+        let followDetailRoute = !content.isShowingSameList(as: screen) ||
+            content.selectedRows.contains { $0.id?.isEmpty != false }
         content.show(session)
         // A screen without a list has nothing to open beside it: it takes
         // the content column alone, unless it has opened something there.
         detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
         if let open = detailStack.first {
-            if !restoreFocus { content.select(route: open.screen.route) }
+            if followDetailRoute { content.select(route: open.screen.route) }
         } else {
             showSelectionCount()
         }

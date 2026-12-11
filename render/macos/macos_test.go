@@ -17,6 +17,21 @@ import (
 const checkProgram = `
 import AppKit
 
+switch CommandLine.arguments.dropFirst().first {
+case "sectioned-refresh":
+    _ = NSApplication.shared
+    try checkSectionedRefreshSelection()
+    print("ok")
+    exit(0)
+case "stale-move-menu":
+    _ = NSApplication.shared
+    try checkStaleMoveMenu()
+    print("ok")
+    exit(0)
+default:
+    break
+}
+
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
@@ -256,13 +271,21 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt, conn, reorderInstance := prepareSectionedListFixtures(t, fixtureDir)
-	cmd := exec.CommandContext(ctx, exe)
-	cmd.Env = append(os.Environ(), "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir)
-	out, err := cmd.CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	runCheck := func(t *testing.T, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd.Env = append(os.Environ(), "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("check: %v\n%s", err, out)
+		}
 	}
-	verifyEmittedReorders(t, fixtureDir, rt, conn, reorderInstance)
+	t.Run("sectioned-refresh", func(t *testing.T) { runCheck(t, "sectioned-refresh") })
+	t.Run("stale-move-menu", func(t *testing.T) { runCheck(t, "stale-move-menu") })
+	t.Run("renderer", func(t *testing.T) {
+		runCheck(t)
+		verifyEmittedReorders(t, fixtureDir, rt, conn, reorderInstance)
+	})
 }
 
 func targetTriple() string {

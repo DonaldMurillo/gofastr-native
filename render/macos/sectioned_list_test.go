@@ -400,6 +400,102 @@ func checkSectionedLists(in dir: URL) throws {
         "all-empty sectioned list displays list.empty")
 }
 
+func checkSectionedRefreshSelection() throws {
+    let log = FileWireLog()
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        log.record(input)
+        switch input["kind"] as? String {
+        case "hello":
+            return #"{"version":1,"connection":"sectioned-refresh"}"#
+        case "open":
+            if input["route"] as? String == "/detail" {
+                return #"{"version":1,"instance":"detail","screen":{"route":"/detail","title":"Detail","text":"Open detail"}}"#
+            }
+            let detail = #"{"id":"detail","title":"Detail","destination":"/detail"}"#
+            let local = #"{"id":"local","title":"Local","trailingActions":[{"id":"refresh","label":"Refresh"}]}"#
+            let refreshCount = log.matching("action").count
+            let rows = refreshCount == 0 ? [detail, local] : [local, detail]
+            return #"{"version":1,"instance":"list-\#(refreshCount)","screen":{"route":"/","title":"Sectioned","actions":[{"id":"refresh","label":"Refresh","icon":"refresh"}],"list":{"sections":[{"id":"one","header":"One","rows":[\#(rows.joined(separator: ","))]}]}}}"#
+        case "action", "complete":
+            return #"{"version":1,"response":{"version":1}}"#
+        default:
+            return #"{"version":1}"#
+        }
+    })
+
+    let renderer = GofastrMacRenderer(backend: backend)
+    renderer.start(directory: NSTemporaryDirectory(), title: "Sectioned Refresh")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer {
+        host.orderOut(nil)
+        renderer.stop()
+    }
+    let split = host.contentViewController as! NSSplitViewController
+    let content = split.splitViewItems[1].viewController as! MacPaneController
+    let detail = split.splitViewItems[2].viewController as! MacPaneController
+    let table = paneTable(content)
+
+    awaitUI("sectioned content list mounted") { content.entries.count == 3 }
+    table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    awaitUI("detail opened from the first row") { detail.screen?.route == "/detail" }
+    table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+    expect(host.makeFirstResponder(table), "content table accepts keyboard focus")
+    expect(content.selectedRows.map(\.id) == ["local"] && content.focusedRowID == "local",
+        "local row owns selection and focus while another row's detail is open")
+
+    let refresh = host.toolbar!.items.first { $0.label == "Refresh" }!
+    expect(NSApp.sendAction(refresh.action!, to: refresh.target, from: refresh), "refresh sectioned list")
+    awaitUI("sectioned list reopened with swapped rows") { content.entries[1].row?.id == "local" }
+    expect(table.selectedRow == 1 && content.selectedRows.map(\.id) == ["local"] &&
+        content.focusedRowID == "local" && host.firstResponder === table,
+        "same-list refresh preserves the selected and focused row with another detail open")
+    expect(detail.screen?.route == "/detail", "refresh preserves the open detail")
+}
+
+func checkStaleMoveMenu() throws {
+    func session(_ instance: String, _ rowIDs: [String]) throws -> MacSession {
+        let reply = try decodeReply(#"{"version":1,"screen":{"route":"/reorder","title":"Reorder","list":{"reorderAction":"move","rows":[\#(rowIDs.map { #"{"id":"\#($0)","title":"\#($0)"}"# }.joined(separator: ","))]}}}"#)
+        return MacSession(instance: instance, screen: reply.screen!, editor: nil)
+    }
+
+    let pane = MacPaneController(column: .detail)
+    var emitted: [MacReorderPayload] = []
+    pane.onReorder = { emitted.append($0) }
+    pane.show(try session("original", ["a", "b", "c", "d", "e"]))
+    paneTable(pane).selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+
+    func moveItems() -> [NSMenuItem] {
+        let menu = NSMenu()
+        pane.menuNeedsUpdate(menu)
+        let items = menu.items.filter { $0.title == "Move Up" || $0.title == "Move Down" }
+        expect(items.count == 2 && items.allSatisfy(\.isEnabled), "both directions are enabled in the move menu")
+        return items
+    }
+    func click(_ items: [NSMenuItem]) {
+        for item in items {
+            expect(NSApp.sendAction(item.action!, to: item.target, from: item), "dispatch " + item.title)
+        }
+    }
+
+    let oldItems = moveItems()
+    let refreshedOrder = ["b", "a", "c", "e", "d"]
+    pane.show(try session("original", refreshedOrder))
+    click(oldItems)
+    expect(emitted.isEmpty, "stale move items cannot cross different neighbors")
+
+    let previousInstanceItems = moveItems()
+    pane.show(try session("renewed", refreshedOrder))
+    click(previousInstanceItems)
+    expect(emitted.isEmpty, "move items from an old instance cannot submit an identical move")
+
+    click(moveItems())
+    expect(emitted == [
+        MacReorderPayload(action: "move", rowID: "c", direction: .up, neighborID: "a"),
+        MacReorderPayload(action: "move", rowID: "c", direction: .down, neighborID: "e"),
+    ], "fresh move items emit both displayed neighbor IDs")
+}
+
 func checkListReordering(in dir: URL) throws {
     let initial = try loadFixtureReply("gallery_reorder_initial.json", in: dir)
     let list = initial.screen!.list!

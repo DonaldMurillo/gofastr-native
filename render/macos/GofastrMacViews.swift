@@ -94,7 +94,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     private var instance: String?
     private var selecting = false
 
-    var hasPendingFocus: Bool { pendingFocusRowID != nil }
     private var allowsReorderInteraction: Bool { canInteract?() != false && canSelectRows?() != false }
 
     func expectFocusAfterReload(rowID: String) {
@@ -241,10 +240,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         message.isHidden = false
     }
 
+    func isShowingSameList(as screen: MacScreen) -> Bool {
+        self.screen?.route == screen.route && self.screen?.list != nil && screen.list != nil
+    }
+
     func show(_ session: MacSession) {
         loadViewIfNeeded()
         let screen = session.screen
-        let sameList = self.screen?.route == screen.route && screen.list != nil
+        let sameList = isShowingSameList(as: screen)
         let sameForm = instance == session.instance && form != nil
         let wasPendingFocus = sameList ? pendingFocusRowID : nil
         let hadFocusInTable = sameList && tableHasFocus()
@@ -522,10 +525,18 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     private func triggerReorder(rowID: String, direction: MacReorderDirection) {
-        guard allowsReorderInteraction, let list = screen?.list,
-              let payload = macReorderPayload(in: entries, list: list, rowID: rowID, direction: direction) else { return }
-        focusedRowID = rowID
-        pendingFocusRowID = rowID
+        guard allowsReorderInteraction, let payload = reorderPayload(rowID: rowID, direction: direction) else { return }
+        submitReorder(payload)
+    }
+
+    private func reorderPayload(rowID: String, direction: MacReorderDirection) -> MacReorderPayload? {
+        guard let list = screen?.list else { return nil }
+        return macReorderPayload(in: entries, list: list, rowID: rowID, direction: direction)
+    }
+
+    private func submitReorder(_ payload: MacReorderPayload) {
+        focusedRowID = payload.rowID
+        pendingFocusRowID = payload.rowID
         onReorder?(payload)
     }
 
@@ -534,6 +545,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         guard allowsReorderInteraction, let id = currentFocusedRowID() else { return true }
         triggerReorder(rowID: id, direction: direction)
         return true
+    }
+
+    private struct MenuMove {
+        let instance: String
+        let payload: MacReorderPayload
     }
 
     // The menu names its row by identity, not position: the list can reload
@@ -548,14 +564,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "").representedObject = key
             if !row.rowActions.isEmpty || screen?.list?.reorderAction?.isEmpty == false { menu.addItem(.separator()) }
         }
-        if let list = screen?.list, list.reorderAction?.isEmpty == false, let id = row.id, !id.isEmpty {
+        if let instance, screen?.list?.reorderAction?.isEmpty == false, let id = row.id, !id.isEmpty {
             let interactive = allowsReorderInteraction
-            let up = menu.addItem(withTitle: MacReorderDirection.up.menuTitle, action: #selector(menuMoveUp(_:)), keyEquivalent: "")
-            up.representedObject = id
-            up.isEnabled = interactive && macMoveNeighbor(in: entries, list: list, rowID: id, direction: .up) != nil
-            let down = menu.addItem(withTitle: MacReorderDirection.down.menuTitle, action: #selector(menuMoveDown(_:)), keyEquivalent: "")
-            down.representedObject = id
-            down.isEnabled = interactive && macMoveNeighbor(in: entries, list: list, rowID: id, direction: .down) != nil
+            for direction in [MacReorderDirection.up, .down] {
+                let item = menu.addItem(withTitle: direction.menuTitle, action: #selector(menuMove(_:)), keyEquivalent: "")
+                let payload = reorderPayload(rowID: id, direction: direction)
+                if let payload { item.representedObject = MenuMove(instance: instance, payload: payload) }
+                item.isEnabled = interactive && payload != nil
+            }
             if !row.rowActions.isEmpty { menu.addItem(.separator()) }
         }
         for action in row.rowActions {
@@ -585,14 +601,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         onRowAction?(row, action)
     }
 
-    @objc private func menuMoveUp(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        triggerReorder(rowID: id, direction: .up)
-    }
-
-    @objc private func menuMoveDown(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        triggerReorder(rowID: id, direction: .down)
+    @objc private func menuMove(_ sender: NSMenuItem) {
+        guard allowsReorderInteraction, let move = sender.representedObject as? MenuMove,
+              move.instance == instance,
+              reorderPayload(rowID: move.payload.rowID, direction: move.payload.direction) == move.payload else { return }
+        submitReorder(move.payload)
     }
 }
 
