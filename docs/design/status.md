@@ -248,7 +248,10 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
+announcements, sheets, presentations, `number-field/v1`,
+`secure-text-field/v1`, `slider/v1`, and `progress/v1`, with legacy `hello`
+downgrade in `render/nativeframe` when an older Go runtime rejects any of the
+four additive control capabilities. Alerts and the leave prompt use
 `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
@@ -681,6 +684,50 @@ drop-down's included) still draws as a black square, and the next open
 draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
+
+### Number, secure-text, slider, and progress controls
+
+`render/linux` advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` via purego GTK 4 bindings with zero cgo:
+
+- `number-field/v1` renders as a `GtkEntry` configured with
+  `GTK_INPUT_PURPOSE_DIGITS` for non-negative whole-number bounds and
+  `GTK_INPUT_PURPOSE_NUMBER` for signed or decimal bounds, respecting
+  disabled/read-only states, inline validation errors, and live drafts.
+- `secure-text-field/v1` renders as a masked `GtkEntry`
+  (`GTK_INPUT_PURPOSE_PASSWORD` with private, no-spellcheck, and no-emoji
+  hints) paired with an accessible Show/Hide `GtkToggleButton` (`view-reveal-symbolic`
+  / `view-conceal-symbolic`). It starts masked, disables reveal when disabled
+  or read-only, re-masks on navigation, window hide/deactivation, action
+  submission, and reset, clears the entry buffer on screen leave/close, and
+  keeps values volatile-only outside checkpoints and drafts through
+  `render/nativeframe`.
+- `slider/v1` renders as a horizontal `GtkScale` (`gtk_scale_new_with_range`)
+  paired with a formatted value readout label, deterministically clamping and
+  snapping to exact step increments (ties toward Max), respecting disabled,
+  busy, and modal gating, and emitting exact wire value strings.
+- `progress/v1` renders `Screen.Progress` above the pane content as a
+  non-focusable `GtkProgressBar` with a plain-text label and accessible name,
+  clamped to `[0.0, 1.0]` for determinate progress, pulsing on a GTK timer for
+  indeterminate progress, updating in place without rebuilding the pane, and
+  hidden cleanly when absent.
+
+Portable Go unit and controller tests in `render/linux` and
+`render/nativeframe` verify input-purpose selection, slider clamping/snapping/
+formatting/gating, progress clamping/indeterminate/clearing, secure-field
+visibility/re-masking state transitions, Gallery `/gallery/number`,
+`/gallery/secure-text`, `/gallery/slider`, and `/gallery/progress` screens
+(including on-disk verification that secrets never leak into drafts or
+checkpoints), custom read-only screens, and legacy `hello` downgrade.
+Synthetic `inspect` profiles match renderer declarations and open all four
+Gallery control screens under `gtk`. Cross-compiled `GOOS=linux CGO_ENABLED=0`
+`go vet` and `go test -c` pass.
+
+NOT RUN for Linux GTK 4 form and status controls:
+
+- Live Linux GTK 4 desktop runs (Wayland and X11).
+- Input-method (IBus/Fcitx) composition and on-screen keyboard input.
+- Orca screen-reader accessibility checks.
 
 ### Sectioned lists
 

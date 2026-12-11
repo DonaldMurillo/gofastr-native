@@ -334,7 +334,8 @@ dynamically and is not redistributed.
 | `Tabs` | `GtkStackSidebar` |
 | `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
-| `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
+| `Form` fields | `GtkEntry` (plain text, `number` with `GTK_INPUT_PURPOSE_NUMBER`/`GTK_INPUT_PURPOSE_DIGITS`, and `secure-text` masked by default with an accessible Show/Hide toggle button that re-masks on navigation, window hide/deactivation, action submit and reset, and clears its buffer on leave/close), `GtkTextView`, `GtkSwitch`, `GtkDropDown`, `GtkScale` with snapped step readout for `slider`, a calendar popover for dates, an hour and minute popover for times |
+| `Progress` | `GtkProgressBar` with plain-text label above the screen content, clamped to `[0.0, 1.0]` for determinate progress, pulsing for indeterminate progress, and hidden when absent |
 
 The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
 `dlopen` at startup and binds the functions it calls. Signal handlers
