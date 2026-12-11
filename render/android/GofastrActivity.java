@@ -381,8 +381,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private String routeFrom(Intent intent) {
         if(intent==null) return "";
+        if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return "";
+        if(HomeWidget.OPEN_ACTION.equals(intent.getAction())) return widgetsEnabled() ? HomeWidget.actionRoute(this, intent) : "";
         if(intent.getBooleanExtra("gofastr.reminder", false) || intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
-        if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return widgetsEnabled() ? HomeWidget.actionRoute(intent, urlScheme()) : "";
         if(!Intent.ACTION_VIEW.equals(intent.getAction()))return "";
         android.net.Uri uri=intent.getData();
         if(uri==null) return "";

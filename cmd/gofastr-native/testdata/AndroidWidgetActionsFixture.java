@@ -6,13 +6,11 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.View;
 import android.widget.RemoteViews;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.util.*;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,6 +44,7 @@ public class AndroidWidgetActionsFixture {
         manager.widgetIds = new int[]{7};
 
         check(HomeWidget.available(context), "widget provider should be available when configured");
+        ActivityRouteHarness activity = new ActivityRouteHarness(context, SCHEME, true);
 
         // 1. Publish 1, 2, and 3 actions and verify exact button rendering, hidden slots, and explicit PendingIntents.
         JSONObject oneAction = publishRequest("Summary", "Body text", "/notes", List.of(
@@ -57,7 +56,7 @@ public class AndroidWidgetActionsFixture {
         RemoteViews views1 = manager.lastViews.get(7);
         check(views1 != null && views1.layoutId == LAYOUT_ID, "widget layout not applied");
         check(views1.visibility(ACTIONS_CONTAINER_ID) == View.VISIBLE, "actions container should be visible for 1 action");
-        checkActionSlot(views1, ACTION_1_ID, 1, "new-note", "New note", "/notes/new");
+        checkActionSlot(activity, views1, ACTION_1_ID, 1, "New note", "/notes/new");
         checkSlotHidden(views1, ACTION_2_ID);
         checkSlotHidden(views1, ACTION_3_ID);
 
@@ -68,8 +67,9 @@ public class AndroidWidgetActionsFixture {
         check("completed".equals(performSync(context, twoActions).optString("status")), "publish 2 actions failed");
         RemoteViews views2 = manager.lastViews.get(7);
         check(views2.visibility(ACTIONS_CONTAINER_ID) == View.VISIBLE, "actions container should be visible for 2 actions");
-        checkActionSlot(views2, ACTION_1_ID, 1, "new-note", "New note", "/notes/new");
-        checkActionSlot(views2, ACTION_2_ID, 2, "inbox", "Inbox", "/inbox?filter=unread");
+        checkActionSlot(activity, views2, ACTION_1_ID, 1, "New note", "/notes/new");
+        checkActionSlot(activity, views2, ACTION_2_ID, 2, "Inbox", "/inbox?filter=unread");
+        checkRejected(activity, views1.clicks.get(ACTION_1_ID).intent, "replaced publication");
         checkSlotHidden(views2, ACTION_3_ID);
 
         JSONObject threeActions = publishRequest("Summary", "Three actions", "/notes", List.of(
@@ -80,13 +80,14 @@ public class AndroidWidgetActionsFixture {
         check("completed".equals(performSync(context, threeActions).optString("status")), "publish 3 actions failed");
         RemoteViews views3 = manager.lastViews.get(7);
         check(views3.visibility(ACTIONS_CONTAINER_ID) == View.VISIBLE, "actions container should be visible for 3 actions");
-        checkActionSlot(views3, ACTION_1_ID, 1, "new-note", "New note", "/notes/new");
-        checkActionSlot(views3, ACTION_2_ID, 2, "inbox", "Inbox", "/inbox?filter=unread");
-        checkActionSlot(views3, ACTION_3_ID, 3, "search_1", "Search", "/notes?view=search");
+        checkActionSlot(activity, views3, ACTION_1_ID, 1, "New note", "/notes/new");
+        checkActionSlot(activity, views3, ACTION_2_ID, 2, "Inbox", "/inbox?filter=unread");
+        checkActionSlot(activity, views3, ACTION_3_ID, 3, "Search", "/notes?view=search");
         PendingIntent bodyTap = views3.clicks.get(android.R.id.content);
         check(bodyTap != null && bodyTap.requestCode == 0, "body tap request code should remain 0");
         check(bodyTap.intent.getComponent() != null && bodyTap.intent.getComponent().getPackageName().equals("dev.gofastr.notes"),
             "body tap should use explicit component");
+        checkRoute(activity, bodyTap.intent, "/notes", "widget body deep link");
 
         String savedBeforeInvalid = context.prefs.getString("snapshot", null);
         check(savedBeforeInvalid != null, "valid snapshot should be persisted");
@@ -144,26 +145,22 @@ public class AndroidWidgetActionsFixture {
                 "invalid publish mutated stored widget state");
         }
 
-        // 3. Cold-launch and warm-launch routing via extracted GofastrActivity.routeFrom + HomeWidget.actionRoute.
+        // 3. Only current issued action tokens authorize widget routing in either lifecycle path.
         PendingIntent secondActionPI = views3.clicks.get(ACTION_2_ID);
-        check(secondActionPI != null, "second action PendingIntent missing");
-        check("/inbox?filter=unread".equals(HomeWidget.actionRoute(secondActionPI.intent, SCHEME)),
-            "HomeWidget.actionRoute failed for built PendingIntent");
+        checkRoute(activity, secondActionPI.intent, "/inbox?filter=unread", "action after invalid publishes");
+        ActivityRouteHarness disabledActivity = new ActivityRouteHarness(context, SCHEME, false);
+        checkRejected(disabledActivity, secondActionPI.intent, "action with widgets disabled");
 
-        ActivityRouteHarness activity = new ActivityRouteHarness(SCHEME, true);
-        // Cold launch: onCreate reads routeFrom(getIntent()) into pendingRoute before opening.
-        check("/inbox?filter=unread".equals(activity.coldLaunchRoute(secondActionPI.intent)),
-            "cold launch did not extract validated action route");
-        // Warm launch: onNewIntent reads routeFrom(intent) and delivers to navigate(route).
-        check("/notes/new".equals(activity.warmLaunchRoute(views3.clicks.get(ACTION_1_ID).intent)),
-            "warm launch did not extract validated action route");
-        // Widgets disabled build rejects widget action intents.
-        ActivityRouteHarness disabledActivity = new ActivityRouteHarness(SCHEME, false);
-        check("".equals(disabledActivity.coldLaunchRoute(secondActionPI.intent)),
-            "widgets-disabled activity accepted widget action intent");
-
-        // Untrusted/external intents are rejected by both HomeWidget.actionRoute and ActivityRouteHarness.
         ComponentName component = new ComponentName("dev.gofastr.notes", "dev.gofastr.notes.MainActivity");
+        Uri ordinaryLink = Uri.parse(SCHEME + ":/inbox?filter=unread");
+        checkRoute(activity, new Intent(Intent.ACTION_VIEW, ordinaryLink).setComponent(component),
+            "/inbox?filter=unread", "ordinary deep link");
+        checkRejected(activity, withActionExtra(new Intent(Intent.ACTION_VIEW, ordinaryLink), component, "inbox"),
+            "external marker matching a published action");
+        checkRejected(activity, new Intent(HomeWidget.OPEN_ACTION).setComponent(component), "missing token");
+        checkRejected(activity, new Intent(HomeWidget.OPEN_ACTION, ordinaryLink).setComponent(component), "route supplied as token");
+        checkRejected(activity, new Intent(HomeWidget.OPEN_ACTION, Uri.parse("gofastr-widget-action:00000000-0000-4000-8000-000000000000"))
+            .setComponent(component), "unknown token");
         for (Intent untrusted : List.of(
             withActionExtra(new Intent(Intent.ACTION_VIEW, Uri.parse("https://evil.example/notes")), component, "ext"),
             withActionExtra(new Intent(Intent.ACTION_VIEW, Uri.parse("javascript:alert(1)")), component, "js"),
@@ -176,10 +173,7 @@ public class AndroidWidgetActionsFixture {
             withActionExtra(new Intent(Intent.ACTION_VIEW, Uri.parse(SCHEME + ":/notes")), component, "bad/id"),
             withActionExtra(new Intent(Intent.ACTION_VIEW, Uri.parse(SCHEME + ":/notes")), component, "")
         )) {
-            check("".equals(HomeWidget.actionRoute(untrusted, SCHEME)),
-                "HomeWidget.actionRoute accepted untrusted intent: " + untrusted);
-            check("".equals(activity.warmLaunchRoute(untrusted)),
-                "activity accepted untrusted widget action intent: " + untrusted);
+            checkRejected(activity, untrusted, "malformed legacy marker: " + untrusted);
         }
 
         // 4. Corrupted storage renders empty state with all action buttons hidden and cleared.
@@ -190,9 +184,11 @@ public class AndroidWidgetActionsFixture {
         checkSlotHidden(corruptViews, ACTION_1_ID);
         checkSlotHidden(corruptViews, ACTION_2_ID);
         checkSlotHidden(corruptViews, ACTION_3_ID);
+        checkRejected(activity, secondActionPI.intent, "action with damaged snapshot");
 
         // Re-publish valid actions, then clear and confirm all buttons and stored actions are cleared.
         check("completed".equals(performSync(context, threeActions).optString("status")), "re-publish failed");
+        Intent clearedAction = manager.lastViews.get(7).clicks.get(ACTION_2_ID).intent;
         JSONObject clearResult = performSync(context, JSON.object("operation", "clear"));
         check("completed".equals(clearResult.optString("status")), "clear failed: " + clearResult);
         check(!clearResult.optJSONObject("widget").optBoolean("published"), "clear should report published=false");
@@ -202,25 +198,43 @@ public class AndroidWidgetActionsFixture {
         checkSlotHidden(clearedViews, ACTION_1_ID);
         checkSlotHidden(clearedViews, ACTION_2_ID);
         checkSlotHidden(clearedViews, ACTION_3_ID);
+        checkRejected(activity, clearedAction, "cleared action");
+
+        check("completed".equals(performSync(context, threeActions).optString("status")), "publish after clear failed");
+        RemoteViews republished = manager.lastViews.get(7);
+        checkActionSlot(activity, republished, ACTION_2_ID, 2, "Inbox", "/inbox?filter=unread");
+        checkRejected(activity, clearedAction, "cleared action after identical republish");
+        check(!clearedAction.getData().toString().equals(republished.clicks.get(ACTION_2_ID).intent.getData().toString()),
+            "identical republish must use a different PendingIntent identity");
 
         // 5. GofastrActivity.connect legacy-hello downgrade when older Go runtimes reject widget-actions/v1.
         WidgetConnectHarness.verifyDowngrades();
     }
 
-    private static void checkActionSlot(RemoteViews views, int buttonId, int expectedRequestCode, String expectedId, String expectedLabel, String expectedRoute) {
+    private static void checkActionSlot(ActivityRouteHarness activity, RemoteViews views, int buttonId, int expectedRequestCode, String expectedLabel, String expectedRoute) {
         check(views.visibility(buttonId) == View.VISIBLE, "button " + buttonId + " should be visible");
         check(expectedLabel.equals(views.texts.get(buttonId)), "button " + buttonId + " label mismatch: " + views.texts.get(buttonId));
         check(expectedLabel.equals(views.descriptions.get(buttonId)), "button " + buttonId + " contentDescription mismatch");
         PendingIntent pi = views.clicks.get(buttonId);
         check(pi != null, "button " + buttonId + " missing PendingIntent");
         check(pi.requestCode == expectedRequestCode, "button " + buttonId + " requestCode=" + pi.requestCode + " want=" + expectedRequestCode);
-        int expectedFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        int expectedFlags = PendingIntent.FLAG_IMMUTABLE;
         check(pi.flags == expectedFlags, "button " + buttonId + " flags=" + pi.flags + " want=" + expectedFlags);
         check(pi.intent != null && pi.intent.getComponent() != null, "button " + buttonId + " intent missing explicit component");
         check("dev.gofastr.notes".equals(pi.intent.getComponent().getPackageName()), "button " + buttonId + " wrong package");
-        check(Intent.ACTION_VIEW.equals(pi.intent.getAction()), "button " + buttonId + " wrong intent action");
-        check(expectedId.equals(pi.intent.getStringExtra(HomeWidget.ACTION_ID_EXTRA)), "button " + buttonId + " action ID mismatch");
-        check((SCHEME + ":" + expectedRoute).equals(pi.intent.getData().toString()), "button " + buttonId + " URI mismatch: " + pi.intent.getData());
+        check(HomeWidget.OPEN_ACTION.equals(pi.intent.getAction()), "button " + buttonId + " wrong intent action");
+        checkRoute(activity, pi.intent, expectedRoute, "button " + buttonId);
+    }
+
+    private static void checkRejected(ActivityRouteHarness activity, Intent intent, String description) {
+        checkRoute(activity, intent, "", description);
+    }
+
+    private static void checkRoute(ActivityRouteHarness activity, Intent intent, String expected, String description) {
+        String cold = activity.coldLaunchRoute(intent);
+        String warm = activity.warmLaunchRoute(intent);
+        check(expected.equals(cold) && expected.equals(warm),
+            description + " resolved to cold='" + cold + "', warm='" + warm + "', expected '" + expected + "'");
     }
 
     private static void checkSlotHidden(RemoteViews views, int buttonId) {
