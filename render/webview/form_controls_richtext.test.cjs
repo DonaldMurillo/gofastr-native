@@ -467,7 +467,7 @@ test('progress renders determinate, clamped, and indeterminate states with acces
   const live = await connected(async command => {
     if (command.kind === 'action') { step = 1; return { response: {} }; }
     if (command.kind === 'complete') return { response: {} };
-    if (command.kind === 'open') return { instance: 'inst-2', screen: { progress: { label: 'Files copied', value: step, max: 4 } } };
+    if (command.kind === 'render-screen') return { screen: { progress: { label: 'Files copied', value: step, max: 4 } } };
     return {};
   }, {
     config: { routes: [{ path: '/items', actions: ['advance'] }], progress: { label: 'Files copied', value: 0, max: 4 } },
@@ -543,9 +543,8 @@ test('rich text renders literal text nodes and coalesced bold runs safely, skips
   const live = await connected(async command => {
     if (command.kind === 'action') { revised = true; return { response: {} }; }
     if (command.kind === 'complete') return { response: {} };
-    if (command.kind === 'open') {
+    if (command.kind === 'render-screen') {
       return {
-        instance: 'inst-2',
         screen: { richText: [{ text: 'Saturday', bold: true }, { text: revised ? '\nNoon to 6 p.m.' : '\n10 a.m. to 4 p.m.' }] },
       };
     }
@@ -578,9 +577,9 @@ test('full snapshots hide omitted progress and a change from rich text navigates
   const fixture = await connected(async command => {
     if (command.kind === 'action') { step++; return { response: {} }; }
     if (command.kind === 'complete') return { response: {} };
-    if (command.kind === 'open') {
+    if (command.kind === 'render-screen') {
       const screen = step === 1 ? { richText } : { progress };
-      return { instance: 'fresh-' + step, screen: { route: '/items', title: 'Copy files', ...screen } };
+      return { screen: { route: '/items', title: 'Copy files', ...screen } };
     }
     return {};
   }, {
@@ -598,9 +597,9 @@ test('full snapshots hide omitted progress and a change from rich text navigates
   assert.equal(progressSection.hidden, true);
   assert.equal(richSection.hidden, false);
   await click();
-  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-1');
+  assert.equal(fixture.root.dataset.gfwInstance, 'instance-1');
   assert.equal(fixture.navigations.at(-1)?.[0], '/items');
-  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-2'));
+  assert.equal(fixture.commands.filter(command => command.kind === 'open').length, 1);
   fixture.depart();
 });
 
@@ -646,7 +645,7 @@ test('Back after a download leaves while the file preview refresh is pending', a
         id: 'export-photo', export: { name: 'photo.jpg', mediaType: 'image/jpeg', data: 'aGVsbG8=' },
       } } };
     }
-    if (command.kind === 'open') return new Promise(resolve => { finishRefresh = resolve; });
+    if (command.kind === 'render-screen') return new Promise(resolve => { finishRefresh = resolve; });
     return { response: {} };
   }, {
     config: { route: fileScreen.route, routes: [{ path: '/items/42', actions: ['show'] }, { path: '/items', actions: [] }] },
@@ -668,9 +667,9 @@ test('Back after a download leaves while the file preview refresh is pending', a
   await flush();
   assert.equal(fixture.navigations[0]?.[0], '/items');
 
-  finishRefresh({ instance: 'late-refresh', screen: fileScreen });
+  finishRefresh({ screen: { ...fileScreen, title: 'New title' } });
   await flush();
   assert.equal(fixture.root.dataset.gfwInstance, 'instance-1');
-  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'late-refresh'));
+  assert.deepEqual(fixture.navigations.map(([path]) => path), ['/items']);
   fixture.depart();
 });

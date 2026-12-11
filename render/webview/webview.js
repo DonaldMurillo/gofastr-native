@@ -262,7 +262,7 @@
   }));
 
   const command = async (root, state, kind, extra = {}, options = {}) => {
-    if (!['checkpoint', 'watch', 'render-media'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
+    if (!['checkpoint', 'watch', 'render-media', 'render-screen'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
     const hello = await connect(root);
     return request(root, { kind, connection: hello.connection, instance: state.instance,
       revision: state.revision, values: currentValues(state, kind === 'action'), ...extra }, options);
@@ -325,6 +325,11 @@
     if (screen?.route || screen?.progress || screen?.components?.length) return 'read-only';
   };
 
+  const screenShell = (screen = {}) => {
+    const { progress, richText, images, attachments, components, requires, ...shell } = screen;
+    return JSON.stringify(shell);
+  };
+
   const start = async (root, state) => {
     const hello = await connect(root);
     const reply = await command(root, state, 'open', { route: state.config.route });
@@ -345,6 +350,7 @@
       showRichText(root, state, reply.screen.richText);
     }
     state.contentKind = screenContentKind(reply.screen);
+    state.screenShell = screenShell(reply.screen);
     state.hasEditor = !!reply.screen?.form;
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
@@ -614,22 +620,14 @@
 
   const refreshScreenInPlace = async (root, state, stillCurrent) => {
     if (!stillCurrent()) return;
-    const hello = await connect(root);
-    const reply = await request(root, { kind: 'open', connection: hello.connection, route: state.config.route, values: {} });
-    const discard = () => {
-      if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
-    };
+    const reply = await command(root, state, 'render-screen');
     const kind = screenContentKind(reply.screen);
-    if (!stillCurrent() || reply.error || !reply.instance || !kind) { discard(); return; }
-    if (kind !== state.contentKind) {
-      discard();
+    if (!stillCurrent() || reply.error || !kind) return;
+    // Structural changes need a new page and its matching runtime instance.
+    if (kind !== state.contentKind || screenShell(reply.screen) !== state.screenShell) {
       navigate(root, state, state.config.route, { replace: true, force: true });
       return;
     }
-    const oldInstance = state.instance;
-    state.instance = reply.instance;
-    root.dataset.gfwInstance = reply.instance;
-    state.revision = reply.revision || 0;
     showProgress(root, state, reply.screen.progress);
     showRichText(root, state, reply.screen.richText);
     showImages(root, state, reply.screen.images || []);
@@ -637,7 +635,6 @@
     showComponents(root, state, reply.screen.components || []);
     root.dataset.gfwConfig = JSON.stringify(state.config);
     state.source = root.dataset.gfwConfig;
-    if (oldInstance) void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
   };
 
   const refreshContentAfterResponse = async state => {

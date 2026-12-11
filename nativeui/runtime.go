@@ -347,7 +347,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
-	if command.Kind == "render-media" {
+	if command.Kind == "render-media" || command.Kind == "render-screen" {
 		// Read presentation data without replacing the editor instance,
 		// checkpointing its inputs, or taking ownership of its draft.
 		route, query := session.screen.Route, authorizedQuery(session.screen)
@@ -355,11 +355,19 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		screen, err := runtime.app.Render(ctx, route, query)
 		session.mu.Lock()
 		if session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
-			reply.Error = commandFailure("stale", "This screen changed while its attachments were refreshed.")
+			reply.Error = commandFailure("stale", "This screen changed while it was refreshed.")
 		} else if err != nil {
 			reply.Error = runtime.fail(ctx, err)
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if command.Kind == "render-screen" {
+			// A refresh can discover a new editor without opening it or
+			// exposing its fields before the renderer navigates.
+			if screen.Form != nil {
+				reply.Screen = &Screen{Route: screen.Route, Form: &Form{}}
+			} else {
+				reply.Screen = &screen
+			}
 		} else {
 			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}

@@ -41,6 +41,10 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 				if step >= 4 {
 					screen.Progress = &progress
 				}
+				if step >= 5 {
+					screen.Text = "Files ready."
+					screen.Actions = nil
+				}
 			}
 			return screen, nil
 		}},
@@ -88,6 +92,9 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 			click(), poll(progressHidden+` && document.querySelector('.gfw-text')?.textContent === 'Copy complete.' &&
 				document.querySelector('[data-gfw-instance]')`),
 			click(), poll(progressVisible),
+			click(), poll(`document.querySelector('.gfw-text')?.textContent === 'Files ready.' &&
+				!document.querySelector('button[form="gfw-form"][value="advance"]') &&
+				document.querySelector('[data-gfw-instance]')`),
 		)
 	})
 	t.Run("editor", func(t *testing.T) {
