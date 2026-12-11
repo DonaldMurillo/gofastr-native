@@ -67,9 +67,11 @@ final class MobileForegroundCoordinator {
 
     @discardableResult
     func show(_ model: MobileServiceRequest, identifier: String, from source: UIViewController,
+              admittedAction: Bool = false,
+              isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
-        return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus, openRoute: openRoute, respond: respond), focus: focus)
+        return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus, admittedAction: admittedAction, isForegroundActive: isForegroundActive, openRoute: openRoute, respond: respond), focus: focus)
     }
 
     func finish(_ identifier: String, restoreFocus: Bool = true, preserveFocus: Bool = false, completion: @escaping () -> Void) {
@@ -94,13 +96,15 @@ final class MobileServiceTask: MobileForegroundTask {
     private var reported = false
 
     init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
+         admittedAction: Bool = false,
+         isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
          openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) {
         self.model = model
         self.identifier = identifier
         self.source = source
         self.focus = focus
         self.respond = respond
-        runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true)
+        runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: admittedAction, isForegroundActive: isForegroundActive)
     }
 
     func show() {

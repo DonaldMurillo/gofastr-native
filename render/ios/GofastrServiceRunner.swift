@@ -10,6 +10,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private weak var presenter: UIViewController?
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
+    private let admittedAction: Bool
+    private let isForegroundActive: () -> Bool
     private let queue = DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
@@ -38,16 +40,24 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.init(presenter: presenter, openRoute: openRoute, nativeServices: false)
     }
 
-    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool) {
+    init(
+        presenter: UIViewController,
+        openRoute: @escaping (String) -> Bool,
+        nativeServices: Bool,
+        admittedAction: Bool = false,
+        isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active }
+    ) {
         self.presenter = presenter
         self.openRoute = openRoute
         self.nativeServices = nativeServices
+        self.admittedAction = admittedAction
+        self.isForegroundActive = isForegroundActive
         super.init()
         MobileNotificationRouter.shared.install(openRoute)
     }
 
     static func nativeCapabilities() -> [String: String] {
-        capabilities().merging(["open-url/v1": "available", "ar/v1": "available"]) { _, native in native }
+        capabilities().merging(["open-url/v1": "available", "ar/v1": "available", "store-review/v1": "available"]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
 
@@ -102,7 +112,9 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             DispatchQueue.main.async {
                 guard self.settlement.active == token else { return }
                 switch decoded {
-                case .failure(let error): self.finish(token, MobileServiceResult(status: "failed", message: error.localizedDescription))
+                case .failure(let error):
+                    let status = (error as? MobileServiceFailure) == .unsupported ? "unsupported" : "failed"
+                    self.finish(token, MobileServiceResult(status: status, message: error.localizedDescription))
                 case .success(let request): self.execute(request, token: token)
                 }
             }
@@ -135,8 +147,20 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.storeReview != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
+            return
+        }
+        if let storeReview = request.storeReview {
+            MobileStoreReviewCoordinator.perform(
+                storeReview,
+                nativeServices: nativeServices,
+                admittedAction: admittedAction,
+                isForegroundActive: isForegroundActive(),
+                provider: GofastrStoreReviewProvider(presenter: presenter)
+            ) { [weak self] result in
+                self?.finish(token, result)
+            }
             return
         }
         if let ar = request.ar { performAR(ar, token: token); return }

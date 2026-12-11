@@ -25,6 +25,35 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## UIKit store review handoff
+
+Native iOS UIKit screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). UIKit advertises `store-review/v1` as
+`available` with `["request"]` (with selective legacy `hello` downgrade for
+older Go runtimes), while iOS WebView hosts omit it and refuse requests as
+`unsupported`. Admission requires a direct, non-committing screen action
+(`Commit: false`) and refuses continuations and file drops. On the main
+thread, `GofastrStoreReview.swift` calls
+`SKStoreReviewController.requestReview(in: windowScene)` only when the action
+is admitted, the app is active in the foreground, and a `foregroundActive`
+`UIWindowScene` is attached; otherwise it settles as `cancelled` without
+calling StoreKit. A completed outcome reports `{ "handedOff": true }`, which
+confirms only that iOS accepted the handoff and never proves prompt display
+or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action, continuation and file-drop
+refusal, UIKit admission and unsupported/fallback gating, extra-field
+rejection, and settlement/replay. Executable Swift checks cover `hello`
+advertisement and selective legacy downgrade, admitted foreground handoff
+round-tripping through Go's validator, unadmitted/background/missing-scene
+cancellation with zero StoreKit calls, unknown-operation refusal, and WebView
+refusal. Optimized iOS Simulator library compilation and linking (including
+`StoreKit`) passed, and inspect profiles match renderer declarations.
+Interactive iOS Simulator runs, physical iOS device / TestFlight / App Store
+review prompt presentation, and VoiceOver checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

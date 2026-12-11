@@ -167,6 +167,7 @@ final class MobileHost {
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
     var active = true
+    var foregroundGeneration = 0
     private let commandSequencer = MobileCommandSequencer()
     private let workers: OperationQueue = {
         let workers = OperationQueue()
@@ -267,9 +268,6 @@ final class MobileHost {
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
-        var legacyCapabilities = capabilities
-        legacyCapabilities.removeValue(forKey: "lifecycle/v1")
-        let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
         let accept: (Result<MobileReply, Error>) -> Void = { result in
             if case .success(let reply) = result {
                 self.connection = reply.connection ?? ""
@@ -286,17 +284,32 @@ final class MobileHost {
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
+        operations["store-review/v1"] = ["request"]
+        let initial = MobileHelloPayload(capabilities: capabilities, operations: operations)
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
-            // Older Go runtimes reject the extra field before opening a connection.
-            if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
-                self.command(["kind": "hello", "hello": legacyHello], completion: accept)
-            } else if case .success(let reply) = result, reply.error?.message == "nativeui: invalid capability \"lifecycle/v1\"" {
-                let legacy = legacyHello.merging(["operations": operations]) { _, details in details }
-                self.command(["kind": "hello", "hello": legacy], completion: accept)
-            } else {
-                accept(result)
+            self.finishHello(initial, result: result, completion: accept)
+        }
+    }
+
+    private func finishHello(_ hello: MobileHelloPayload, result: Result<MobileReply, Error>, completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        let errorDescription: String?
+        let replyErrorMessage: String?
+        switch result {
+        case .failure(let error):
+            errorDescription = error.localizedDescription
+            replyErrorMessage = nil
+        case .success(let reply):
+            errorDescription = nil
+            replyErrorMessage = reply.error?.message
+        }
+        // Older Go runtimes reject unknown capabilities or the operations field before opening a connection.
+        if let fallback = hello.downgraded(errorDescription: errorDescription, replyErrorMessage: replyErrorMessage) {
+            command(["kind": "hello", "hello": fallback.wire()]) { next in
+                self.finishHello(fallback, result: next, completion: completion)
             }
+        } else {
+            completion(result)
         }
     }
 
@@ -517,6 +530,7 @@ public final class GofastrNativeRenderer {
             privacyCover = cover
         }
         host.active = false
+        host.foregroundGeneration += 1
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
@@ -648,6 +662,7 @@ public final class GofastrNativeRenderer {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.stop() }; return }
         stopped = true
         host.active = false
+        host.foregroundGeneration += 1
         retainedScreens.forEach { $0.suspendReads() }
         expireCheckpoints()
         host.foreground.cancel()
@@ -1942,6 +1957,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if instance != nil {
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
+            let actionGeneration = host.foregroundGeneration
             send("action", extra: ["requestId": request, "action": action]) { [weak self] result in
                 guard let self else { return }
                 if case .success(let reply) = result, let error = reply.error, reply.response == nil {
@@ -1951,7 +1967,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.report(error, editor: reply.editor)
                     return
                 }
-                self.complete(request)
+                self.complete(request, actionGeneration: actionGeneration)
             }
             return
         }
@@ -2074,7 +2090,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1) {
+    private func complete(_ request: String, foregroundID: String? = nil, actionGeneration: Int? = nil, remainingReads: Int = 1) {
         checkpointDeferral.begin()
         send("complete", extra: ["requestId": request]) { [weak self] result in
             guard let self else { return }
@@ -2095,7 +2111,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                     return
                 }
-                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1)
+                self.complete(request, foregroundID: foregroundID, actionGeneration: actionGeneration, remainingReads: remainingReads - 1)
                 return
             }
             self.editor = reply.editor
@@ -2126,7 +2142,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.updateBack()
                 self.host.navigationChanged?()
                 DispatchQueue.main.async { MobileNotificationRouter.shared.flush() }
-                self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId, fileID: reply.fileId, serviceID: reply.serviceId)
+                let admittedAction = foregroundID == nil
+                    && actionGeneration != nil
+                    && actionGeneration == self.host.foregroundGeneration
+                    && self.host.active
+                    && self.liveVisible
+                    && !self.privacyRevoked
+                    && self.viewIfLoaded?.window != nil
+                    && (self.navigationController == nil || self.navigationController?.topViewController === self)
+                self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId, fileID: reply.fileId, serviceID: reply.serviceId, admittedAction: admittedAction, actionGeneration: actionGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if self.screen.list != nil { self.refresh() }
@@ -2142,7 +2166,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         send("ack", extra: ["requestId": request, "receipt": ["id": identifier, "capability": capability, "status": outcome]]) { _ in }
     }
 
-    private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil, fileID: String? = nil, serviceID: String? = nil) {
+    private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil, fileID: String? = nil, serviceID: String? = nil, admittedAction: Bool = false, actionGeneration: Int? = nil) {
         if let unsupported = response.unsupportedFailure(legacy: instance == nil || host.backend.command == nil) {
             report(unsupported)
             return
@@ -2200,7 +2224,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard observedServices.insert(serviceID).inserted else { return }
             cancelWatch()
             setBusy(true)
-            if !host.foreground.show(service, identifier: serviceID, from: self, openRoute: { [weak host] route in
+            if !host.foreground.show(service, identifier: serviceID, from: self, admittedAction: admittedAction, isForegroundActive: { [weak self] in
+                guard let self, let actionGeneration else { return false }
+                return self.host.active
+                    && self.host.foregroundGeneration == actionGeneration
+                    && self.liveVisible
+                    && !self.privacyRevoked
+                    && self.viewIfLoaded?.window != nil
+                    && (self.navigationController == nil || self.navigationController?.topViewController === self)
+                    && UIApplication.shared.applicationState == .active
+            }, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
             }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result) }) {
                 serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."))
