@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android builds with `--widgets --url-scheme` advertise
+  `widget-actions/v1` alongside `widgets/v1` so a `widgets.Snapshot` can include
+  up to three interactive `widgets.Action` buttons (`MaxActions = 3`), each
+  bound to an explicit-component `PendingIntent` carrying a validated,
+  registered local route through the guarded cold- and warm-launch route entry.
+  Plain snapshots without actions continue to require only `widgets/v1`.
+  Interactive widget actions are not yet implemented on iOS, desktop, or
+  WebView. See [home-screen widgets](docs/widgets.md).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network

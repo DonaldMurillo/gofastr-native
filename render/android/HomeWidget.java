@@ -15,11 +15,14 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
 import android.widget.RemoteViews;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +33,16 @@ public final class HomeWidget extends AppWidgetProvider {
     private static final String STORE = "gofastr.widget";
     private static final String SNAPSHOT = "snapshot";
     public static final String SCHEME_METADATA = "dev.gofastr.nativeui.widgetScheme";
+    public static final String ACTIONS_CAPABILITY = "widget-actions/v1";
+    public static final String ACTION_ID_EXTRA = "gofastr.widget.actionId";
+    static final int MAX_ACTIONS = 3;
+    private static final int ACTION_REQUEST_CODE_BASE = 1;
+    private static final String ACTIONS_CONTAINER_ID = "gofastr_widget_actions";
+    private static final String[] ACTION_BUTTON_IDS = new String[]{
+        "gofastr_widget_action_1",
+        "gofastr_widget_action_2",
+        "gofastr_widget_action_3"
+    };
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static SharedPreferences store(Context context) { return context.getSharedPreferences(STORE, Context.MODE_PRIVATE); }
 
@@ -37,7 +50,7 @@ public final class HomeWidget extends AppWidgetProvider {
         try {
             ApplicationInfo info = context.getPackageManager().getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA);
             String scheme = info.metaData == null ? "" : info.metaData.getString(SCHEME_METADATA, "");
-            if (!scheme.matches("[a-z][a-z0-9+.-]{0,63}")) return false;
+            if (!validScheme(scheme)) return false;
             context.getPackageManager().getReceiverInfo(new ComponentName(context, HomeWidget.class), 0);
             return true;
         } catch (Exception failure) { return false; }
@@ -86,18 +99,66 @@ public final class HomeWidget extends AppWidgetProvider {
 
     static void validate(JSONObject snapshot) throws Exception {
         if (snapshot == null || snapshot.toString().getBytes(StandardCharsets.UTF_8).length > 16384) throw new IllegalArgumentException("Missing or large widget snapshot");
-        String title = snapshot.getString("title"), text = snapshot.optString("text", ""), route = snapshot.getString("route");
+        String title = requireString(snapshot, "title");
+        String text = optionalString(snapshot, "text");
+        String route = requireString(snapshot, "route");
         if (title.isEmpty() || !text(title, 200, false) || !text(text, 2048, true) || !localRoute(route)) throw new IllegalArgumentException("Invalid widget content");
         JSONArray items = snapshot.optJSONArray("items");
         if (snapshot.has("items") && !snapshot.isNull("items") && items == null) throw new IllegalArgumentException("Invalid widget items");
-        if (items == null) return;
-        if (items.length() > 4) throw new IllegalArgumentException("Too many widget items");
-        Set<String> identifiers = new HashSet<>();
-        for (int index = 0; index < items.length(); index++) {
-            JSONObject item = items.getJSONObject(index);
-            String id = item.getString("id"), name = item.getString("title");
-            if (!id.matches("[A-Za-z0-9._:-]{1,64}") || !identifiers.add(id) || name.isEmpty() || !text(name, 200, false) || !text(item.optString("subtitle", ""), 512, true)) throw new IllegalArgumentException("Invalid widget item");
+        if (items != null) {
+            if (items.length() > 4) throw new IllegalArgumentException("Too many widget items");
+            Set<String> identifiers = new HashSet<>();
+            for (int index = 0; index < items.length(); index++) {
+                JSONObject item = items.getJSONObject(index);
+                String id = requireString(item, "id"), name = requireString(item, "title"), subtitle = optionalString(item, "subtitle");
+                if (!validToken(id) || !identifiers.add(id) || name.isEmpty() || !text(name, 200, false) || !text(subtitle, 512, true)) throw new IllegalArgumentException("Invalid widget item");
+            }
         }
+        JSONArray actions = snapshot.optJSONArray("actions");
+        if (snapshot.has("actions") && !snapshot.isNull("actions") && actions == null) throw new IllegalArgumentException("Invalid widget actions");
+        if (actions != null) {
+            if (actions.length() > MAX_ACTIONS) throw new IllegalArgumentException("Too many widget actions");
+            Set<String> actionIds = new HashSet<>();
+            for (int index = 0; index < actions.length(); index++) {
+                JSONObject action = actions.getJSONObject(index);
+                String id = requireString(action, "id");
+                String label = requireString(action, "label");
+                String actionRoute = requireString(action, "route");
+                if (!validToken(id) || !actionIds.add(id) || isBlank(label) || !text(label, 64, false) || !localRoute(actionRoute)) {
+                    throw new IllegalArgumentException("Invalid widget action");
+                }
+            }
+        }
+    }
+
+    private static String requireString(JSONObject object, String key) {
+        Object value = object == null ? null : object.opt(key);
+        if (!(value instanceof String)) throw new IllegalArgumentException("Missing widget string " + key);
+        return (String) value;
+    }
+
+    private static String optionalString(JSONObject object, String key) {
+        if (object == null || !object.has(key) || object.isNull(key)) return "";
+        Object value = object.opt(key);
+        if (!(value instanceof String)) throw new IllegalArgumentException("Invalid widget string " + key);
+        return (String) value;
+    }
+
+    private static boolean validScheme(String scheme) {
+        return scheme != null && scheme.matches("[a-z][a-z0-9+.-]{0,63}");
+    }
+
+    private static boolean validToken(String value) {
+        return value != null && value.matches("[A-Za-z0-9._:-]{1,64}");
+    }
+
+    private static boolean isBlank(String value) {
+        if (value == null || value.isEmpty()) return true;
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (!Character.isWhitespace(character) && !Character.isSpaceChar(character)) return false;
+        }
+        return true;
     }
 
     private static boolean text(String value, int maximum, boolean multiline) {
@@ -122,6 +183,49 @@ public final class HomeWidget extends AppWidgetProvider {
             for (String segment : path.split("/", -1)) if (segment.equals(".") || segment.equals("..")) return false;
             return true;
         } catch (Exception failure) { return false; }
+    }
+
+    static Intent actionIntent(Intent baseLaunch, String scheme, String actionId, String actionRoute) {
+        if (baseLaunch == null || !validScheme(scheme) || !validToken(actionId) || !localRoute(actionRoute)) return null;
+        ComponentName component = baseLaunch.getComponent();
+        if (component == null) return null;
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(scheme + ":" + actionRoute));
+        intent.setComponent(component);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        intent.putExtra(ACTION_ID_EXTRA, actionId);
+        return intent;
+    }
+
+    /** Extracts and re-validates a local route from a widget action intent. */
+    static String actionRoute(Intent intent, String expectedScheme) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !validScheme(expectedScheme)) return "";
+        if (!validToken(intent.getStringExtra(ACTION_ID_EXTRA))) return "";
+        Uri uri = intent.getData();
+        if (uri == null || !expectedScheme.equals(uri.getScheme()) || uri.getAuthority() != null || uri.getFragment() != null) return "";
+        String path = uri.getEncodedPath();
+        if (path == null || !path.startsWith("/")) return "";
+        String route = path;
+        String query = uri.getEncodedQuery();
+        if (query != null) route += "?" + query;
+        return localRoute(route) ? route : "";
+    }
+
+    private static List<JSONObject> validatedActions(JSONObject snapshot) {
+        List<JSONObject> result = new ArrayList<>();
+        if (snapshot == null) return result;
+        JSONArray actions = snapshot.optJSONArray("actions");
+        if (actions == null || actions.length() > MAX_ACTIONS) return result;
+        Set<String> ids = new HashSet<>();
+        for (int index = 0; index < actions.length(); index++) {
+            JSONObject action = actions.optJSONObject(index);
+            if (action == null) return new ArrayList<>();
+            Object rawId = action.opt("id"), rawLabel = action.opt("label"), rawRoute = action.opt("route");
+            if (!(rawId instanceof String) || !(rawLabel instanceof String) || !(rawRoute instanceof String)) return new ArrayList<>();
+            String id = (String) rawId, label = (String) rawLabel, actionRoute = (String) rawRoute;
+            if (!validToken(id) || !ids.add(id) || isBlank(label) || !text(label, 64, false) || !localRoute(actionRoute)) return new ArrayList<>();
+            result.add(action);
+        }
+        return result;
     }
 
     private static void updateAll(Context context) {
@@ -149,6 +253,7 @@ public final class HomeWidget extends AppWidgetProvider {
             }
             summary = body.toString();
         }
+        List<JSONObject> actions = validatedActions(snapshot);
         int layout=context.getResources().getIdentifier("gofastr_widget", "layout", context.getPackageName());
         if(layout==0)throw new IllegalStateException("Widget layout was not packaged");
         RemoteViews views = new RemoteViews(context.getPackageName(), layout);
@@ -157,27 +262,67 @@ public final class HomeWidget extends AppWidgetProvider {
         views.setInt(android.R.id.text1, "setMaxLines", 1);
         views.setBoolean(android.R.id.text2, "setSingleLine", false);
         int height = manager.getAppWidgetOptions(identifier).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110);
-        views.setInt(android.R.id.text2, "setMaxLines", Math.max(2, Math.min(12, (height - 35) / 18)));
+        int reserved = actions.isEmpty() ? 35 : 88;
+        views.setInt(android.R.id.text2, "setMaxLines", Math.max(actions.isEmpty() ? 2 : 1, Math.min(12, (height - reserved) / 18)));
         boolean dark = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         for (int id : new int[]{android.R.id.text1, android.R.id.text2}) {
             views.setTextColor(id, dark ? Color.WHITE : Color.BLACK);
             views.setInt(id, "setBackgroundColor", dark ? Color.rgb(32, 33, 36) : Color.WHITE);
         }
         views.setInt(android.R.id.content, "setBackgroundColor", dark ? Color.rgb(32, 33, 36) : Color.WHITE);
+        String scheme = "";
+        Intent baseLaunch = null;
         try {
             ApplicationInfo info = context.getPackageManager().getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA);
-            String scheme = info.metaData == null ? "" : info.metaData.getString(SCHEME_METADATA, "");
-            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-            if (launch != null && scheme.matches("[a-z][a-z0-9+.-]{0,63}")) {
-                launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                if (snapshot == null) launch.setAction(Intent.ACTION_MAIN).setData(null);
-                else launch.setAction(Intent.ACTION_VIEW).setData(Uri.parse(scheme + ":" + route));
-                PendingIntent tap = PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            scheme = info.metaData == null ? "" : info.metaData.getString(SCHEME_METADATA, "");
+            baseLaunch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            if (baseLaunch != null && validScheme(scheme)) {
+                Intent tapIntent = new Intent(baseLaunch);
+                tapIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                if (snapshot == null) tapIntent.setAction(Intent.ACTION_MAIN).setData(null);
+                else tapIntent.setAction(Intent.ACTION_VIEW).setData(Uri.parse(scheme + ":" + route));
+                PendingIntent tap = PendingIntent.getActivity(context, 0, tapIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 views.setOnClickPendingIntent(android.R.id.text1, tap);
                 views.setOnClickPendingIntent(android.R.id.text2, tap);
                 views.setOnClickPendingIntent(android.R.id.content, tap);
             }
         } catch (Exception ignored) { /* The visible snapshot remains useful without an app launch target. */ }
+        int actionsContainer = context.getResources().getIdentifier(ACTIONS_CONTAINER_ID, "id", context.getPackageName());
+        int visibleActions = 0;
+        for (int index = 0; index < MAX_ACTIONS; index++) {
+            int buttonId = context.getResources().getIdentifier(ACTION_BUTTON_IDS[index], "id", context.getPackageName());
+            if (buttonId == 0) continue;
+            Intent actionLaunch = null;
+            String label = "";
+            if (index < actions.size()) {
+                JSONObject action = actions.get(index);
+                label = action.optString("label", "");
+                actionLaunch = actionIntent(baseLaunch, scheme, action.optString("id", ""), action.optString("route", ""));
+            }
+            if (actionLaunch != null && !isBlank(label)) {
+                PendingIntent actionTap = PendingIntent.getActivity(
+                    context,
+                    ACTION_REQUEST_CODE_BASE + index,
+                    actionLaunch,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+                views.setViewVisibility(buttonId, View.VISIBLE);
+                views.setTextViewText(buttonId, label);
+                views.setTextColor(buttonId, dark ? Color.WHITE : Color.BLACK);
+                views.setInt(buttonId, "setBackgroundColor", dark ? Color.rgb(53, 54, 58) : Color.rgb(236, 238, 241));
+                views.setContentDescription(buttonId, label);
+                views.setOnClickPendingIntent(buttonId, actionTap);
+                visibleActions++;
+            } else {
+                views.setViewVisibility(buttonId, View.GONE);
+                views.setTextViewText(buttonId, "");
+                views.setContentDescription(buttonId, "");
+                views.setOnClickPendingIntent(buttonId, null);
+            }
+        }
+        if (actionsContainer != 0) {
+            views.setViewVisibility(actionsContainer, visibleActions > 0 ? View.VISIBLE : View.GONE);
+        }
         manager.updateAppWidget(identifier, views);
     }
 
