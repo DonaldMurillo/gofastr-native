@@ -46,6 +46,31 @@ legacy-hello fallback in `GofastrActivity.connect`. The native Android renderer
 compiled against the Android SDK and generated Go bindings. Physical Android NFC
 hardware, Android emulator runtime, and TalkBack checks are **NOT RUN**.
 
+## Android multi-page document scanning
+
+Native Android builds can opt into multi-page camera
+[document scanning](../android.md#document-scanning) with
+`--android-document-scan` when camera access is enabled. The renderer
+advertises `scan-document` alongside `stream` under `files/v1` when an
+installed camera activity resolves `ACTION_IMAGE_CAPTURE` without requesting
+camera permission during discovery. Each scan captures 1 to 8 pages through
+private `TransferProvider` URIs, normalizes EXIF orientation and strips source
+metadata, writes a multi-page PDF via `android.graphics.pdf.PdfDocument`, and
+streams it back to Go as a bounded `files.Handle` (`scan.pdf`,
+`application/pdf`, up to 16 MiB).
+
+Go checks cover `device/files.DocumentScan` bounds and metadata validation,
+`nativeui` capability/operation negotiation, explicit-action admission, PDF
+header and byte-limit validation, settlement outcomes, protected-screen lock
+revocation, CLI flag gating, and the Gallery demo. Controlled JVM fixtures
+exercise `DocumentScan.java`, `DocumentScanPdf.java`, `Bounded.java`,
+`Services.files` dispatch, and `GofastrActivity.connect` legacy-hello
+compatibility, including permission prompts, multi-page capture, chunked PDF
+streaming, swallowed write errors, pause, Back cancellation, owner loss, and
+disposal. The native Android renderer compiles against the Android SDK and
+generated Go bindings. Android emulator runtime and service smoke, physical
+camera capture, device PDF rendering, and TalkBack checks are **NOT RUN**.
+
 ## Android app settings
 
 An explicit Go screen action can open the host app's system details page.
@@ -810,6 +835,20 @@ HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
+
+Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+operation when Windows COM is available (no `observe` subscription). Each
+snapshot queries the Windows Network List Manager (`INetworkListManager` and
+`INetworkCostManager`) and the default-route interface (`GetBestInterfaceEx`
+and `GetIfEntry2Ex`) off the window thread with a 5-second timeout and settles
+once on the controller's thread without disturbing an open editor draft.
+Portable tests cover raw flag and transport mapping, timeout and error
+forwarding, `nativeui` admission, `nativeframe` settlement, late answers after
+close, lost-settlement recovery, and GPU screen dispatch. Windows tests read
+live snapshots from the local Windows Network List Manager (including from an
+STA thread) and exercised the hidden Win32 window fixture. Manual Wi-Fi or
+Ethernet toggling, metered network checks, and accessibility checks for Windows
+network status: **NOT RUN**. See [network status](../network-status.md).
 
 Win32 and Windows GPU also advertise `read-image` and `write-image` for
 `clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
@@ -2004,6 +2043,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   of the open draft. Live clipboard access, browser handoff, hardware
   acceptance and screen-reader checks for these actions: NOT RUN. The
   macOS and Linux GPU hosts leave these typed operations unavailable.
+- On Windows, the GPU window also advertises `network/v1` (`status`) through
+  the same Network List Manager adapter as Win32; portable GPU screen tests
+  checked discovery, connected, disconnected, failure, draft preservation, and
+  shutdown teardown. Manual Wi-Fi or Ethernet toggling, metered networks, and
+  accessibility checks: **NOT RUN**. macOS and Linux GPU hosts leave
+  `network/v1` unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and
