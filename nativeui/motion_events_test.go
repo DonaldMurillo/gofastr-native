@@ -254,29 +254,78 @@ func TestMotionEventsCompassAndBarometerDeliveryValidationAndTeardown(t *testing
 		}
 		requireMotionError(t, send(cSample), "stale")
 
-		// Backgrounding discards pending barometer sample and invalidates lease; resume issues a fresh lease.
+		// Re-subscribing compass keeps both sensors active through background, owner loss, and Close.
+		pending = wait(baroOnly.Generation)
+		c2, stopCompass2 := events.SubscribeCompass()
+		bothAgain := requireMotionWatch(t, needInterestReply(t, pending, "second compass subscription"))
+		if bothAgain.Compass == 0 || bothAgain.Compass == both.Compass || bothAgain.Barometer != baroOnly.Barometer {
+			t.Fatalf("expected fresh compass lease alongside barometer: %+v", bothAgain)
+		}
+		cSample.EventGeneration = bothAgain.Compass
+		heading.TimestampNanos++
+		heading.Degrees = 45.25
 		pressure.TimestampNanos++
 		pressure.Hectopascals = 1005.5
+		requireMotionError(t, send(cSample), "")
 		requireMotionError(t, send(bSample), "")
+
+		// Backgrounding clears both leases and discards pending samples on both streams.
 		send(Command{Kind: "lifecycle", Lifecycle: Background})
+		noEvent(t, c2)
 		noEvent(t, b)
+		bgWatch := requireMotionWatch(t, send(interest))
+		if bgWatch.Compass != 0 || bgWatch.Barometer != 0 {
+			t.Fatalf("background kept active motion leases: %+v", bgWatch)
+		}
+		requireMotionError(t, send(cSample), "stale")
 		requireMotionError(t, send(bSample), "stale")
+
+		// Resuming issues fresh leases for both compass and barometer.
 		send(foreground)
 		resumed := requireMotionWatch(t, send(interest))
-		if resumed.Barometer == 0 || resumed.Barometer == baroOnly.Barometer || resumed.Compass != 0 {
-			t.Fatalf("resume failed to issue a fresh barometer lease: %+v", resumed)
+		if resumed.Compass == 0 || resumed.Compass == bothAgain.Compass || resumed.Barometer == 0 || resumed.Barometer == baroOnly.Barometer {
+			t.Fatalf("resume failed to issue fresh compass and barometer leases: %+v", resumed)
 		}
+		requireMotionError(t, send(cSample), "stale")
 		requireMotionError(t, send(bSample), "stale")
+		cSample.EventGeneration = resumed.Compass
 		bSample.EventGeneration = resumed.Barometer
+		heading.TimestampNanos++
 		pressure.TimestampNanos++
+		requireMotionError(t, send(cSample), "")
 		requireMotionError(t, send(bSample), "")
+		needEvent(t, c2, heading)
 		needEvent(t, b, pressure)
 
-		// events.Close closes remaining subscriptions and expires waiting polls.
+		// Connection loss (events-close) expires waiting polls and discards pending samples on both streams.
+		heading.TimestampNanos++
+		heading.Degrees = 90.0
+		pressure.TimestampNanos++
+		pressure.Hectopascals = 1008.75
 		pending = wait(resumed.Generation)
+		requireMotionError(t, send(cSample), "")
+		requireMotionError(t, send(bSample), "")
+		requireMotionError(t, send(Command{Kind: "events-close"}), "")
+		needExpiredInterest(t, pending)
+		noEvent(t, c2)
+		noEvent(t, b)
+		requireMotionError(t, send(cSample), "expired")
+		requireMotionError(t, send(bSample), "expired")
+
+		// events.Close closes remaining compass and barometer subscriptions and expires waiting polls.
+		newOwner := motionHello(t, runtime, motion.Compass, motion.Barometer)
+		send = func(command Command) Reply { return sendAppEvent(runtime, newOwner.Connection, command) }
+		send(foreground)
+		reconnected := requireMotionWatch(t, send(interest))
+		if reconnected.Compass == 0 || reconnected.Barometer == 0 {
+			t.Fatalf("new owner failed to acquire compass and barometer leases: %+v", reconnected)
+		}
+		pending = wait(reconnected.Generation)
 		events.Close()
 		needExpiredInterest(t, pending)
+		closedEvents(t, c2)
 		closedEvents(t, b)
+		stopCompass2()
 		stopBaro()
 	})
 }
