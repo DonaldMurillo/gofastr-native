@@ -632,3 +632,45 @@ test('progress can appear and disappear on an open editor without replacing its 
   assert.equal(fixture.root.dataset.gfwInstance, instance);
   fixture.depart();
 });
+
+test('Back after a download leaves while the file preview refresh is pending', async () => {
+  const fileScreen = {
+    route: '/items/42', title: 'Photo', filePreview: { file: { name: 'photo.jpg', mediaType: 'image/jpeg' } },
+  };
+  let actionId;
+  let finishRefresh;
+  const fixture = await connected(async command => {
+    if (command.kind === 'action') actionId = command.requestId;
+    if (command.kind === 'complete' && command.requestId === actionId) {
+      return { fileId: 'export-issued', response: { files: {
+        id: 'export-photo', export: { name: 'photo.jpg', mediaType: 'image/jpeg', data: 'aGVsbG8=' },
+      } } };
+    }
+    if (command.kind === 'open') return new Promise(resolve => { finishRefresh = resolve; });
+    return { response: {} };
+  }, {
+    config: { route: fileScreen.route, routes: [{ path: '/items/42', actions: ['show'] }, { path: '/items', actions: [] }] },
+    openScreen: fileScreen,
+    beforeRuntime(f) { f.form.replaceChildren(); },
+  });
+
+  await fixture.launch();
+  fixture.root.querySelector('[data-gfw-file-download]').click();
+  await flush();
+  assert.equal(fixture.root.querySelector('[data-gfw-file]'), null);
+  assert.equal(typeof finishRefresh, 'function');
+
+  const back = fixture.document.createElement('a');
+  back.setAttribute('href', '/items');
+  back.setAttribute('class', 'gfm-back');
+  fixture.screen.append(back);
+  back.click();
+  await flush();
+  assert.equal(fixture.navigations[0]?.[0], '/items');
+
+  finishRefresh({ instance: 'late-refresh', screen: fileScreen });
+  await flush();
+  assert.equal(fixture.root.dataset.gfwInstance, 'instance-1');
+  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'late-refresh'));
+  fixture.depart();
+});
