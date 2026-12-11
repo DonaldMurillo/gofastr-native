@@ -12,11 +12,12 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
+  strict `number-field/v1` requirement. Native Android, Win32, and Windows GPU
+  advertise it.
   Negotiated renderers without that capability refuse these screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
-  `slider/v1` requirement.
+  `slider/v1` requirement. Native Android, Win32, and Windows GPU advertise it.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
@@ -205,11 +206,16 @@ text. `Required` rejects empty or whitespace-only input. Submission preserves
 the exact text, including leading and trailing spaces. A disabled field is
 unavailable, and a read-only field can take focus. Both refuse edits.
 
-Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
-mask committed text, allow keyboard paste and block copy, cut and reveal.
-Windows GPU takes direct keyboard characters without opening an input-method
-composition session. Other renderers refuse the form. The accessibility
-element identifies the input as a password field and omits its value.
+Go adds the strict `secure-text-field/v1` requirement. Native Android, Win32,
+and Windows GPU advertise it. Win32 and Windows GPU mask committed text, allow
+keyboard paste and block copy, cut and reveal. Windows GPU takes direct
+keyboard characters without opening an input-method composition session. Native
+Android masks text by default, disables view-state saving, autofill, and
+personalized keyboard learning on API 26+, provides an accessible show/hide
+toggle that re-masks when the screen suspends or pauses, and keeps entered
+values out of drafts, checkpoints, continuations, and accessibility labels.
+Other renderers refuse the form. The accessibility element identifies the input
+as a password field and omits its value.
 
 Enter the value again when reopening the form. An explicit action receives
 the value in `Request.Values`. The renderer clears the input when Go accepts
@@ -244,7 +250,10 @@ one step. Right and Up add one step. Home and End select Min and Max. Win32's
 Page Down and Page Up also move one step. Dragging snaps to the nearest step.
 UI Automation exposes the slider's name, bounds, value, and small change in
 the same units as the form. Disabled sliders expose their current value as
-read-only. Only the two Windows renderers advertise `slider/v1`. The legacy
+read-only. Native Android maps the range onto a bounded `SeekBar` step count,
+clamps and snaps values, displays the current value and accessible description,
+and gates edits while disabled, busy, or blocked by a modal presentation.
+Native Android, Win32, and Windows GPU advertise `slider/v1`. The legacy
 WebView page and action endpoint return an unavailable response for a slider
 screen.
 
