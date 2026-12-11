@@ -41,6 +41,11 @@ struct MacWindowHooks {
 struct MacCloseApproval {
     let session: MacSession
     let revision: Int
+    let discard: Bool
+
+    func matches(_ current: MacSession) -> Bool {
+        session === current && revision == current.revision
+    }
 }
 
 /// Coordinates secondary windows owned by a primary GofastrMacRenderer.
@@ -138,8 +143,7 @@ final class MacWindowCoordinator {
         }
     }
 
-    /// Collects leave decisions before closing any window. A cancellation
-    /// leaves all windows and their runtime connections open.
+    /// Collects leave decisions before discarding drafts or closing windows.
     func requestPrimaryClose(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         guard !closingAll else { return cancelled() }
         closingAll = true
@@ -160,13 +164,13 @@ final class MacWindowCoordinator {
         for renderer in renderers {
             guard let session = renderer.unapprovedCloseSession(approvals) else { continue }
             if renderer.role == .secondary { renderer.activateWindow() }
-            renderer.checkLeaveBeforeClose(session: session, proceed: { [weak self] in
-                let approval = MacCloseApproval(session: session, revision: session.revision)
+            renderer.requestCloseApproval(for: session, approved: { [weak self] approval in
                 self?.approveNextClose(approvals + [approval], proceed: proceed, cancelled: cancelled)
             }, cancelled: cancelled)
             return
         }
 
+        guard renderers.allSatisfy({ $0.applyCloseDiscards(approvals) }) else { return cancelled() }
         closeAllSecondariesImmediately()
         closingAll = false
         proceed()
