@@ -58,6 +58,7 @@ import org.json.JSONObject;
  */
 public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
     private static final int MAX_SCANNED_ROWS = 4096;
+    private static final int MAX_VISIBILITY_QUERY_IDS = 900;
     private static final int MAX_THUMBNAIL_SOURCE_BYTES = 16 << 20;
     private static final long MAX_SOURCE_PIXELS = 100_000_000L;
     private static final int[] JPEG_QUALITIES = {85, 70, 55, 40, 25};
@@ -249,7 +250,8 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 parsed.maxAlbums,
                 before,
                 () -> queryStoreEntries(resolver, parsed.kind, before, null, signal, handle),
-                () -> snapshotPermissions(activity)));
+                () -> snapshotPermissions(activity),
+                (kind, ids) -> areStoreRowsVisible(resolver, kind, ids, signal)));
     }
 
     private void performBrowseAlbum(
@@ -275,7 +277,8 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 parsed.offset,
                 before,
                 bucketKey -> queryStoreEntries(resolver, parsed.kind, before, bucketKey, signal, handle),
-                () -> snapshotPermissions(activity)));
+                () -> snapshotPermissions(activity),
+                (kind, ids) -> areStoreRowsVisible(resolver, kind, ids, signal)));
     }
 
     private void performThumbnail(
@@ -608,11 +611,49 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         }
     }
 
-    private static Uri storeItemUri(MediaLibraryPolicy.StoreItemRef storeRef) {
-        Uri baseUri = MediaLibraryPolicy.KIND_VIDEO.equals(storeRef.kind)
+    private static boolean areStoreRowsVisible(
+            ContentResolver resolver, String kind, Set<String> rowKeys, CancellationSignal signal) {
+        String id = MediaStore.MediaColumns._ID;
+        Iterator<String> rows = rowKeys.iterator();
+        while (rows.hasNext()) {
+            List<String> batch = new ArrayList<>();
+            StringBuilder selection = new StringBuilder(id).append(" IN (");
+            while (rows.hasNext() && batch.size() < MAX_VISIBILITY_QUERY_IDS) {
+                if (!batch.isEmpty()) {
+                    selection.append(',');
+                }
+                selection.append('?');
+                batch.add(rows.next());
+            }
+            selection.append(')');
+            Set<String> missing = new HashSet<>(batch);
+            try (Cursor cursor = resolver.query(storeCollectionUri(kind), new String[]{id}, selection.toString(),
+                    batch.toArray(new String[0]), null, signal)) {
+                if (cursor == null) {
+                    return false;
+                }
+                int index = cursor.getColumnIndex(id);
+                for (int i = 0; i < batch.size() && index >= 0 && cursor.moveToNext(); i++) {
+                    if (!cursor.isNull(index)) {
+                        missing.remove(Long.toString(cursor.getLong(index)));
+                    }
+                }
+            }
+            if (!missing.isEmpty() || signal.isCanceled()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Uri storeCollectionUri(String kind) {
+        return MediaLibraryPolicy.KIND_VIDEO.equals(kind)
                 ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        return ContentUris.withAppendedId(baseUri, Long.parseLong(storeRef.rowKey));
+    }
+
+    private static Uri storeItemUri(MediaLibraryPolicy.StoreItemRef storeRef) {
+        return ContentUris.withAppendedId(storeCollectionUri(storeRef.kind), Long.parseLong(storeRef.rowKey));
     }
 
     private static MediaLibraryPolicy.ThumbnailData loadThumbnail(
@@ -828,7 +869,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                     Build.VERSION.SDK_INT, false,
                     false, false, false,
                     false, false, false,
-                    false, false,
+                    false, false, false,
                     false, false, false);
         }
         Set<String> declared = new HashSet<>();
@@ -845,7 +886,12 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         }
         boolean grantedImages = hasPermission(activity, MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES);
         boolean grantedVideo = hasPermission(activity, MediaLibraryPolicy.PERM_READ_MEDIA_VIDEO);
-        boolean grantedUserSelected = hasPermission(activity, MediaLibraryPolicy.PERM_READ_MEDIA_VISUAL_USER_SELECTED);
+        boolean grantedUserSelected = Build.VERSION.SDK_INT >= 34
+                && hasPermission(activity, MediaLibraryPolicy.PERM_READ_MEDIA_VISUAL_USER_SELECTED);
+        boolean selectedImages = grantedUserSelected && !grantedImages
+                && hasSelectedRows(activity, MediaLibraryPolicy.KIND_PHOTO);
+        boolean selectedVideo = grantedUserSelected && !grantedVideo
+                && hasSelectedRows(activity, MediaLibraryPolicy.KIND_VIDEO);
         boolean grantedExternal = hasPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE);
 
         boolean rationaleImages = showRationale(activity, MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES);
@@ -862,10 +908,34 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 grantedVideo,
                 rationaleVideo,
                 declared.contains(MediaLibraryPolicy.PERM_READ_MEDIA_VISUAL_USER_SELECTED),
-                grantedUserSelected,
+                selectedImages,
+                selectedVideo,
                 declared.contains(Manifest.permission.READ_EXTERNAL_STORAGE),
                 grantedExternal,
                 rationaleExternal);
+    }
+
+    private static boolean hasSelectedRows(Activity activity, String kind) {
+        // The shared grant carries no media kind. App-owned rows are visible even without it.
+        // Android can restrict an owner predicate to app-owned rows, so inspect the projection.
+        String owner = MediaStore.MediaColumns.OWNER_PACKAGE_NAME;
+        Bundle query = new Bundle();
+        query.putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_SCANNED_ROWS);
+        String packageName = activity.getPackageName();
+        try (Cursor cursor = activity.getContentResolver().query(storeCollectionUri(kind), new String[]{owner}, query, null)) {
+            if (cursor == null) {
+                return false;
+            }
+            int index = cursor.getColumnIndex(owner);
+            for (int i = 0; i < MAX_SCANNED_ROWS && index >= 0 && cursor.moveToNext(); i++) {
+                if (!packageName.equals(cursor.getString(index))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException error) {
+            return false;
+        }
     }
 
     private static boolean hasPermission(Activity activity, String permission) {

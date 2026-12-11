@@ -25,10 +25,10 @@ bounds):
 | `pick-media` | Launch Android's system picker via `ExtensionHost.choose` without broad library permissions, staging into an app-private cache directory with rollback on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
 | `release` | Delete one staged private asset (`assetId`) or all staged assets (empty `assetId`). | Single-asset release reports `0` or `1`. |
 
-Each album or item query visits up to 4,096 cursor rows across the eligible
-collections, including rows it skips. Across picker requests, private staging
-holds up to 16 files and 256 MiB. Release staged assets to free space for
-subsequent selections.
+Each album or item metadata scan visits up to 4,096 cursor rows across the
+eligible collections, including rows it skips. Across picker requests, private
+staging holds up to 16 files and 256 MiB. Release staged assets to free space
+for subsequent selections.
 
 ### Adapter API 2 notes
 
@@ -59,11 +59,17 @@ subsequent selections.
   `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`,
   `READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+ partial access), and
   `READ_EXTERNAL_STORAGE` (API 24–32). Capability and operation discovery never
-  checks or requests permissions. When a relevant grant narrows during a
-  `MediaStore` read, the operation discards its result and settles as `denied`.
-  Grant reductions invalidate cached album and item handles. Thumbnails of
-  previously listed items under partial access check that the row is still
-  visible before and after loading.
+  checks or requests permissions. On Android 14 and later, the adapter checks
+  each collection for selected rows independently and records permission
+  prompts by media kind. A selected-photo grant leaves the first video
+  request eligible to prompt. See [Android's selected-media permission
+  guide](https://developer.android.com/about/versions/14/changes/partial-photo-video-access#handle-media-reselection).
+- **Selected media changes.** Album and item results under partial access
+  recheck the rows that contributed to their counts and pages just before
+  delivery. Thumbnails recheck the row before loading, after loading, and
+  before delivery. If the grant narrows or a contributing row is no longer
+  visible, the operation discards the result, settles as `denied`, and clears
+  cached library handles. Refresh the album list before browsing again.
 - **Lifecycle cancellation and recreation.** Active `MediaStore` queries and
   thumbnail loads cancel via `CancellationSignal` when the owning activity
   pauses, stops, or is destroyed (filtering `a == activity`). Because the
@@ -95,9 +101,11 @@ subsequent selections.
   - `TestAndroidGofastrMediaLibraryAdapterJVM` compiles and runs unmodified
     `GofastrMediaLibrary.java` and `MediaLibraryPolicy.java` against minimal
     Android stubs (capability/operation advertisement, permission prompting and
-    denial, resumed-activity gate, `a == activity` pause/stop/destroy
-    filtering, single-settlement delivery via `host.post`, process-wide policy
-    sharing across activity recreation, and picker cancel recovery).
+    denial per media kind, queued album, item, and thumbnail results after a
+    selected row is removed, resumed-activity gate, `a == activity`
+    pause/stop/destroy filtering, single-settlement delivery via `host.post`,
+    process-wide policy sharing across activity recreation, and picker cancel
+    recovery).
 - **Local Android SDK compile (`TestAndroidMediaLibraryCompileAgainstSDK` and
   `gofastr-native extension check --pkg ./extension/medialibrary --java`):**
   Compiles unmodified `GofastrMediaLibrary.java` and `MediaLibraryPolicy.java`

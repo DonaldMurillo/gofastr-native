@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -131,7 +132,8 @@ final class MediaLibraryPolicy {
         final boolean grantedReadVideo;
         final boolean rationaleReadVideo;
         final boolean declaredUserSelected;
-        final boolean grantedUserSelected;
+        final boolean selectedImages;
+        final boolean selectedVideo;
         final boolean declaredReadExternal;
         final boolean grantedReadExternal;
         final boolean rationaleReadExternal;
@@ -146,7 +148,8 @@ final class MediaLibraryPolicy {
                 boolean grantedReadVideo,
                 boolean rationaleReadVideo,
                 boolean declaredUserSelected,
-                boolean grantedUserSelected,
+                boolean selectedImages,
+                boolean selectedVideo,
                 boolean declaredReadExternal,
                 boolean grantedReadExternal,
                 boolean rationaleReadExternal) {
@@ -159,7 +162,8 @@ final class MediaLibraryPolicy {
             this.grantedReadVideo = grantedReadVideo;
             this.rationaleReadVideo = rationaleReadVideo;
             this.declaredUserSelected = declaredUserSelected;
-            this.grantedUserSelected = grantedUserSelected;
+            this.selectedImages = selectedImages;
+            this.selectedVideo = selectedVideo;
             this.declaredReadExternal = declaredReadExternal;
             this.grantedReadExternal = grantedReadExternal;
             this.rationaleReadExternal = rationaleReadExternal;
@@ -172,11 +176,12 @@ final class MediaLibraryPolicy {
             if (sdkInt < 33) {
                 return grantedReadExternal ? SCOPE_FULL : SCOPE_NONE;
             }
-            boolean full = KIND_PHOTO.equals(kind) ? grantedReadImages : grantedReadVideo;
+            boolean photo = KIND_PHOTO.equals(kind);
+            boolean full = photo ? grantedReadImages : grantedReadVideo;
             if (full) {
                 return SCOPE_FULL;
             }
-            return sdkInt >= 34 && grantedUserSelected ? SCOPE_SELECTED : SCOPE_NONE;
+            return sdkInt >= 34 && (photo ? selectedImages : selectedVideo) ? SCOPE_SELECTED : SCOPE_NONE;
         }
 
         boolean canRead(String kind) {
@@ -612,8 +617,7 @@ final class MediaLibraryPolicy {
                     && !wasAsked(PERM_READ_MEDIA_VIDEO, snapshot.rationaleReadVideo)) {
                 needed.add(PERM_READ_MEDIA_VIDEO);
             }
-            if (snapshot.sdkInt >= 34 && snapshot.declaredUserSelected
-                    && !snapshot.grantedUserSelected && !needed.isEmpty()) {
+            if (snapshot.sdkInt >= 34 && snapshot.declaredUserSelected && !needed.isEmpty()) {
                 needed.add(PERM_READ_MEDIA_VISUAL_USER_SELECTED);
             }
         } else if (snapshot.declaredReadExternal && !snapshot.grantedReadExternal
@@ -839,10 +843,10 @@ final class MediaLibraryPolicy {
         int video = snapshot.scope(KIND_VIDEO);
         boolean wantsPhoto = matchesKind(requestedKind, KIND_PHOTO);
         boolean wantsVideo = matchesKind(requestedKind, KIND_VIDEO);
-        if (photo == SCOPE_FULL || (wantsPhoto && photo == SCOPE_SELECTED)) {
+        if (photo != SCOPE_NONE) {
             observedPermissionGroups.add(PERM_READ_MEDIA_IMAGES);
         }
-        if (video == SCOPE_FULL || (wantsVideo && video == SCOPE_SELECTED)) {
+        if (video != SCOPE_NONE) {
             observedPermissionGroups.add(PERM_READ_MEDIA_VIDEO);
         }
         if ((!wantsPhoto || photo == SCOPE_FULL) && (!wantsVideo || video == SCOPE_FULL)) {
@@ -872,9 +876,41 @@ final class MediaLibraryPolicy {
     }
 
     private Outcome guardPublication(
-            Outcome outcome, String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck) {
-        return afterCheck == null ? outcome
-                : outcome.beforePublication(() -> canPublishRead(kind, before, afterCheck));
+            Outcome outcome, String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck,
+            BooleanSupplier selectedRowsVisible) {
+        if (afterCheck == null) {
+            return outcome;
+        }
+        return outcome.beforePublication(() -> {
+            boolean verified = false;
+            try {
+                verified = canPublishRead(kind, before, afterCheck) && selectedRowsVisible.getAsBoolean();
+                return verified;
+            } catch (RuntimeException error) {
+                return false;
+            } finally {
+                if (!verified) {
+                    clearStoreHandles();
+                }
+            }
+        });
+    }
+
+    private static void trackSelectedRow(
+            Map<String, Set<String>> rows, PermissionSnapshot before, String kind, String rowKey) {
+        if (before.scope(kind) == SCOPE_SELECTED) {
+            rows.computeIfAbsent(kind, key -> new HashSet<>()).add(rowKey);
+        }
+    }
+
+    private static boolean selectedRowsVisible(
+            Map<String, Set<String>> rows, BiPredicate<String, Set<String>> visible) {
+        for (Map.Entry<String, Set<String>> kind : rows.entrySet()) {
+            if (visible == null || !visible.test(kind.getKey(), kind.getValue())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     OperationHandle beginOperation(String operation, boolean awaitingPicker, Consumer<Outcome> callback) {
@@ -1139,7 +1175,8 @@ final class MediaLibraryPolicy {
             int maxAlbums,
             PermissionSnapshot before,
             Supplier<List<StoreEntry>> query,
-            Supplier<PermissionSnapshot> afterCheck) {
+            Supplier<PermissionSnapshot> afterCheck,
+            BiPredicate<String, Set<String>> visible) {
         if (handle == null) {
             return;
         }
@@ -1180,6 +1217,7 @@ final class MediaLibraryPolicy {
         }
 
         Map<String, AlbumAccumulator> byBucket = new LinkedHashMap<>();
+        Map<String, Set<String>> selectedRows = new LinkedHashMap<>();
         if (entries != null) {
             for (StoreEntry entry : entries) {
                 if (entry == null) {
@@ -1197,6 +1235,8 @@ final class MediaLibraryPolicy {
                     byBucket.put(bucketKey, acc);
                 }
                 acc.add(itemKind);
+                // Counts and sort order depend on all eligible rows.
+                trackSelectedRow(selectedRows, before, itemKind, entry.rowKey);
             }
         }
 
@@ -1235,7 +1275,8 @@ final class MediaLibraryPolicy {
                 knownAlbums.put(e.getKey(), e.getValue());
             }
         }
-        settle(handle, guardPublication(Outcome.listAlbums(access, albums), requestedKind, before, afterCheck));
+        settle(handle, guardPublication(Outcome.listAlbums(access, albums), requestedKind, before, afterCheck,
+                () -> selectedRowsVisible(selectedRows, visible)));
     }
 
     void completeBrowseAlbum(
@@ -1246,7 +1287,8 @@ final class MediaLibraryPolicy {
             int offset,
             PermissionSnapshot before,
             Function<String, List<StoreEntry>> queryByBucket,
-            Supplier<PermissionSnapshot> afterCheck) {
+            Supplier<PermissionSnapshot> afterCheck,
+            BiPredicate<String, Set<String>> visible) {
         if (handle == null) {
             return;
         }
@@ -1299,6 +1341,7 @@ final class MediaLibraryPolicy {
         }
 
         List<IndexedEntry> filtered = new ArrayList<>();
+        Map<String, Set<String>> selectedRows = new LinkedHashMap<>();
         Set<String> seenIds = new HashSet<>();
         if (entries != null) {
             for (StoreEntry entry : entries) {
@@ -1315,6 +1358,8 @@ final class MediaLibraryPolicy {
                 if (!seenIds.add(assetId)) {
                     continue;
                 }
+                // Offset and hasMore depend on rows outside the requested page.
+                trackSelectedRow(selectedRows, before, itemKind, rowKey);
                 MediaItem item = new MediaItem(
                         assetId,
                         sanitizeName(entry.displayName, canonicalMime),
@@ -1371,7 +1416,8 @@ final class MediaLibraryPolicy {
                 knownStoreItems.put(e.getKey(), e.getValue());
             }
         }
-        settle(handle, guardPublication(Outcome.browseAlbum(access, page, hasMore), requestedKind, before, afterCheck));
+        settle(handle, guardPublication(Outcome.browseAlbum(access, page, hasMore), requestedKind, before, afterCheck,
+                () -> selectedRowsVisible(selectedRows, visible)));
     }
 
     void completeThumbnail(
@@ -1471,7 +1517,9 @@ final class MediaLibraryPolicy {
             return;
         }
         Outcome outcome = Outcome.thumbnail(new ThumbnailResult(assetId, data));
-        settle(handle, storeRef == null ? outcome : guardPublication(outcome, storeRef.kind, before, afterCheck));
+        boolean selected = storeRef != null && before.scope(storeRef.kind) == SCOPE_SELECTED;
+        settle(handle, storeRef == null ? outcome : guardPublication(outcome, storeRef.kind, before, afterCheck,
+                () -> !selected || (selectedItems != null && selectedItems.contains(storeRef))));
     }
 
     private synchronized boolean hasStoreHandle(String assetId, StoreItemRef ref) {

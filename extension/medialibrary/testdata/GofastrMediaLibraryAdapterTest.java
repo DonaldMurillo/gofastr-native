@@ -43,7 +43,11 @@ public final class GofastrMediaLibraryAdapterTest {
             switch (args[0]) {
                 case "MinimumAPIThumbnail": testMinimumAPIThumbnail(); break;
                 case "PermissionGroups": testSeparatePermissionGroups(); break;
+                case "SelectedPermissionGroups": testSelectedPermissionGroups(); break;
                 case "NarrowingDuringReads": testNarrowingDuringStoreReads(); break;
+                case "QueuedSelectedAlbums": testQueuedSelectedResult("list-albums"); break;
+                case "QueuedSelectedItems": testQueuedSelectedResult("browse-album"); break;
+                case "QueuedSelectedThumbnail": testQueuedSelectedResult("thumbnail"); break;
                 case "SelectedItemRevalidation": testSelectedItemRevalidation(); break;
                 case "PickerFailures": testPickerWorkerFailuresAndCancellation(); break;
                 case "CursorBudget": testSkippedCursorRowsConsumeBudget(); break;
@@ -74,6 +78,7 @@ public final class GofastrMediaLibraryAdapterTest {
         boolean deferPicker;
         boolean rejectWork;
         boolean deferPost;
+        List<String> lastPermissionRequest;
         Consumer<Uri> pendingPicker;
         Runnable pendingPost;
         Runnable deferredWork;
@@ -112,6 +117,7 @@ public final class GofastrMediaLibraryAdapterTest {
         @Override
         public void requestExtensionPermissions(String[] names, java.util.function.Consumer<Map<String, Boolean>> done) {
             permissionRequests.incrementAndGet();
+            lastPermissionRequest = Arrays.asList(names.clone());
             Map<String, Boolean> grants = new LinkedHashMap<>();
             for (String perm : names) {
                 boolean granted = autoGrantPermissions
@@ -561,6 +567,75 @@ public final class GofastrMediaLibraryAdapterTest {
         fixture.host.autoGrantPermissions = true;
         assertEq("completed", fixture.perform(albums("video")).getString("status"), "first video request can prompt");
         assertEq(1, fixture.host.permissionRequests.get(), "one video permission prompt");
+    }
+
+    private static void testSelectedPermissionGroups() throws Exception {
+        ContentResolver resolver = sampleResolver();
+        resolver.rowOwners.put(201L, "dev.gofastr.test");
+        Fixture fixture = new Fixture(resolver);
+        fixture.host.autoGrantPermissions = true;
+        fixture.host.grantPartialOnly = true;
+
+        JSONObject photos = fixture.perform(albums("photo")).getJSONObject("result");
+        assertEq("partial", photos.getString("access"), "the photo prompt grants selected photos");
+        assertEq(1, fixture.host.permissionRequests.get(), "one photo prompt");
+
+        JSONObject videoStatus = new JSONObject().put("operation", "access-status").put("kind", "video");
+        String beforeVideo = fixture.perform(videoStatus).getJSONObject("result").getString("access");
+        fixture.host.autoGrantPermissions = false;
+        JSONObject videos = fixture.perform(albums("video"));
+        assertEq(2, fixture.host.permissionRequests.get(), "selected photos leave the first video prompt available");
+        assertEq("none", beforeVideo, "selected photo permission alone grants no video access");
+        assertTrue(fixture.host.lastPermissionRequest.contains(MediaLibraryPolicy.PERM_READ_MEDIA_VIDEO),
+                "second prompt requests video access");
+        assertTrue(fixture.host.lastPermissionRequest.contains(MediaLibraryPolicy.PERM_READ_MEDIA_VISUAL_USER_SELECTED),
+                "second prompt supports selecting videos");
+        assertTrue(!fixture.host.lastPermissionRequest.contains(MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES),
+                "second prompt does not request photo access");
+        assertEq("denied", videos.getString("status"), "an existing selected photo grant does not satisfy the video prompt");
+        assertEq("denied", fixture.perform(videoStatus).getJSONObject("result").getString("access"),
+                "a denied video prompt is recorded for video");
+        assertEq("denied", fixture.perform(albums("video")).getString("status"), "video prompt is not repeated");
+        assertEq(2, fixture.host.permissionRequests.get(), "denial does not prompt again");
+        assertEq("partial", fixture.perform(albums("photo")).getJSONObject("result").getString("access"),
+                "denying video leaves selected photo access intact");
+
+        resolver.rowOwners.clear();
+        assertEq("partial", fixture.perform(videoStatus).getJSONObject("result").getString("access"),
+                "a later video selection is recognized");
+    }
+
+    private static void testQueuedSelectedResult(String operation) throws Exception {
+        ContentResolver resolver = sampleResolver();
+        Fixture fixture = new Fixture(resolver);
+        fixture.selectPhotos();
+        String album = firstAlbum(fixture);
+        String item = firstItem(fixture, album);
+        JSONObject request;
+        switch (operation) {
+            case "list-albums": request = albums("photo"); break;
+            case "browse-album": request = browse(album); break;
+            case "thumbnail": request = thumbnail(item); break;
+            default: throw new AssertionError(operation);
+        }
+
+        fixture.host.deferPost = true;
+        List<JSONObject> results = new ArrayList<>();
+        fixture.adapter.perform(fixture.host, request, results::add);
+        assertTrue(fixture.host.pendingPost != null, "worker queued a result");
+        assertEq(0, results.size(), "worker has not published the result");
+        resolver.imageRows.remove(0);
+        fixture.host.pendingPost.run();
+        fixture.host.deferPost = false;
+
+        assertEq(1, results.size(), "queued operation settles once");
+        assertEq("denied", results.get(0).getString("status"), "removed row fences the queued " + operation);
+        assertTrue(!results.get(0).has("result"), "denial carries no media data");
+        assertEq("failed", fixture.perform(thumbnail(item)).getString("status"), "removed item handle is invalidated");
+        assertEq("failed", fixture.perform(browse(album)).getString("status"), "old album handle is invalidated");
+        JSONObject refreshed = fixture.perform(albums("photo")).getJSONObject("result");
+        assertEq("partial", refreshed.getString("access"), "photo access remains partial");
+        assertEq(1, refreshed.getJSONArray("albums").getJSONObject(0).getInt("itemCount"), "surviving row remains visible");
     }
 
     private static void testNarrowingDuringStoreReads() throws Exception {
