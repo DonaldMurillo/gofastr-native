@@ -45,7 +45,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected String urlScheme() { return ""; }
     protected String oauthRedirectURI() { return ""; }
     protected List<String> passkeyRPIDs() { return Collections.emptyList(); }
-    protected boolean passkeysEnabled() { return !passkeyRPIDs().isEmpty(); }
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
     protected boolean cameraEnabled() { return false; }
     protected boolean documentScanEnabled() { return false; }
@@ -141,8 +140,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 boolean oauth = services.supportsOAuth();
                 caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
-                boolean passkeys = passkeysEnabled() && services.supportsPasskeys();
-                caps.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");
                 caps.put(ScreenOrientation.CAPABILITY, "available");
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
@@ -171,8 +168,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!handoffs.isEmpty()) operations.put(SystemHandoff.CAPABILITY, handoffs);
                 if (!clipboardModes.isEmpty()) operations.put("clipboard/v1", clipboardModes);
                 if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
-                if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());
-                else operations.remove(Passkeys.CAPABILITY);
                 operations.put(ScreenOrientation.CAPABILITY, ScreenOrientation.operations());
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
@@ -191,6 +186,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 if (services.supportsFileStreams()) operations.put("files/v1", services.supportsDocumentScan()
                     ? Arrays.asList("stream", "scan-document") : Collections.singletonList("stream"));
+                applyPasskeySupport(caps, operations);
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
@@ -439,6 +435,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (operation.equals(operations.optString(i))) return true;
         }
         return false;
+    }
+    private void applyPasskeySupport(Map<String,String> capabilities, Map<String,List<String>> operations) {
+        // The core passkey service owns this capability after extension discovery.
+        boolean passkeys = services.supportsPasskeys();
+        capabilities.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");
+        if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());
+        else operations.remove(Passkeys.CAPABILITY);
     }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
         JSONObject advertised = new JSONObject(capabilities);

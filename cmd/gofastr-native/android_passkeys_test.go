@@ -102,23 +102,14 @@ func TestAndroidPasskeysWiring(t *testing.T) {
 		return string(raw)
 	}
 	activity, services := read("GofastrActivity.java"), read("Services.java")
-	for _, want := range []string{
-		`protected List<String> passkeyRPIDs() { return Collections.emptyList(); }`,
-		`protected boolean passkeysEnabled() { return !passkeyRPIDs().isEmpty(); }`,
-	} {
-		if !strings.Contains(activity, want) {
-			t.Errorf("GofastrActivity.java is missing %q", want)
-		}
-	}
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
-	for _, want := range []string{
-		`boolean passkeys = passkeysEnabled() && services.supportsPasskeys();`,
-		`caps.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");`,
-		`if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());`,
-		`else operations.remove(Passkeys.CAPABILITY);`,
+	gate := strings.Index(hello, "applyPasskeySupport(caps, operations);")
+	for _, merge := range []string{
+		"caps.putAll(Extensions.capabilities(this));",
+		"operations = Extensions.supportedOperations(this);",
 	} {
-		if !strings.Contains(hello, want) {
-			t.Errorf("Android hello is missing %q", want)
+		if i := strings.Index(hello, merge); i < 0 || i >= gate {
+			t.Errorf("passkey support must be applied after %s", merge)
 		}
 	}
 	for _, forbidden := range []string{"createCredential", "getCredential"} {
@@ -129,7 +120,6 @@ func TestAndroidPasskeysWiring(t *testing.T) {
 	for _, want := range []string{
 		`private final Passkeys passkeys;`,
 		`this.passkeys=new Passkeys(host,host.main::post,host.passkeyRPIDs());`,
-		`boolean supportsPasskeys() { return passkeys.available(); }`,
 		`else passkeys.run(passkey, admittedAction && foreground, owner, taskCallback(this::finish));`,
 		`passkeys.ownerLost(owner);`,
 		`passkeys.dispose();`,
@@ -155,15 +145,23 @@ func TestAndroidPasskeysAdapterAndDispatch(t *testing.T) {
 	services := read("Services.java")
 	dispatch := androidJavaSection(t, services, `            else if(request.has("passkey")) {`, `            else if(request.has("storeReview"))`)
 	activity := read("GofastrActivity.java")
+	defaultRPIDs := androidJavaSection(t, activity, "    protected List<String> passkeyRPIDs()", "    protected List<String> appLinkHosts()")
+	applyPasskeySupport := androidJavaSection(t, activity, "    private void applyPasskeySupport(", "    private JSONObject connect(")
+	sendHello := androidJavaSection(t, activity, "applyPasskeySupport(caps, operations);", `if (reply.has("error"))`)
 	connect := androidJavaSection(t, activity, "    private JSONObject connect(", "    private JSONObject request(Frame")
 	fixture := strings.NewReplacer(
 		"            // Production passkey dispatch\n", dispatch,
+		"    // Production default RP IDs\n", defaultRPIDs,
+		"    // Production hello passkey capability\n", applyPasskeySupport,
+		"            // Production hello send\n", sendHello,
 		"    // Production activity connect\n", connect,
 	).Replace(androidPasskeysChecks)
 
+	supportsPasskeys := androidJavaSection(t, services, "    boolean supportsPasskeys()", "\n")
 	runAndroidPasskeysJVM(t, "PasskeysChecks", map[string]string{
 		"Passkeys.java":       read("Passkeys.java"),
 		"PasskeysChecks.java": fixture,
+		"Services.java":       strings.Replace(androidPasskeysServices, "    // Production passkey support", supportsPasskeys, 1),
 	})
 }
 
@@ -392,12 +390,17 @@ public class JSONArray {
 		"JSONObject.java": `package org.json;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Collection;
+import java.util.StringJoiner;
 public class JSONObject {
     public static final Object NULL = new Object();
     public final Map<String, Object> fields = new LinkedHashMap<>();
     public JSONObject() {}
     public JSONObject(Map<?, ?> copy) {
-        for (Map.Entry<?, ?> entry : copy.entrySet()) fields.put(String.valueOf(entry.getKey()), entry.getValue());
+        for (Map.Entry<?, ?> entry : copy.entrySet()) {
+            Object value = entry.getValue();
+            fields.put(String.valueOf(entry.getKey()), value instanceof Collection ? new JSONArray((Collection<?>) value) : value);
+        }
     }
     public JSONObject(String raw) throws JSONException {
         if (raw == null) throw new JSONException("null");
@@ -417,6 +420,10 @@ public class JSONObject {
         Object value = fields.get(key);
         return value instanceof JSONObject ? (JSONObject) value : null;
     }
+    public JSONArray optJSONArray(String key) {
+        Object value = fields.get(key);
+        return value instanceof JSONArray ? (JSONArray) value : null;
+    }
     public JSONObject getJSONObject(String key) throws JSONException {
         JSONObject value = optJSONObject(key);
         if (value == null) throw new JSONException("missing " + key);
@@ -426,6 +433,17 @@ public class JSONObject {
         Object value = fields.get(key);
         if (value == null || value == NULL) return "";
         return String.valueOf(value);
+    }
+    @Override public String toString() {
+        StringJoiner json = new StringJoiner(",", "{", "}");
+        for (Map.Entry<String, Object> entry : fields.entrySet()) {
+            Object value = entry.getValue();
+            json.add(quote(entry.getKey()) + ":" + (value instanceof String ? quote((String) value) : value));
+        }
+        return json.toString();
+    }
+    private static String quote(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
     private static final class Parser {
         final String src;
@@ -518,13 +536,6 @@ public class JSON {
         return result;
     }
 }`,
-		"Services.java": `package dev.gofastr.nativeui;
-import org.json.JSONObject;
-public class Services {
-    public static JSONObject outcome(String status, String message) {
-        return JSON.object("status", status, "message", message);
-    }
-}`,
 		"MotionSensors.java":     `package dev.gofastr.nativeui; class MotionSensors { static final String CAPABILITY = "motion/v1"; }`,
 		"WindowBrightness.java":  `package dev.gofastr.nativeui; class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }`,
 		"ScreenOrientation.java": `package dev.gofastr.nativeui; class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }`,
@@ -551,6 +562,17 @@ public class Services {
 		t.Fatalf("Android passkey checks: %v\n%s", err, output)
 	}
 }
+
+const androidPasskeysServices = `package dev.gofastr.nativeui;
+import org.json.JSONObject;
+public class Services {
+    private final Passkeys passkeys;
+    Services(Passkeys passkeys) { this.passkeys = passkeys; }
+    // Production passkey support
+    public static JSONObject outcome(String status, String message) {
+        return JSON.object("status", status, "message", message);
+    }
+}`
 
 const androidPasskeysChecks = `package dev.gofastr.nativeui;
 
@@ -580,8 +602,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class PasskeysChecks {
-    private static final String CREATE_REQ = "{\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}";
-    private static final String SIGN_IN_REQ = "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":\"example.com\"}";
+    private static final String CREATE_REQ = "{\"challenge\":\"CAFECAFECAFECAFECAFECA\",\"rp\":{\"id\":\"example.com\",\"name\":\"Example\"},"
+            + "\"user\":{\"id\":\"dXNlci1jYW5hcnk\",\"name\":\"account-canary@example.com\",\"displayName\":\"Display Canary\"},"
+            + "\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7}],"
+            + "\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"ZXhjbHVkZS1jYW5hcnk\"}]}";
+    private static final String SIGN_IN_REQ = "{\"challenge\":\"BBBBBBBBBBBBBBBBBBBBBB\",\"rpId\":\"example.com\","
+            + "\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"YWxsb3ctY2FuYXJ5\"}]}";
     private static final String SIGN_IN_ALT_RP_REQ = "{\"challenge\":\"CCCCCCCCCCCCCCCCCCCCCC\",\"rpId\":\"auth.example.com\"}";
     private static final String REG_RESP = "{\"id\":\"cred-create-1\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"e30\"}}";
     private static final String AUTH_RESP = "{\"id\":\"cred-signin-1\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"e30\"}}";
@@ -614,6 +640,7 @@ public class PasskeysChecks {
     public static void main(String[] args) throws Exception {
         PasskeysChecks suite = new PasskeysChecks();
         suite.discoveryAndOptInGating();
+        suite.helloOptInGating();
         suite.rpIdEnforcement();
         suite.createHappyPath();
         suite.signInHappyPath();
@@ -630,13 +657,6 @@ public class PasskeysChecks {
         host.service = manager;
         Passkeys unconfigured = new Passkeys(host, mainExecutor, Collections.emptyList());
         check(!unconfigured.available(), "unconfigured passkeys must report unavailable on API 34+");
-        Map<String, String> defaultCaps = new LinkedHashMap<>();
-        Map<String, List<String>> defaultOps = new LinkedHashMap<>();
-        boolean defaultAdvertised = !Collections.<String>emptyList().isEmpty() && unconfigured.available();
-        defaultCaps.put(Passkeys.CAPABILITY, defaultAdvertised ? "available" : "unavailable");
-        if (defaultAdvertised) defaultOps.put(Passkeys.CAPABILITY, Passkeys.operations());
-        check("unavailable".equals(defaultCaps.get(Passkeys.CAPABILITY)), "default build must advertise passkeys/v1 unavailable");
-        check(!defaultOps.containsKey(Passkeys.CAPABILITY), "default build must not advertise passkeys/v1 operations");
         unconfigured.run(JSON.object("operation", "create", "requestJSON", CREATE_REQ), true, new Object(), results::add);
         expectSingle("unsupported");
         unconfigured.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_REQ), true, new Object(), results::add);
@@ -712,7 +732,7 @@ public class PasskeysChecks {
         expectSingle("completed");
     }
 
-    void createHappyPath() {
+    void createHappyPath() throws Exception {
         Object owner = new Object();
         int before = manager.createCalls;
         passkeys.run(JSON.object("operation", "create", "requestJSON", CREATE_REQ), true, owner, results::add);
@@ -722,8 +742,11 @@ public class PasskeysChecks {
         check(req.alwaysSendAppInfoToProvider(), "alwaysSendAppInfoToProvider");
         check(CREATE_REQ.equals(req.getCredentialData().getString(Passkeys.BUNDLE_KEY_REQUEST_JSON)), "credentialData requestJSON");
         check(Passkeys.SUBTYPE_CREATE_REQUEST.equals(req.getCredentialData().getString(Passkeys.BUNDLE_KEY_SUBTYPE)), "credentialData subtype");
-        check(CREATE_REQ.equals(req.getCandidateQueryData().getString(Passkeys.BUNDLE_KEY_REQUEST_JSON)), "candidateQueryData requestJSON");
-        check(Passkeys.SUBTYPE_CREATE_REQUEST.equals(req.getCandidateQueryData().getString(Passkeys.BUNDLE_KEY_SUBTYPE)), "candidateQueryData subtype");
+        JSONObject query = candidateOptions(req.getCandidateQueryData(), Passkeys.SUBTYPE_CREATE_REQUEST,
+                "account-canary@example.com", "Display Canary", "dXNlci1jYW5hcnk", "ZXhjbHVkZS1jYW5hcnk", "CAFECAFECAFECAFECAFECA");
+        JSONObject rp = query.getJSONObject("rp");
+        check(query.length() == 1 && rp.length() == 1 && "example.com".equals(rp.optString("id")),
+                "create discovery must carry only the RP ID");
         check(manager.lastExecutor == mainExecutor, "mainExecutor not passed to createCredential");
 
         // Concurrent request while active is rejected.
@@ -744,7 +767,7 @@ public class PasskeysChecks {
         check(results.isEmpty(), "duplicate create callback must be ignored");
     }
 
-    void signInHappyPath() {
+    void signInHappyPath() throws Exception {
         Object owner = new Object();
         int before = manager.getCalls;
         passkeys.run(JSON.object("operation", "sign-in", "requestJSON", SIGN_IN_REQ), true, owner, results::add);
@@ -755,7 +778,11 @@ public class PasskeysChecks {
         check(Passkeys.TYPE_PUBLIC_KEY_CREDENTIAL.equals(option.getType()), "option type");
         check(SIGN_IN_REQ.equals(option.getCredentialRetrievalData().getString(Passkeys.BUNDLE_KEY_REQUEST_JSON)), "retrievalData requestJSON");
         check(Passkeys.SUBTYPE_GET_OPTION.equals(option.getCredentialRetrievalData().getString(Passkeys.BUNDLE_KEY_SUBTYPE)), "retrievalData subtype");
-        check(SIGN_IN_REQ.equals(option.getCandidateQueryData().getString(Passkeys.BUNDLE_KEY_REQUEST_JSON)), "candidateQueryData requestJSON");
+        JSONObject query = candidateOptions(option.getCandidateQueryData(), Passkeys.SUBTYPE_GET_OPTION,
+                "YWxsb3ctY2FuYXJ5", "BBBBBBBBBBBBBBBBBBBBBB");
+        check(query.length() == 2 && "example.com".equals(query.optString("rpId")), "sign-in discovery must carry the RP ID");
+        byte[] challenge = java.util.Base64.getUrlDecoder().decode(query.optString("challenge"));
+        check(Arrays.equals(challenge, new byte[16]), "sign-in discovery needs a fixed query-only challenge for provider parsers");
         check(manager.lastExecutor == mainExecutor, "mainExecutor not passed to getCredential");
 
         Bundle responseBundle = new Bundle();
@@ -766,6 +793,16 @@ public class PasskeysChecks {
         JSONObject completed = expectSingle("completed");
         JSONObject passkey = completed.optJSONObject("passkey");
         check(passkey != null && AUTH_RESP.equals(passkey.optString("responseJSON")), "authentication responseJSON mismatch");
+    }
+
+    static JSONObject candidateOptions(Bundle data, String subtype, String... canaries) throws Exception {
+        check(data.strings.size() == 2 && subtype.equals(data.getString(Passkeys.BUNDLE_KEY_SUBTYPE)), "candidate query bundle shape");
+        String json = data.getString(Passkeys.BUNDLE_KEY_REQUEST_JSON);
+        check(json != null, "candidate query needs JSON for public-key option parsing");
+        for (String canary : canaries) {
+            check(!json.contains(canary), "candidate query exposed " + canary);
+        }
+        return new JSONObject(json);
     }
 
     void errorMappings() {
@@ -956,11 +993,19 @@ public class PasskeysChecks {
         check(harness.finished.size() == 1 && "completed".equals(harness.finished.remove(0).optString("status")), "dispatched passkey did not settle");
     }
 
-    // Legacy-hello fallback harness executing GofastrActivity.connect(...)
-    static final class LegacyHelloHarness {
+    static class HelloHarness extends Activity {
         String mode;
         int attempts;
         JSONObject lastHello;
+        final Services services = new Services(new Passkeys(this, Runnable::run, passkeyRPIDs()));
+
+    // Production default RP IDs
+    // Production hello passkey capability
+
+        JSONObject sendHello(Map<String, String> caps, Map<String, List<String>> operations) throws Exception {
+            // Production hello send
+            return reply;
+        }
 
         JSONObject command(JSONObject request) throws Exception {
             attempts++;
@@ -982,18 +1027,55 @@ public class PasskeysChecks {
     // Production activity connect
     }
 
+    static HelloHarness optInHello() {
+        return new HelloHarness() {
+            @Override protected List<String> passkeyRPIDs() { return Collections.singletonList("example.com"); }
+        };
+    }
+
+    void helloOptInGating() throws Exception {
+        assertPasskeysHello("default build", new HelloHarness(), manager, false);
+        assertPasskeysHello("opted-in build", optInHello(), manager, true);
+        assertPasskeysHello("Credential Manager absent", optInHello(), null, false);
+        check(manager.createCalls == 0 && manager.getCalls == 0, "sending hello must not prompt");
+    }
+
+    static void assertPasskeysHello(String scenario, HelloHarness host, CredentialManager service, boolean available) throws Exception {
+        host.service = service;
+        // Use the maps as they stand after extension discovery, with conflicting passkey entries.
+        Map<String, String> caps = new LinkedHashMap<>();
+        caps.put(Passkeys.CAPABILITY, available ? "unavailable" : "available");
+        caps.put("example.extension/v1", "available");
+        Map<String, List<String>> ops = new LinkedHashMap<>();
+        ops.put(Passkeys.CAPABILITY, Collections.singletonList("extension-operation"));
+        ops.put("example.extension/v1", Collections.singletonList("inspect"));
+
+        host.sendHello(caps, ops);
+        JSONObject advertised = host.lastHello.getJSONObject("capabilities");
+        JSONObject operations = host.lastHello.getJSONObject("operations");
+        check((available ? "available" : "unavailable").equals(advertised.optString(Passkeys.CAPABILITY)), scenario + " passkey capability");
+        if (available) {
+            JSONArray passkeyOps = operations.optJSONArray(Passkeys.CAPABILITY);
+            check(passkeyOps != null && passkeyOps.items.equals(Arrays.asList("create", "sign-in")), scenario + " passkey operations");
+        } else {
+            check(!operations.has(Passkeys.CAPABILITY), scenario + " advertised passkey operations");
+        }
+        check("available".equals(advertised.optString("example.extension/v1"))
+                && operations.optJSONArray("example.extension/v1").items.equals(Collections.singletonList("inspect")),
+                scenario + " lost unrelated extension support");
+    }
+
     void legacyHelloFallback() throws Exception {
         for (String mode : new String[]{"reject-passkeys", "reject-lifecycle", "reject-operations"}) {
-            LegacyHelloHarness harness = new LegacyHelloHarness();
+            HelloHarness harness = optInHello();
+            harness.service = manager;
             harness.mode = mode;
             Map<String, String> caps = new LinkedHashMap<>();
             caps.put("lifecycle/v1", "available");
-            caps.put(Passkeys.CAPABILITY, "available");
             caps.put(StatusBar.CAPABILITY, "available");
             Map<String, List<String>> ops = new LinkedHashMap<>();
-            ops.put(Passkeys.CAPABILITY, Passkeys.operations());
             ops.put("deviceinfo/v1", Arrays.asList("info", "battery", "locale"));
-            JSONObject reply = harness.connect(caps, ops);
+            JSONObject reply = harness.sendHello(caps, ops);
             check("conn-1".equals(reply.optString("connection")), mode + " did not connect");
             check(harness.attempts == 2, mode + " expected 2 attempts, got " + harness.attempts);
             JSONObject finalCaps = harness.lastHello.getJSONObject("capabilities");
