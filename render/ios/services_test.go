@@ -96,7 +96,8 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"public static func capabilities() -> [String: String]", "public func perform(requestJSON: String, completion: @escaping (String) -> Void)", "public func cancel()",
 			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.enqueue(route", "completionHandler([.banner, .sound])",
 			"request.scheduledDate()", "requestAuthorization(options: [.alert, .sound])", "getPendingNotificationRequests", "removePendingNotificationRequests",
-			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)", "UIPasteboard.general.string = clipboard.text",
+			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)",
+			"performClipboard(clipboard, token: token)", "UIPasteboard.general.data(forPasteboardType: type)", "UIPasteboard.general.items = [[type: data]]",
 			"settlement.finish(token)", "queue.async", "DispatchQueue.main.async",
 			"guard speech.operation == .speak || Self.speechCapabilities.recognitionConfigured else",
 			"guard MobileSpeechController.isActive(window.windowScene) else",
@@ -120,8 +121,8 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 		"GofastrAttachments.swift": {"let audio: MobileAudioDocument?", "MobileAudioPreview(audio, identifier: file.id)", "players.forEach { $0.stop() }"},
 	}, "%s lost native services contract")
 	runner, _ := Sources.ReadFile("GofastrServiceRunner.swift")
-	if strings.Contains(string(runner), "UIPasteboard.general.string\n") || strings.Contains(string(runner), "import Go") {
-		t.Fatal("runner must not read clipboard or import application bindings")
+	if strings.Contains(string(runner), "UIPasteboard.general.string\n") || strings.Contains(string(runner), "UIPasteboard.general.image") || strings.Contains(string(runner), "import Go") {
+		t.Fatal("runner must not read text clipboard, decode UIPasteboard.general.image, or import application bindings")
 	}
 	speech := string(runner)
 	configured := strings.Index(speech, "Self.speechCapabilities.recognitionConfigured else")

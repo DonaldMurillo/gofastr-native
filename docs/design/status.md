@@ -124,6 +124,37 @@ An API 30 VirtualScene emulator verified Place → Cancel and intermittent
 camera tracking. Successful emulator plane detection and anchor placement:
 **NOT RUN**. Physical-device acceptance: **NOT RUN**.
 
+## UIKit PNG clipboard
+
+Native UIKit advertises `write`, `read-image`, and `write-image` under
+`clipboard/v1`, with selective legacy `hello` downgrade of `read-image` and
+`write-image` for older Go runtimes. Plain-text `read` remains unadvertised on
+UIKit, and iOS WKWebView hosts remain text-write-only. Both image operations
+are strictly PNG-only (`public.png`), bounded to 1 MiB and 2048 pixels per
+side, validating PNG signature, chunk CRCs, and IHDR dimensions before any
+ImageIO decode. `read-image` returns `unsupported` without decoding for empty,
+text-only, JPEG, TIFF, HEIC, file-URL, or custom-UTI pasteboards, and `denied`
+if `UIPasteboard` withholds data for a present `public.png` item. Both
+operations require an admitted foreground active scene action (with Go
+refusing `read-image` from continuations and file drops); background or
+unadmitted requests settle as `cancelled` without touching `UIPasteboard`.
+Raw image bytes are omitted from pre-admission replies, traces, settled action
+records, and write outcomes. See
+[clipboard images](device-services.md#reading-and-copying-clipboard-images) and
+[UIKit services](../../render/ios/docs/services.md#sharing-and-clipboard).
+
+Go runtime tests cover UIKit admission, unadvertised refusal, continuation and
+file-drop refusal for `read-image`, and binary image-byte stripping across
+pre-admission replies, unsupported writes, settled replays, and traces.
+Executable Swift fixtures cover `hello` downgrade, PNG round trips, 2048-pixel
+boundaries, trailing-byte trimming, zero-decode `unsupported` non-PNG
+pasteboards, pre-decode rejection of oversized/oversized-IHDR/corrupt headers,
+corrupt `IDAT` failures, non-mutating invalid `write-image` rejections, and
+background/unadmitted/mid-flight cancellation against a mock pasteboard seam.
+Optimized iOS Simulator library compilation/linking also passed. Interactive
+iOS Simulator runs, physical iOS device pasteboard permission prompts
+("Allow Paste"), and VoiceOver: **NOT RUN**.
+
 ## UIKit augmented reality service
 
 The [UIKit AR service](../ios-ar.md) offers a camera-free ARKit availability

@@ -266,10 +266,6 @@ final class MobileHost {
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
-        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
-        var legacyCapabilities = capabilities
-        legacyCapabilities.removeValue(forKey: "lifecycle/v1")
-        let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
         let accept: (Result<MobileReply, Error>) -> Void = { result in
             if case .success(let reply) = result {
                 self.connection = reply.connection ?? ""
@@ -278,6 +274,7 @@ final class MobileHost {
             completion(result)
         }
         var operations = MobileComponentExtensions.operations()
+        operations["clipboard/v1"] = ["write", "read-image", "write-image"]
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
@@ -286,17 +283,33 @@ final class MobileHost {
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
+        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
+        let initial = MobileHelloDowngrade.Attempt(capabilities: capabilities, operations: operations)
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
-            // Older Go runtimes reject the extra field before opening a connection.
-            if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
-                self.command(["kind": "hello", "hello": legacyHello], completion: accept)
-            } else if case .success(let reply) = result, reply.error?.message == "nativeui: invalid capability \"lifecycle/v1\"" {
-                let legacy = legacyHello.merging(["operations": operations]) { _, details in details }
-                self.command(["kind": "hello", "hello": legacy], completion: accept)
-            } else {
-                accept(result)
-            }
+            self.finishConnectAttempt(initial, result: result, remaining: 3, accept: accept)
+        }
+    }
+
+    private func connectAttempt(_ attempt: MobileHelloDowngrade.Attempt, remaining: Int, accept: @escaping (Result<MobileReply, Error>) -> Void) {
+        command(["kind": "hello", "hello": attempt.hello]) { result in
+            self.finishConnectAttempt(attempt, result: result, remaining: remaining, accept: accept)
+        }
+    }
+
+    private func finishConnectAttempt(_ attempt: MobileHelloDowngrade.Attempt, result: Result<MobileReply, Error>, remaining: Int, accept: @escaping (Result<MobileReply, Error>) -> Void) {
+        guard remaining > 0 else { accept(result); return }
+        let next: MobileHelloDowngrade.Attempt?
+        switch result {
+        case .failure(let error):
+            next = MobileHelloDowngrade.next(attempt, transportError: error.localizedDescription)
+        case .success(let reply):
+            next = MobileHelloDowngrade.next(attempt, protocolError: reply.error?.message)
+        }
+        if let next {
+            connectAttempt(next, remaining: remaining - 1, accept: accept)
+        } else {
+            accept(result)
         }
     }
 

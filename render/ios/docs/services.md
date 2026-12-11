@@ -311,8 +311,20 @@ with 0600 files; case-insensitive duplicate names are uniquified. Completion,
 failure, explicit cancellation, and late cancelled preparation all clean up
 temporary files. `UIActivityViewController` completion distinguishes completed,
 cancelled, and failed; presenting a sheet is not evidence of sharing. iPad
-popover anchoring uses the presenter. Clipboard is write-only and is executed
-only for an explicitly admitted clipboard request, including intentional clear.
+popover anchoring uses the presenter. For `clipboard/v1`, native UIKit
+advertises `write`, `read-image`, and `write-image` (with selective legacy
+`hello` downgrade of `read-image` and `write-image` for older Go runtimes).
+Plain-text `read` remains unadvertised on UIKit, and iOS WKWebView hosts remain
+text-write-only. Text writes execute only for an explicitly admitted clipboard
+request, including intentional clear. `read-image` and `write-image` are
+strictly PNG-only (`public.png`, up to 1 MiB and 2048 pixels per side, checked
+for PNG signature, chunk CRCs, and IHDR bounds before ImageIO decode) and
+require an admitted action on a foreground active scene; non-PNG pasteboards
+return `unsupported` without decoding, background or unadmitted requests cancel
+without touching `UIPasteboard`, and settled write results never echo image
+bytes. Interactive iOS Simulator runs, physical iOS device pasteboard
+permission prompts ("Allow Paste"), and VoiceOver for clipboard images are
+**NOT RUN**.
 
 ## Recording and saved playback
 
