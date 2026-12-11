@@ -845,10 +845,14 @@ func checkTableDetailAndSheetBackPreservation(in dir: URL) throws {
     }
 
     // --- Part A: Detail-column push and Back ---
-    awaitUI("root list opens for back test") { log.matching("open").count == 1 }
+    awaitUI("root list opens for back test") {
+        log.matching("open").count == 1 && renderer.shouldTerminate() == .terminateNow
+    }
     let listView = mediaViews(MacTableView.self, in: host.contentView!).first!
     listView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-    awaitUI("tall table opens in detail column") { toolbarItem("Check Detail") != nil }
+    awaitUI("tall table opens in detail column") {
+        toolbarItem("Check Detail") != nil && renderer.shouldTerminate() == .terminateNow
+    }
 
     let detailTableView = mediaViews(MacDataTableView.self, in: host.contentView!).first { !$0.isHiddenOrHasHiddenAncestor }!
     let detailCtrl = detailTableView.delegate as! MacTableController
@@ -895,7 +899,9 @@ func checkTableDetailAndSheetBackPreservation(in dir: URL) throws {
     clickToolbar("Check Detail")
     awaitUI("detail action after Back reaches backend and settles") {
         actionValues["check-detail"] != nil &&
-            log.matching("open").filter { $0["route"] as? String == "/tall-table" }.count == 2
+            log.matching("open").filter { $0["route"] as? String == "/tall-table" }.count == 2 &&
+            detailTableView.canInteract?() == true &&
+            renderer.shouldTerminate() == .terminateNow
     }
     expect(actionValues["check-detail"]?["item"] == #"["r20"]"#,
            "detail Back preserves values[selectionKey] for screen actions")
@@ -903,12 +909,16 @@ func checkTableDetailAndSheetBackPreservation(in dir: URL) throws {
     // Navigating away and reopening the table route starts fresh.
     listView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
     awaitUI("navigated away to /other") {
-        log.matching("open").contains { $0["route"] as? String == "/other" } && detailTableView.isHiddenOrHasHiddenAncestor
+        log.matching("open").contains { $0["route"] as? String == "/other" } &&
+            detailTableView.isHiddenOrHasHiddenAncestor &&
+            renderer.shouldTerminate() == .terminateNow
     }
     listView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     awaitUI("reopened fresh /tall-table") {
         log.matching("open").filter { $0["route"] as? String == "/tall-table" }.count == 3 &&
-            !detailTableView.isHiddenOrHasHiddenAncestor
+            !detailTableView.isHiddenOrHasHiddenAncestor &&
+            detailTableView.canInteract?() == true &&
+            renderer.shouldTerminate() == .terminateNow
     }
     expect(detailCtrl.order == MacTableOrder(column: "name", descending: false),
            "fresh detail table open resets sort order")
@@ -970,7 +980,9 @@ func checkTableDetailAndSheetBackPreservation(in dir: URL) throws {
     checkSheetBtn.performClick(nil)
     awaitUI("sheet action after Back reaches backend and settles") {
         actionValues["check-sheet"] != nil &&
-            log.matching("open").filter { $0["route"] as? String == "/sheet/table" }.count == 2
+            log.matching("open").filter { $0["route"] as? String == "/sheet/table" }.count == 2 &&
+            sheetTableView.canInteract?() == true &&
+            renderer.shouldTerminate() == .terminateNow
     }
     expect(actionValues["check-sheet"]?["item"] == #"["s20"]"#,
            "sheet Back preserves values[selectionKey] for screen actions")
