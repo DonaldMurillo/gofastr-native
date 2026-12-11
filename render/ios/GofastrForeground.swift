@@ -102,9 +102,7 @@ final class MobileServiceTask: MobileForegroundTask {
     private weak var source: UIViewController?
     private let focus: MobileForegroundFocus
     private let runner: GofastrServiceRunner
-    private let respond: (MobileServiceResult) -> Void
-    private var started = false
-    private var reported = false
+    private let execution: MobileServiceTaskExecution
 
     init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
          openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) {
@@ -112,60 +110,37 @@ final class MobileServiceTask: MobileForegroundTask {
         self.identifier = identifier
         self.source = source
         self.focus = focus
-        self.respond = respond
+        execution = MobileServiceTaskExecution(respond: respond)
         runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true)
     }
 
     func show() {
-        Self.queue.async {
-            let encoded = Result { String(decoding: try JSONEncoder().encode(self.model), as: UTF8.self) }
-            DispatchQueue.main.async {
-                guard !self.reported else { return }
-                switch encoded {
-                case .failure(let error):
-                    self.reported = true
-                    self.respond(MobileServiceResult(status: "failed", message: error.localizedDescription))
-                case .success(let json):
-                    self.started = true
-                    self.runner.perform(requestJSON: json) { [weak self] json in
-                        guard self?.reported == false else { return }
-                        Self.queue.async {
-                            let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8))) ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")
-                            DispatchQueue.main.async {
-                                guard let self, !self.reported else { return }
-                                self.reported = true
-                                self.respond(result)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        execution.show(model, onWire: { work in Self.queue.async { work() } },
+                       onMain: { work in DispatchQueue.main.async { work() } },
+                       perform: { [runner] json, completion in
+            runner.perform(requestJSON: json, completion: completion)
+        })
     }
 
     func suspendAR(preservePermissionPrompt: Bool) {
-        guard model.ar?.operation == .place, !reported else { return }
-        if started {
+        guard model.ar?.operation == .place, !execution.reported else { return }
+        if execution.started {
             runner.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
         } else {
-            reported = true
-            respond(MobileServiceResult(status: "cancelled"))
+            execution.report(MobileServiceResult(status: "cancelled"))
         }
     }
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {
-        guard !reported, source == nil || self.source === source,
+        guard !execution.reported, source == nil || self.source === source,
               model.clipboard?.isImageOperation == true else { return false }
-        reported = true
-        runner.cancel()
         // A removed screen releases its Go service when the session closes.
-        if source == nil { respond(MobileServiceResult(status: "cancelled")) }
+        execution.cancel(reportCancellation: source == nil) { runner.cancel() }
         return true
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {
-        reported = true
-        runner.cancel()
+        execution.cancel(reportCancellation: false) { runner.cancel() }
         if restoreFocus { focus.restore(source) }
         completion()
     }
