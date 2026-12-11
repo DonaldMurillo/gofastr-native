@@ -11,6 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
@@ -91,6 +92,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
+	}
+	if definition.AppSettings != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "App settings are unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to open app settings.")
+			return
+		}
 	}
 	if definition.OCR != nil && session.contract.Renderer != "gpu" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
