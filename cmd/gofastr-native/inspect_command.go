@@ -169,6 +169,8 @@ func inspectProfiles() []inspectProfile {
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
 			setSupport(caps, "available", "text-to-speech")
 			profile.Operations[string(nativeui.CapabilityTextToSpeech)] = []string{string(speech.Speak)}
+			setSupport(caps, "available", "network")
+			profile.Operations[string(nativeui.CapabilityNetwork)] = []string{network.Status}
 		}
 		if name == "windows-gpu" {
 			// Assume a Windows OCR recognizer is installed for this profile.
