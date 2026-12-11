@@ -688,11 +688,12 @@ Native Android, Win32, and Windows GPU advertise `sectioned-list/v1`. Win32
 uses native list-view groups. Windows GPU exposes read-only heading nodes and
 scrolls the keyed row controls with their headers. Native Android renders
 declared non-empty sections in order, marks section headers as accessibility
-headings on API 28+ (safe no-op on API 24–27), and keeps row selection and
-focus by stable ID across section reorders and moves while pruning removed or
-disabled IDs. Win32 offers row actions in a context menu, Windows GPU offers
-them next to the row, and native Android offers swipe rails and a row actions
-menu. See the [sectioned list contract](component-contracts.md#sectioned-lists)
+headings on API 28+ (safe no-op on API 24–27). It keeps selection by stable row
+ID, prunes removed or disabled selections, and restores keyboard and
+accessibility focus by row ID and control across section reorders and moves.
+Win32 offers row actions in a context menu, Windows GPU offers them next to the
+row, and native Android offers swipe rails and a row actions menu.
+See the [sectioned list contract](component-contracts.md#sectioned-lists)
 and the Gallery's **Sectioned list**.
 
 The hidden Win32 fixture read the native group names and tested keyboard
@@ -705,9 +706,10 @@ and an unsaved detail that stays open when a row action moves its row.
 Controlled JVM tests compile unmodified `render/android/SectionedLists.java`
 against stubbed Android views and round-trip Go-marshaled Gallery and
 synthetic screens to check section order, empty-section omission, all-empty
-fallback, API 28+ headings and API 24–27 fallback, selection and focus
-preservation across cross-section moves and section reversal, removed/disabled
-ID pruning, and legacy-hello downgrade. The native Android renderer compiled
+fallback, API 28+ headings and API 24–27 fallback, selection and independent
+keyboard and accessibility focus across cross-section moves and section
+reversal, failed keyboard focus requests, removed/disabled ID pruning, and
+legacy-hello downgrade. The native Android renderer compiled
 against the Android SDK and generated Go bindings.
 The all-profile inspection opened the Gallery demo under native Android, Win32,
 and Windows GPU and refused it under the other six profiles. The WebView
@@ -1319,9 +1321,11 @@ row, and preserve an open detail's draft. Native Android renders accessible
 **Move up** and **Move down** buttons on reorderable rows, disables boundary
 moves and moves across disabled neighbors, gates moves while commands,
 navigation, modal presentations, or device services are active, and restores
-focus to the moved row ID after refresh. While an action or presentation runs,
-a leave question is open, a sheet covers the list or the screen is blocked,
-the list offers no moves and refuses them. See the Gallery's
+accessibility focus to the same Move button after refresh when it is still
+enabled. The moved row takes focus when that direction is no longer available.
+The renderer leaves focus on outside controls. While an action or presentation
+runs, a leave question is open, a sheet covers the list or the screen is
+blocked, the list offers no moves and refuses them. See the Gallery's
 **Lists → Reorder a list**.
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
@@ -1333,10 +1337,12 @@ checked the button and row semantics, and verified stable row identity
 and focus return after a move. Controlled JVM tests compile unmodified
 `render/android/SectionedLists.java`, round-trip Gallery's reorderable list
 from Go, verify boundary and disabled-neighbor disabling, TalkBack content
-descriptions, busy/navigation/modal gating, moved-row focus preservation, and
-legacy-hello downgrade, and dispatch Java-emitted reorder payloads back into a
-fresh Gallery `nativeui.Runtime`. The native Android renderer compiled against
-the Android SDK and generated Go bindings, and the all-profile inspection
+descriptions, busy/navigation/modal gating, Move button activation and
+accessibility focus after a reorder, keyboard focus on the moved row, outside
+focus preservation, and legacy-hello downgrade. The tests dispatch Java-emitted
+reorder payloads back into a fresh Gallery `nativeui.Runtime`. The native
+Android renderer compiled against the Android SDK and generated Go bindings.
+The all-profile inspection
 opened the Gallery demo under native Android, Win32, and Windows GPU. Manual
 keyboard and pointer checks, external UI Automation clients, screen-reader
 speech, Android emulator runs, physical-device layout and interaction, and

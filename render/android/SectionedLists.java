@@ -2,7 +2,9 @@ package dev.gofastr.nativeui;
 
 import android.os.Build;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -112,12 +114,14 @@ final class SectionedLists {
     }
 
     RenderResult render(LinearLayout container, JSONObject list, Map<String, String> values, Host host) {
-        FocusTarget focusTarget = captureFocus(container);
-        boolean hadFocus = focusTarget != null;
+        FocusTarget keyboardFocus = captureKeyboardFocus(container);
+        FocusTarget accessibilityFocus = container.hasWindowFocus()
+                ? matchFocus(container, findAccessibilityFocus(container)) : null;
+        boolean hadKeyboardFocus = keyboardFocus != null;
         container.removeAllViews();
         renderedRows.clear();
         reorderControls.clear();
-        if (list == null) return new RenderResult(hadFocus, null);
+        if (list == null) return new RenderResult(hadKeyboardFocus, null);
 
         String headerText = list.optString("header");
         if (!headerText.isEmpty()) {
@@ -165,8 +169,9 @@ final class SectionedLists {
             host.addListChild(container, host.createPagingButton(paging.optString("label"), () -> host.onLoadMore(pagingKey, next)), false);
         }
 
-        View restored = restoreFocus(focusTarget);
-        return new RenderResult(hadFocus, restored);
+        View restored = restoreFocus(keyboardFocus, false);
+        restoreFocus(accessibilityFocus, true);
+        return new RenderResult(hadKeyboardFocus, restored);
     }
 
     private void renderRows(LinearLayout container, JSONArray items, String reorderAction,
@@ -228,21 +233,46 @@ final class SectionedLists {
 
     private void submitReorder(String action, String rowId, String directionKey, String neighborId, Host host) {
         if (!host.canAct() || action.isEmpty() || rowId.isEmpty() || neighborId.isEmpty()) return;
-        pendingFocusRowId = rowId;
+        RowViews row = renderedRows.get(rowId);
+        if (row != null) {
+            View move = directionKey.equals("moveBefore") ? row.moveUpView : row.moveDownView;
+            // The busy state disables the button and may clear keyboard focus before render.
+            if (move != null && move.isFocused()) rememberRowFocus(rowId);
+        }
         Map<String, String> extra = new LinkedHashMap<>();
         extra.put("row", rowId);
         extra.put(directionKey, neighborId);
         host.onReorder(action, extra);
     }
 
-    private FocusTarget captureFocus(LinearLayout container) {
-        if (pendingFocusRowId != null) {
-            String rowId = pendingFocusRowId;
-            pendingFocusRowId = null;
-            return new FocusTarget(rowId, FocusKind.ROW);
+    private FocusTarget captureKeyboardFocus(LinearLayout container) {
+        String pendingRowId = pendingFocusRowId;
+        pendingFocusRowId = null;
+        View focused = container.getRootView().findFocus();
+        if (focused == null) {
+            return pendingRowId == null ? null : new FocusTarget(pendingRowId, FocusKind.ROW);
         }
-        View focused = container.findFocus();
-        if (focused == null) return null;
+        if (focused != container.findFocus()) return null;
+        FocusTarget target = matchFocus(container, focused);
+        if (target != null && target.rowId.equals(pendingRowId)) {
+            return new FocusTarget(pendingRowId, FocusKind.ROW);
+        }
+        return target;
+    }
+
+    private static View findAccessibilityFocus(View view) {
+        if (view.isAccessibilityFocused()) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View focused = findAccessibilityFocus(group.getChildAt(i));
+                if (focused != null) return focused;
+            }
+        }
+        return null;
+    }
+
+    private FocusTarget matchFocus(LinearLayout container, View focused) {
         for (View cursor = focused; cursor != null && cursor != container; ) {
             FocusTarget matched = matchRenderedView(cursor);
             if (matched != null) return matched;
@@ -273,10 +303,10 @@ final class SectionedLists {
         return null;
     }
 
-    private View restoreFocus(FocusTarget target) {
+    private View restoreFocus(FocusTarget target, boolean accessibility) {
         if (target == null) return null;
         RowViews views = renderedRows.get(target.rowId);
-        if (views == null || !views.enabled) return null;
+        if (views == null || (!accessibility && !views.enabled)) return null;
         View preferred = null;
         switch (target.kind) {
             case SELECTION: preferred = views.selectionView; break;
@@ -285,15 +315,22 @@ final class SectionedLists {
             case MOVE_DOWN: preferred = views.moveDownView; break;
             case ROW: default: preferred = views.rowView; break;
         }
-        if (preferred != null && preferred.isEnabled()) {
-            preferred.requestFocus();
+        boolean moveControl = target.kind == FocusKind.MOVE_UP || target.kind == FocusKind.MOVE_DOWN;
+        if (preferred != null && (!moveControl || preferred.isEnabled()) && requestFocus(preferred, accessibility)) {
             return preferred;
         }
-        if (views.rowView != null && views.rowView.isEnabled()) {
-            views.rowView.requestFocus();
+        if (views.rowView != preferred && requestFocus(views.rowView, accessibility)) {
             return views.rowView;
         }
         return null;
+    }
+
+    private static boolean requestFocus(View view, boolean accessibility) {
+        if (view == null) return false;
+        if (accessibility) {
+            return view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        }
+        return view.isEnabled() && view.requestFocus();
     }
 
     private static List<JSONObject> collectOrderedRows(JSONObject list, JSONArray sections, boolean sectioned) {

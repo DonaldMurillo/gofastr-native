@@ -588,7 +588,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend();
             ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
         }
+        // An in-place refresh keeps the live scroll position and control focus.
+        boolean changingFrame=current!=frame;
         current=frame;
+        Runnable restoreViewState=()->{
+            if(frame!=current)return;
+            frame.scroll.scrollTo(0,frame.scrollY);
+            frame.restoreFocus();
+        };
         for(ArrayList<Frame> stack:stacks.values())for(Frame retained:stack)if(retained!=frame && retained.routeDialog!=null)retained.routeDialog.hide();
         if(frame.modal){
             if(frame.routeDialog==null){
@@ -609,7 +616,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             keepAwake.show(frame,window);
             frame.routeDialog.show();if(window!=null){window.setGravity(Gravity.BOTTOM);window.setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*.86));}
             if(foreground)frame.resumeComponents();
-            toolbar();frame.scroll.post(()->{frame.scroll.scrollTo(0,frame.scrollY);frame.restoreFocus();});return;
+            toolbar();
+            if(changingFrame)frame.scroll.post(restoreViewState);
+            return;
         }
         keepAwake.show(frame,getWindow());
         // A refresh of the screen already on display keeps its views attached:
@@ -620,7 +629,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             viewport.addView(frame.scroll);
         }
         if(foreground)frame.resumeComponents();
-        frame.scroll.post(() -> {frame.scroll.scrollTo(0,frame.scrollY);frame.restoreFocus();});
+        if(changingFrame)frame.scroll.post(restoreViewState);
         toolbar(); if(foreground && !frame.busy) watch(frame);
     }
     private void toolbar() {
