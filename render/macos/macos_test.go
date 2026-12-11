@@ -3,18 +3,20 @@ package macos
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // checkProgram drives renderer decisions and controlled AppKit windows.
-// It prints "ok" when every check passes.
+// It emits the print result commands for Go to verify when its checks pass.
 const checkProgram = `
 import AppKit
 
@@ -211,8 +213,8 @@ try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
 try checkPrintAdapter()
-try checkPrintWiring(in: filesTemp)
-print("ok")
+let printResults = try checkPrintWiring(in: filesTemp)
+print(String(decoding: printResults, as: UTF8.self))
 `
 
 func TestRendererCompilesAndDecides(t *testing.T) {
@@ -254,9 +256,31 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	cmd := exec.CommandContext(ctx, exe)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err = cmd.Run()
-	if err != nil || strings.TrimSpace(stdout.String()) != "ok" {
+	if err := cmd.Run(); err != nil {
 		t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	var commands []nativeui.Command
+	if err := json.Unmarshal(stdout.Bytes(), &commands); err != nil {
+		t.Fatalf("decode print result commands: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	wantOutcomes := []nativeui.ServiceResult{
+		{Status: nativeui.EffectCancelled, Message: "Printing cancelled."},
+		{Status: nativeui.EffectFailed, Message: "Could not confirm print submission."},
+	}
+	if len(commands) != len(wantOutcomes) {
+		t.Fatalf("got %d print commands, want %d", len(commands), len(wantOutcomes))
+	}
+	for i, want := range wantOutcomes {
+		t.Run(string(want.Status), func(t *testing.T) {
+			command := commands[i]
+			got := command.ServiceResult
+			if command.Kind != "service-result" || got == nil {
+				t.Fatalf("got command %q with result present = %t, want service-result with an outcome", command.Kind, got != nil)
+			}
+			if got.Status != want.Status || got.Message != want.Message {
+				t.Fatalf("print result = (%q, %q), want (%q, %q)", got.Status, got.Message, want.Status, want.Message)
+			}
+		})
 	}
 }
 

@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit print callback outcomes
+- Scope: AppKit PDF printing and service settlement.
+- Trigger: AppKit returns `success == false` for both cancellation and print submission errors.
+- Approach: use the operation's cancelled job disposition to confirm cancellation and keep owner-loss settlement independent.
+- Evidence: programmatic dismissal of an AppKit print sheet returned `NSPrintCancelJob` on macOS 27.2.1. `GOWORK=off go test ./render/macos` drives both outcomes through the bridge and checks the Go commands.
+- Next time: drive the production `didRun` callback when testing outcome classification.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

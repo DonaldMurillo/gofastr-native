@@ -254,13 +254,20 @@ func checkPrintAdapter() throws {
     let completeBridge = MacPrintOperationBridge { bridgeResults.append($0) }
     completeBridge.printOperationDidRun(presentation!.operation, success: true, contextInfo: nil)
     completeBridge.printOperationDidRun(presentation!.operation, success: false, contextInfo: nil)
+    let failedBridge = MacPrintOperationBridge { bridgeResults.append($0) }
+    let operation = presentation!.operation
+    operation.printInfo.jobDisposition = .spool
+    failedBridge.printOperationDidRun(operation, success: false, contextInfo: nil)
+    operation.printInfo.jobDisposition = .cancel
+    failedBridge.printOperationDidRun(operation, success: false, contextInfo: nil)
+
     let cancelBridge = MacPrintOperationBridge { bridgeResults.append($0) }
-    cancelBridge.printOperationDidRun(presentation!.operation, success: false, contextInfo: nil)
+    cancelBridge.printOperationDidRun(operation, success: false, contextInfo: nil)
     let cancelledEarlyBridge = MacPrintOperationBridge { bridgeResults.append($0) }
     cancelledEarlyBridge.cancel(on: nil)
     cancelledEarlyBridge.printOperationDidRun(presentation!.operation, success: true, contextInfo: nil)
-    expect(bridgeResults == [.completed, .cancelled],
-           "MacPrintOperationBridge maps Obj-C didRun success/cancel one-shot and ignores post-cancel callbacks")
+    expect(bridgeResults == [.completed, .failed, .cancelled],
+           "didRun distinguishes submission failure from confirmed cancellation and settles once")
 
     // Adapter lifecycle tests with injectable presentation seam.
     let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 220),
@@ -351,7 +358,7 @@ func checkPrintAdapter() throws {
            "hidden owner cannot present print panel")
 }
 
-func checkPrintWiring(in dir: URL) throws {
+func checkPrintWiring(in dir: URL) throws -> Data {
     let log = FileWireLog()
     let admitFirst = DispatchSemaphore(value: 0)
     let validPDF = makePrintPDFData(pages: 2)
@@ -436,12 +443,16 @@ func checkPrintWiring(in dir: URL) throws {
         }
     })
 
-    var presentations: [(presentation: MacPrintPresentation, owner: NSWindow, finish: (MacPrintPresentationResult) -> Void)] = []
+    var presentations: [(presentation: MacPrintPresentation, owner: NSWindow, bridge: MacPrintOperationBridge)] = []
     var cancelCalls = 0
     var foreground = true
     let macPrint = MacPrint(present: { pres, owner, finish in
-        presentations.append((pres, owner, finish))
-        return { cancelCalls += 1 }
+        let bridge = MacPrintOperationBridge(finish: finish)
+        presentations.append((pres, owner, bridge))
+        return {
+            cancelCalls += 1
+            bridge.cancel(on: nil)
+        }
     })
     let renderer = GofastrMacRenderer(
         backend: backend,
@@ -462,6 +473,12 @@ func checkPrintWiring(in dir: URL) throws {
     }
     func result(_ index: Int) -> [String: Any] { log.matching("service-result")[index] }
     func outcome(_ index: Int) -> [String: String] { result(index)["serviceResult"] as! [String: String] }
+
+    func didRun(_ index: Int, success: Bool, disposition: NSPrintInfo.JobDisposition = .spool) {
+        let (presentation, _, bridge) = presentations[index]
+        presentation.operation.printInfo.jobDisposition = disposition
+        bridge.printOperationDidRun(presentation.operation, success: success, contextInfo: nil)
+    }
 
     awaitUI("print controls are mounted") { item("Print PDF") != nil }
     expect(presentations.isEmpty, "launch does not print")
@@ -487,8 +504,8 @@ func checkPrintWiring(in dir: URL) throws {
     expect(log.matching("action").count == 1, "a second click cannot preempt an active print panel")
     // Simulate AppKit dropping first responder to the window while the modal sheet ran.
     expect(host.makeFirstResponder(nil), "clear first responder during modal sheet")
-    presentations[0].finish(.completed)
-    presentations[0].finish(.failed) // late callback ignored
+    didRun(0, success: true)
+    didRun(0, success: false) // late callback ignored
     awaitUI("print completion settles after lost acknowledgement") { shows("Print job submitted.") }
     expect(log.matching("service-result").count == 2 && presentations.count == 1,
            "retries print service-result once without reopening print panel")
@@ -503,9 +520,11 @@ func checkPrintWiring(in dir: URL) throws {
     click("Print PDF")
     awaitUI("open print panel for cancellation") { presentations.count == 2 }
     expect(host.makeFirstResponder(nil), "clear first responder before cancel")
-    presentations[1].finish(.cancelled)
-    awaitUI("print cancellation settles") { shows("Printing cancelled.") }
-    expect(outcome(2)["status"] == "cancelled" && body.string == "Unsaved print draft" &&
+    didRun(1, success: false, disposition: .cancel)
+    awaitUI("print cancellation settles") {
+        log.matching("service-result").count == 3 && shows(outcome(2)["message"]!)
+    }
+    expect(body.string == "Unsaved print draft" &&
            body.selectedRange() == selection && host.firstResponder === body,
            "print cancellation preserves draft, selection, and focus")
 
@@ -513,9 +532,11 @@ func checkPrintWiring(in dir: URL) throws {
     click("Print PDF")
     awaitUI("open print panel for failure") { presentations.count == 3 }
     expect(host.makeFirstResponder(nil), "clear first responder before failure")
-    presentations[2].finish(.failed)
-    awaitUI("print failure settles") { shows("Could not confirm print submission.") }
-    expect(outcome(3)["status"] == "failed" && body.string == "Unsaved print draft" &&
+    didRun(2, success: false)
+    awaitUI("print failure settles") {
+        log.matching("service-result").count == 4 && shows(outcome(3)["message"]!)
+    }
+    expect(body.string == "Unsaved print draft" &&
            body.selectedRange() == selection && host.firstResponder === body,
            "print failure preserves draft, selection, and focus")
 
@@ -542,10 +563,9 @@ func checkPrintWiring(in dir: URL) throws {
     sheetController.onAction?("print")
     awaitUI("show print panel on app sheet") { presentations.count == 4 }
     expect(presentations[3].owner === sheetOwner, "app sheet owns its print panel")
-    let sheetLateFinish = presentations[3].finish
     host.endSheet(sheetOwner)
     awaitUI("sheet owner loss settles print before closing sheet") { log.matching("close").count == 1 }
-    sheetLateFinish(.completed)
+    didRun(3, success: true)
     expect(cancelCalls == 1 && log.matching("service-result").count == 7 &&
            outcome(6)["status"] == "cancelled" && result(6)["instance"] as? String == "sheet",
            "sheet dismissal cancels print once and sends cancelled to sheet before close")
@@ -557,6 +577,7 @@ func checkPrintWiring(in dir: URL) throws {
     expect(cancelCalls == 2, "stop() cancels active print operation")
     awaitUI("stop cancellation settles") { log.matching("service-result").count == 8 }
     expect(outcome(7)["status"] == "cancelled", "stop() settles active print as cancelled")
+    didRun(4, success: false, disposition: .cancel)
 
     // 8. windowWillClose cancels an active print operation on a dedicated renderer.
     let closeLog = FileWireLog()
@@ -613,5 +634,7 @@ func checkPrintWiring(in dir: URL) throws {
     let closeOutcome = closeLog.matching("service-result")[0]["serviceResult"] as! [String: String]
     expect(closeCancels == 1 && closeOutcome["status"] == "cancelled",
            "windowWillClose cancels active print and settles cancelled")
+
+    return try JSONSerialization.data(withJSONObject: [result(2), result(3)])
 }
 `
