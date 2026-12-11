@@ -345,6 +345,7 @@ public final class GofastrGeocoding implements Extensions.ServiceFactory {
         @SuppressWarnings("deprecation")
         private void geocodeLegacy(Geocoder geocoder, GeocodingPolicy.Request request, GeocodingPolicy.Callback callback) {
             host.execute(() -> {
+                if (!callback.isActive()) return;
                 try {
                     List<Address> addresses;
                     if (GeocodingPolicy.OP_FORWARD.equals(request.operation)) {

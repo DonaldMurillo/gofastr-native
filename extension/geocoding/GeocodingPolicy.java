@@ -187,6 +187,7 @@ final class GeocodingPolicy {
     }
 
     interface Callback {
+        boolean isActive();
         void onResults(List<RawAddress> addresses);
         void onError(String detail);
     }
@@ -452,7 +453,7 @@ final class GeocodingPolicy {
             final Request request;
             final Consumer<Outcome> settle;
             Runnable timeoutTask;
-            boolean settled;
+            volatile boolean settled;
 
             ActiveLookup(long token, Object owner, Request request, Consumer<Outcome> settle) {
                 this.token = token;
@@ -512,6 +513,10 @@ final class GeocodingPolicy {
             scheduler.postDelayed(lookup.timeoutTask, request.timeoutMillis);
             try {
                 provider.geocode(request, new Callback() {
+                    @Override public boolean isActive() {
+                        return !lookup.settled;
+                    }
+
                     @Override public void onResults(List<RawAddress> addresses) {
                         scheduler.post(() -> onProviderResults(token, addresses));
                     }

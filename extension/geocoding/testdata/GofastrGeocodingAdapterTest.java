@@ -45,6 +45,7 @@ public final class GofastrGeocodingAdapterTest {
         testAvailabilityAndFinishingChecks();
         testLifecyclePauseStopDestroyAndActivitySwitch();
         testSettleDropsControllerAndLifecycle();
+        testCancelledLegacyLookupDoesNotReachProvider();
         System.out.println("GofastrGeocodingAdapterTest: PASS");
     }
 
@@ -53,6 +54,36 @@ public final class GofastrGeocodingAdapterTest {
         req.put("operation", "forward");
         req.put("query", query);
         return req;
+    }
+
+    private static void testCancelledLegacyLookupDoesNotReachProvider() throws Exception {
+        Build.VERSION.SDK_INT = 32;
+        Geocoder.present = true;
+        Geocoder.reset();
+        Application app = new Application();
+        Activity activity = new Activity(app);
+        FakeHost host = new FakeHost(activity);
+        GofastrGeocoding adapter = new GofastrGeocoding();
+        List<JSONObject> retired = new ArrayList<>();
+        adapter.perform(host, forwardReq("Seattle"), retired::add);
+        assertEqual(1, host.executed.size(), "legacy lookup was queued");
+        assertEqual(0, Geocoder.calls, "legacy lookup ran on the main thread");
+        app.dispatchPaused(activity);
+        assertEqual(1, retired.size(), "pause cancelled the queued lookup");
+        assertEqual("cancelled", retired.get(0).optString("status"), "queued lookup status");
+
+        List<JSONObject> current = new ArrayList<>();
+        adapter.perform(host, forwardReq("Boston"), current::add);
+        assertEqual(2, host.executed.size(), "replacement queued after retired lookup");
+        host.executed.remove(0).run();
+        host.drainPosted();
+        assertEqual(0, Geocoder.calls, "retired worker sent a lookup to Geocoder");
+        host.executed.remove(0).run();
+        host.drainPosted();
+        assertEqual(1, Geocoder.calls, "replacement reached Geocoder once");
+        assertEqual(1, current.size(), "replacement settled once");
+        assertEqual("completed", current.get(0).optString("status"), "replacement status");
+        assertEqual(1, retired.size(), "retired worker settled again");
     }
 
     private static void testRequestParsingAndValidation() throws Exception {

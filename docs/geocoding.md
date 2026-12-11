@@ -92,7 +92,7 @@ renderers without a compiled adapter settle requests as `unsupported`.
 - Local Android SDK compilation (`TestAndroidGeocodingCompilesAgainstSDK` and
   `gofastr-native extension check --pkg ./extension/geocoding --java`) compiled
   unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` locally with
-  Android SDK 36 and JDK 17 (`javac --release 11`); CI installs no Android SDK
-  and skips SDK compilation (**NOT RUN** in CI).
+  Android SDK 36 and JDK 17 (`javac --release 11`). The package-level CI log
+  does not identify the Android SDK test result.
 - Android emulator runs, physical-device geocoding network/provider runs, and
   TalkBack checks are **NOT RUN**.

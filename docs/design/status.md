@@ -52,8 +52,8 @@ single-settlement guards, stale-callback token fencing, and
 pause/stop/destroy/activity-switch teardown. Unmodified `GofastrGeocoding.java`
 and `GeocodingPolicy.java` compiled locally against Android SDK 36 and JDK 17
 via `javac --release 11` and `gofastr-native extension check --pkg
-./extension/geocoding --java`; Android SDK compilation in CI is **NOT RUN** (no
-SDK in CI). Android emulator runs, physical-device geocoding network/provider
+./extension/geocoding --java`. The package-level CI log does not identify the
+Android SDK test result. Android emulator runs, physical-device geocoding network/provider
 runs, and TalkBack checks are **NOT RUN**.
 
 ## Android store review handoff
