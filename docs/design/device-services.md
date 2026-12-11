@@ -246,8 +246,9 @@ provider's subject when a title is supplied. Providers decide how to use it.
 
 The runtime admits the request on `complete` for the explicit action.
 The renderer opens the chooser from the originating pane of the foreground
-window or app sheet. AppKit advertises `text` under `sharing/v1`; attachment
-requests and requests from continuations are refused before admission.
+window or app sheet. AppKit advertises `text` and `files` under `sharing/v1`;
+requests from continuations are refused before admission. See
+[AppKit file sharing](#appkit-file-sharing) for bounded document requests.
 
 `EffectCompleted` confirms AppKit's provider handoff callback. Recipient
 delivery remains unconfirmed. Chooser dismissal, a provider reporting user
@@ -268,6 +269,37 @@ identity to return the prior observation without rerunning the continuation.
 The owner can lose key-window status while the provider runs, so the adapter
 checks foreground status before opening and tracks window or sheet loss
 through settlement.
+
+### AppKit file sharing
+
+Check `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles)`
+before offering a file-sharing action. Register its `Route.Services`
+continuation and return
+`ServiceRequest{ID: "share", Share: &sharing.Request{Title: title, Text: text, Files: documents}}`
+from the explicit action. Requests can carry up to four documents
+(`sharing.MaxFiles`) whose individual and combined decoded sizes fit within
+1 MiB (`sharing.MaxBytes`), with optional text up to 64 KiB and an optional
+title up to 200 UTF-8 bytes without control characters.
+
+The runtime admits file shares on `complete` only when the renderer advertised
+`files` under `sharing/v1` and refuses requests from continuations or drops.
+Before touching disk or presenting `NSSharingServicePicker`, the AppKit adapter
+validates document count, base64 payloads, individual and combined byte limits,
+MIME media types, and filenames (rejecting empty names, names over 200 UTF-8
+bytes, path separators, control characters, NUL bytes, traversal segments,
+leading or trailing spaces, trailing dots, and reserved characters or device
+names).
+
+Valid payloads are written to an operation-private temporary directory
+(`0700` directories and `0600` files) with one numbered subdirectory per
+document so duplicate or case-equivalent filenames keep their exact spelling.
+AppKit passes the staged file URLs (after optional text) to
+`NSSharingServicePicker`, sets `subject` when a title is supplied, and removes
+the temporary directory immediately on completion, cancellation, provider
+failure, 30-second timeout, or loss of the owning window or sheet. Invalid or
+rejected requests never create temporary files or open the chooser. Continuation
+settlement, live-draft retention, and byte-identical result retry follow the
+same contract as [AppKit text sharing](#appkit-text-sharing).
 
 ### Foreground ownership and recovery
 

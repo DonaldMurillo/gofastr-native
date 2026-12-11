@@ -417,8 +417,25 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		list.Rows = []Row{}
 		screen.List = &list
 	}
+	if screen.Table != nil && screen.Table.Rows == nil {
+		table := *screen.Table
+		table.Rows = []TableRow{}
+		screen.Table = &table
+	}
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
+	}
+	for _, action := range screen.Actions {
+		if action.WindowRoute == "" {
+			continue
+		}
+		target, err := app.Resolve(action.WindowRoute)
+		if err != nil || target.Path != action.WindowRoute || strings.ContainsAny(target.Path, "{}") {
+			return Screen{}, definitionAt(route.Path, "actions", fmt.Errorf("nativeui: action %q requires a registered literal window route", action.ID))
+		}
+	}
+	if contract, ok := RendererContract(ctx); !ok || contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable {
+		hideWindowActions(&screen)
 	}
 	if screen.Progress != nil {
 		progress := *screen.Progress
@@ -437,8 +454,20 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			}
 		}
 	}
+	if table := screen.Table; table != nil {
+		for _, row := range table.Rows {
+			if row.Destination != "" {
+				if _, err := app.Resolve(row.Destination); err != nil {
+					return Screen{}, definitionAt(route.Path, "row-destination", fmt.Errorf("nativeui: invalid table row destination: %w", err))
+				}
+			}
+		}
+	}
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
+	}
+	if screen.Table != nil {
+		screen.requireAvailable(CapabilityTable)
 	}
 	if screen.Form != nil {
 		for _, field := range screen.Form.Fields {
@@ -578,13 +607,13 @@ func decodeValues(payload string) (map[string]string, error) {
 }
 
 func validateScreen(screen Screen, actions map[string]Handle) error {
-	if screen.List != nil && len(screen.Attachments) != 0 {
+	if (screen.List != nil || screen.Table != nil) && len(screen.Attachments) != 0 {
 		return definitionPart("attachments", errors.New("nativeui: file attachments require form or text content"))
 	}
 	if err := validateAttachments(screen.Attachments); err != nil {
 		return definitionPart("attachments", err)
 	}
-	if screen.List != nil && len(screen.Images) != 0 {
+	if (screen.List != nil || screen.Table != nil) && len(screen.Images) != 0 {
 		return definitionPart("images", errors.New("nativeui: image previews require form or text content"))
 	}
 	if err := validateImages(screen.Images); err != nil {
@@ -602,6 +631,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 					return definitionPart("list", errors.New("nativeui: reserved list reorder value"))
 				}
 			}
+		}
+	}
+	if screen.Table != nil {
+		content++
+		if err := validateTable(*screen.Table); err != nil {
+			return definitionPart("table", err)
 		}
 	}
 	if screen.Form != nil {
@@ -646,7 +681,14 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	seen := make(map[string]bool)
 	var shortcuts map[string]string
 	for _, action := range screen.Actions {
-		if !behavior.SafeToken(action.ID) || action.Label == "" || actions[action.ID] == nil || seen[action.ID] {
+		if !behavior.SafeToken(action.ID) || action.Label == "" || seen[action.ID] {
+			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
+		}
+		if action.WindowRoute != "" {
+			if actions[action.ID] != nil || action.Commit || action.ID == screen.FileDropAction {
+				return definitionPart("actions", errors.New("nativeui: a window action cannot run a handler, commit or accept file drops"))
+			}
+		} else if actions[action.ID] == nil {
 			return definitionPart("actions", errors.New("nativeui: undeclared or duplicate screen action"))
 		}
 		if screen.List != nil && action.ID == screen.List.ReorderAction {

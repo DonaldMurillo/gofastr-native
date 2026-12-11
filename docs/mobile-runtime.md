@@ -47,6 +47,7 @@ mapping. Authentication, CSRF and local-origin checks still apply.
 | `leave` | Return allow/confirm/block policy; `keep` needs a durable checkpoint; `discard` cannot bypass a pending/unknown save |
 | `ack` | Record completed/cancelled/unsupported/denied/failed presentation outcomes against issued effect IDs |
 | `close` | Release a detached screen after its action has finished |
+| `disconnect` | Release a closing Win32 window's connection and its screens after its commands finish |
 
 The GPU renderer lists its compiled component adapters in `hello.components`.
 The runtime advertises their capabilities when the app registered the
@@ -54,9 +55,11 @@ corresponding component libraries.
 
 The same route can have distinct instances. Reusing a request ID with different
 input is rejected. Stale revisions and foreign connection/instance IDs are
-rejected. A newer editor takes ownership of its semantic draft key within one
-Runtime; obsolete checkpoints cannot overwrite it. Full snapshots are used;
-there is no general tree-diff, streaming patch protocol, or remote UI loading.
+rejected. A newer editor on the same window connection takes ownership of its
+semantic draft key. A Win32 window keeps that ownership across connections
+until its editor closes. Obsolete checkpoints cannot overwrite a draft.
+Full snapshots are used; there is no general tree-diff, streaming patch
+protocol, or remote UI loading.
 
 ## Threading and storage guarantees
 

@@ -114,12 +114,16 @@ buffer and retains the editor and its selection for an outcome-only
 continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
 first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
 
-An AppKit action can share text through `nativeui.ServiceRequest.Share`
-and `sharing/v1` operation `text`. Go admission precedes the system chooser,
-which belongs to the originating pane in the foreground window or app sheet.
-The typed result reports provider handoff, cancellation or failure. Outcome-only
-responses preserve the editor, selection and focus. See
-[AppKit text sharing](device-services.md#appkit-text-sharing).
+An AppKit action can share text and bounded documents through
+`nativeui.ServiceRequest.Share` and `sharing/v1` operations `text` and `files`.
+Go admission precedes the system chooser, which belongs to the originating pane
+in the foreground window or app sheet. Up to four files totaling 1 MiB (with
+optional text and subject) are validated, staged in a private temporary
+directory, and deleted as soon as the sharing service finishes, fails, cancels,
+times out or loses its owner. The typed result reports provider handoff,
+cancellation or failure. Outcome-only responses preserve the editor, selection
+and focus. See [AppKit text sharing](device-services.md#appkit-text-sharing) and
+[AppKit file sharing](device-services.md#appkit-file-sharing).
 
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
@@ -210,6 +214,26 @@ The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
 the window thread, in the order they were made.
+
+### Secondary windows on Win32
+
+Use a screen action with `WindowRoute` to open a registered literal route.
+The action takes no Go handler. Win32 shows it after negotiating
+`secondary-windows/v1`. Other renderers omit the action.
+
+```go
+nativeui.Action{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}
+```
+
+An app can open one secondary window at a time. Invoking the same action
+brings the existing window forward. Each window has its own navigation
+and editor state. If one window owns a draft, the other can open it after
+that owner closes the editor. Closing the secondary window uses its
+normal draft prompt and leaves the app running. Closing the primary
+window closes the secondary through its draft prompt before stopping the
+app. Keep Editing cancels the close. The notification-area icon and its
+menu belong to the primary window, so a screen's `NotificationAreaMenu`
+entries appear only while it is open there.
 
 ### Reorder a list with the keyboard
 
