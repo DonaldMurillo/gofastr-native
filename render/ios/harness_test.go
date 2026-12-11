@@ -163,3 +163,51 @@ func requireTokenMap(t *testing.T, checks map[string][]string, format string) {
 		requireTokens(t, readSource(t, Sources, name), fmt.Sprintf(format, name), tokens...)
 	}
 }
+
+// runUIKitCatalystChecks executes UIKit on the macOS test host with a real application bundle.
+func runUIKitCatalystChecks(t *testing.T, program string) {
+	t.Helper()
+	requireSwift(t)
+	directory := t.TempDir()
+	sources := swiftDirectorySources(t, directory, Sources)
+	contents := filepath.Join(directory, "UIKitChecks.app", "Contents")
+	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const info = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.gofastr.uikit-checks</string>
+<key>CFBundleExecutable</key><string>UIKitChecks</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(directory, "UIKitChecks.swift")
+	if err := os.WriteFile(fixture, []byte(program), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
+	if err != nil {
+		t.Fatalf("find Mac Catalyst SDK: %v", err)
+	}
+	sdk := strings.TrimSpace(string(sdkOutput))
+	executable := filepath.Join(contents, "MacOS", "UIKitChecks")
+	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
+		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
+		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
+		"-module-cache-path", filepath.Join(directory, "module-cache")}
+	args = append(args, sources...)
+	args = append(args, fixture, "-o", executable)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile UIKit check: %v\n%s", err, output)
+	}
+	run, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	if output, err := exec.CommandContext(run, executable).CombinedOutput(); err != nil {
+		t.Fatalf("run UIKit check: %v\n%s", err, output)
+	}
+}

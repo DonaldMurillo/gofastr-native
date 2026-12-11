@@ -200,28 +200,34 @@ struct MobileList: Decodable {
     }
 
     func move(rowID: String, offset: Int) -> MobileListReorderMove? {
-        guard supportsReorder, let action = reorderAction,
-              !rowID.isEmpty, offset == -1 || offset == 1,
-              let index = rows.firstIndex(where: { $0.id == rowID && $0.disabled != true }) else { return nil }
+        guard supportsReorder, let index = rows.firstIndex(where: { $0.id == rowID }) else { return nil }
+        return move(at: index, offset: offset)
+    }
+
+    private func move(at index: Int, offset: Int) -> MobileListReorderMove? {
+        guard let action = reorderAction, rows.indices.contains(index), offset == -1 || offset == 1 else { return nil }
         let neighborIndex = index + offset
-        guard rows.indices.contains(neighborIndex), rows[neighborIndex].disabled != true else { return nil }
-        let neighborID = rows[neighborIndex].id
-        guard !neighborID.isEmpty, neighborID != rowID else { return nil }
-        return MobileListReorderMove(
-            action: action,
-            rowID: rowID,
-            neighborID: neighborID,
-            direction: offset == -1 ? .up : .down
-        )
+        guard rows.indices.contains(neighborIndex) else { return nil }
+        let row = rows[index], neighbor = rows[neighborIndex]
+        guard row.disabled != true, neighbor.disabled != true, !row.id.isEmpty,
+              !neighbor.id.isEmpty, neighbor.id != row.id else { return nil }
+        return MobileListReorderMove(action: action, rowID: row.id, neighborID: neighbor.id,
+            direction: offset == -1 ? .up : .down)
     }
 
     func availableMoves(forRowID rowID: String) -> [MobileListReorderMove] {
-        [move(rowID: rowID, offset: -1), move(rowID: rowID, offset: 1)].compactMap { $0 }
+        guard supportsReorder, let index = rows.firstIndex(where: { $0.id == rowID }) else { return [] }
+        return availableMoves(at: index)
+    }
+
+    func availableMoves(at index: Int, section: Int = 0) -> [MobileListReorderMove] {
+        guard supportsReorder, section == 0 else { return [] }
+        return [move(at: index, offset: -1), move(at: index, offset: 1)].compactMap { $0 }
     }
 
     func canMoveRow(at index: Int, section: Int = 0) -> Bool {
-        guard supportsReorder, section == 0, rows.indices.contains(index) else { return false }
-        return !availableMoves(forRowID: rows[index].id).isEmpty
+        guard supportsReorder, section == 0 else { return false }
+        return move(at: index, offset: -1) != nil || move(at: index, offset: 1) != nil
     }
 
     var hasMovableRows: Bool {
@@ -232,11 +238,10 @@ struct MobileList: Decodable {
         guard canMoveRow(at: sourceRow, section: sourceSection), proposedSection == sourceSection else {
             return (sourceSection, sourceRow)
         }
-        let rowID = rows[sourceRow].id
-        if proposedRow < sourceRow, move(rowID: rowID, offset: -1) != nil {
+        if proposedRow < sourceRow, move(at: sourceRow, offset: -1) != nil {
             return (sourceSection, sourceRow - 1)
         }
-        if proposedRow > sourceRow, move(rowID: rowID, offset: 1) != nil {
+        if proposedRow > sourceRow, move(at: sourceRow, offset: 1) != nil {
             return (sourceSection, sourceRow + 1)
         }
         return (sourceSection, sourceRow)
@@ -248,7 +253,7 @@ struct MobileList: Decodable {
         }
         let offset = destinationRow - sourceRow
         guard offset == -1 || offset == 1 else { return nil }
-        return move(rowID: rows[sourceRow].id, offset: offset)
+        return move(at: sourceRow, offset: offset)
     }
 
     func queryValues(_ values: [String: String]) -> [String: String] {
