@@ -1486,8 +1486,9 @@ Discard, and leaves every window and connection open. A failed draft clear
 also cancels the close. AppKit re-checkpoints all attempted discards and
 reports any recovery write that fails. Runtimes that advertise
 `recoverableCloseDiscard` preserve the original conflict baseline during
-that recovery. Older runtimes use the original discard choice for primary
-window close and quit, including when they support secondary windows.
+that recovery. Older runtimes use the original choice when closing or
+quitting would discard a single draft. If several drafts would be discarded
+together, the close is cancelled before any draft is cleared.
 
 Image clipboard, drag and drop, application-defined menus and key equivalents,
 and a menu-bar item remain under

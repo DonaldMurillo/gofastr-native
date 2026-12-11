@@ -215,6 +215,7 @@ for acceptsSecondaryWindows in [false, true] {
         try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: acceptsSecondaryWindows, quit: quit)
     }
 }
+try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: true, quit: true, multiple: true)
 try checkSecondaryWindowsLifecycle(in: filesTemp)
 try checkSecondaryWindowsIndependentToolbars(in: filesTemp)
 try checkSecondaryWindowsShouldTerminate(in: filesTemp)
