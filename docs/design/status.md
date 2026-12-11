@@ -49,25 +49,25 @@ non-foreground `pay` requests as `cancelled`). Both Go and Java validate active
 ISO 4217 currency codes with exact minor-unit exponents (`0`, `2`, `3`), format
 decimal price strings deterministically (`FormatMinorAmount` /
 `WalletPolicy.formatDecimalAmount`), validate ISO 3166-1 alpha-2 country codes,
-enforce that optional line items sum to `AmountMinor`, accept only `google-pay`
-on Android, zero sensitive `char[]` buffers, and wire `Services.java`
-`pause()`/`stopped()`/`ownerLost(owner)`/`dispose()` to cancel in-flight wallet
-operations. Completing a wallet sheet returns an opaque payment token for
-backend/PSP authorization and capture (not server-side settlement); `Last4` is
-card data and apps should not persist it. See
+and require line items to sum to `AmountMinor`. Both reject totals and line
+items that Google Pay cannot represent exactly. Android gives the provider
+a total price string with zero or two fractional digits. An in-flight
+payment can complete after a host pause or stop. A finishing or destroyed
+host, loss of the initiating screen, disposal, or timeout ends the request.
+Completing a wallet sheet returns an opaque token for backend authorization
+and capture. `Last4` is card data and apps should not persist it. See
 [wallet payments](../wallet-payments.md).
 
-Go tests (`extensiontest.Check`, `extensionlint.Static`, registration-time
-config, ISO 4217/3166 and formatting checks, continuation/file-drop refusal,
-redaction/non-sensitive errors, and `nativeuitest` admission) and pure-JVM
-checks of unmodified `WalletPolicy.java` (`TestAndroidWalletPolicyJVM`) and
-unmodified `GofastrWallet.java` + `Services.java` extension dispatch and
-lifecycle hooks (`TestAndroidGofastrWalletAdapterJVM`) passed and run in CI on
-a standard JDK. Android SDK `javac --release 11` compilation
-(`TestAndroidWalletSDKCompilation` and `extension check --java`) passed locally
-with Android SDK 36 and is **SKIPPED in CI** (no Android SDK in CI). Android
-emulator runs, live Google Pay test-environment payment sheet runs, Apple Pay /
-iOS runs, physical-device checks, and TalkBack checks are **NOT RUN**.
+Go tests cover request validation, registration, action admission, and
+redaction. The JVM tests run the wallet policy and adapter against fake
+providers. The adapter test runs the `Services.java` dispatch block in a
+fixture with its own lifecycle methods. It checks the renderer's lifecycle
+wiring in source. A separate test compiles the wallet adapter against an
+installed Android SDK. Package-level CI logs do not report individual test
+outcomes.
+Android emulator runs, live Google Pay test-environment payment sheet runs,
+Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
+**NOT RUN**.
 
 ## Android store review handoff
 

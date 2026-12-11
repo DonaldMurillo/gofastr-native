@@ -529,10 +529,10 @@ final class WalletPolicy {
         return true;
     }
 
-    /** Cancels any in-flight request when the host pauses. */
+    /** Cancels readiness checks. A provider's payment activity can pause the host. */
     void pause() {
-        if (active != null) {
-            cancelTask(active, Outcome.cancelled(ERR_CANCELLED));
+        if (active != null && OP_CAN_PAY.equals(active.request.operation)) {
+            cancel();
         }
     }
 
@@ -767,7 +767,8 @@ final class WalletPolicy {
         if (exponent < 0) {
             return null;
         }
-        if (raw.amountMinor <= 0L || raw.amountMinor > MAX_AMOUNT_MINOR) {
+        if (raw.amountMinor <= 0L || raw.amountMinor > MAX_AMOUNT_MINOR
+            || !isGooglePayPriceRepresentable(raw.amountMinor, exponent)) {
             return null;
         }
         if (raw.lineItems.size() > MAX_LINE_ITEMS) {
@@ -779,7 +780,8 @@ final class WalletPolicy {
                 if (item == null || !isPlainNonBlank(item.label, MAX_LINE_ITEM_LABEL_BYTES)) {
                     return null;
                 }
-                if (item.amountMinor == 0L || item.amountMinor < -MAX_AMOUNT_MINOR || item.amountMinor > MAX_AMOUNT_MINOR) {
+                if (item.amountMinor == 0L || item.amountMinor < -MAX_AMOUNT_MINOR || item.amountMinor > MAX_AMOUNT_MINOR
+                    || !isGooglePayPriceRepresentable(item.amountMinor, exponent)) {
                     return null;
                 }
                 sum += item.amountMinor;
@@ -792,7 +794,7 @@ final class WalletPolicy {
         if (timeout < MIN_TIMEOUT_MILLIS || timeout > MAX_TIMEOUT_MILLIS) {
             return null;
         }
-        String decimalAmount = formatDecimalAmount(raw.amountMinor, raw.currencyCode);
+        String decimalAmount = formatGooglePayPrice(raw.amountMinor, raw.currencyCode);
         return new Request(
             OP_PAY,
             raw.networks,
@@ -860,7 +862,28 @@ final class WalletPolicy {
      * locale-dependent separators.
      */
     public static String formatDecimalAmount(long amountMinor, String currencyCode) {
-        int exp = currencyMinorUnits(currencyCode);
+        return formatDecimalAmount(amountMinor, currencyMinorUnits(currencyCode));
+    }
+
+    /**
+     * Formats an exact Google Pay price as an integer or with two fractional
+     * digits. Signed values are supported for display items. Throws
+     * {@link IllegalArgumentException} if the amount would require rounding.
+     */
+    public static String formatGooglePayPrice(long amountMinor, String currencyCode) {
+        int exponent = currencyMinorUnits(currencyCode);
+        if (!isGooglePayPriceRepresentable(amountMinor, exponent)) {
+            throw new IllegalArgumentException("wallet: amount cannot be represented as a Google Pay price");
+        }
+        String decimal = formatDecimalAmount(amountMinor, exponent);
+        return exponent == 3 ? decimal.substring(0, decimal.length() - 1) : decimal;
+    }
+
+    private static boolean isGooglePayPriceRepresentable(long amountMinor, int exponent) {
+        return exponent != 3 || amountMinor % 10L == 0L;
+    }
+
+    private static String formatDecimalAmount(long amountMinor, int exp) {
         if (exp < 0) {
             throw new IllegalArgumentException("wallet: invalid currency code");
         }
@@ -904,8 +927,8 @@ final class WalletPolicy {
         putCurrencies(map, 3,
             "BHD IQD JOD KWD LYD OMR TND");
         putCurrencies(map, 2,
-            "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN "
-            + "BAM BBD BDT BGN BMD BND BOB BRL BSD BTN BWP BYN BZD "
+            "AED AFN ALL AMD AOA ARS AUD AWG AZN "
+            + "BAM BBD BDT BMD BND BOB BRL BSD BTN BWP BYN BZD "
             + "CAD CDF CHF CNY COP CRC CUP CVE CZK "
             + "DKK DOP DZD EGP ERN ETB EUR FJD FKP "
             + "GBP GEL GHS GIP GMD GTQ GYD HKD HNL HTG HUF "

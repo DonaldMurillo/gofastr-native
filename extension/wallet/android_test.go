@@ -50,7 +50,8 @@ func TestAndroidGofastrWalletAdapterJVM(t *testing.T) {
 	}
 	services := string(servicesBytes)
 
-	// Verify production Services.java wires foreground admission and lifecycle hooks.
+	// Check the renderer's lifecycle wiring in source. The JVM fixture runs
+	// the extracted dispatch block and supplies its own lifecycle methods.
 	for _, want := range []string{
 		`serviceFactory.perform(host,new JSONObject(operation.optString("payload")),admittedAction && foreground,owner,taskCallback(`,
 		`if(ext!=null)ext.onPause();`,

@@ -77,13 +77,19 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
   ISO 4217 currency table with exact minor-unit exponents (`0` for `JPY`,
   `KRW`, `VND`, `CLP`, `ISK`, etc.; `2` for `USD`, `EUR`, `GBP`, `CAD`, `AUD`,
   `CHF`, etc.; `3` for `BHD`, `JOD`, `KWD`, `OMR`, `TND`, `IQD`, `LYD`).
-  Non-currency codes such as `XXX`, `XTS`, and `ZZZ` are rejected.
+  Retired codes such as `ANG` and `BGN` and non-currency codes such as
+  `XXX` and `XTS` are rejected.
 - **Deterministic decimal formatting**: `wallet.FormatMinorAmount(amountMinor, currencyCode)`
   in Go and `WalletPolicy.formatDecimalAmount(amountMinor, currencyCode)` in
   Java format integer minor units into ASCII decimal price strings using pure
   integer math (`1299` `USD` → `"12.99"`, `500` `JPY` → `"500"`, `1500` `KWD` →
-  `"1.500"`). The Android adapter passes the validated `decimalAmount` and
-  `currencyExponent` on `WalletPolicy.Request` to the provider.
+  `"1.500"`). Google Pay prices use whole numbers or exactly two fractional
+  digits. Go and Java reject totals and line items that would require rounding.
+  Android passes the Google Pay total as `WalletPolicy.Request.decimalAmount`
+  and the ISO exponent as `currencyExponent`. For example, 1510 KWD minor
+  units produce `"1.51"` and exponent `3`. A total of 1501 is rejected.
+  Providers can use `WalletPolicy.formatGooglePayPrice` to format display items.
+  See the [Google Pay price format](https://developers.google.com/pay/api/android/reference/request-objects#TransactionInfo).
 - **ISO 3166-1 alpha-2 country codes**: `CountryCode` is validated in both Go
   and Java against the 249 officially assigned ISO 3166-1 alpha-2 country
   codes; unassigned codes such as `ZZ` and `XX` are rejected.
@@ -131,15 +137,13 @@ API 24+ (`WalletPolicy.java` and `GofastrWallet.java`):
   a config and provider are installed and `provider.isSupported(activity)`
   returns `true`; otherwise they report `unavailable` with no operations.
   Discovery never shows UI or prompts.
-- **Lifecycle cancellation & cleanup**: `render/android/Services.java` tracks
-  the active `Extensions.ServiceFactory` and forwards `pause()` → `onPause()`,
-  `stopped()` → `onStop()`, `ownerLost(owner)` → `ownerLost(owner)` (scoped to
-  the initiating screen frame), and `dispose()` → `dispose()`. Any of those
-  events cancels an in-flight wallet operation as `cancelled`, invokes the
-  provider's `Cancellable` handle, suppresses late callbacks, and zeroes
-  sensitive `char[]` buffers. `GofastrWallet` also registers
-  `Application.ActivityLifecycleCallbacks` as a fallback to cancel on finishing
-  pause/stop and dispose on activity destruction.
+- **Lifecycle cancellation and cleanup**. `Services.java` forwards pause,
+  stop, screen owner loss, and disposal to the active extension. Pause and stop
+  cancel `can-pay`. An admitted `pay` stays pending across pause and stop while
+  the provider's activity is open, subject to its timeout. A finishing or
+  destroyed host, loss of the initiating screen, or disposal cancels the
+  request. Cancellation invokes the provider's `Cancellable` handle,
+  suppresses late callbacks, and clears sensitive buffers.
 
 ## Verification status
 
@@ -149,16 +153,15 @@ API 24+ (`WalletPolicy.java` and `GofastrWallet.java`):
   non-sensitive error checks, `extensiontest.Check`, `extensionlint.Static`,
   and `nativeuitest` end-to-end admission: passed
   (`GOWORK=off go test -count=1 ./extension/wallet/... ./nativeui ./extension/...`).
-- Pure-JVM tests of unmodified `WalletPolicy.java` (`TestAndroidWalletPolicyJVM`)
-  and unmodified `GofastrWallet.java` + `WalletPolicy.java` + `Extensions.java`
-  + `ExtensionHost.java` + production `Services.java` extension dispatch
-  (`TestAndroidGofastrWalletAdapterJVM`): passed (`javac --release 11` and
-  `java`; runs in CI on a standard JDK with no Android SDK required).
-- Compilation of unmodified `GofastrWallet.java` and `WalletPolicy.java`
-  against Android SDK `android.jar` and adapter API 2
-  (`TestAndroidWalletSDKCompilation` and
-  `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/wallet --java`):
-  passed locally with Android SDK 36; **SKIPPED in CI** (no Android SDK in CI).
+- `TestAndroidWalletPolicyJVM` runs `WalletPolicy.java` on a standard JDK.
+  `TestAndroidGofastrWalletAdapterJVM` runs `GofastrWallet.java` and
+  `WalletPolicy.java` with Android stubs. It copies the extension dispatch
+  block from `Services.java` into a fixture, calls fixture lifecycle methods,
+  and checks the renderer's lifecycle wiring in source.
+- `TestAndroidWalletSDKCompilation` compiles the adapter and policy against
+  the installed Android SDK and adapter API 2. It skips if the test cannot
+  locate `android.jar` or `javac`. Package-level CI logs do not show whether
+  this test ran or skipped.
 - Android emulator runtime checks: **NOT RUN**.
 - Live Google Pay test-environment payment sheet runs: **NOT RUN**.
 - Apple Pay / iOS adapter and simulator/device runs (no iOS adapter exists yet): **NOT RUN**.

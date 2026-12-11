@@ -19,15 +19,14 @@ This repository holds two Go modules, tagged separately:
   `WalletPolicy.ProviderConfig`), explicit foreground user-action admission in
   Go (`extension.Definition.RequiresExplicitAction`) and Android
   (`Extensions.ServiceFactory`), ISO 4217 currency/minor-unit exponent
-  validation and decimal formatting (`FormatMinorAmount` /
-  `WalletPolicy.formatDecimalAmount`), ISO 3166-1 alpha-2 country validation,
-  line-item total checks, fixed non-sensitive errors, and redaction helpers.
-  Ships a zero-dependency Android Google Pay provider seam
-  (`GofastrWallet.installProvider(config, provider)`) wired to `Services.java`
-  pause, stop, screen owner-loss, and dispose cancellation; there is no iOS /
-  Apple Pay adapter yet (iOS and WebView settle as `unsupported`). Completing a
-  wallet sheet returns a payment token for backend/PSP authorization and
-  capture rather than settling funds. See
+  validation, exact Google Pay price formatting, ISO 3166-1 alpha-2 country
+  validation, line-item total checks, fixed non-sensitive errors, and
+  redaction helpers. Android apps supply a Google Pay provider through
+  `GofastrWallet.installProvider(config, provider)`. An in-flight payment can
+  complete after host pause or stop. A finishing or destroyed host, loss of
+  the initiating screen, or disposal cancels the payment. iOS and WebView
+  settle wallet requests as `unsupported`. Completing a wallet sheet returns
+  a token for backend authorization and capture. See
   [wallet payments](docs/wallet-payments.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

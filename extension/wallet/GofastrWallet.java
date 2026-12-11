@@ -71,9 +71,11 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         /**
          * Explicit foreground payment sheet request
          * ({@code PaymentsClient.loadPaymentData}). {@code request.decimalAmount}
-         * and {@code request.currencyExponent} carry the validated ISO 4217
-         * decimal price string and minor-unit exponent. Completing the sheet
-         * returns a payment token for backend/PSP authorization and capture.
+         * is ready for Google Pay's {@code totalPrice}.
+         * {@code request.currencyExponent} holds the ISO 4217 minor-unit
+         * exponent. Use {@link WalletPolicy#formatGooglePayPrice(long, String)}
+         * for optional display item prices. Completing the sheet returns a
+         * payment token for backend authorization and capture.
          */
         WalletPolicy.Cancellable pay(
             Activity activity,
@@ -212,20 +214,22 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
         current.perform(parsed, taskOwner, outcome -> result.accept(serializeOutcome(outcome)));
     }
 
-    /** Cancels any in-flight wallet operation on host pause. */
+    /** Cancels readiness checks and any payment whose host is finishing. */
     @Override
     public void onPause() {
         if (policy != null) {
-            policy.pause();
+            if (boundActivity.isFinishing()) {
+                policy.cancel();
+            } else {
+                policy.pause();
+            }
         }
     }
 
-    /** Cancels any in-flight wallet operation on host stop. */
+    /** Applies the same cancellation rules when the host stops. */
     @Override
     public void onStop() {
-        if (policy != null) {
-            policy.pause();
-        }
+        onPause();
     }
 
     /** Cancels any in-flight wallet operation owned by the departing screen frame. */
@@ -333,15 +337,15 @@ public final class GofastrWallet implements Extensions.ServiceFactory {
 
             @Override
             public void onActivityPaused(Activity a) {
-                if (a == boundActivity && a.isFinishing() && policy != null) {
-                    policy.pause();
+                if (a == boundActivity && a.isFinishing()) {
+                    cancel();
                 }
             }
 
             @Override
             public void onActivityStopped(Activity a) {
-                if (a == boundActivity && a.isFinishing() && policy != null) {
-                    policy.pause();
+                if (a == boundActivity && a.isFinishing()) {
+                    cancel();
                 }
             }
 

@@ -246,6 +246,7 @@ public final class WalletPolicyTest {
         check("1.500".equals(WalletPolicy.formatDecimalAmount(1500L, "KWD")), "KWD format");
         check("0.005".equals(WalletPolicy.formatDecimalAmount(5L, "BHD")), "BHD leading zeros");
         check("0.050".equals(WalletPolicy.formatDecimalAmount(50L, "BHD")), "BHD 2 digits");
+        check("-0.01".equals(WalletPolicy.formatGooglePayPrice(-10L, "KWD")), "Google Pay discount format");
 
         boolean threwInvalidCurrency = false;
         try {
@@ -525,18 +526,18 @@ public final class WalletPolicyTest {
         FakeTimer timer = new FakeTimer();
         WalletPolicy policy = new WalletPolicy(validConfig(), provider, timer);
 
-        // 1. Pause teardown (pay)
+        // The provider's payment activity can pause the host before returning a result.
         List<WalletPolicy.Outcome> pauseOut = new ArrayList<>();
         policy.perform(validPay(), "owner-A", pauseOut::add);
-        Consumer<WalletPolicy.PaymentReply> lateAfterPause = provider.lastPayCallback;
         policy.pause();
-        check(pauseOut.size() == 1 && "cancelled".equals(pauseOut.get(0).status), "pause must cancel in-flight pay");
-        check(provider.cancelCalls == 1 && timer.cancelledCount == 1, "pause must cancel provider and timer");
-        WalletPolicy.PaymentReply latePauseReply = WalletPolicy.PaymentReply.completed(
-            WalletPolicy.PROVIDER_GOOGLE_PAY, "{\"late\":true}", "visa", "1234"
+        check(pauseOut.isEmpty() && policy.isBusy(), "pause must keep in-flight pay pending");
+        check(provider.cancelCalls == 0 && timer.cancelledCount == 0, "pause must keep provider and timeout active");
+        WalletPolicy.PaymentReply pauseReply = WalletPolicy.PaymentReply.completed(
+            WalletPolicy.PROVIDER_GOOGLE_PAY, "{\"ok\":true}", "visa", "1234"
         );
-        lateAfterPause.accept(latePauseReply);
-        check(pauseOut.size() == 1 && latePauseReply.isCleared(), "late callback after pause must be suppressed and cleared");
+        provider.lastPayCallback.accept(pauseReply);
+        check(pauseOut.size() == 1 && "completed".equals(pauseOut.get(0).status) && pauseReply.isCleared(),
+            "payment must complete after pause and clear the reply");
 
         // 1b. Pause teardown (can-pay + late readiness callback)
         List<WalletPolicy.Outcome> pauseCanPayOut = new ArrayList<>();
@@ -555,7 +556,7 @@ public final class WalletPolicyTest {
         check(ownerOut.isEmpty() && policy.isBusy(), "unrelated ownerLost must not cancel request");
         policy.ownerLost("owner-A");
         check(ownerOut.size() == 1 && "cancelled".equals(ownerOut.get(0).status), "matching ownerLost must cancel");
-        check(provider.cancelCalls == 3, "ownerLost must invoke provider cancel");
+        check(provider.cancelCalls == 2, "ownerLost must invoke provider cancel");
         WalletPolicy.PaymentReply lateOwnerReply = WalletPolicy.PaymentReply.completed(
             WalletPolicy.PROVIDER_GOOGLE_PAY, "{\"late\":true}", "visa", "1234"
         );
@@ -568,7 +569,7 @@ public final class WalletPolicyTest {
         Consumer<WalletPolicy.PaymentReply> lateAfterDispose = provider.lastPayCallback;
         policy.dispose();
         check(disposeOut.size() == 1 && "cancelled".equals(disposeOut.get(0).status), "dispose must cancel in-flight request");
-        check(provider.cancelCalls == 4 && policy.isDisposed() && !policy.isAvailable(), "dispose must mark disposed and unavailable");
+        check(provider.cancelCalls == 3 && policy.isDisposed() && !policy.isAvailable(), "dispose must mark disposed and unavailable");
         WalletPolicy.PaymentReply lateDisposeReply = WalletPolicy.PaymentReply.completed(
             WalletPolicy.PROVIDER_GOOGLE_PAY, "{\"late\":true}", "visa", "1234"
         );
@@ -591,6 +592,12 @@ public final class WalletPolicyTest {
         check(normalized != null && normalized.timeoutMillis == WalletPolicy.DEFAULT_TIMEOUT_MILLIS
             && "13.00".equals(normalized.decimalAmount) && normalized.currencyExponent == 2,
             "default timeout and decimalAmount normalization mismatch");
+        WalletPolicy.Request exact = WalletPolicy.validateRequest(new WalletPolicy.Request(
+            WalletPolicy.OP_PAY, Collections.singletonList("visa"), "KW", "KWD", 1500L,
+            Arrays.asList(new WalletPolicy.LineItem("Item", 1510L), new WalletPolicy.LineItem("Discount", -10L)), 0
+        ));
+        check(exact != null && "1.50".equals(exact.decimalAmount) && exact.currencyExponent == 3,
+            "Google Pay must accept exact KWD totals and line items");
 
         FakeProvider provider = new FakeProvider();
         WalletPolicy policy = new WalletPolicy(validConfig(), provider, new FakeTimer());
@@ -605,6 +612,11 @@ public final class WalletPolicyTest {
             new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "US", "us", 100L, null, 0),
             new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "US", "ZZZ", 100L, null, 0),
             new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "US", "XXX", 100L, null, 0),
+            new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "CW", "ANG", 100L, null, 0),
+            new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "BG", "BGN", 100L, null, 0),
+            new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "KW", "KWD", 1501L, null, 0),
+            new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "KW", "KWD", 1500L,
+                Arrays.asList(new WalletPolicy.LineItem("Item", 1501L), new WalletPolicy.LineItem("Discount", -1L)), 0),
             new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "US", "USD", 0L, null, 0),
             new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "US", "USD", -100L, null, 0),
             new WalletPolicy.Request(WalletPolicy.OP_PAY, Collections.singletonList("visa"), "US", "USD", WalletPolicy.MAX_AMOUNT_MINOR + 1, null, 0),

@@ -20,10 +20,9 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * Pure-JVM behavioral tests compiling and running unmodified
- * {@link GofastrWallet}, {@link WalletPolicy}, {@link Extensions}, and
- * {@link ExtensionHost} plus production {@code Services.java} extension
- * dispatch against minimal Android stubs.
+ * JVM tests for the wallet adapter and policy against Android stubs.
+ * The renderer fixture runs the extension dispatch block copied from
+ * {@code Services.java} and supplies its own lifecycle methods.
  */
 public final class GofastrWalletAdapterTest {
     private static final String SECRET_TOKEN = "ADAPTER_SECRET_WALLET_TOKEN_888";
@@ -116,15 +115,15 @@ public final class GofastrWalletAdapterTest {
         }
     }
 
-    /** Minimal Services-shaped harness running the production extension dispatch & lifecycle hooks. */
-    private static final class ServicesHarness {
+    /** Renderer fixture for extension dispatch and lifecycle forwarding. */
+    private static final class ServicesFixture {
         final FakeHost host;
         boolean foreground;
         Extensions.ServiceFactory activeExtension;
         Consumer<JSONObject> result;
         JSONObject finished;
 
-        ServicesHarness(FakeHost host) {
+        ServicesFixture(FakeHost host) {
             this.host = host;
         }
 
@@ -206,7 +205,7 @@ public final class GofastrWalletAdapterTest {
         testAndroidAcceptsOnlyGooglePay();
         testLifecyclePauseStopOwnerLostDisposeAndActivityCallbacks();
         testLateCanPayCallbackAfterTimeoutAndCancel();
-        testProductionServicesDispatchAndLifecycle();
+        testServicesDispatchAndLifecycleFixture();
         System.out.println("GofastrWalletAdapterTest: all checks passed");
     }
 
@@ -366,8 +365,8 @@ public final class GofastrWalletAdapterTest {
         Object[][] cases = new Object[][] {
             {"US", "USD", 1299L, "12.99", 2},
             {"JP", "JPY", 500L, "500", 0},
-            {"KW", "KWD", 1500L, "1.500", 3},
-            {"BH", "BHD", 5L, "0.005", 3},
+            {"KW", "KWD", 1510L, "1.51", 3},
+            {"BH", "BHD", 10L, "0.01", 3},
         };
         for (Object[] c : cases) {
             List<JSONObject> out = new ArrayList<>();
@@ -477,19 +476,22 @@ public final class GofastrWalletAdapterTest {
         GofastrWallet.installProvider(testConfig(WalletPolicy.ENV_TEST), provider);
         GofastrWallet wallet = new GofastrWallet();
 
-        // 1. onPause cancels in-flight pay
+        // A finishing host cancels an in-flight payment.
         List<JSONObject> out = new ArrayList<>();
         wallet.perform(host, validPayJson("US", "USD", 500L), true, "screen-1", out::add);
+        activity.finishing = true;
         wallet.onPause();
         check(out.size() == 1 && "cancelled".equals(out.get(0).optString("status")) && provider.cancelCalls == 1,
-            "onPause must cancel in-flight pay");
+            "onPause must cancel in-flight pay when the host is finishing");
 
-        // 2. onStop cancels in-flight pay
+        activity.finishing = false;
         out.clear();
         wallet.perform(host, validPayJson("US", "USD", 500L), true, "screen-1", out::add);
+        activity.finishing = true;
         wallet.onStop();
         check(out.size() == 1 && "cancelled".equals(out.get(0).optString("status")) && provider.cancelCalls == 2,
-            "onStop must cancel in-flight pay");
+            "onStop must cancel in-flight pay when the host is finishing");
+        activity.finishing = false;
 
         // 3. ownerLost ignores other screen, cancels initiating screen
         out.clear();
@@ -559,7 +561,7 @@ public final class GofastrWalletAdapterTest {
         wallet.dispose();
     }
 
-    private static void testProductionServicesDispatchAndLifecycle() throws Exception {
+    private static void testServicesDispatchAndLifecycleFixture() throws Exception {
         Application app = new Application();
         Activity activity = new Activity(app);
         FakeHost host = new FakeHost(activity);
@@ -568,7 +570,7 @@ public final class GofastrWalletAdapterTest {
         GofastrWallet wallet = new GofastrWallet();
         Extensions.install(WalletPolicy.NAME, wallet);
 
-        ServicesHarness services = new ServicesHarness(host);
+        ServicesFixture services = new ServicesFixture(host);
         JSONObject extReq = new JSONObject();
         JSONObject inner = new JSONObject();
         inner.put("name", WalletPolicy.NAME);
@@ -597,36 +599,28 @@ public final class GofastrWalletAdapterTest {
         check(services.finished != null && "cancelled".equals(services.finished.optString("status")),
             "initiating frame ownerLost must cancel via Services.ownerLost");
 
-        // Foreground + admitted -> Services.pause() cancels
+        // The payment UI pauses and can stop the host before returning a result.
         services.foreground = true;
         services.run(extReq, true, "frame-2");
         check(provider.payCalls == 2 && services.finished == null, "second pay must start");
         services.pause();
-        check(services.finished != null && "cancelled".equals(services.finished.optString("status")),
-            "Services.pause must cancel via activeExtension.onPause");
-
-        // Foreground + admitted -> Services.stopped() cancels
-        services.foreground = true;
-        services.run(extReq, true, "frame-3");
+        app.dispatchPaused(activity);
+        check(services.finished == null && provider.cancelCalls == 1, "host pause must keep pay pending");
         services.stopped();
-        check(services.finished != null && "cancelled".equals(services.finished.optString("status")),
-            "Services.stopped must cancel via activeExtension.onStop");
-
-        // Foreground + admitted -> completes cleanly with extension JSON string
-        services.foreground = true;
-        services.run(extReq, true, "frame-4");
+        app.dispatchStopped(activity);
+        check(services.finished == null && provider.cancelCalls == 1, "host stop must keep pay pending");
         provider.lastPayCallback.accept(WalletPolicy.PaymentReply.completed(
             WalletPolicy.PROVIDER_GOOGLE_PAY, "{\"sig\":\"" + SECRET_TOKEN + "\"}", "visa", SECRET_LAST4
         ));
         check(services.finished != null && "completed".equals(services.finished.optString("status"))
-            && !services.finished.optString("extension").isEmpty(),
-            "foreground admitted pay must complete through Services.run: " + services.finished);
+            && services.finished.optString("extension").contains(SECRET_TOKEN),
+            "provider result must complete pay after host pause and stop");
 
         // Dispose cleans up
         services.foreground = true;
         services.run(extReq, true, "frame-5");
         services.dispose();
-        check(provider.cancelCalls >= 4, "Services.dispose must cancel in-flight wallet op");
+        check(provider.cancelCalls == 2, "Services.dispose must cancel in-flight wallet op");
     }
 
     private static void expectIllegalArg(Runnable action, String desc) {
