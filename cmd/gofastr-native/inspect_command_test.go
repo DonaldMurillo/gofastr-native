@@ -856,6 +856,19 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 	t.Fatal("missing AppKit profile")
 }
 
+func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "gtk" {
+			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], []string{"read", "write"}) ||
+				profile.Caps["open-url/v1"] != "available" || !slices.Equal(profile.Operations["open-url/v1"], []string{"open"}) {
+				t.Fatalf("GTK should advertise clipboard read/write and open-url open: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing GTK profile")
+}
+
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"

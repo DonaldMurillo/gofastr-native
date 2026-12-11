@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The Linux GTK 4 renderer (`render/linux`) advertises `clipboard/v1`
+  (`read`, `write`) over `GdkClipboard` and `open-url/v1` (`open`) over
+  GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback, on both the
+  main window and modal sheets. See
+  [desktop renderers](docs/design/desktop-renderers.md#linux-gtk-4).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
