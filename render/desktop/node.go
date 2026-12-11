@@ -45,6 +45,7 @@ type Node struct {
 	kind                  nodeKind
 	key                   string
 	width                 int
+	flexWidth             bool
 	height                int
 	padding               int
 	gap                   int
@@ -52,12 +53,15 @@ type Node struct {
 	children              []Node
 	value                 any
 	card                  *mediaCard
+	table                 *screenTable
+	accessName            string
 	bold                  []textRun // bold byte ranges in a read-only text area
 	dropFile              func(path string)
 	help                  string
 	returnFocus           string
 	listRow, listSelected bool
-	// Shared lists that reorder keep accessible row identities across moves.
+	// Shared lists that reorder and shared tables keep accessible row
+	// identities across moves and sorts.
 	rowID       func(index int) string
 	activateRow func(index int)
 }
