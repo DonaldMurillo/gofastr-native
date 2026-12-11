@@ -17,6 +17,7 @@ public final class AndroidCarCatalogFixture {
     private static final String CAPABILITY = CarTemplatePolicy.CAPABILITY;
 
     private static final class Bridge implements GofastrCar.CarHostBridge {
+        boolean available = true;
         Runnable duringApply = () -> {};
         Runnable duringRelease = () -> {};
         List<CarTemplatePolicy.RenderedTemplate> rendered = Collections.emptyList();
@@ -25,7 +26,7 @@ public final class AndroidCarCatalogFixture {
 
         @Override
         public boolean isProjectionAvailable() {
-            return true;
+            return available;
         }
 
         @Override
@@ -129,6 +130,37 @@ public final class AndroidCarCatalogFixture {
         check(completed(perform(factory(), "status", null)).get("stackDepth").equals(0), "stack must remain empty");
     }
 
+    private static void testProjectionLossBeforeDisconnect() throws Exception {
+        Bridge bridge = new Bridge();
+        CarTemplatePolicy.Session session = GofastrCar.installHostBridge(bridge).get();
+        check(session.onConnected(), "connect");
+        Extensions.ServiceFactory installed = factory();
+        check(completed(perform(installed, "set-root", "root")).get("applied").equals(true), "set root");
+        JSONObject before = completed(perform(installed, "status", null));
+
+        bridge.available = false;
+        JSONObject during = completed(perform(installed, "status", null));
+        check(during.get("available").equals(false) && during.get("pendingEvents").equals(1),
+                "status must report projection unavailable and preserve the pending connect event");
+        check("unsupported".equals(perform(installed, "update", "root").get("status")),
+                "projection loss blocks stack mutations");
+
+        bridge.available = true;
+        JSONObject restored = completed(perform(installed, "status", null));
+        check(restored.get("connected").equals(true) && restored.get("stackDepth").equals(1)
+                        && restored.get("sessionId").equals(before.get("sessionId"))
+                        && restored.get("pendingEvents").equals(before.get("pendingEvents")),
+                "status must preserve the session, stack, and inbox until the callback");
+
+        bridge.available = false;
+        check(session.onDisconnected() && !session.onDisconnected(), "host disconnect is recorded once");
+        JSONObject after = completed(perform(installed, "status", null));
+        check(after.get("connected").equals(false) && after.get("stackDepth").equals(0)
+                        && after.get("pendingEvents").equals(2),
+                "the callback must clear the stack and queue the disconnect event");
+        System.out.println(during);
+    }
+
     private static void testReplacement() throws Exception {
         Extensions.ServiceFactory installed = factory();
         GofastrCar.installHostBridge(new Bridge());
@@ -224,6 +256,7 @@ public final class AndroidCarCatalogFixture {
         switch (args[0]) {
             case "stale": testStale(); break;
             case "disconnect": testDisconnectDuringApply(); break;
+            case "projection-loss": testProjectionLossBeforeDisconnect(); break;
             case "replacement": testReplacement(); break;
             case "in-flight-replacement": testReplacementDuringApply(); break;
             case "teardown": testTeardownDuringApply(); break;

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/extension/car"
 )
 
 func TestAndroidCarCatalogLifecycle(t *testing.T) {
@@ -47,13 +49,27 @@ func TestAndroidCarCatalogLifecycle(t *testing.T) {
 		t.Fatalf("compile car catalog fixture: %v\n%s", err, output)
 	}
 	classpath := strings.Join([]string{dir, sdk.androidJar}, string(os.PathListSeparator))
-	for _, scenario := range []string{"stale", "disconnect", "replacement", "in-flight-replacement", "teardown", "reuse"} {
+	for _, scenario := range []string{"stale", "disconnect", "projection-loss", "replacement", "in-flight-replacement", "teardown", "reuse"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			if output, err := exec.CommandContext(ctx, java, "-cp", classpath,
-				"dev.gofastr.carfixture.AndroidCarCatalogFixture", scenario).CombinedOutput(); err != nil {
-				t.Fatalf("run car catalog fixture: %v\n%s", err, output)
+			var stderr strings.Builder
+			command := exec.CommandContext(ctx, java, "-cp", classpath,
+				"dev.gofastr.carfixture.AndroidCarCatalogFixture", scenario)
+			command.Stderr = &stderr
+			output, err := command.Output()
+			if err != nil {
+				t.Fatalf("run car catalog fixture: %v\n%s%s", err, output, &stderr)
+			}
+			if scenario == "projection-loss" {
+				status, err := car.Service(car.Request{Operation: car.Status})
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := strings.TrimSpace(string(output))
+				if err := car.Definition().AcceptService(*status, raw); err != nil {
+					t.Fatalf("Go rejected catalog status %s: %v", raw, err)
+				}
 			}
 		})
 	}

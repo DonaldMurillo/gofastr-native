@@ -110,6 +110,10 @@ SDK API 24+ with zero external Play or Jetpack dependencies:
   `UiModeManager` reports `Configuration.UI_MODE_TYPE_CAR`, read-only `status`
   is advertised and stack mutations settle as `unsupported`. Otherwise the
   capability is reported as `unavailable`.
+- If projection becomes unavailable before `onDisconnected`, `status` reports
+  `disconnected` with no session ID and zero stack depth. Car UI mode still
+  sets the status `available` field to `true`. The disconnect callback clears
+  the session and stack and queues the disconnect event.
 
 ## Verification status
 
@@ -124,7 +128,9 @@ Verified automatically:
   (`extension/car/testdata/CarTemplatePolicyTest.java`).
 - The JVM catalog test compiles the installed factory and exercises stale
   callbacks, synchronous disconnect, bridge replacement, and teardown during
-  `perform` (`cmd/gofastr-native/android_car_test.go`).
+  `perform`. Go validates the status returned by the catalog when projection
+  availability drops before the disconnect callback
+  (`cmd/gofastr-native/android_car_test.go`).
 - `GofastrCar.java` and `CarTemplatePolicy.java` compilation with
   `javac --release 11` against `android.jar` and adapter API 2, plus
   `gofastr-native extension check --pkg ./extension/car --java`.

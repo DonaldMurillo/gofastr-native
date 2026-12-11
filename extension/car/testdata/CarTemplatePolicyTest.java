@@ -115,6 +115,21 @@ public final class CarTemplatePolicyTest {
         check("disconnected".equals(unavailableBridge.state()), "active bridge discovery must not start session");
     }
 
+    private static void testProjectionLossInCarUiMode() {
+        RecordingBridge bridge = new RecordingBridge();
+        CarTemplatePolicy policy = new CarTemplatePolicy(bridge);
+        check(policy.newSession().onConnected(), "connect");
+        CarTemplatePolicy.Template root = messageTemplate("root", "open");
+        check(policy.execute(new CarTemplatePolicy.Request("set-root", root, ""), true).result.applied, "set root");
+
+        bridge.available = false;
+        CarTemplatePolicy.Outcome status = policy.execute(new CarTemplatePolicy.Request("status", null, ""), true);
+        check("completed".equals(status.status) && status.result.available && !status.result.connected
+                        && "disconnected".equals(status.result.state) && status.result.sessionId.isEmpty()
+                        && status.result.stackDepth == 0 && status.result.pendingEvents == 1,
+                "car UI mode keeps status available without exposing the inactive projection");
+    }
+
     private static void testTemplateValidationAndDistractionLimits() {
         check(CarTemplatePolicy.validateTemplate(listTemplate("l1", "List", "act1", "bar1")) == null, "valid list");
         check(CarTemplatePolicy.validateTemplate(new CarTemplatePolicy.Template(
@@ -423,6 +438,7 @@ public final class CarTemplatePolicyTest {
 
     public static void main(String[] args) {
         testCapabilityDiscovery();
+        testProjectionLossInCarUiMode();
         testTemplateValidationAndDistractionLimits();
         testStackDepthAndMutations();
         testLifecycleAllowlistAndFifoInbox();

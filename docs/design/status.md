@@ -49,7 +49,9 @@ lifecycle transitions, stale/unknown action-ID filtering, 32-entry FIFO inbox
 eviction, and synchronous host disconnect and pop during stack changes. A JVM
 test of the generated Android catalog covers stale callbacks with reused IDs,
 bridge replacement, and exactly one terminal result when teardown supersedes
-an in-flight request. `GofastrCar.java` and `CarTemplatePolicy.java` compile
+an in-flight request. Go validates the disconnected status returned when
+projection availability drops before the host disconnect callback.
+`GofastrCar.java` and `CarTemplatePolicy.java` compile
 against `android.jar` (`javac --release 11`)
 and pass `gofastr-native extension check --pkg ./extension/car --java`.
 Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
