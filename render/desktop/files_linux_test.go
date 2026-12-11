@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"github.com/godbus/dbus/v5"
+	"golang.org/x/sys/unix"
 )
 
 func TestPortalStartupBoundsStalledAuthentication(t *testing.T) {
@@ -67,6 +69,51 @@ func TestPortalWindowShutdownCancelsStalledHello(t *testing.T) {
 		t.Fatalf("file status = %q, want cancellation", result.Status)
 	}
 	requirePortalPeerClosed(t, peer, reader)
+}
+
+func TestPortalWindowShutdownRejectsFIFO(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pick.txt")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dialogs := fileDialogs{
+		async: true,
+		choose: func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+			return path, nativeui.EffectCompleted
+		},
+	}
+	run := func(work func() func()) { go func() { work()() }() }
+	w := newScreensWithFileDialogs(nativeframe.App{}, dir, run, nil, dialogs, nil)
+	request := nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 16}}
+	result := make(chan nativeui.FileResult, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- w.runWindow(context.Background(), func(context.Context, func() View, <-chan struct{}) error {
+			w.File(request, func(reply nativeui.FileResult) { result <- reply })
+			w.fileWorkers.Wait()
+			w.drain() // Start the import before teardown joins the worker.
+			return nil
+		})
+	}()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-deadline.C:
+		t.Fatal("window shutdown waited for a bounded import from a FIFO with no writer")
+	}
+	select {
+	case got := <-result:
+		if got.Status != nativeui.EffectFailed || got.File != nil {
+			t.Fatalf("FIFO import = %+v, want failure without file data", got)
+		}
+	case <-deadline.C:
+		t.Fatal("FIFO import did not report its result")
+	}
 }
 
 func TestPortalRequestConnectionCanCloseAfterCancellation(t *testing.T) {

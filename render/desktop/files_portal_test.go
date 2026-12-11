@@ -393,6 +393,8 @@ func TestDecodePortalFileURI(t *testing.T) {
 		"file:relative.txt",
 		"/tmp/plain-path.txt",
 		"file://server/share/file.txt",
+		"file:////host.example.com/share/report.txt",
+		"file://localhost//host.example.com/share/report.txt",
 		"file://127.0.0.1/tmp/file.txt",
 		"file://user@localhost/tmp/file.txt",
 		"file://localhost:8080/tmp/file.txt",

@@ -674,7 +674,8 @@ func decodePortalFileURI(raw string) (string, error) {
 		return "", errors.New("portal: invalid escape in file URI path")
 	}
 	decoded := u.Path
-	if decoded == "" || !strings.HasPrefix(decoded, "/") || strings.HasSuffix(decoded, "/") || strings.ContainsRune(decoded, '\x00') {
+	if !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") ||
+		strings.HasSuffix(decoded, "/") || strings.ContainsRune(decoded, '\x00') {
 		return "", errors.New("portal: file URI must decode to an absolute local file path")
 	}
 	return decoded, nil

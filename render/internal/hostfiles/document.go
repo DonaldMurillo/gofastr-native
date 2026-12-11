@@ -27,7 +27,7 @@ func readPickedFile(path string, pick files.Pick) *files.Document {
 	if pick.Validate() != nil {
 		return nil
 	}
-	file, err := os.Open(path)
+	file, err := openPickedFile(path)
 	if err != nil {
 		return nil
 	}
