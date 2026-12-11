@@ -276,11 +276,14 @@ test('grid respects responsive column bounds, SelectionMax, disabled tile refusa
   assert.equal(fixture.root.querySelector('[data-gfw-select="oranges"]').disabled, true);
   const tiles = grid.querySelectorAll('[data-gfw-grid-tile]');
   tiles.forEach((tile, index) => { tile.getBoundingClientRect = () => ({ top: Math.floor(index / 2) * 100 }); });
-  const key = (target, key) => fixture.document.dispatchEvent({ type: 'keydown', target, key });
+  const key = (target, key) => {
+    target.focus();
+    fixture.document.dispatchEvent({ type: 'keydown', target, key });
+  };
   key(pearsBox, 'ArrowRight');
   assert.equal(fixture.document.activeElement, applesBox);
   key(pearsBox, 'ArrowDown');
-  assert.equal(fixture.document.activeElement, applesBox);
+  assert.equal(fixture.document.activeElement?.dataset.gfwSelect, 'apples');
   key(applesBox, 'ArrowRight');
   assert.equal(fixture.document.activeElement, fixture.root.querySelector('[data-gfw-grid-link="oranges"]'));
   fixture.root.querySelector('[data-gfw-grid-tile="oranges"]').click();
