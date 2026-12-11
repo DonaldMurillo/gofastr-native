@@ -53,12 +53,15 @@ single-field `phone`, `email`, and `postal` requests continue to prefer the
 permission-free row picker when it resolves. Expanded requests require a
 foreground admitted screen action and request `READ_CONTACTS` at runtime only
 when not yet granted, settling as `denied` without retrying if declined.
-Single-contact expanded requests open `ACTION_PICK` on
-`ContactsContract.Contacts.CONTENT_URI` and query `ContactsContract.Data` for
-only the requested MIME types plus `StructuredName` (`GivenName` and
-`FamilyName`). Multi-contact requests load bounded contact candidates on a
-worker thread, present an accessible in-app selection dialog capped at 50
-contacts, and read only the requested fields for the confirmed selection.
+Single-contact expanded requests open a system `ACTION_PICK` activity.
+The renderer checks `READ_CONTACTS` again on return and verifies the local
+contact item URI against its provider row before querying `ContactsContract.Data`
+for the requested MIME types and `StructuredName` (`GivenName` and `FamilyName`). For
+multi-contact requests, the worker scans up to 500 provider rows and the dialog
+allows up to 50 selections. On confirmation, the renderer resolves each
+selected lookup URI again. It drops contacts whose row ID or lookup key changed
+and returns `cancelled` if none remain. Data reads match both the verified row
+ID and lookup key.
 Provider reads return process-scoped opaque contact IDs, never expose raw
 contact URIs or database paths, cap values at 20 per field, 512 UTF-8 bytes
 for plain text, and 2048 UTF-8 bytes for multiline postal addresses, and log
@@ -131,11 +134,11 @@ On Android, CI-runnable JDK tests (`TestAndroidContactsPicker`,
 Java adapter and `connect` handshake against controlled Android stubs. They
 cover permission-free picker negotiation and fallback, opt-in `--contacts`
 discovery without prompting, `READ_CONTACTS` grant/denial/policy-revocation
-flows, single-contact multi-field projection, unrequested-field omission,
-opaque process-scoped contact IDs, multi-contact selection capped at 50,
-value/text/postal bounds, foreground admission gating, pause/Back/owner-loss/dispose
-cleanup, and legacy `hello` downgrade, validating completed wire payloads
-against the Go contract. `TestAndroidContactsPickerManifest` and
+flows, picker source and URI verification, stale selections, the 500-row scan
+limit including skipped rows, and the 50-contact selection limit. They also
+cover field projection and bounds, opaque process-scoped IDs, foreground
+admission, lifecycle cleanup, and legacy `hello` downgrade. The tests validate
+completed wire payloads against the Go contract. `TestAndroidContactsPickerManifest` and
 `TestAndroidContactsBuildGating` verify that default native and WebView
 manifests omit `READ_CONTACTS` while `--contacts` enables it only for native
 Android. Local Android SDK compilation (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`,

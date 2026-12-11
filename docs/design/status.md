@@ -33,10 +33,13 @@ declaration. Native Android builds can opt into `--contacts` to declare
 `READ_CONTACTS` and advertise `multiple`, `phone`, `email`, `postal`, and
 `organization` under `contacts/v1` when the system contacts provider is
 available, without prompting during capability discovery. Single-contact
-expanded requests launch `ACTION_PICK` (`ContactsContract.Contacts.CONTENT_URI`)
-and query only the requested MIME types plus `StructuredName` from
-`ContactsContract.Data`; multi-contact requests present a bounded, accessible
-in-app selection dialog capped at 50 contacts. Both return opaque
+expanded requests launch a system `ACTION_PICK` activity and verify the
+local contact item URI against its provider row. Multi-contact
+requests scan up to 500 rows, allow up to 50 selections, and resolve each
+selected lookup URI again at confirmation. Contacts whose row ID or lookup
+key changed are skipped. Both flows scope `ContactsContract.Data` reads by
+verified row ID and lookup key and request only the chosen MIME types plus
+`StructuredName`. Both return opaque
 process-scoped contact IDs, enforce explicit foreground screen action admission
 (refusing continuations and file drops in Go), bound values/text/postal
 lengths, and clean up on pause, Back, owner loss, protected-screen lock, and
@@ -47,9 +50,9 @@ settlement and continuation/file-drop refusal, CLI `--contacts` flag and
 manifest gating, and inspect profile alignment. CI-runnable JDK fixtures
 compile and run unmodified `Contacts.java` and `GofastrActivity.connect`
 against controlled Android stubs, covering default permission-free mode,
-opt-in discovery, permission grant/denial/policy-revocation, single multi-field
-and multi-select flows, unrequested-field omission, caps, lifecycle cleanup,
-and legacy `hello` downgrade. Local Android SDK compilation
+opt-in discovery, permission grant/denial/policy-revocation, picker source and
+URI rejection, stale selection handling, skipped rows at the scan limit,
+field projection, lifecycle cleanup, and legacy `hello` downgrade. Local Android SDK compilation
 (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, SKIPPED in CI when
 the Android SDK is absent) compiled the native Android renderer against the
 Android SDK and generated Go bindings. Android emulator runtime,

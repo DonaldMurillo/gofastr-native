@@ -8,6 +8,7 @@ import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -36,9 +37,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static android.provider.ContactsContract.Contacts.DISPLAY_NAME_PRIMARY;
 import static android.provider.ContactsContract.Contacts.LOOKUP_KEY;
@@ -56,6 +59,9 @@ final class Contacts {
     private static final int MAX_ROWS = MAX_CONTACTS * MAX_VALUES * 4;
     private static final int MAX_PROVIDER_SCAN_ROWS = MAX_CONTACTS * (MAX_VALUES * 4 + 4);
     private static final int MAX_PICKER_CANDIDATES = 500;
+    private static final Pattern CONTACT_ITEM_PATH =
+        Pattern.compile("/contacts/(?:[1-9][0-9]{0,18}|lookup/[^/]+(?:/[1-9][0-9]{0,18})?)");
+    private static final String[] CONTACT_PROJECTION = {ContactsContract.Contacts._ID, LOOKUP_KEY, DISPLAY_NAME_PRIMARY};
     private static final int MAX_TEXT = 512;
     private static final int MAX_POSTAL = 2048;
     // Leave room in the 8 MiB command envelope for JSON metadata.
@@ -77,12 +83,12 @@ final class Contacts {
 
     static final class ContactSummary {
         final long contactId;
-        final String opaqueId;
+        final String lookupKey;
         final String displayName;
 
-        ContactSummary(long contactId, String opaqueId, String displayName) {
+        ContactSummary(long contactId, String lookupKey, String displayName) {
             this.contactId = contactId;
-            this.opaqueId = opaqueId;
+            this.lookupKey = lookupKey;
             this.displayName = displayName;
         }
     }
@@ -120,9 +126,10 @@ final class Contacts {
     static List<String> modes(Context context, boolean providerEnabled) {
         boolean session = supportsSession(context, new Intent(PICK_SESSION));
         boolean provider = providerEnabled && hasContactsProvider(context);
+        boolean providerSingle = provider && !session && contactPicker(context) != null;
         List<String> modes = new ArrayList<>();
         for (Field field : new Field[]{Field.PHONE, Field.EMAIL, Field.POSTAL}) {
-            if (session || provider || legacyPicker(context, field) != null) modes.add("single-" + field.name);
+            if (session || providerSingle || legacyPicker(context, field) != null) modes.add("single-" + field.name);
         }
         if (session) modes.add("session");
         if (provider) {
@@ -166,7 +173,15 @@ final class Contacts {
 
     private static Intent contactPicker(Context context) {
         Intent intent = new Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI);
-        return intent.resolveActivity(context.getPackageManager()) == null ? null : intent;
+        for (ResolveInfo match : context.getPackageManager().queryIntentActivities(
+                intent, PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY)) {
+            // The framework package supplies cross-profile forwarding activities.
+            if (match.activityInfo != null && match.activityInfo.exported
+                    && !"android".equals(match.activityInfo.packageName)) {
+                return intent.setClassName(match.activityInfo.packageName, match.activityInfo.name);
+            }
+        }
+        return null;
     }
 
     private enum Field {
@@ -345,13 +360,9 @@ final class Contacts {
             if (pending != pick || pick.cancelled || pick.settled) return;
         }
         if (!pick.multiple) {
-            Intent picker = contactPicker(host);
-            if (picker == null) {
-                finish(pick, unsupported("No picker supports this contact request."));
-                return;
-            }
             try {
-                if (!launch(picker, pick, Mode.PROVIDER_SINGLE)) {
+                Intent picker = contactPicker(host);
+                if (picker == null || !launch(picker, pick, Mode.PROVIDER_SINGLE)) {
                     finish(pick, unsupported("No picker supports this contact request."));
                 }
             } catch (SecurityException e) {
@@ -384,11 +395,10 @@ final class Contacts {
         try {
             host.startActivityForResult(intent, pick.code);
             return true;
-        } catch (ActivityNotFoundException e) {
-            clearIfPending(pick);
-            return false;
         } catch (RuntimeException e) {
-            clearIfPending(pick);
+            // The provider path settles launch failures. The other paths can fall back.
+            if (mode != Mode.PROVIDER_SINGLE) clearIfPending(pick);
+            if (e instanceof ActivityNotFoundException) return false;
             throw e;
         }
     }
@@ -570,20 +580,14 @@ final class Contacts {
                     finish(pick, unsupported("No contacts provider is available."));
                     return;
                 }
-                String[] projection = {ContactsContract.Contacts._ID, LOOKUP_KEY, DISPLAY_NAME_PRIMARY};
                 Set<Long> seen = new HashSet<>();
-                try (Cursor cursor = provider.query(ContactsContract.Contacts.CONTENT_URI, projection,
+                try (Cursor cursor = provider.query(ContactsContract.Contacts.CONTENT_URI, CONTACT_PROJECTION,
                         null, null, DISPLAY_NAME_PRIMARY + " COLLATE NOCASE ASC", signal)) {
-                    checkColumns(cursor, projection);
-                    while (cursor.moveToNext() && candidates.size() < MAX_PICKER_CANDIDATES) {
+                    checkColumns(cursor, CONTACT_PROJECTION);
+                    for (int rows = 0; rows < MAX_PICKER_CANDIDATES && cursor.moveToNext(); rows++) {
                         signal.throwIfCanceled();
-                        if (cursor.isNull(0)) continue;
-                        long id = cursor.getLong(0);
-                        if (id <= 0 || !seen.add(id)) continue;
-                        String lookup = cursor.getString(1);
-                        String displayName = boundText(cursor.getString(2), MAX_TEXT, false);
-                        String key = (lookup != null && !lookup.isEmpty()) ? "lookup:" + lookup : "id:" + id;
-                        candidates.add(new ContactSummary(id, opaqueContactId(key), displayName));
+                        ContactSummary summary = readContactSummary(cursor);
+                        if (summary != null && seen.add(summary.contactId)) candidates.add(summary);
                     }
                 }
             }
@@ -740,23 +744,16 @@ final class Contacts {
 
     private JSONObject readProviderSingle(Pick pick, Uri uri, CancellationSignal signal) {
         try {
-            if (uri == null || !"content".equals(uri.getScheme())) return failed();
+            if (!isLocalContactItem(uri)) return failed();
+            if (host.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                return denied();
+            }
             signal.throwIfCanceled();
-            try (ContentProviderClient provider = host.getContentResolver().acquireUnstableContentProviderClient(uri)) {
+            try (ContentProviderClient provider = host.getContentResolver()
+                    .acquireUnstableContentProviderClient(ContactsContract.AUTHORITY)) {
                 if (provider == null) return unsupported("The selected contacts provider is unavailable.");
-                String[] contactProjection = {ContactsContract.Contacts._ID, LOOKUP_KEY, DISPLAY_NAME_PRIMARY};
-                ContactSummary selected;
-                try (Cursor cursor = provider.query(uri, contactProjection, null, null, null, signal)) {
-                    checkColumns(cursor, contactProjection);
-                    if (!cursor.moveToNext() || cursor.isNull(0)) throw new IOException("No contact row");
-                    long id = cursor.getLong(0);
-                    if (id <= 0) throw new IOException("Invalid contact id");
-                    String lookup = cursor.getString(1);
-                    String displayName = boundText(cursor.getString(2), MAX_TEXT, false);
-                    if (cursor.moveToNext()) throw new IOException("Expected one selected contact");
-                    String key = (lookup != null && !lookup.isEmpty()) ? "lookup:" + lookup : "id:" + id;
-                    selected = new ContactSummary(id, opaqueContactId(key), displayName);
-                }
+                ContactSummary selected = readContactItem(provider, uri, signal);
+                if (selected == null) return failed();
                 JSONObject selection = readProviderData(host, provider, Collections.singletonList(selected), pick.requested, signal);
                 return JSON.object("status", "completed", "contacts", selection);
             }
@@ -778,7 +775,18 @@ final class Contacts {
             try (ContentProviderClient provider = host.getContentResolver()
                     .acquireUnstableContentProviderClient(ContactsContract.AUTHORITY)) {
                 if (provider == null) return unsupported("The selected contacts provider is unavailable.");
-                JSONObject selection = readProviderData(host, provider, selected, pick.requested, signal);
+                List<ContactSummary> confirmed = new ArrayList<>();
+                for (ContactSummary summary : selected) {
+                    signal.throwIfCanceled();
+                    Uri lookupUri = ContactsContract.Contacts.getLookupUri(summary.contactId, summary.lookupKey);
+                    if (!isLocalContactItem(lookupUri)) continue;
+                    ContactSummary current = readContactItem(provider, lookupUri, signal);
+                    if (current != null) confirmed.add(current);
+                }
+                if (confirmed.isEmpty()) {
+                    return JSON.object("status", "cancelled", "message", "The selected contacts are no longer available.");
+                }
+                JSONObject selection = readProviderData(host, provider, confirmed, pick.requested, signal);
                 return JSON.object("status", "completed", "contacts", selection);
             }
         } catch (OperationCanceledException e) {
@@ -792,29 +800,65 @@ final class Contacts {
         }
     }
 
+    private static boolean isLocalContactItem(Uri uri) {
+        return uri != null && "content".equals(uri.getScheme())
+            && ContactsContract.AUTHORITY.equals(uri.getEncodedAuthority())
+            && uri.getEncodedQuery() == null && uri.getEncodedFragment() == null
+            && uri.getEncodedPath() != null && CONTACT_ITEM_PATH.matcher(uri.getEncodedPath()).matches();
+    }
+
+    private static ContactSummary readContactSummary(Cursor cursor) {
+        if (cursor.getType(0) != Cursor.FIELD_TYPE_INTEGER) return null;
+        long id = cursor.getLong(0);
+        String lookupKey = cursor.getString(1);
+        if (id <= 0 || ContactsContract.Contacts.isEnterpriseContactId(id)
+                || lookupKey == null || lookupKey.isEmpty()) return null;
+        return new ContactSummary(id, lookupKey, boundText(cursor.getString(2), MAX_TEXT, false));
+    }
+
+    private static ContactSummary readContactItem(ContentProviderClient provider, Uri uri, CancellationSignal signal)
+            throws Exception {
+        try (Cursor cursor = provider.query(uri, CONTACT_PROJECTION, null, null, null, signal)) {
+            checkColumns(cursor, CONTACT_PROJECTION);
+            if (!cursor.moveToNext()) return null;
+            ContactSummary summary = readContactSummary(cursor);
+            if (summary == null || cursor.moveToNext()) return null;
+            Uri rowUri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_URI, Long.toString(summary.contactId));
+            Uri lookupUri = ContactsContract.Contacts.getLookupUri(summary.contactId, summary.lookupKey);
+            Uri lookupWithoutId = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_LOOKUP_URI, summary.lookupKey);
+            return uri.equals(rowUri) || uri.equals(lookupUri) || uri.equals(lookupWithoutId) ? summary : null;
+        }
+    }
+
     private static JSONObject readProviderData(Context context, ContentProviderClient provider,
             List<ContactSummary> selected, Map<String, Field> requested, CancellationSignal signal) throws Exception {
         if (selected.isEmpty() || selected.size() > MAX_CONTACTS) throw new IOException("Invalid contact count");
         Map<Long, JSONObject> contacts = new LinkedHashMap<>();
         Map<Long, Set<String>> dedup = new HashMap<>();
+        Map<Long, String> lookupKeys = new HashMap<>();
+        StringJoiner identities = new StringJoiner(" OR ", "(", ")");
+        List<String> args = new ArrayList<>();
         for (ContactSummary summary : selected) {
-            contacts.put(summary.contactId, contact(summary.opaqueId, summary.displayName));
+            contacts.put(summary.contactId, contact(opaqueContactId("lookup:" + summary.lookupKey), summary.displayName));
             dedup.put(summary.contactId, new HashSet<>());
+            lookupKeys.put(summary.contactId, summary.lookupKey);
+            identities.add("(" + Data.CONTACT_ID + " = ? AND " + LOOKUP_KEY + " = ?)");
+            args.add(Long.toString(summary.contactId));
+            args.add(summary.lookupKey);
         }
         List<String> mimes = new ArrayList<>();
         mimes.add(StructuredName.CONTENT_ITEM_TYPE);
         mimes.addAll(requested.keySet());
         String[] projection = requested.isEmpty()
-            ? new String[]{Data.CONTACT_ID, Data.MIMETYPE, StructuredName.GIVEN_NAME, StructuredName.FAMILY_NAME}
-            : new String[]{Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3};
-        String where = Data.CONTACT_ID + " IN (" + placeholders(selected.size()) + ") AND "
+            ? new String[]{Data.CONTACT_ID, Data.MIMETYPE, StructuredName.GIVEN_NAME, StructuredName.FAMILY_NAME, LOOKUP_KEY}
+            : new String[]{Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3, LOOKUP_KEY};
+        // Keep the identity in the query in case it changes after confirmation.
+        String where = identities + " AND "
             + Data.MIMETYPE + " IN (" + placeholders(mimes.size()) + ")";
-        String[] args = new String[selected.size() + mimes.size()];
-        for (int i = 0; i < selected.size(); i++) args[i] = Long.toString(selected.get(i).contactId);
-        for (int i = 0; i < mimes.size(); i++) args[selected.size() + i] = mimes.get(i);
+        args.addAll(mimes);
 
         Set<Long> named = new HashSet<>();
-        try (Cursor cursor = provider.query(Data.CONTENT_URI, projection, where, args, null, signal)) {
+        try (Cursor cursor = provider.query(Data.CONTENT_URI, projection, where, args.toArray(new String[0]), null, signal)) {
             checkColumns(cursor, projection);
             int rows = 0;
             while (cursor.moveToNext()) {
@@ -823,7 +867,7 @@ final class Contacts {
                 if (cursor.isNull(0)) continue;
                 long contactId = cursor.getLong(0);
                 JSONObject contact = contacts.get(contactId);
-                if (contact == null) continue;
+                if (contact == null || !lookupKeys.get(contactId).equals(cursor.getString(projection.length - 1))) continue;
                 String mime = cursor.getString(1);
                 if (StructuredName.CONTENT_ITEM_TYPE.equals(mime)) {
                     if (!named.contains(contactId)) {
