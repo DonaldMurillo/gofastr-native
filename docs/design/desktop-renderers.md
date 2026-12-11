@@ -394,16 +394,18 @@ Platform pieces, against what macOS and Windows have:
   successful dispatch to the default handler within five seconds. Each
   operation is advertised only when its backing tool resolves without
   prompting. Headless sessions or missing tools leave the capability
-  unavailable. Operations require an explicit
-  screen action (never a continuation or file-drop reply), a foreground
-  window at start (and again right before delivering clipboard reads),
-  an allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,
-  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
-  `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
-  and `XDG_CURRENT_DESKTOP`),
-  strict 64 KiB UTF-8 NUL-free clipboard bounds, validated HTTP(S) URLs
-  up to 2048 bytes, bounded command timeouts, and cancellation plus worker
-  join on window close or controller shutdown.
+  unavailable. Clipboard reads and URL opens require an explicit
+  screen action (never a continuation or file-drop reply; text writes
+  remain eligible from those sources), while all operations enforce a
+  foreground window at start (and again right before delivering clipboard
+  reads), an allowlisted environment (`PATH`, `HOME`, `DISPLAY`,
+  `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`,
+  `XDG_DATA_HOME`, `XDG_DATA_DIRS`, and `XDG_CURRENT_DESKTOP`), strict
+  64 KiB UTF-8 NUL-free clipboard bounds, validated HTTP(S) URLs up to
+  2048 bytes, bounded command timeouts, cancellation plus worker join on
+  window close (`runWindow`), and cancellation on standalone
+  `Controller.Shutdown`.
 - No occlusion watch. X11 sends an Expose event when a covered part of
   the window shows again, and that event wakes Ebitengine's wait for
   events, which presents a frame. macOS needs the watch because

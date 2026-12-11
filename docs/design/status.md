@@ -2579,7 +2579,8 @@ and `XDG_CURRENT_DESKTOP`),
 foreground window checks at start (plus delivery-time foreground and
 cancellation checks on clipboard reads), 64 KiB UTF-8 NUL-free bounds,
 validated HTTP(S) URLs passed as one argument to `gio open`, bounded timeouts,
-and cancellation plus worker join on window close and controller shutdown.
+cancellation plus worker join on window close (`runWindow`), and cancellation
+on standalone `Controller.Shutdown`.
 URL handoff completes when `gio open` reports success. The five-second
 deadline covers dispatch.
 The shared `nativeui` runtime refuses `clipboard/v1` `read` and
