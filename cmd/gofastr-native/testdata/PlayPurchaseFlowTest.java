@@ -38,7 +38,7 @@ public final class PlayPurchaseFlowTest {
         FakeClient(BiConsumer<Code,List<Owned>> updates) { this.updates = updates; }
         public void connect(Consumer<Code> reply) { setup = reply; }
         public void products(List<String> ids, BiConsumer<Code,List<Product>> reply) { asked = ids; catalog = reply; }
-        public void owned(BiConsumer<Code,List<Owned>> reply) { ownedQueries++; owned = reply; }
+        public void owned(String product, BiConsumer<Code,List<Owned>> reply) { ownedQueries++; owned = reply; }
         public void subscriptions(BiConsumer<Code,List<Owned>> reply) { subsQueries++; subs = reply; }
         public void acknowledge(String token, Consumer<Code> reply) { acks++; acknowledged = token; ack = reply; }
         public void close() { closes++; }
@@ -69,8 +69,7 @@ public final class PlayPurchaseFlowTest {
     private boolean installed = true;
     private final PlayPurchaseFlow flow = new PlayPurchaseFlow(
             updates -> installed ? (latest = new FakeClient(updates)) : null,
-            (millis, callback) -> { expire = callback; return () -> { expire = null; }; },
-            () -> foreground);
+            (millis, callback) -> { expire = callback; return () -> { expire = null; }; });
 
     private FakeClient run(String op) {
         return run(op, Arrays.asList(SKU, SUB, OTHER), SKU, ID);
@@ -78,7 +77,7 @@ public final class PlayPurchaseFlowTest {
 
     private FakeClient run(String op, List<String> ids, String product, String tx) {
         replies.clear();
-        flow.run(op, ids, product, tx, replies::add);
+        flow.run(op, ids, product, tx, () -> foreground, replies::add);
         return latest;
     }
 
@@ -306,7 +305,7 @@ public final class PlayPurchaseFlowTest {
         foreground = false;
         hidden.catalog.accept(Code.OK, Collections.singletonList(hidden.subItem(SUB)));
         expect(hidden.launches == 0, "subscription checkout launched in the background");
-        result("failed");
+        result("cancelled");
         foreground = true;
         FakeClient destroyed = run("purchase", Collections.emptyList(), SUB, "");
         flow.close();

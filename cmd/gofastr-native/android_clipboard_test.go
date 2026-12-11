@@ -24,7 +24,7 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			`apply(frame, response, reply, actionGeneration, generation, brightnessResult, scope, clipboardOwner, orientationLease, orientationReceipt)`,
 			`apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null,ScreenOrientation.INELIGIBLE,false)`,
 			`settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled())`,
-			`services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,lease == null ? ScreenOrientation.INELIGIBLE : lease,result ->`,
+			`services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,lease == null ? ScreenOrientation.INELIGIBLE : lease,actionGeneration,result ->`,
 			`mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result)`,
 		},
 		"Services.java": {

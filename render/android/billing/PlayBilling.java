@@ -24,66 +24,72 @@ public final class PlayBilling implements IAP {
     private final GofastrActivity host;
     private final String packageName;
     private final PublicKey key;
-    private final Set<String> allowed;
+    private final Set<String> nonConsumables;
+    private final Set<String> subscriptionIDs;
     private final PlayPurchaseFlow flow;
 
-    public static IAP create(GofastrActivity host, BooleanSupplier foreground, String licenseKey, List<String> ids) {
+    public static IAP create(GofastrActivity host, String licenseKey, List<String> nonConsumables, List<String> subscriptions) {
         Intent lookup = new Intent("com.android.vending.billing.InAppBillingService.BIND").setPackage("com.android.vending");
         if (host.getPackageManager().resolveService(lookup, 0) == null) return null;
         try {
             PublicKey key = KeyFactory.getInstance("RSA").generatePublic(
                     new X509EncodedKeySpec(Base64.decode(licenseKey, Base64.NO_WRAP)));
-            return new PlayBilling(host, foreground, key, ids);
+            return new PlayBilling(host, key, nonConsumables, subscriptions);
         } catch (java.security.GeneralSecurityException | IllegalArgumentException invalidKey) {
             return null;
         }
     }
 
-    private PlayBilling(GofastrActivity host, BooleanSupplier foreground, PublicKey key, List<String> ids) {
+    private PlayBilling(GofastrActivity host, PublicKey key, List<String> nonConsumables, List<String> subscriptions) {
         this.host=host; this.packageName=host.getPackageName(); this.key=key;
-        this.allowed=new HashSet<>(ids);
+        this.nonConsumables=new HashSet<>(nonConsumables);
+        this.subscriptionIDs=new HashSet<>(subscriptions);
         this.flow=new PlayPurchaseFlow(ClientAdapter::new, (millis, action) -> {
             host.main.postDelayed(action, millis);
             return () -> host.main.removeCallbacks(action);
-        }, foreground);
+        });
     }
 
     @Override public List<String> operations() { return OPERATIONS; }
 
     @Override public void perform(JSONObject operation, Consumer<JSONObject> reply) {
+        perform(operation, () -> false, reply);
+    }
+
+    @Override public void perform(JSONObject operation, BooleanSupplier ownsAction, Consumer<JSONObject> reply) {
         String op = operation.optString("operation");
+        if ("purchase".equals(op) && !ownsAction.getAsBoolean()) {
+            reply.accept(Services.outcome("cancelled", "Choose a purchase action while the app is open."));
+            return;
+        }
         String product = operation.optString("productId");
         String transaction = operation.optString("transactionId");
         List<String> ids = new ArrayList<>();
         JSONArray requested = JSON.array(operation, "productIds");
         for (int i=0; i<requested.length(); i++) {
             String id = requested.optString(i);
-            if (allowed.contains(id)) ids.add(id);
+            if (configured(id)) ids.add(id);
         }
         if ("products".equals(op) && ids.isEmpty()) {
             reply.accept(JSON.object("status", "completed", "iap", JSON.object()));
             return;
         }
-        if ("subscriptionStatus".equals(op) && !allowed.contains(product)) {
+        if ("subscriptionStatus".equals(op) && !subscriptionIDs.contains(product)) {
             reply.accept(JSON.object("status", "completed", "iap", JSON.object("subscriptions", new JSONArray())));
             return;
         }
-        if (("purchase".equals(op) && !allowed.contains(product))
+        if (("purchase".equals(op) && !configured(product))
                 || ("finish".equals(op) && !transaction.matches("play_[0-9a-f]{64}"))) {
             reply.accept(Services.outcome("unsupported", "This purchase is outside the Google Play catalog."));
             return;
         }
-        flow.run(op, ids, product, transaction, result -> reply.accept(wire(result)));
+        flow.run(op, ids, product, transaction, ownsAction, result -> reply.accept(wire(result)));
     }
 
     @Override public void close() { flow.close(); }
 
-    @Override public void perform(JSONObject operation, boolean admittedAction, Consumer<JSONObject> reply) {
-        if ("purchase".equals(operation.optString("operation")) && !admittedAction) {
-            reply.accept(Services.outcome("cancelled", "Choose a purchase action while the app is open."));
-            return;
-        }
-        perform(operation, reply);
+    private boolean configured(String id) {
+        return nonConsumables.contains(id) || subscriptionIDs.contains(id);
     }
 
     private static JSONObject wire(Result result) {
@@ -129,7 +135,11 @@ public final class PlayBilling implements IAP {
             List<Purchase.Product> products = purchase.getProductsList();
             if (products == null) continue;
             for (Purchase.Product product : products) {
-                if (product == null || !allowed.contains(product.getProductId())) continue;
+                if (product == null) continue;
+                String id = product.getProductId();
+                boolean listed = type == null ? configured(id)
+                        : (type == ProductType.NON_CONSUMABLE ? nonConsumables : subscriptionIDs).contains(id);
+                if (!listed) continue;
                 records.add(owned(purchase, product, products.size() == 1, type));
             }
         }
@@ -208,13 +218,20 @@ public final class PlayBilling implements IAP {
         }
 
         @Override public void products(List<String> ids, BiConsumer<Code,List<Product>> reply) {
-            if (ids.isEmpty()) { reply.accept(Code.OK, Collections.emptyList()); return; }
-            queryProducts(ids, INAPP, (inappCode, inappProducts) -> {
+            List<String> inappIDs = new ArrayList<>();
+            List<String> subsIDs = new ArrayList<>();
+            for (String id : ids) {
+                if (nonConsumables.contains(id)) inappIDs.add(id);
+                if (subscriptionIDs.contains(id)) subsIDs.add(id);
+            }
+            if (inappIDs.isEmpty()) { queryProducts(subsIDs, SUBS, reply); return; }
+            if (subsIDs.isEmpty()) { queryProducts(inappIDs, INAPP, reply); return; }
+            queryProducts(inappIDs, INAPP, (inappCode, inappProducts) -> {
                 if (inappCode != Code.OK) {
                     reply.accept(inappCode, Collections.emptyList());
                     return;
                 }
-                queryProducts(ids, SUBS, (subsCode, subsProducts) -> {
+                queryProducts(subsIDs, SUBS, (subsCode, subsProducts) -> {
                     if (subsCode != Code.OK) {
                         reply.accept(subsCode, Collections.emptyList());
                         return;
@@ -228,6 +245,7 @@ public final class PlayBilling implements IAP {
         }
 
         private void queryProducts(List<String> ids, String type, BiConsumer<Code,List<Product>> reply) {
+            if (ids.isEmpty()) { reply.accept(Code.OK, Collections.emptyList()); return; }
             List<QueryProductDetailsParams.Product> query = new ArrayList<>();
             for (String id : ids) query.add(QueryProductDetailsParams.Product.newBuilder().setProductId(id).setProductType(type).build());
             boolean[] done = {false};
@@ -260,7 +278,8 @@ public final class PlayBilling implements IAP {
             String owner = details.getPackageName();
             String type = details.getProductType();
             String name = details.getName();
-            if (!expectedType.equals(type) || !allowed.contains(details.getProductId())
+            Set<String> listed = INAPP.equals(expectedType) ? nonConsumables : subscriptionIDs;
+            if (!expectedType.equals(type) || !listed.contains(details.getProductId())
                     || (owner != null && !owner.isEmpty() && !packageName.equals(owner))
                     || name == null || name.trim().isEmpty()) return null;
             String description = details.getDescription() == null ? "" : details.getDescription();
@@ -358,13 +377,19 @@ public final class PlayBilling implements IAP {
             return response(client.launchBillingFlow(host, params));
         }
 
-        @Override public void owned(BiConsumer<Code,List<Owned>> reply) {
+        @Override public void owned(String product, BiConsumer<Code,List<Owned>> reply) {
+            // Checkout knows the product. Recovery and finish must search all configured types.
+            if (nonConsumables.isEmpty() || subscriptionIDs.contains(product)) { subscriptions(reply); return; }
+            if (subscriptionIDs.isEmpty() || nonConsumables.contains(product)) {
+                queryOwned(INAPP, ProductType.NON_CONSUMABLE, reply);
+                return;
+            }
             queryOwned(INAPP, ProductType.NON_CONSUMABLE, (inappCode, inappRecords) -> {
                 if (inappCode != Code.OK) {
                     reply.accept(inappCode, Collections.emptyList());
                     return;
                 }
-                queryOwned(SUBS, ProductType.AUTO_RENEWABLE, (subsCode, subsRecords) -> {
+                subscriptions((subsCode, subsRecords) -> {
                     if (subsCode != Code.OK) {
                         reply.accept(subsCode, Collections.emptyList());
                         return;
