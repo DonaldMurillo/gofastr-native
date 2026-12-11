@@ -359,6 +359,16 @@ func TestAppKitPrintAdmissionAndSettlement(t *testing.T) {
 				string(admitted.Response.Service.Print.PDF.Data) != "%PDF-1.4\nappkit" {
 				t.Fatalf("expected admitted AppKit print snapshot: %+v", admitted)
 			}
+			// Retained document bytes must be cleared from session action records immediately on admission.
+			session := runtime.sessions[opened.Instance]
+			if session == nil || len(session.actions) == 0 {
+				t.Fatalf("expected active session actions for %q", opened.Instance)
+			}
+			for id, rec := range session.actions {
+				if rec.response.Service != nil {
+					t.Fatalf("action %q retained service payload after print admission: %+v", id, rec.response.Service)
+				}
+			}
 			// Replaying complete while in-flight returns the same admission ID.
 			if again := serviceCommand(t, ctx, runtime, start); again.ServiceID != admitted.ServiceID {
 				t.Fatalf("in-flight replay returned %q, want %q", again.ServiceID, admitted.ServiceID)
