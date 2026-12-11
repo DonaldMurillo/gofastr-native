@@ -14,23 +14,10 @@ const (
 	dropSubclass = 1
 )
 
-var (
-	dropControls       = windows.NewLazySystemDLL("comctl32.dll")
-	setDropSubclass    = dropControls.NewProc("SetWindowSubclass")
-	removeDropSubclass = dropControls.NewProc("RemoveWindowSubclass")
-	defDropSubclass    = dropControls.NewProc("DefSubclassProc")
-	dropWindows        sync.Map // HWND -> *fileDropHost
-)
+var dropWindows sync.Map // HWND -> *fileDropHost
 
 var platformFileDropsAvailable = sync.OnceValue(func() bool {
-	for _, proc := range []*windows.LazyProc{
-		setDropSubclass, removeDropSubclass, defDropSubclass,
-	} {
-		if proc.Find() != nil {
-			return false
-		}
-	}
-	return winhost.ShellDropsAvailable()
+	return windowSubclassAvailable() && winhost.ShellDropsAvailable()
 })
 
 type droppedFile struct {
@@ -54,14 +41,14 @@ type fileDropHost struct {
 // attach intercepts Ebitengine's existing WM_DROPFILES registration. Its
 // virtual filesystem does not retain the exact native drop point or count.
 func (h *fileDropHost) attach(hwnd uintptr, wake func()) {
-	if ok, _, _ := setDropSubclass.Call(hwnd, dropWndProc, dropSubclass, 0); ok != 0 {
+	if ok, _, _ := setWindowSubclass.Call(hwnd, dropWndProc, dropSubclass, 0); ok != 0 {
 		h.hwnd, h.wake = hwnd, wake
 		dropWindows.Store(hwnd, h)
 	}
 }
 
 func (h *fileDropHost) close() {
-	removeDropSubclass.Call(h.hwnd, dropWndProc, dropSubclass)
+	removeWindowSubclass.Call(h.hwnd, dropWndProc, dropSubclass)
 	dropWindows.Delete(h.hwnd)
 	h.hwnd = 0
 	h.mu.Lock()
@@ -86,10 +73,10 @@ func fileDropWndProc(hwnd, message, wparam, lparam, _, _ uintptr) uintptr {
 			return 0
 		}
 	case wmNCDestroy:
-		removeDropSubclass.Call(hwnd, dropWndProc, dropSubclass)
+		removeWindowSubclass.Call(hwnd, dropWndProc, dropSubclass)
 		dropWindows.Delete(hwnd)
 	}
-	result, _, _ := defDropSubclass.Call(hwnd, message, wparam, lparam)
+	result, _, _ := defWindowSubclass.Call(hwnd, message, wparam, lparam)
 	return result
 }
 

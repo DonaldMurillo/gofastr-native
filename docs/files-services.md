@@ -120,10 +120,11 @@ extensions in the dialog.
 
 ## Import multiple files
 
-Win32 and native Android advertise `FileMultiImportOperation` (`multi-import`)
-alongside `stream` under `files/v1`. Check the renderer contract for
-`FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
-the action. Return a `MultiPick` and register its ID in `Route.Files`.
+Win32, Windows GPU, and native Android advertise `FileMultiImportOperation`
+(`multi-import`) alongside `stream` under `files/v1`. Check the renderer
+contract for `FileMultiImportOperation` (`multi-import`) under `files/v1`
+before offering the action. Return a `MultiPick` and register its ID in
+`Route.Files`.
 
 ```go
 return nativeui.Result{Files: &nativeui.FileRequest{
@@ -136,10 +137,12 @@ return nativeui.Result{Files: &nativeui.FileRequest{
 ```
 
 `MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
-must be positive. The active window or sheet owns the Open and copy dialogs.
-The host keeps selected paths and rejects the whole selection if any file
-cannot be copied or the selection exceeds a limit. Cancel in either dialog
-discards all snapshots and keeps the editor's draft and focus.
+must be positive. The active Win32 window or sheet owns the Open and copy
+dialogs. Windows GPU opens the system picker from its window and shows the
+cancellable copy dialog in that window. The host keeps selected paths and
+rejects the whole selection if any file cannot be copied or the selection
+exceeds a limit. Cancel in either dialog discards all snapshots and keeps the
+editor's draft and focus.
 
 The continuation receives `FileResult.Handles` in the order returned by
 the platform picker. Each handle is a private snapshot for the current process. The
