@@ -46,6 +46,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected String oauthRedirectURI() { return ""; }
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
     protected boolean cameraEnabled() { return false; }
+    protected boolean documentScanEnabled() { return false; }
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
@@ -179,9 +180,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     operations.put(MotionSensors.CAPABILITY, motionSensors);
                 }
                 if (services.supportsFileStreams()) {
-                    operations.put("files/v1", services.supportsDocumentBookmarks()
-                        ? Arrays.asList("stream", DocumentBookmarks.OPERATION)
-                        : Collections.singletonList("stream"));
+                    List<String> fileOps = new ArrayList<>();
+                    fileOps.add("stream");
+                    if (services.supportsDocumentScan()) fileOps.add("scan-document");
+                    if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);
+                    operations.put("files/v1", fileOps);
                 }
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -343,6 +346,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         privacyGeneration++;navigationPending=false;privacyLockPending=true;
         if(current!=null && current.retired) {
             services.cancelOAuth();
+            services.cancelDocumentScan();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -443,9 +447,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 String message = error.optString("message");
                 // Older Go runtimes reject unknown capabilities before opening a connection.
                 if (!droppedBookmarks && "nativeui: invalid operation for capability \"files/v1\"".equals(message) &&
-                        operations.containsKey("files/v1") && operations.get("files/v1").contains("bookmarks")) {
+                        omitBookmarks(hello, operations)) {
                     droppedBookmarks = true;
-                    hello.getJSONObject("operations").put("files/v1", new JSONArray(Collections.singletonList("stream")));
                     continue;
                 }
                 if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
@@ -466,7 +469,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitStatusBar(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
-                    if (operations.containsKey("files/v1")) hello.getJSONObject("operations").put("files/v1", new JSONArray(Collections.singletonList("stream")));
+                    if (!droppedBookmarks && omitBookmarks(hello, operations)) droppedBookmarks = true;
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -489,6 +492,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (!message.equals("nativeui: invalid capability \"" + capability + "\"")) return false;
         hello.getJSONObject("operations").remove(capability);
         return hello.getJSONObject("capabilities").remove(capability) != null;
+    }
+    private static boolean omitBookmarks(JSONObject hello, Map<String,List<String>> operations) throws Exception {
+        List<String> fileOps = operations.get("files/v1");
+        if (fileOps == null || !fileOps.contains("bookmarks")) return false;
+        List<String> kept = new ArrayList<>();
+        for (String op : fileOps) {
+            if (!"bookmarks".equals(op)) kept.add(op);
+        }
+        hello.getJSONObject("operations").put("files/v1", new JSONArray(kept));
+        return true;
     }
     private static void omitMotion(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
@@ -887,16 +900,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             ack(f,effects.get("navigation"),kind.equals("sheet")?"sheets/v1":"navigation/v1","completed");
         }
         if(response.has("presentation")) present(f,response.optJSONObject("presentation"),reply.optString("presentationId"));
+        boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
         if(response.has("files")) {
             String id=reply.optString("fileId");
-            boolean admittedFileAction = f==current && actionGeneration==foregroundGeneration;
-            services.files(id,response.optJSONObject("files"),admittedFileAction,f==current?f:null,result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
+            services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");
             String id = reply.optString("serviceId");
             if (brightness == null) {
-                boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
                 Long lease = service.has("orientation")
                     ? (orientationForeground(f) ? orientationLease : ScreenOrientation.INELIGIBLE)
                     : null;

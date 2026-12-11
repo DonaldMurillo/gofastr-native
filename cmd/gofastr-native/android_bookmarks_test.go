@@ -22,9 +22,9 @@ func TestAndroidBookmarksWiringAndManifest(t *testing.T) {
 	for _, want := range []string{
 		`if (services.supportsFileStreams()) {`,
 		`services.supportsDocumentBookmarks()`,
-		`Arrays.asList("stream", DocumentBookmarks.OPERATION)`,
-		`boolean admittedFileAction = f==current && actionGeneration==foregroundGeneration;`,
-		`services.files(id,response.optJSONObject("files"),admittedFileAction,f==current?f:null,`,
+		`fileOps.add(DocumentBookmarks.OPERATION);`,
+		`boolean admittedAction = f==current && actionGeneration==foregroundGeneration;`,
+		`services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,`,
 	} {
 		if !bytes.Contains(activity, []byte(want)) {
 			t.Errorf("GofastrActivity.java is missing bookmark wiring %q", want)
