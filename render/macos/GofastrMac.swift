@@ -670,8 +670,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     var secondaryWindowRenderers: [GofastrMacRenderer] { coordinator?.secondaries.map(\.renderer) ?? [] }
 
     func ownsWindow(_ candidate: NSWindow?) -> Bool {
-        guard let candidate else { return false }
-        return candidate === window || sheets.contains { $0.window === candidate }
+        var current = candidate
+        while let currentWindow = current {
+            if currentWindow === window || sheets.contains(where: { $0.window === currentWindow }) {
+                return true
+            }
+            let parent = currentWindow.sheetParent
+            current = parent === currentWindow ? nil : parent
+        }
+        return false
     }
 
     /// Opens the window and starts the backend with its data in directory.
@@ -779,7 +786,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         window.isReleasedWhenClosed = false
         window.contentViewController = split
         window.setContentSize(NSSize(width: 1040, height: 660))
-        let toolbar = NSToolbar(identifier: autosave ? "GofastrToolbar" : "GofastrSecondaryToolbar")
+        let toolbarPrefix = autosave ? "GofastrToolbar" : "GofastrSecondaryToolbar"
+        let toolbar = NSToolbar(identifier: "\(toolbarPrefix).\(UUID().uuidString)")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
@@ -818,6 +826,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             cancelWindowShare()
             ownedCoordinator?.closeAllSecondariesImmediately()
             disconnectConnection(sync: !busy)
+            window?.toolbar?.delegate = nil
+            window?.toolbar = nil
         }
         ownedCoordinator?.waitForPendingDisconnects()
         queue.sync { try? backend.stop() }
@@ -826,6 +836,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
+        guard !busy else { return .terminateCancel }
         if windowClosed, ownedCoordinator?.secondaries.isEmpty != false { return .terminateNow }
         guard !blocksAppClose, ownedCoordinator?.hasBusyOrBlockedSecondary != true,
               ownedCoordinator?.isClosingAll != true else { return .terminateCancel }
@@ -916,7 +927,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 return
             }
             if case .failure(let error) = result, let self, !self.windowClosed {
-                self.fail(MacFailure(message: "Could not open the second window. " + error.localizedDescription))
+                self.fail(MacFailure(message: "Could not open another window. " + error.localizedDescription))
             }
         }
     }

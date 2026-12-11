@@ -148,9 +148,11 @@ final class MacWindowCoordinator {
             closingAll = false
             return cancelled()
         }
-        guard let entry = secondaries.last else {
+        guard let entry = secondaries.last(where: { $0.renderer.hasUnsavedEdits }) else {
             primary.checkLeaveBeforeClose(proceed: { [weak self] in
-                self?.closingAll = false
+                guard let self else { return }
+                self.closeAllSecondariesImmediately()
+                self.closingAll = false
                 proceed()
             }, cancelled: { [weak self] in
                 self?.closingAll = false
@@ -159,9 +161,7 @@ final class MacWindowCoordinator {
             return
         }
         let renderer = entry.renderer
-        if renderer.hasUnsavedEdits {
-            renderer.activateWindow()
-        }
+        renderer.activateWindow()
         renderer.checkLeaveBeforeClose(proceed: { [weak self] in
             renderer.closeAfterLeaveApproved()
             self?.closeNextSecondary(proceed: proceed, cancelled: cancelled)
@@ -185,8 +185,8 @@ final class MacWindowCoordinator {
         }
     }
 
-    /// Finds the renderer owning the current key window for app-wide menu
-    /// commands such as Go -> Back.
+    /// Finds the renderer owning the current key window (or a sheet or panel
+    /// attached to it) for app-wide menu commands such as Go -> Back.
     func activeRenderer(for keyWindow: NSWindow?) -> GofastrMacRenderer? {
         if let keyWindow, let match = secondaries.first(where: { $0.renderer.ownsWindow(keyWindow) }) {
             return match.renderer

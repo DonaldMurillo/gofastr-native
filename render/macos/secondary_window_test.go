@@ -503,6 +503,440 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
     expect(starts == 1 && stops == 1, "app started once and stopped once")
     lock.unlock()
 }
+
+func checkSecondaryWindowsIndependentToolbars(in dir: URL) throws {
+    let lock = NSLock()
+    var nextConn = 0
+    var nextInst = 0
+    var connByRoute: [String: String] = [:]
+    var actionsByRequest: [String: (action: String, connection: String)] = [:]
+    var actionLog: [String] = []
+
+    let rootScreen: [String: Any] = [
+        "route": "/",
+        "title": "Toolbar Hub",
+        "text": "Hub",
+        "actions": [
+            ["id": "open-alpha", "label": "Open Alpha", "primary": true, "windowRoute": "/alpha"],
+            ["id": "open-beta", "label": "Open Beta", "icon": "info", "windowRoute": "/beta"],
+        ],
+    ]
+    let alphaInitialScreen: [String: Any] = [
+        "route": "/alpha",
+        "title": "Alpha",
+        "text": "Alpha initial",
+        "actions": [
+            ["id": "alpha-refresh", "label": "Refresh Alpha", "primary": true],
+            ["id": "alpha-note", "label": "Alpha Note", "icon": "notes"],
+        ],
+    ]
+    let alphaRefreshedScreen: [String: Any] = [
+        "route": "/alpha",
+        "title": "Alpha Refreshed",
+        "text": "Alpha updated",
+        "actions": [
+            ["id": "alpha-save", "label": "Alpha Save", "primary": true],
+            ["id": "alpha-sync", "label": "Alpha Sync", "icon": "refresh"],
+        ],
+    ]
+    let betaScreen: [String: Any] = [
+        "route": "/beta",
+        "title": "Beta",
+        "text": "Beta body",
+        "actions": [
+            ["id": "beta-run", "label": "Beta Run", "primary": true],
+            ["id": "beta-info", "label": "Beta Info", "icon": "info"],
+        ],
+    ]
+
+    let backend = GofastrMacBackend(
+        start: { _ in },
+        stop: {},
+        root: { "/" },
+        command: { raw in
+            let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+            let kind = input["kind"] as! String
+            let conn = input["connection"] as? String ?? ""
+            let req = input["requestId"] as? String ?? ""
+            func reply(_ fields: [String: Any]) throws -> String {
+                String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+            }
+            switch kind {
+            case "hello":
+                let hello = input["hello"] as! [String: Any]
+                let caps = hello["capabilities"] as! [String: String]
+                lock.lock()
+                nextConn += 1
+                let id = "tb-conn-\(nextConn)"
+                lock.unlock()
+                return try reply([
+                    "connection": id,
+                    "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                ])
+            case "open":
+                let route = input["route"] as! String
+                let screen: [String: Any]
+                switch route {
+                case "/": screen = rootScreen
+                case "/alpha": screen = alphaInitialScreen
+                case "/beta": screen = betaScreen
+                default:
+                    return try reply(["error": ["code": "not_found", "message": "Unknown route " + route]])
+                }
+                lock.lock()
+                nextInst += 1
+                let instanceID = "tb-inst-\(nextInst)"
+                connByRoute[route] = conn
+                lock.unlock()
+                return try reply(["instance": instanceID, "screen": screen])
+            case "action":
+                let action = input["action"] as! String
+                lock.lock()
+                actionLog.append(conn + ":" + action)
+                actionsByRequest[req] = (action, conn)
+                lock.unlock()
+                return try reply(["response": ["version": 1]])
+            case "complete":
+                lock.lock()
+                let pair = actionsByRequest[req]
+                lock.unlock()
+                if pair?.action == "alpha-refresh" {
+                    return try reply(["response": ["version": 1, "screen": alphaRefreshedScreen]])
+                }
+                return try reply(["response": ["version": 1, "announcement": "ok"]])
+            default:
+                return try reply([:])
+            }
+        }
+    )
+
+    var hooks = MacWindowHooks()
+    hooks.terminate = {}
+    let primary = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+    primary.start(directory: dir.path, title: "Toolbar Hub")
+    awaitUI("toolbar fixture primary starts") { primary.isStarted }
+    let primaryWindow = primary.hostWindow!
+    defer {
+        primaryWindow.orderOut(nil)
+        primary.stop()
+    }
+
+    func itemIDs(in win: NSWindow) -> [String] {
+        (win.toolbar?.items ?? []).map(\.itemIdentifier.rawValue)
+    }
+    func clickItem(_ id: String, in win: NSWindow) {
+        let item = win.toolbar?.items.first { $0.itemIdentifier.rawValue == id }
+        expect(item != nil, "toolbar item present: " + id)
+        expect(NSApp.sendAction(item!.action!, to: item!.target, from: item!), "click toolbar item: " + id)
+    }
+
+    // Open both secondary windows simultaneously with distinct action sets.
+    primary.openSecondaryWindow(route: "/alpha")
+    primary.openSecondaryWindow(route: "/beta")
+    awaitUI("two secondary windows open for toolbar isolation") {
+        primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers.allSatisfy(\.isStarted)
+    }
+    let alpha = primary.secondaryWindowRenderers.first { $0.hostWindow?.title == "Alpha" }!
+    let beta = primary.secondaryWindowRenderers.first { $0.hostWindow?.title == "Beta" }!
+    let alphaWindow = alpha.hostWindow!
+    let betaWindow = beta.hostWindow!
+
+    let alphaToolbarID = alphaWindow.toolbar?.identifier ?? ""
+    let betaToolbarID = betaWindow.toolbar?.identifier ?? ""
+    expect(alphaToolbarID.hasPrefix("GofastrSecondaryToolbar."), "alpha toolbar uses secondary prefix")
+    expect(betaToolbarID.hasPrefix("GofastrSecondaryToolbar."), "beta toolbar uses secondary prefix")
+    expect(alphaToolbarID != betaToolbarID, "each secondary window gets a unique NSToolbar identifier")
+
+    let flex = NSToolbarItem.Identifier.flexibleSpace.rawValue
+    expect(itemIDs(in: alphaWindow) == [flex, "gofastr.content.alpha-refresh", "gofastr.content.alpha-note"],
+           "alpha toolbar initially matches alpha actions")
+    expect(itemIDs(in: betaWindow) == [flex, "gofastr.content.beta-run", "gofastr.content.beta-info"],
+           "beta toolbar initially matches beta actions")
+
+    // Refresh Alpha's screen/toolbar and verify Beta's toolbar is unaffected.
+    clickItem("gofastr.content.alpha-refresh", in: alphaWindow)
+    awaitUI("alpha screen and toolbar refresh") { alphaWindow.title == "Alpha Refreshed" && !alpha.isBusy }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+    expect(itemIDs(in: alphaWindow) == [flex, "gofastr.content.alpha-save", "gofastr.content.alpha-sync"],
+           "alpha toolbar updated to refreshed alpha actions")
+    expect(itemIDs(in: betaWindow) == [flex, "gofastr.content.beta-run", "gofastr.content.beta-info"],
+           "beta toolbar preserved its own identifiers after alpha refreshed")
+    let betaLabels = (betaWindow.toolbar?.items ?? []).filter { $0.itemIdentifier != .flexibleSpace }.map(\.label)
+    expect(betaLabels == ["Beta Run", "Beta Info"], "beta toolbar labels stayed intact after alpha refreshed")
+
+    // Clicking an action in each window dispatches that window's action ID on its own connection.
+    clickItem("gofastr.content.alpha-sync", in: alphaWindow)
+    awaitUI("alpha-sync dispatched") {
+        lock.lock()
+        defer { lock.unlock() }
+        return !alpha.isBusy && actionLog.contains { $0.hasSuffix(":alpha-sync") }
+    }
+    clickItem("gofastr.content.beta-info", in: betaWindow)
+    awaitUI("beta-info dispatched") {
+        lock.lock()
+        defer { lock.unlock() }
+        return !beta.isBusy && actionLog.contains { $0.hasSuffix(":beta-info") }
+    }
+
+    lock.lock()
+    let primaryConn = connByRoute["/"] ?? ""
+    let alphaConn = connByRoute["/alpha"] ?? ""
+    let betaConn = connByRoute["/beta"] ?? ""
+    let seenActions = actionLog
+    lock.unlock()
+    expect(!alphaConn.isEmpty && !betaConn.isEmpty && alphaConn != betaConn && alphaConn != primaryConn && betaConn != primaryConn,
+           "primary, alpha, and beta hold distinct connections")
+    expect(seenActions.contains(alphaConn + ":alpha-sync"), "alpha toolbar button sent alpha-sync on alpha connection")
+    expect(seenActions.contains(betaConn + ":beta-info"), "beta toolbar button sent beta-info on beta connection")
+}
+
+func checkSecondaryWindowsShouldTerminate(in dir: URL) throws {
+    let lock = NSLock()
+    var nextConn = 0
+    var nextInst = 0
+    var openedConns: [String] = []
+    var activeConns: Set<String> = []
+    var disconnects: [String] = []
+    var connByRoute: [String: String] = [:]
+    var leaveLog: [(connection: String, choice: String)] = []
+    var stops = 0
+    let secondarySlowEntered = DispatchSemaphore(value: 0)
+    let releaseSecondarySlow = DispatchSemaphore(value: 0)
+    let primarySlowEntered = DispatchSemaphore(value: 0)
+    let releasePrimarySlow = DispatchSemaphore(value: 0)
+
+    let rootScreen: [String: Any] = [
+        "route": "/",
+        "title": "Quit Hub",
+        "text": "Hub",
+        "actions": [
+            ["id": "open-draft", "label": "Open Draft", "primary": true, "windowRoute": "/draft"],
+            ["id": "open-clean", "label": "Open Clean", "icon": "info", "windowRoute": "/clean"],
+            ["id": "slow-primary", "label": "Slow Primary", "icon": "refresh"],
+        ],
+    ]
+    let draftScreen: [String: Any] = [
+        "route": "/draft",
+        "title": "Quit Draft",
+        "actions": [
+            ["id": "slow-secondary", "label": "Slow Secondary", "icon": "refresh"],
+        ],
+        "form": [
+            "fields": [["key": "draft-text", "label": "Draft", "kind": "text", "value": ""]],
+            "draft": ["key": "quit-draft", "keepDraft": "Keep Draft", "keepEditing": "Keep Editing", "discard": "Discard Changes"],
+        ],
+    ]
+    let cleanScreen: [String: Any] = [
+        "route": "/clean",
+        "title": "Clean Window",
+        "text": "Clean body",
+    ]
+
+    let backend = GofastrMacBackend(
+        start: { _ in },
+        stop: { lock.lock(); stops += 1; lock.unlock() },
+        root: { "/" },
+        command: { raw in
+            let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+            let kind = input["kind"] as! String
+            let conn = input["connection"] as? String ?? ""
+            func reply(_ fields: [String: Any]) throws -> String {
+                String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+            }
+            func editorJSON(values: [String: String], dirty: Bool, canLeave: Bool) -> [String: Any] {
+                [
+                    "baseline": [:], "values": values, "dirty": dirty, "pending": false,
+                    "unknown": false, "restored": false, "draftStored": dirty, "canLeave": canLeave,
+                ]
+            }
+            switch kind {
+            case "hello":
+                let hello = input["hello"] as! [String: Any]
+                let caps = hello["capabilities"] as! [String: String]
+                lock.lock()
+                nextConn += 1
+                let id = "quit-conn-\(nextConn)"
+                openedConns.append(id)
+                activeConns.insert(id)
+                lock.unlock()
+                return try reply([
+                    "connection": id,
+                    "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                ])
+            case "open":
+                let route = input["route"] as! String
+                let screen: [String: Any]
+                switch route {
+                case "/": screen = rootScreen
+                case "/draft": screen = draftScreen
+                case "/clean": screen = cleanScreen
+                default:
+                    return try reply(["error": ["code": "not_found", "message": "Unknown route " + route]])
+                }
+                lock.lock()
+                nextInst += 1
+                let instanceID = "quit-inst-\(nextInst)"
+                connByRoute[route] = conn
+                lock.unlock()
+                return try reply(["instance": instanceID, "screen": screen])
+            case "checkpoint":
+                let values = input["values"] as? [String: String] ?? [:]
+                let dirty = values.values.contains { !$0.isEmpty }
+                return try reply(["revision": input["revision"] ?? 0, "editor": editorJSON(values: values, dirty: dirty, canLeave: !dirty)])
+            case "leave":
+                let values = input["values"] as? [String: String] ?? [:]
+                let choice = input["choice"] as? String ?? ""
+                let dirty = values.values.contains { !$0.isEmpty }
+                if !choice.isEmpty {
+                    lock.lock()
+                    leaveLog.append((conn, choice))
+                    lock.unlock()
+                    return try reply(["editor": editorJSON(values: values, dirty: choice == "keep", canLeave: true)])
+                }
+                return try reply(["editor": editorJSON(values: values, dirty: dirty, canLeave: !dirty)])
+            case "action":
+                let action = input["action"] as! String
+                if action == "slow-secondary" {
+                    secondarySlowEntered.signal()
+                    expect(releaseSecondarySlow.wait(timeout: .now() + 5) == .success, "secondary slow action released")
+                } else if action == "slow-primary" {
+                    primarySlowEntered.signal()
+                    expect(releasePrimarySlow.wait(timeout: .now() + 5) == .success, "primary slow action released")
+                }
+                return try reply(["response": ["version": 1]])
+            case "complete":
+                return try reply(["response": ["version": 1]])
+            case "disconnect":
+                lock.lock()
+                activeConns.remove(conn)
+                disconnects.append(conn)
+                lock.unlock()
+                return try reply([:])
+            default:
+                return try reply([:])
+            }
+        }
+    )
+
+    var promptLog: [(window: NSWindow, hasDraft: Bool)] = []
+    var nextPromptAnswers: [String] = []
+    var terminateReplies: [Bool] = []
+
+    var hooks = MacWindowHooks()
+    hooks.askLeave = { owner, _, hasDraft, done in
+        promptLog.append((owner, hasDraft))
+        let answer = nextPromptAnswers.isEmpty ? "" : nextPromptAnswers.removeFirst()
+        done(answer)
+    }
+    hooks.replyTerminate = { allow in
+        terminateReplies.append(allow)
+    }
+    hooks.terminate = {}
+
+    let primary = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+    primary.start(directory: dir.path, title: "Quit Hub")
+    awaitUI("quit fixture primary starts") { primary.isStarted }
+    let primaryWindow = primary.hostWindow!
+    defer {
+        primaryWindow.orderOut(nil)
+        primary.stop()
+    }
+
+    func click(_ title: String, in win: NSWindow) {
+        let item = win.toolbar?.items.first { $0.label == title }
+        expect(item != nil, "quit fixture toolbar item: " + title)
+        expect(NSApp.sendAction(item!.action!, to: item!.target, from: item!), "click " + title)
+    }
+
+    primary.openSecondaryWindow(route: "/draft")
+    primary.openSecondaryWindow(route: "/clean")
+    awaitUI("quit fixture opens draft and clean secondary windows") {
+        primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers.allSatisfy(\.isStarted)
+    }
+    let draft = primary.secondaryWindowRenderers.first { $0.hostWindow?.title == "Quit Draft" }!
+    let clean = primary.secondaryWindowRenderers.first { $0.hostWindow?.title == "Clean Window" }!
+    let draftWindow = draft.hostWindow!
+    let cleanWindow = clean.hostWindow!
+
+    // Verify ownsWindow / activeRenderer walks sheetParent on attached sheets.
+    let childSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 120),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+    draftWindow.beginSheet(childSheet, completionHandler: nil)
+    awaitUI("child sheet attaches to secondary") { draftWindow.attachedSheet === childSheet }
+    expect(draft.ownsWindow(childSheet), "secondary owns an attached child sheet via sheetParent")
+    expect(primary.coordinator?.activeRenderer(for: childSheet) === draft,
+           "activeRenderer resolves an attached sheet on a secondary window to that secondary")
+    draftWindow.endSheet(childSheet)
+    awaitUI("child sheet ends on secondary") { draftWindow.attachedSheet == nil }
+
+    let draftField = mediaViews(NSTextField.self, in: draftWindow.contentView!).first { $0.identifier?.rawValue == "draft-text" }!
+    draftField.stringValue = "unsaved secondary text"
+    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: draftField)
+    expect(draft.hasUnsavedEdits && !clean.hasUnsavedEdits && !primary.hasUnsavedEdits,
+           "only the draft secondary window is dirty")
+
+    // Case (c): Busy secondary window -> shouldTerminate returns .terminateCancel.
+    click("Slow Secondary", in: draftWindow)
+    expect(secondarySlowEntered.wait(timeout: .now() + 5) == .success, "secondary entered slow action")
+    expect(draft.isBusy && !primary.isBusy, "secondary is busy while primary is idle")
+    expect(primary.shouldTerminate() == .terminateCancel, "busy secondary cancels termination")
+    expect(promptLog.isEmpty && terminateReplies.isEmpty, "busy secondary sends no prompt or replyTerminate")
+    releaseSecondarySlow.signal()
+    awaitUI("secondary slow action completes") { !draft.isBusy }
+
+    // Busy primary also returns .terminateCancel.
+    click("Slow Primary", in: primaryWindow)
+    expect(primarySlowEntered.wait(timeout: .now() + 5) == .success, "primary entered slow action")
+    expect(primary.isBusy && primary.shouldTerminate() == .terminateCancel, "busy primary cancels termination")
+    releasePrimarySlow.signal()
+    awaitUI("primary slow action completes") { !primary.isBusy }
+
+    // Case (a): Dirty secondary window + Keep Editing -> .terminateLater, replyTerminate(false), all windows stay open.
+    promptLog.removeAll()
+    terminateReplies.removeAll()
+    nextPromptAnswers = [""]
+    expect(primary.shouldTerminate() == .terminateLater, "dirty secondary returns .terminateLater")
+    awaitUI("Keep Editing invokes replyTerminate(false)") { terminateReplies.count == 1 && !draft.isBusy }
+    expect(terminateReplies == [false], "Keep Editing invokes replyTerminate(false)")
+    expect(promptLog.count == 1 && promptLog[0].window === draftWindow && promptLog[0].hasDraft,
+           "Keep Editing prompted on dirty secondary window")
+    expect(primary.secondaryWindowRenderers.count == 2 && !primary.isClosingOrClosed &&
+           !draft.isClosingOrClosed && !clean.isClosingOrClosed &&
+           draftWindow.isVisible && cleanWindow.isVisible &&
+           draftField.stringValue == "unsaved secondary text",
+           "Keep Editing keeps primary, dirty secondary, and clean secondary windows open")
+    lock.lock()
+    expect(disconnects.isEmpty && activeConns.count == 3, "Keep Editing disconnects no connection")
+    lock.unlock()
+
+    // Case (b): Dirty secondary window + Discard -> .terminateLater, replyTerminate(true), disconnect sent for every connection.
+    promptLog.removeAll()
+    terminateReplies.removeAll()
+    nextPromptAnswers = ["discard"]
+    expect(primary.shouldTerminate() == .terminateLater, "dirty secondary Discard returns .terminateLater")
+    awaitUI("Discard invokes replyTerminate(true)") { terminateReplies.count == 1 }
+    expect(terminateReplies == [true], "Discard invokes replyTerminate(true)")
+    expect(promptLog.count == 1 && promptLog[0].window === draftWindow, "Discard prompted on dirty secondary window")
+    expect(primary.secondaryWindowRenderers.isEmpty, "Discard closed every secondary window")
+
+    // Mirror AppDelegate.applicationWillTerminate after replyTerminate(true).
+    primary.stop()
+    lock.lock()
+    let draftConn = connByRoute["/draft"] ?? ""
+    let allOpened = Set(openedConns)
+    let allDisconnected = Set(disconnects)
+    let disconnectedCount = disconnects.count
+    let remainingActive = activeConns
+    let leaves = leaveLog
+    let stopCount = stops
+    lock.unlock()
+    expect(leaves.count == 1 && leaves[0].connection == draftConn && leaves[0].choice == "discard",
+           "Discard sent leave(choice=discard) on dirty secondary connection")
+    expect(allOpened.count == 3 && allDisconnected == allOpened && disconnectedCount == 3 && remainingActive.isEmpty,
+           "Discard quit sent disconnect for every secondary and primary connection")
+    expect(stopCount == 1, "backend stopped once on termination")
+}
 `
 
 func TestAppKitSecondaryWindowsNativeUIContract(t *testing.T) {
