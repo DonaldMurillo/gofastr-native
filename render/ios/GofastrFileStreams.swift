@@ -124,7 +124,7 @@ enum MobileHelloNegotiation {
 
 /// Bounded chunked import/export worker bound to one opaque Go file transfer ID.
 final class MobileFileStream {
-    private enum State { case copying, cancelled }
+    private enum State { case copying, publishing, cancelled }
     private let bridge: GofastrIOSFileStreams
     private let id: String
     private let directory: String
@@ -257,7 +257,8 @@ final class MobileFileStream {
         }
     }
 
-    func writeExport(_ export: MobileStreamExport, to folder: URL) throws {
+    func writeExport(_ export: MobileStreamExport, to folder: URL,
+                     move: @escaping (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }) throws {
         precondition(!Thread.isMainThread)
         guard (1...(32 << 10)).contains(bridge.chunkSize), export.isValid, folder.isFileURL else {
             throw MobileFileAccess.Failure.invalid
@@ -268,14 +269,15 @@ final class MobileFileStream {
         var coordinationError: NSError?
         var result: Result<Void, Error>?
         coordinator.coordinate(writingItemAt: folder, options: [], error: &coordinationError) { coordinated in
-            result = Result { try writeCoordinatedExport(export, to: coordinated) }
+            result = Result { try writeCoordinatedExport(export, to: coordinated, move: move) }
         }
+        if let result { try result.get(); return }
         if let coordinationError { throw coordinationError }
-        guard let result else { throw MobileFileAccess.Failure.invalid }
-        try result.get()
+        throw MobileFileAccess.Failure.invalid
     }
 
-    private func writeCoordinatedExport(_ export: MobileStreamExport, to folder: URL) throws {
+    private func writeCoordinatedExport(_ export: MobileStreamExport, to folder: URL,
+                                        move: (URL, URL) throws -> Void) throws {
         try check()
         let metadata = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard metadata.isDirectory == true, metadata.isSymbolicLink != true else {
@@ -303,6 +305,14 @@ final class MobileFileStream {
         }
         try output.close()
         try check()
-        try manager.moveItem(at: temporary, to: destination)
+        let canPublish = lock.withLock {
+            guard state == .copying else { return false }
+            state = .publishing
+            return true
+        }
+        guard canPublish else { throw CocoaError(.userCancelled) }
+        // Once publication starts, the worker owns the final outcome. Do
+        // not hold the lock while a provider moves the file.
+        try move(temporary, destination)
     }
 }

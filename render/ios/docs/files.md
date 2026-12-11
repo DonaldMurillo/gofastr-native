@@ -90,7 +90,9 @@ The worker pairs security-scoped access for the selected folder and coordinates
 the write. It stages chunks in a temporary directory inside that folder and
 moves the completed file into place after the source reaches EOF and the
 destination handle closes. An existing filename fails the export and is
-preserved. The adapter removes staging files after failure or cancellation.
+preserved. Cancellation before publication removes staging without publishing
+a file. Once publication begins, the worker reports whether the move succeeded,
+including if the scene suspends while the provider is finishing the move.
 Cancelling the folder picker leaves the source unopened.
 
 ## Bounded inline handoff

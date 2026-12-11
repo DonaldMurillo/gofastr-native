@@ -46,8 +46,7 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     }
 
     func cancelStream() {
-        guard let stream, state.phase != .finished else { return }
-        stream.cancel()
+        guard let stream, state.phase != .finished, stream.cancel() else { return }
         stream.discard()
         report(MobileFileResult(status: .cancelled))
     }

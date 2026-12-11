@@ -116,6 +116,7 @@ private final class MockStreamBridge {
     var onWrite: ((Int) -> Void)?
     var exportChunks: [Data] = []
     var onReadExport: ((Int) -> Void)?
+    var onCheck: (() -> Void)?
     private(set) var readExportCalls = 0
 
     init(chunkSize: Int = 16) {
@@ -176,6 +177,7 @@ private final class MockStreamBridge {
                 try lock.withLock {
                     guard !cancelledIDs.contains(id), !releasedIDs.contains(id) else { throw CocoaError(.userCancelled) }
                 }
+                onCheck?()
             },
             cancel: { [self] id in
                 lock.withLock { cancelledIDs.append(id) }
@@ -491,6 +493,33 @@ enum FileStreamsChecks {
             let entries = try FileManager.default.contentsOfDirectory(atPath: destination.path)
             precondition(cancelled == nil && cancelStream.isCancelled && entries.isEmpty)
             spy.assertBalanced("cancelled export destination")
+
+            let before = MockStreamBridge(chunkSize: 8)
+            before.exportChunks = [Data("copied".utf8)]
+            let beforeStream = MobileFileStream(before.bridge, id: "before-move", directory: dir.path)
+            before.onReadExport = { read in
+                if read == 2 {
+                    before.onCheck = { precondition(beforeStream.cancel()) }
+                }
+            }
+            let suppressed = background { try? beforeStream.writeExport(export, to: destination) }
+            precondition(suppressed == nil && !FileManager.default.fileExists(atPath: url.path))
+
+            let during = MockStreamBridge(chunkSize: 8)
+            during.exportChunks = [Data("finished".utf8)]
+            let duringStream = MobileFileStream(during.bridge, id: "during-move", directory: dir.path)
+            let published = background {
+                Result {
+                    try duringStream.writeExport(export, to: destination) { temporary, final in
+                        precondition(!duringStream.cancel(), "publication owns the outcome before the provider moves the file")
+                        try FileManager.default.moveItem(at: temporary, to: final)
+                    }
+                }
+            }
+            precondition(!duringStream.cancel(), "suspension cannot cancel an already published export")
+            try published.get()
+            let finalBytes = try Data(contentsOf: url)
+            precondition(finalBytes == Data("finished".utf8) && during.cancelledIDs.isEmpty)
         }
     }
 }
