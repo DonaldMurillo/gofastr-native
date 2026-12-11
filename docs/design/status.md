@@ -25,6 +25,31 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android geocoding service extension
+
+`extension/geocoding` provides the opt-in `gofastr.geocoding/v1` compiled
+service extension for bounded `forward` and `reverse` geocoding using the
+platform `android.location.Geocoder` without external dependencies or location
+permissions. Discovery checks `Geocoder.isPresent()` without network access and
+reports `available` with `forward` and `reverse`, or `unavailable` on devices
+without a geocoder backend. Lookups use API 33+ `Geocoder.GeocodeListener` on
+Android 13+ and `ExtensionHost.execute` on API 24–32, enforcing bounded queries
+and fields, finite coordinates, single active lookup, single settlement,
+deadline timeouts, late-callback suppression, and cancellation on pause, owner
+loss, or disposal. See [geocoding](../geocoding.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result bounds, coordinate and bounding-box validation, cross-operation field
+rejection, zero-place completion, and `nativeuitest` admission. Executable JVM
+checks exercise unmodified `GeocodingPolicy.java` across discovery, unavailable
+providers, forward/reverse normalization, truncation, errors, timeouts,
+single-settlement guards, and pause/owner-loss/dispose teardown. Unmodified
+`GofastrGeocoding.java` and `GeocodingPolicy.java` compile against the Android
+SDK and adapter API 2 via `javac --release 11` and `gofastr-native extension
+check --pkg ./extension/geocoding --java`. Android emulator runs,
+physical-device geocoding network/provider runs, and TalkBack checks are
+**NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
