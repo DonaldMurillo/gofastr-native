@@ -221,6 +221,13 @@ class Services {
     }
 }
 
+class BluetoothLE {
+    static final String CAPABILITY = "bluetooth-le/v1";
+    static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
+    static final String SCAN = "scan";
+    static final String CONNECT = "connect";
+}
+
 class ActivityNotFoundException extends RuntimeException {}
 
 class Activity {
