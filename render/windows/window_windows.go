@@ -1270,12 +1270,21 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		if wparam == 0 {
 			w.invalidateNotificationMenu()
 		}
+	case wmShowWindow:
+		if w.owner == nil && w.controller != nil && !w.closing {
+			minimized, _, _ := isIconic.Call(w.hwnd)
+			applyWindowShowVisibility(w.controller, wparam != 0, minimized != 0)
+		}
 	case wmSize:
 		if w.owner != nil {
+			if wparam == sizeMinimized {
+				applyWindowSizeVisibility(w.act(), wparam)
+			}
 			w.layout()
 			return 0
 		}
 		if w.controller != nil && !w.closing {
+			applyWindowSizeVisibility(w.controller, wparam)
 			if w.wide(len(w.frame.Tabs) > 0) != w.wideNow {
 				w.update()
 			} else {

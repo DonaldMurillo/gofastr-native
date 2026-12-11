@@ -3,13 +3,11 @@ package winhost
 import (
 	"context"
 	"runtime"
-	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
-	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"golang.org/x/sys/windows"
 )
 
@@ -88,35 +86,6 @@ func SpeakText(ctx context.Context, request speech.Request) error {
 	return withSpeechCOM(func() error {
 		return runSpeech(ctx, request, openSAPISpeechEngine)
 	})
-}
-
-// SpeechSpeaker returns a DesktopServices.SpeakText handler that runs SAPI5
-// synthesis off the UI thread, cancels when either the utterance context or the
-// window's lifetime context ends, and posts outcomes back on the UI thread.
-func SpeechSpeaker(lifetime context.Context, workers *sync.WaitGroup, post func(func())) func(context.Context, speech.Request, func(nativeui.ServiceResult)) {
-	return func(ctx context.Context, request speech.Request, answer func(nativeui.ServiceResult)) {
-		runCtx, cancel := context.WithCancel(ctx)
-		stop := func() bool { return false }
-		if lifetime != nil {
-			stop = context.AfterFunc(lifetime, cancel)
-		}
-		if workers != nil {
-			workers.Add(1)
-		}
-		go func() {
-			if workers != nil {
-				defer workers.Done()
-			}
-			defer stop()
-			defer cancel()
-			outcome := SpeechOutcome(SpeakText(runCtx, request))
-			if post != nil {
-				post(func() { answer(outcome) })
-				return
-			}
-			answer(outcome)
-		}()
-	}
 }
 
 func withSpeechCOM(run func() error) error {
