@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android renders shared sortable tables (`table/v1`, `nativeui.Screen.Table`)
+  with sortable column headers, local text and signed 64-bit integer sorting,
+  single-row selection bound to screen actions, destination navigation, horizontal
+  scrolling for wide tables, and empty-state rendering while preserving sort order,
+  selection, scroll position, and focus across refreshes. See
+  [sortable tables on Android](docs/android.md#sortable-tables).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

@@ -126,6 +126,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
+                caps.put("table/v1", "available");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -326,7 +327,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(frame==current)lockedDestination=protection.optString("lockRoute");
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
-                frame.controls.clear();frame.values.clear();frame.editor=null;
+                frame.controls.clear();frame.values.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
                 frame.content.removeAllViews();iterator.remove();
@@ -441,6 +442,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, "table/v1", message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
@@ -449,6 +451,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
+                    advertised.remove("table/v1");
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -460,6 +463,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("lifecycle/v1");
             advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
+            advertised.remove("table/v1");
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
@@ -618,6 +622,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(!more.isEmpty()) {
             Button overflow=iconButton("More actions","more","native.more",v->showActionMenu(v,more,()->!f.busy,a->action(f,a.optString("id"),null))); overflow.setContentDescription("More actions");overflow.setEnabled(!f.busy && !f.uncertain); bar.addView(overflow);
         }
+        if (f.tableView != null) f.tableView.syncInteractive();
         JSONArray models=JSON.array(f.screen,"tabs");
         if(f.modal)return;
         tabs.setVisibility(models.length()==0?View.GONE:View.VISIBLE);
@@ -727,7 +732,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             workers.execute(()->{try{JSONObject response=new JSONObject(backend.render(route,values));main.post(()->{if(!destroyed && f==current && !f.busy && revision==f.revision && instance.equals(f.instance) && response.optJSONObject("screen")!=null){f.screen=response.optJSONObject("screen");f.update();toolbar();}});}catch(Exception e){main.post(()->{if(f==current)f.status("The attachment list could not refresh. Your text is still here.");});}});
             return;
         }
-        open(f.screen.optString("route"),new LinkedHashMap<>(f.values),"refresh",f);
+        Map<String,String> query = f.screen.has("table") ? new LinkedHashMap<>() : new LinkedHashMap<>(f.values);
+        open(f.screen.optString("route"),query,"refresh",f);
     }
     private void action(Frame f,String action,Map<String,String> extra) {
         if(f!=current || f.busy || f.uncertain || navigationPending || presentation!=null || services.busy())return;
@@ -975,6 +981,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,ComponentSlot> components=new LinkedHashMap<>();
         MediaContent legacy;
+        Tables tableView;
         SwipeRow revealedRow;
         View retainedFocus;int caretStart,caretEnd;boolean retainedKeyboard;
         final Runnable checkpointTask=()->checkpoint(this,null);
@@ -1089,7 +1096,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void update() {
             revealedRow=null;
-            rows.removeAllViews();JSONObject list=screen.optJSONObject("list");
+            JSONObject list=screen.optJSONObject("list"),table=screen.optJSONObject("table");
+            boolean keepTable=table!=null && list==null && screen.optString("text").isEmpty()
+                    && tableView!=null && rows.getChildCount()==1 && rows.getChildAt(0)==tableView.view();
+            if(!keepTable) rows.removeAllViews();
             if(list!=null) {
                 if(!list.optString("header").isEmpty()){TextView header=sectionLabel(list.optString("header"));header.setPadding(dp(4),dp(12),dp(4),dp(12));rows.addView(header);}
                 JSONArray items=JSON.array(list,"rows"); JSONObject selection=list.optJSONObject("selection");LinkedHashSet<String> selected=new LinkedHashSet<>();
@@ -1143,6 +1153,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 if(!list.optString("footer").isEmpty()){TextView footer=text(list.optString("footer"),12);appearance.apply(footer,Appearance.Tone.SECONDARY);footer.setPadding(dp(4),dp(16),dp(4),dp(8));rows.addView(footer);}
                 JSONObject paging=list.optJSONObject("paging");if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
+            }
+            if(table!=null) {
+                if(tableView==null) tableView=new Tables(GofastrActivity.this);
+                tableView.bind(screen.optString("route"), table, values,
+                        ()->this==current && !retired && !busy && !settling && !uncertain && !navigationPending && presentation==null && !services.busy(),
+                        destination->navigate(destination),
+                        ()->revision++);
+                if(tableView.view().getParent()!=rows) {
+                    if(tableView.view().getParent()!=null)((ViewGroup)tableView.view().getParent()).removeView(tableView.view());
+                    rows.addView(tableView.view(), new LinearLayout.LayoutParams(-1,-2));
+                }
+            } else {
+                tableView=null;
             }
             if(!screen.optString("text").isEmpty()) {TextView body=text(screen.optString("text"),18);body.setTextIsSelectable(true);rows.addView(body);}
             reconcileComponents();
