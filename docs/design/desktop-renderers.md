@@ -257,7 +257,7 @@ index changes. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 
-The Win32 and Windows GPU renderers run named screen actions from an
+The Win32, Windows GPU and Linux GTK 4 renderers run named screen actions from an
 optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
 
 ```go
@@ -330,7 +330,8 @@ dynamically and is not redistributed.
 | Screen part | GTK 4 |
 |---|---|
 | Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
-| Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
+| Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest; focus-scoped `Action.Shortcut` chords via `GtkEventControllerKey` |
+| `AppMenu` | `GtkPopoverMenuBar` over GIO `GMenu` / `GSimpleAction` for the active pane, hidden when empty and disabled while a sheet, presentation, alert/leave dialog or pending command owns the window |
 | `Tabs` | `GtkStackSidebar` |
 | `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
