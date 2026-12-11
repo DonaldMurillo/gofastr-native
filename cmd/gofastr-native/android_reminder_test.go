@@ -82,7 +82,9 @@ class NotificationActionActivityChecks {
         static class R { static class drawable { static final int ic_popup_reminder = 1; } }
         static class net {
             static class Uri extends NotificationActionActivityChecks.Uri {
-                Uri(List<String> path, String scheme, String authority) { super(path, scheme, authority); }
+                Uri(List<String> path, String scheme, String authority, String fragment) {
+                    super(path, scheme, authority, fragment);
+                }
             }
         }
     }
@@ -90,6 +92,8 @@ class NotificationActionActivityChecks {
     static class Bundle {
         final Map<String, String> strings = new HashMap<>();
         boolean containsKey(String key) { return strings.containsKey(key); }
+        void putString(String key, String value) { strings.put(key, value); }
+        String getString(String key) { return strings.get(key); }
         String getString(String key, String fallback) { return strings.getOrDefault(key, fallback); }
     }
     static class Context {
@@ -131,26 +135,28 @@ class NotificationActionActivityChecks {
     }
     static class Uri {
         final List<String> path;
-        final String scheme, authority;
-        Uri(List<String> path, String scheme, String authority) {
+        final String scheme, authority, fragment;
+        Uri(List<String> path, String scheme, String authority, String fragment) {
             this.path = List.copyOf(path);
             this.scheme = scheme;
             this.authority = authority;
+            this.fragment = fragment;
         }
         List<String> getPathSegments() { return path; }
         String getScheme() { return scheme; }
         String getAuthority() { return authority; }
         String getHost() { return authority; }
-        String getFragment() { return null; }
+        String getFragment() { return fragment; }
         String getEncodedPath() { return ""; }
         String getEncodedQuery() { return null; }
         static class Builder {
             final List<String> path = new ArrayList<>();
-            String scheme, authority;
+            String scheme, authority, fragment;
             Builder authority(String value) { authority = value; return this; }
             Builder scheme(String value) { scheme = value; return this; }
             Builder appendPath(String value) { path.add(value); return this; }
-            Uri build() { return new android.net.Uri(path, scheme, authority); }
+            Builder fragment(String value) { fragment = value; return this; }
+            Uri build() { return new android.net.Uri(path, scheme, authority, fragment); }
         }
     }
     static class Intent {
@@ -194,15 +200,32 @@ class NotificationActionActivityChecks {
         void setAndAllowWhileIdle(int type, long when, PendingIntent intent) { last = intent; }
         void cancel(PendingIntent intent) {}
     }
+    static class StatusBarNotification {
+        final String tag;
+        final int id;
+        final Notification notification;
+        StatusBarNotification(String tag, int id, Notification notification) {
+            this.tag = tag; this.id = id; this.notification = notification;
+        }
+        String getTag() { return tag; }
+        int getId() { return id; }
+        Notification getNotification() { return notification; }
+    }
     static class NotificationManager {
         static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
-        Notification last;
+        StatusBarNotification active;
         final List<String> cancelled = new ArrayList<>();
         boolean areNotificationsEnabled() { return true; }
         NotificationChannel getNotificationChannel(String id) { return null; }
         void createNotificationChannel(NotificationChannel channel) {}
-        void cancel(String id, int number) { cancelled.add(id + ":" + number); }
-        void notify(String id, int number, Notification n) { last = n; }
+        StatusBarNotification[] getActiveNotifications() {
+            return active == null ? new StatusBarNotification[0] : new StatusBarNotification[]{active};
+        }
+        void cancel(String id, int number) {
+            cancelled.add(id + ":" + number);
+            if (active != null && id.equals(active.getTag()) && number == active.getId()) active = null;
+        }
+        void notify(String id, int number, Notification n) { active = new StatusBarNotification(id, number, n); }
     }
     static class NotificationChannel {
         NotificationChannel(String id, String name, int importance) {}
@@ -210,6 +233,7 @@ class NotificationActionActivityChecks {
     }
     static class Icon {}
     static class Notification {
+        final Bundle extras = new Bundle();
         PendingIntent tap;
         final List<Action> actions = new ArrayList<>();
         static class BigTextStyle { BigTextStyle bigText(String value) { return this; } }
@@ -234,6 +258,7 @@ class NotificationActionActivityChecks {
             Builder setStyle(BigTextStyle style) { return this; }
             Builder setAutoCancel(boolean cancel) { return this; }
             Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+            Bundle getExtras() { return value.extras; }
             Builder addAction(Action action) { value.actions.add(action); return this; }
             Notification build() { return value; }
         }
@@ -308,6 +333,13 @@ class NotificationActionActivityChecks {
         if (!condition) throw new AssertionError(message);
     }
 
+    static Notification deliver(HarnessActivity activity, JSONObject request, long when) throws Exception {
+        ReminderReceiver.schedule(activity, request, when);
+        ReminderReceiver.receive(activity, activity.alarms.last.intent, when);
+        check(activity.notifications.active != null, "expected a displayed reminder");
+        return activity.notifications.active.getNotification();
+    }
+
     public static void main(String[] args) throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         HarnessActivity activity = new HarnessActivity();
@@ -317,11 +349,33 @@ class NotificationActionActivityChecks {
         JSONObject req = JSON.object("operation", "schedule", "identifier", ID, "title", "Reminder",
             "route", "/notes/one", "date", "2100-01-01", "time", "10:15", "actions", actions);
         long when = ReminderReceiver.firstTime(req, 0);
-        ReminderReceiver.schedule(activity, req, when);
-        ReminderReceiver.receive(activity, activity.alarms.last.intent, when);
-        Notification posted = activity.notifications.last;
+        Notification posted = deliver(activity, req, when);
         check(posted != null && posted.actions.size() == 2, "expected 2 posted actions");
         Intent snoozeIntent = posted.actions.get(1).actionIntent.intent;
+
+        // An external caller can supply all of the public routing fields.
+        Intent externalBody = new Intent(Intent.ACTION_VIEW)
+            .setData(new Uri.Builder().scheme("gofastr-reminder").authority(activity.getPackageName()).appendPath(ID).build())
+            .putExtra("gofastr.reminder", true).putExtra("route", "/notes/one");
+        Intent externalAction = new Intent(Intent.ACTION_VIEW)
+            .setData(new Uri.Builder().scheme("gofastr-reminder").authority(activity.getPackageName())
+                .appendPath(ID).appendPath("action").appendPath("1").build())
+            .putExtra("gofastr.reminder", true).putExtra("gofastr.reminder.action", "snooze")
+            .putExtra("route", "/notes/one?action=snooze");
+        activity.coldLaunch(null, externalBody);
+        boolean bodyDismissed = !activity.notifications.cancelled.isEmpty();
+        activity.notifications.cancelled.clear();
+        deliver(activity, req, ++when);
+        activity.onNewIntent(externalAction);
+        boolean actionDismissed = !activity.notifications.cancelled.isEmpty();
+        check(!bodyDismissed && !actionDismissed,
+            "External intents dismissed a reminder: body=" + bodyDismissed + ", action=" + actionDismissed);
+
+        // Even a tap from a real earlier delivery cannot cancel its replacement.
+        activity.onNewIntent(snoozeIntent);
+        check(activity.notifications.active != null && activity.notifications.cancelled.isEmpty(),
+            "Earlier delivery dismissed its replacement");
+        snoozeIntent = activity.notifications.active.getNotification().actions.get(1).actionIntent.intent;
 
         // Cold launch (onCreate) sets pendingRoute and cancels the tapped notification.
         activity.coldLaunch(null, snoozeIntent);
@@ -339,6 +393,7 @@ class NotificationActionActivityChecks {
 
         // Warm launch while starting (current == null) updates pendingRoute and cancels notification.
         activity.pendingRoute = "";
+        posted = deliver(activity, req, ++when);
         activity.onNewIntent(posted.actions.get(0).actionIntent.intent);
         check("/notes/one".equals(activity.pendingRoute) && activity.navigated.isEmpty()
             && activity.notifications.cancelled.equals(List.of(ID + ":1")), "starting onNewIntent failed");
@@ -347,10 +402,18 @@ class NotificationActionActivityChecks {
         activity.notifications.cancelled.clear();
         activity.pendingRoute = "";
         activity.current = new Object();
-        activity.onNewIntent(snoozeIntent);
+        posted = deliver(activity, req, ++when);
+        activity.onNewIntent(posted.actions.get(1).actionIntent.intent);
         check(activity.navigated.equals(List.of("/notes/one?action=snooze")), "running onNewIntent did not navigate");
         check(activity.pendingRoute.isEmpty(), "running onNewIntent unexpectedly queued pendingRoute");
         check(activity.notifications.cancelled.equals(List.of(ID + ":1")), "running onNewIntent did not cancel notification");
+
+        activity.notifications.cancelled.clear();
+        activity.navigated.clear();
+        posted = deliver(activity, req, ++when);
+        activity.onNewIntent(posted.tap.intent);
+        check(activity.navigated.equals(List.of("/notes/one")) && activity.notifications.cancelled.equals(List.of(ID + ":1")),
+            "body tap did not navigate and dismiss notification");
 
         // Spoofed intent with wrong scheme or invalid route does not navigate or cancel notifications.
         activity.notifications.cancelled.clear();

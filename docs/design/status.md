@@ -106,18 +106,21 @@ Native Android advertises `notification-actions/v1` alongside
 `notifications/v1`. A scheduled local reminder may include up to three
 `notifications.Action` buttons (matching Android's visible notification action
 button limit), each with a unique token ID, plain label, and registered local
-route. Actions persist across repeating deliveries and boot/update restores,
-clean up on cancel, and deliver through distinct immutable `PendingIntent`
-request codes into `GofastrActivity`'s guarded route-entry path while
-cancelling the tapped notification. Renderers without `notification-actions/v1`
-(including UIKit and WebView) reject reminders with actions as `unsupported`.
+route. Actions persist across repeating deliveries and boot/update restores.
+Each action opens its route through `GofastrActivity`'s guarded navigation path.
+Android uses a distinct immutable `PendingIntent` for each button and checks a
+per-delivery token before dismissing the displayed notification. Native renderers
+without `notification-actions/v1` reject reminders with actions as `unsupported`.
+The Android WebView shell also rejects reminders with actions.
 See [local reminders](../android.md#local-reminders).
 
 Go checks cover `device/notifications` validation, `nativeui` capability
 gating, route registration, and settlement. Controlled JVM checks cover
 `ReminderReceiver` validation, persistence, cancellation, distinct
 `PendingIntent` request codes, cold-launch (`onCreate`) and warm (`onNewIntent`)
-action-route delivery, and `GofastrActivity.connect` legacy-hello fallback.
+action-route delivery, and `GofastrActivity.connect` legacy-hello fallback. They
+also verify that external body and action intents and taps from an older delivery
+cannot dismiss the current notification.
 The native Android renderer compiles against the Android SDK and generated Go
 bindings. Android emulator runtime/service smoke, physical Android device
 scheduling and action-button taps, reboot restore on hardware, and TalkBack

@@ -342,22 +342,25 @@ class ReminderProviderFixture {
     }
     static class Uri {
         final List<String> path;
-        final String scheme, authority;
-        Uri(List<String> path, String scheme, String authority) {
+        final String scheme, authority, fragment;
+        Uri(List<String> path, String scheme, String authority, String fragment) {
             this.path = List.copyOf(path);
             this.scheme = scheme;
             this.authority = authority;
+            this.fragment = fragment;
         }
         List<String> getPathSegments() { return path; }
         String getScheme() { return scheme; }
         String getAuthority() { return authority; }
+        String getFragment() { return fragment; }
         static class Builder {
             final List<String> path = new ArrayList<>();
-            String scheme, authority;
+            String scheme, authority, fragment;
             Builder authority(String value) { authority = value; return this; }
             Builder scheme(String value) { scheme = value; return this; }
             Builder appendPath(String value) { path.add(value); return this; }
-            Uri build() { return new Uri(path, scheme, authority); }
+            Builder fragment(String value) { fragment = value; return this; }
+            Uri build() { return new Uri(path, scheme, authority, fragment); }
         }
     }
     static class Intent {
@@ -416,20 +419,36 @@ class ReminderProviderFixture {
         }
         void cancel(PendingIntent intent) { active.remove(intent); }
     }
+    static class StatusBarNotification {
+        final String tag;
+        final int id;
+        final Notification notification;
+        StatusBarNotification(String tag, int id, Notification notification) {
+            this.tag = tag; this.id = id; this.notification = notification;
+        }
+        String getTag() { return tag; }
+        int getId() { return id; }
+        Notification getNotification() { return notification; }
+    }
     static class NotificationManager {
         static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
         boolean enabled = true;
         int posts;
         String title, tapRoute, cancelled;
         Notification last;
+        StatusBarNotification active;
         boolean areNotificationsEnabled() { return enabled; }
         NotificationChannel getNotificationChannel(String id) { return null; }
         void createNotificationChannel(NotificationChannel channel) {}
-        void cancel(String id, int number) { cancelled = id; }
+        StatusBarNotification[] getActiveNotifications() {
+            return active == null ? new StatusBarNotification[0] : new StatusBarNotification[]{active};
+        }
+        void cancel(String id, int number) { cancelled = id; active = null; }
         void notify(String id, int number, Notification n) {
             check(ID.equals(id), "wrong notification owner");
             posts++;
             last = n;
+            active = new StatusBarNotification(id, number, n);
             title = n.title;
             tapRoute = (String) n.tap.intent.extras.get("route");
         }
@@ -440,7 +459,13 @@ class ReminderProviderFixture {
         int getImportance() { return importance; }
     }
     static class Icon {}
+    static class Bundle {
+        final Map<String, String> values = new HashMap<>();
+        void putString(String key, String value) { values.put(key, value); }
+        String getString(String key) { return values.get(key); }
+    }
     static class Notification {
+        final Bundle extras = new Bundle();
         String title;
         PendingIntent tap;
         final List<Action> actions = new ArrayList<>();
@@ -466,6 +491,7 @@ class ReminderProviderFixture {
             Builder setStyle(BigTextStyle style) { return this; }
             Builder setAutoCancel(boolean cancel) { return this; }
             Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+            Bundle getExtras() { return value.extras; }
             Builder addAction(Action action) { value.actions.add(action); return this; }
             Notification build() { return value; }
         }

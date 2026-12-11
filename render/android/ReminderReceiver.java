@@ -5,6 +5,7 @@ import android.content.*;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -18,6 +19,8 @@ public final class ReminderReceiver extends BroadcastReceiver {
     private static final String CHANNEL = "gofastr.reminders";
     private static final String DELIVER = "gofastr.reminder";
     private static final String ACTION_ID = "gofastr.reminder.action";
+    private static final String TAP_TOKEN = "gofastr.reminder.tap-token";
+    private static final int NOTIFICATION_ID = 1;
     private static final int MAX_ACTIONS = 3;
     private static final long DAY = 24 * 60 * 60 * 1000L;
     private static final int MAX_WEBVIEW_PENDING = 64;
@@ -205,7 +208,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
             save(store, id, null, previous);
             disarm(context, id, occurrence);
         }
-        notifications(context).cancel(id, 1);
+        notifications(context).cancel(id, NOTIFICATION_ID);
     }
 
     private static long nextTime(long scheduled, long now, long interval) {
@@ -299,22 +302,33 @@ public final class ReminderReceiver extends BroadcastReceiver {
         return intent.getStringExtra(ACTION_ID);
     }
 
-    /** Cancels the delivered notification when an app reminder body or action is tapped. */
-    public static void dismissNotification(Context context, Intent intent) {
+    /** Dismisses only the displayed delivery that issued the tap. */
+    static void dismissNotification(Context context, Intent intent) {
         if (tapRoute(context, intent) == null) return;
-        List<String> path = intent.getData().getPathSegments();
-        if (path == null || path.isEmpty()) return;
+        Uri data = intent.getData();
+        String token = data.getFragment();
+        if (token == null || token.isEmpty()) return;
+        String id = data.getPathSegments().get(0);
         NotificationManager manager = notifications(context);
-        if (manager != null) manager.cancel(path.get(0), 1);
+        if (manager == null) return;
+        // The launched activity is exported. Trust the token on the active
+        // notification, which survives process death and changes on replacement.
+        for (StatusBarNotification active : manager.getActiveNotifications()) {
+            if (active.getId() == NOTIFICATION_ID && id.equals(active.getTag())
+                    && token.equals(active.getNotification().extras.getString(TAP_TOKEN))) {
+                manager.cancel(id, NOTIFICATION_ID);
+                return;
+            }
+        }
     }
 
-    private static Intent launchIntent(Context context, String id, String route, String actionId, int actionIndex) {
+    private static Intent launchIntent(Context context, String id, String route, String token, String actionId, int actionIndex) {
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch == null) return null;
         Uri.Builder uri = reminderUri(context, id);
         if (actionId != null) uri.appendPath("action").appendPath(String.valueOf(actionIndex));
         launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .setData(uri.build()).putExtra(DELIVER, true).putExtra("route", route);
+                .setData(uri.fragment(token).build()).putExtra(DELIVER, true).putExtra("route", route);
         if (actionId != null) launch.putExtra(ACTION_ID, actionId);
         return launch;
     }
@@ -323,13 +337,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
         if (!notificationsEnabled(context)) return;
         NotificationManager manager = notifications(context);
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT));
-        Intent launch = launchIntent(context, id, request.optString("route"), null, -1);
+        String token = UUID.randomUUID().toString();
+        Intent launch = launchIntent(context, id, request.optString("route"), token, null, -1);
         if (launch == null) return;
         PendingIntent tap = PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
         builder.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(request.optString("title"))
                 .setContentText(request.optString("body")).setStyle(new Notification.BigTextStyle().bigText(request.optString("body")))
                 .setAutoCancel(true).setContentIntent(tap);
+        builder.getExtras().putString(TAP_TOKEN, token);
         JSONArray actions = JSON.array(request, "actions");
         int count = Math.min(actions.length(), MAX_ACTIONS);
         for (int i = 0; i < count; i++) {
@@ -339,12 +355,12 @@ public final class ReminderReceiver extends BroadcastReceiver {
             String label = action.optString("label");
             String route = validLocalRoute(action.optString("route"));
             if (!validActionId(actionId) || !validActionLabel(label) || route == null) continue;
-            Intent actionLaunch = launchIntent(context, id, route, actionId, i);
+            Intent actionLaunch = launchIntent(context, id, route, token, actionId, i);
             if (actionLaunch == null) continue;
             PendingIntent actionTap = PendingIntent.getActivity(context, actionRequestCode(id, i), actionLaunch,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             builder.addAction(new Notification.Action.Builder((Icon) null, label, actionTap).build());
         }
-        manager.notify(id, 1, builder.build());
+        manager.notify(id, NOTIFICATION_ID, builder.build());
     }
 }
