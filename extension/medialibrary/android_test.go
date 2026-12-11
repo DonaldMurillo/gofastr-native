@@ -536,6 +536,8 @@ public final class Extensions {
 	for _, name := range []string{
 		"ExistingBehavior", "MinimumAPIThumbnail", "PermissionGroups", "NarrowingDuringReads",
 		"SelectedPermissionGroups", "QueuedSelectedAlbums", "QueuedSelectedItems", "QueuedSelectedThumbnail",
+		"PauseQueuedAlbums", "PauseQueuedItems", "PauseQueuedThumbnail", "PauseQueuedPicker",
+		"SelectedPermissionQueriesOnWorker", "SelectedPublicationQueriesOnWorker",
 		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota",
 	} {
 		t.Run(name, func(t *testing.T) {

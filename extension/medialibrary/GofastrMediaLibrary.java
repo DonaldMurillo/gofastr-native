@@ -36,7 +36,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -117,181 +116,178 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             result.accept(encodeOutcome(MediaLibraryPolicy.Outcome.failed("Media library host is unavailable.")));
             return;
         }
-        Consumer<MediaLibraryPolicy.Outcome> sink = singleSettlementSink(host, result);
+        Consumer<MediaLibraryPolicy.Outcome> sink = outcome -> result.accept(encodeOutcome(outcome));
 
         ParsedRequest parsed;
         try {
             parsed = parseRequest(request);
         } catch (IllegalArgumentException | JSONException error) {
-            sink.accept(MediaLibraryPolicy.Outcome.failed("Invalid media library request."));
+            host.post(() -> sink.accept(MediaLibraryPolicy.Outcome.failed("Invalid media library request.")));
             return;
         }
 
         Activity activity = host.activity();
         ensureLifecycleRegistered(activity);
         if (!isActivityResumed(activity)) {
-            sink.accept(MediaLibraryPolicy.Outcome.cancelled("Media library operation requires a resumed foreground activity."));
+            host.post(() -> sink.accept(MediaLibraryPolicy.Outcome.cancelled(
+                    "Media library operation requires a resumed foreground activity.")));
             return;
         }
         if (!isContentResolverAvailable(activity)) {
-            sink.accept(MediaLibraryPolicy.Outcome.unsupported("Media library is unavailable."));
+            host.post(() -> sink.accept(MediaLibraryPolicy.Outcome.unsupported("Media library is unavailable.")));
             return;
         }
 
         MediaLibraryPolicy policy = policyFor(activity);
-        switch (parsed.operation) {
-            case MediaLibraryPolicy.OP_ACCESS_STATUS:
-                performAccessStatus(policy, activity, parsed, sink);
-                return;
-            case MediaLibraryPolicy.OP_LIST_ALBUMS:
-                performListAlbums(host, policy, activity, parsed, sink);
-                return;
-            case MediaLibraryPolicy.OP_BROWSE_ALBUM:
-                performBrowseAlbum(host, policy, activity, parsed, sink);
-                return;
-            case MediaLibraryPolicy.OP_THUMBNAIL:
-                performThumbnail(host, policy, activity, parsed, sink);
-                return;
-            case MediaLibraryPolicy.OP_PICK_MEDIA:
-                performPickMedia(host, policy, activity, parsed, sink);
-                return;
-            case MediaLibraryPolicy.OP_RELEASE:
-                performRelease(host, policy, activity, parsed, sink);
-                return;
-            default:
-                sink.accept(MediaLibraryPolicy.Outcome.failed("Unsupported media library operation."));
-        }
-    }
-
-    private void performAccessStatus(
-            MediaLibraryPolicy policy,
-            Activity activity,
-            ParsedRequest parsed,
-            Consumer<MediaLibraryPolicy.Outcome> sink) {
-        MediaLibraryPolicy.OperationHandle handle =
-                policy.beginOperation(MediaLibraryPolicy.OP_ACCESS_STATUS, activity, false, sink);
+        MediaLibraryPolicy.OperationHandle handle = policy.beginOperation(parsed.operation, activity,
+                MediaLibraryPolicy.OP_PICK_MEDIA.equals(parsed.operation), host::post, host::execute,
+                permission -> hasPermission(activity, permission), sink);
         if (handle == null) {
             return;
         }
-        policy.completeAccessStatus(handle, parsed.kind, snapshotPermissions(activity));
+        switch (parsed.operation) {
+            case MediaLibraryPolicy.OP_ACCESS_STATUS: {
+                CancellationSignal signal = new CancellationSignal();
+                handle.setCancelAction(signal::cancel);
+                executeOperation(host, policy, handle, () -> policy.completeAccessStatus(
+                        handle, parsed.kind, snapshotPermissions(activity, signal)));
+                return;
+            }
+            case MediaLibraryPolicy.OP_LIST_ALBUMS:
+                performListAlbums(host, policy, handle, activity, parsed);
+                return;
+            case MediaLibraryPolicy.OP_BROWSE_ALBUM:
+                performBrowseAlbum(host, policy, handle, activity, parsed);
+                return;
+            case MediaLibraryPolicy.OP_THUMBNAIL:
+                performThumbnail(host, policy, handle, activity, parsed);
+                return;
+            case MediaLibraryPolicy.OP_PICK_MEDIA:
+                performPickMedia(host, policy, handle, activity, parsed);
+                return;
+            case MediaLibraryPolicy.OP_RELEASE:
+                executeOperation(host, policy, handle, () -> policy.completeRelease(handle, parsed.assetId));
+                return;
+            default:
+                policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Unsupported media library operation."));
+        }
     }
 
     private void performListAlbums(
             ExtensionHost host,
             MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
+            Activity activity,
+            ParsedRequest parsed) {
+        CancellationSignal signal = new CancellationSignal();
+        handle.setCancelAction(signal::cancel);
+        executeOperation(host, policy, handle, () -> listAlbums(host, policy, handle, activity, parsed, signal, true));
+    }
+
+    private void listAlbums(
+            ExtensionHost host,
+            MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
             Activity activity,
             ParsedRequest parsed,
-            Consumer<MediaLibraryPolicy.Outcome> sink) {
-        MediaLibraryPolicy.OperationHandle handle =
-                policy.beginOperation(MediaLibraryPolicy.OP_LIST_ALBUMS, activity, false, sink);
-        if (handle == null) {
-            return;
-        }
-        MediaLibraryPolicy.PermissionSnapshot before = snapshotPermissions(activity);
-        String access = policy.classifyAccess(parsed.kind, before);
+            CancellationSignal signal,
+            boolean mayPrompt) {
+        MediaLibraryPolicy.PermissionSnapshot before = snapshotPermissions(activity, signal);
+        String access = policy.classifyAccess(handle, parsed.kind, before);
         if (MediaLibraryPolicy.ACCESS_UNAVAILABLE.equals(access)) {
             policy.failOperation(handle, MediaLibraryPolicy.Outcome.unsupported("Media library is unavailable."));
             return;
         }
-        if (MediaLibraryPolicy.ACCESS_NONE.equals(access)) {
+        if (mayPrompt && MediaLibraryPolicy.ACCESS_NONE.equals(access)) {
             String[] missing = policy.permissionsToPrompt(parsed.kind, before);
             if (missing.length == 0) {
                 policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission is not declared."));
                 return;
             }
-            policy.setAwaitingSystemUi(handle, true);
-            try {
-                host.requestExtensionPermissions(missing, grants -> {
-                    policy.setAwaitingSystemUi(handle, false);
-                    policy.recordPermissionPrompted(missing);
-                    if (handle.isCancelled()) {
-                        return;
-                    }
-                    Activity current = host.activity();
-                    if (current == null || current.isFinishing() || current.isDestroyed()) {
-                        policy.failOperation(handle, MediaLibraryPolicy.Outcome.cancelled("Media library operation cancelled."));
-                        return;
-                    }
-                    MediaLibraryPolicy.PermissionSnapshot afterPrompt = snapshotPermissions(current);
-                    String grantedAccess = policy.classifyAccess(parsed.kind, afterPrompt);
-                    if (!MediaLibraryPolicy.ACCESS_FULL.equals(grantedAccess)
-                            && !MediaLibraryPolicy.ACCESS_PARTIAL.equals(grantedAccess)) {
-                        policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission is not granted."));
-                        return;
-                    }
-                    runListAlbumsQuery(host, policy, handle, current, parsed, afterPrompt);
-                });
-            } catch (RuntimeException error) {
-                policy.setAwaitingSystemUi(handle, false);
-                policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission could not be requested."));
-            }
+            host.post(() -> requestListPermissions(host, policy, handle, activity, parsed, signal, missing));
             return;
         }
         if (!MediaLibraryPolicy.ACCESS_FULL.equals(access) && !MediaLibraryPolicy.ACCESS_PARTIAL.equals(access)) {
             policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission is not granted."));
             return;
         }
-        runListAlbumsQuery(host, policy, handle, activity, parsed, before);
-    }
-
-    private void runListAlbumsQuery(
-            ExtensionHost host,
-            MediaLibraryPolicy policy,
-            MediaLibraryPolicy.OperationHandle handle,
-            Activity activity,
-            ParsedRequest parsed,
-            MediaLibraryPolicy.PermissionSnapshot before) {
-        CancellationSignal signal = new CancellationSignal();
-        handle.setCancelAction(signal::cancel);
         ContentResolver resolver = activity.getContentResolver();
-        executeOperation(host, policy, handle, () -> policy.completeListAlbums(
+        policy.completeListAlbums(
                 handle,
                 parsed.kind,
                 parsed.maxAlbums,
                 before,
                 () -> queryStoreEntries(resolver, parsed.kind, before, null, signal, handle),
-                () -> snapshotPermissions(activity),
-                (kind, ids) -> areStoreRowsVisible(resolver, kind, ids, signal)));
+                () -> snapshotPermissions(activity, signal),
+                (kind, ids) -> areStoreRowsVisible(resolver, kind, ids, signal));
+    }
+
+    private void requestListPermissions(
+            ExtensionHost host,
+            MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
+            Activity activity,
+            ParsedRequest parsed,
+            CancellationSignal signal,
+            String[] missing) {
+        if (handle.isCancelled()) {
+            return;
+        }
+        if (!isActivityResumed(activity)) {
+            policy.failOperation(handle, MediaLibraryPolicy.Outcome.cancelled("Media library operation cancelled."));
+            return;
+        }
+        policy.setAwaitingSystemUi(handle, true);
+        try {
+            host.requestExtensionPermissions(missing, grants -> {
+                policy.setAwaitingSystemUi(handle, false);
+                policy.recordPermissionPrompted(missing);
+                if (handle.isCancelled()) {
+                    return;
+                }
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    policy.failOperation(handle, MediaLibraryPolicy.Outcome.cancelled("Media library operation cancelled."));
+                    return;
+                }
+                executeOperation(host, policy, handle,
+                        () -> listAlbums(host, policy, handle, activity, parsed, signal, false));
+            });
+        } catch (RuntimeException error) {
+            policy.setAwaitingSystemUi(handle, false);
+            policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission could not be requested."));
+        }
     }
 
     private void performBrowseAlbum(
             ExtensionHost host,
             MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
             Activity activity,
-            ParsedRequest parsed,
-            Consumer<MediaLibraryPolicy.Outcome> sink) {
-        MediaLibraryPolicy.OperationHandle handle =
-                policy.beginOperation(MediaLibraryPolicy.OP_BROWSE_ALBUM, activity, false, sink);
-        if (handle == null) {
-            return;
-        }
+            ParsedRequest parsed) {
         CancellationSignal signal = new CancellationSignal();
         handle.setCancelAction(signal::cancel);
-        MediaLibraryPolicy.PermissionSnapshot before = snapshotPermissions(activity);
         ContentResolver resolver = activity.getContentResolver();
-        executeOperation(host, policy, handle, () -> policy.completeBrowseAlbum(
-                handle,
-                parsed.albumId,
-                parsed.kind,
-                parsed.limit,
-                parsed.offset,
-                before,
-                bucketKey -> queryStoreEntries(resolver, parsed.kind, before, bucketKey, signal, handle),
-                () -> snapshotPermissions(activity),
-                (kind, ids) -> areStoreRowsVisible(resolver, kind, ids, signal)));
+        executeOperation(host, policy, handle, () -> {
+            MediaLibraryPolicy.PermissionSnapshot before = snapshotPermissions(activity, signal);
+            policy.completeBrowseAlbum(
+                    handle,
+                    parsed.albumId,
+                    parsed.kind,
+                    parsed.limit,
+                    parsed.offset,
+                    before,
+                    bucketKey -> queryStoreEntries(resolver, parsed.kind, before, bucketKey, signal, handle),
+                    () -> snapshotPermissions(activity, signal),
+                    (kind, ids) -> areStoreRowsVisible(resolver, kind, ids, signal));
+        });
     }
 
     private void performThumbnail(
             ExtensionHost host,
             MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
             Activity activity,
-            ParsedRequest parsed,
-            Consumer<MediaLibraryPolicy.Outcome> sink) {
-        MediaLibraryPolicy.OperationHandle handle =
-                policy.beginOperation(MediaLibraryPolicy.OP_THUMBNAIL, activity, false, sink);
-        if (handle == null) {
-            return;
-        }
+            ParsedRequest parsed) {
         CancellationSignal signal = new CancellationSignal();
         handle.setCancelAction(signal::cancel);
         ContentResolver resolver = activity.getContentResolver();
@@ -301,24 +297,19 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 parsed.assetId,
                 parsed.maxDimension,
                 parsed.maxBytes,
-                () -> snapshotPermissions(activity),
+                () -> snapshotPermissions(activity, signal),
                 (storeRef, staged, maxDimension, maxBytes) ->
                         loadThumbnail(appContext, resolver, storeRef, staged, maxDimension, maxBytes, signal),
-                () -> snapshotPermissions(activity),
+                () -> snapshotPermissions(activity, signal),
                 storeRef -> isStoreItemVisible(resolver, storeRef, signal)));
     }
 
     private void performPickMedia(
             ExtensionHost host,
             MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
             Activity activity,
-            ParsedRequest parsed,
-            Consumer<MediaLibraryPolicy.Outcome> sink) {
-        MediaLibraryPolicy.OperationHandle handle =
-                policy.beginOperation(MediaLibraryPolicy.OP_PICK_MEDIA, activity, true, sink);
-        if (handle == null) {
-            return;
-        }
+            ParsedRequest parsed) {
         try {
             Intent pickerIntent = buildPickerIntent(activity, parsed.kind);
             host.choose(pickerIntent, uri -> {
@@ -380,20 +371,6 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         } catch (RuntimeException error) {
             policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Media library work could not be scheduled."));
         }
-    }
-
-    private void performRelease(
-            ExtensionHost host,
-            MediaLibraryPolicy policy,
-            Activity activity,
-            ParsedRequest parsed,
-            Consumer<MediaLibraryPolicy.Outcome> sink) {
-        MediaLibraryPolicy.OperationHandle handle =
-                policy.beginOperation(MediaLibraryPolicy.OP_RELEASE, activity, false, sink);
-        if (handle == null) {
-            return;
-        }
-        executeOperation(host, policy, handle, () -> policy.completeRelease(handle, parsed.assetId));
     }
 
     private static Intent buildPickerIntent(Activity activity, String kind) {
@@ -862,7 +839,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
     }
 
     @SuppressWarnings("deprecation")
-    private static MediaLibraryPolicy.PermissionSnapshot snapshotPermissions(Activity activity) {
+    private static MediaLibraryPolicy.PermissionSnapshot snapshotPermissions(Activity activity, CancellationSignal signal) {
         boolean resolverOk = isContentResolverAvailable(activity);
         if (!resolverOk) {
             return new MediaLibraryPolicy.PermissionSnapshot(
@@ -889,9 +866,9 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         boolean grantedUserSelected = Build.VERSION.SDK_INT >= 34
                 && hasPermission(activity, MediaLibraryPolicy.PERM_READ_MEDIA_VISUAL_USER_SELECTED);
         boolean selectedImages = grantedUserSelected && !grantedImages
-                && hasSelectedRows(activity, MediaLibraryPolicy.KIND_PHOTO);
+                && hasSelectedRows(activity, MediaLibraryPolicy.KIND_PHOTO, signal);
         boolean selectedVideo = grantedUserSelected && !grantedVideo
-                && hasSelectedRows(activity, MediaLibraryPolicy.KIND_VIDEO);
+                && hasSelectedRows(activity, MediaLibraryPolicy.KIND_VIDEO, signal);
         boolean grantedExternal = hasPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE);
 
         boolean rationaleImages = showRationale(activity, MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES);
@@ -915,19 +892,22 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 rationaleExternal);
     }
 
-    private static boolean hasSelectedRows(Activity activity, String kind) {
+    private static boolean hasSelectedRows(Activity activity, String kind, CancellationSignal signal) {
+        if (signal.isCanceled()) {
+            return false;
+        }
         // The shared grant carries no media kind. App-owned rows are visible even without it.
         // Android can restrict an owner predicate to app-owned rows, so inspect the projection.
         String owner = MediaStore.MediaColumns.OWNER_PACKAGE_NAME;
         Bundle query = new Bundle();
         query.putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_SCANNED_ROWS);
         String packageName = activity.getPackageName();
-        try (Cursor cursor = activity.getContentResolver().query(storeCollectionUri(kind), new String[]{owner}, query, null)) {
+        try (Cursor cursor = activity.getContentResolver().query(storeCollectionUri(kind), new String[]{owner}, query, signal)) {
             if (cursor == null) {
                 return false;
             }
             int index = cursor.getColumnIndex(owner);
-            for (int i = 0; i < MAX_SCANNED_ROWS && index >= 0 && cursor.moveToNext(); i++) {
+            for (int i = 0; i < MAX_SCANNED_ROWS && index >= 0 && !signal.isCanceled() && cursor.moveToNext(); i++) {
                 if (!packageName.equals(cursor.getString(index))) {
                     return true;
                 }
@@ -1068,27 +1048,6 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             }
             return sharedPolicy;
         }
-    }
-
-    private static Consumer<MediaLibraryPolicy.Outcome> singleSettlementSink(
-            ExtensionHost host,
-            Consumer<JSONObject> target) {
-        AtomicBoolean settled = new AtomicBoolean(false);
-        return outcome -> {
-            if (!settled.compareAndSet(false, true)) {
-                return;
-            }
-            JSONObject wire = encodeOutcome(outcome);
-            host.post(() -> {
-                MediaLibraryPolicy.Outcome publish;
-                try {
-                    publish = outcome == null ? null : outcome.forPublication();
-                } catch (RuntimeException error) {
-                    publish = MediaLibraryPolicy.Outcome.failed("Media library result could not be verified.");
-                }
-                target.accept(publish == outcome ? wire : encodeOutcome(publish));
-            });
-        };
     }
 
     private static JSONObject encodeOutcome(MediaLibraryPolicy.Outcome outcome) {
