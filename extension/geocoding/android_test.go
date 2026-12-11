@@ -61,7 +61,6 @@ func TestAndroidGofastrGeocodingAdapterJVM(t *testing.T) {
 		writeStub("android/os/Build.java", `package android.os;
 public final class Build {
     public static final class VERSION { public static int SDK_INT = 33; }
-    public static int SDK_INT = 33;
 }
 `),
 		writeStub("android/os/Bundle.java", `package android.os;
@@ -219,11 +218,15 @@ public final class Extensions {
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("compile GofastrGeocoding adapter JVM fixture: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrGeocodingAdapterTest").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run GofastrGeocodingAdapterTest: %v\n%s", err, output)
+	for _, scenario := range []string{"api33", "legacyForwardPause", "legacyReverseDestroy", "legacyBoundedForwardTimeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrGeocodingAdapterTest", scenario).CombinedOutput()
+			if err != nil {
+				t.Fatalf("run GofastrGeocodingAdapterTest: %v\n%s", err, output)
+			}
+			t.Logf("%s", strings.TrimSpace(string(output)))
+		})
 	}
-	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
 func TestAndroidGeocodingCompilesAgainstSDK(t *testing.T) {

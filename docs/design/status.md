@@ -38,23 +38,26 @@ without network access and reports `available` with `forward` and `reverse`, or
 `Geocoder.GeocodeListener` on Android 13+ and `ExtensionHost.execute` on API
 24–32, enforcing bounded queries and fields, finite coordinates, single active
 lookup, single settlement, deadline timeouts, and late-callback suppression.
-Because `Geocoder` has no cancel API, pause, owner loss, and disposal settle
-the task as `cancelled` and discard late replies without recalling an
-already-sent request. See [geocoding](../geocoding.md).
+Pause, owner loss, and disposal settle the task as `cancelled` and discard late
+replies. On API 24–32, the worker skips lookups that settle while queued.
+`Geocoder` provides no way to recall a dispatched request. See
+[geocoding](../geocoding.md).
 
 Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
 result bounds, coordinate and bounding-box validation, cross-operation field
 rejection, zero-place completion, and `nativeuitest` admission. Executable JVM
-checks (run in CI with JDK 17) exercise unmodified `GeocodingPolicy.java` and
+checks in the Go test suite exercise unmodified `GeocodingPolicy.java` and
 `GofastrGeocoding.java` across discovery, unavailable providers, request-key
 validation, forward/reverse normalization, truncation, errors, timeouts,
 single-settlement guards, stale-callback token fencing, and
-pause/stop/destroy/activity-switch teardown. Unmodified `GofastrGeocoding.java`
-and `GeocodingPolicy.java` compiled locally against Android SDK 36 and JDK 17
-via `javac --release 11` and `gofastr-native extension check --pkg
-./extension/geocoding --java`. The package-level CI log does not identify the
-Android SDK test result. Android emulator runs, physical-device geocoding network/provider
-runs, and TalkBack checks are **NOT RUN**.
+pause/stop/destroy/activity-switch teardown. The adapter fixture also verifies
+zero platform calls for API 24–32 lookups that settle before their workers run.
+Unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` compiled locally
+against Android SDK 36 and JDK 17 via `javac --release 11` and
+`gofastr-native extension check --pkg ./extension/geocoding --java`. The root
+CI log reports the package result and omits the individual SDK compile test
+result. Android emulator runs, physical-device geocoding network/provider runs,
+and TalkBack checks are **NOT RUN**.
 
 ## Android store review handoff
 

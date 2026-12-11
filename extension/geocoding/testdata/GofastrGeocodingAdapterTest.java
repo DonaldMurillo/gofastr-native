@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -40,13 +41,33 @@ public final class GofastrGeocodingAdapterTest {
     }
 
     public static void main(String[] args) throws Exception {
-        Build.SDK_INT = 33;
-        testRequestParsingAndValidation();
-        testAvailabilityAndFinishingChecks();
-        testLifecyclePauseStopDestroyAndActivitySwitch();
-        testSettleDropsControllerAndLifecycle();
-        testCancelledLegacyLookupDoesNotReachProvider();
-        System.out.println("GofastrGeocodingAdapterTest: PASS");
+        switch (args[0]) {
+            case "api33":
+                Build.VERSION.SDK_INT = 33;
+                testRequestParsingAndValidation();
+                testAvailabilityAndFinishingChecks();
+                testLifecyclePauseStopDestroyAndActivitySwitch();
+                testSettleDropsControllerAndLifecycle();
+                break;
+            case "legacyForwardPause":
+                testSettledLegacyLookup(forwardReq("Seattle"),
+                    (host, app) -> app.dispatchPaused(host.currentActivity), "cancelled");
+                break;
+            case "legacyReverseDestroy":
+                JSONObject reverse = new JSONObject().put("operation", "reverse")
+                    .put("latitude", 47.6).put("longitude", -122.3);
+                testSettledLegacyLookup(reverse,
+                    (host, app) -> app.dispatchDestroyed(host.currentActivity), "cancelled");
+                break;
+            case "legacyBoundedForwardTimeout":
+                JSONObject bounded = forwardReq("Seattle").put("bounds", new JSONObject()
+                    .put("south", 47.0).put("west", -123.0).put("north", 48.0).put("east", -122.0));
+                testSettledLegacyLookup(bounded, (host, app) -> host.delayed.get(0).run(), "failed");
+                break;
+            default:
+                throw new AssertionError("unknown test scenario: " + args[0]);
+        }
+        System.out.println(args[0] + ": PASS");
     }
 
     private static JSONObject forwardReq(String query) throws Exception {
@@ -56,34 +77,37 @@ public final class GofastrGeocodingAdapterTest {
         return req;
     }
 
-    private static void testCancelledLegacyLookupDoesNotReachProvider() throws Exception {
+    private static void testSettledLegacyLookup(JSONObject request, BiConsumer<FakeHost, Application> settle,
+            String expectedStatus) {
         Build.VERSION.SDK_INT = 32;
-        Geocoder.present = true;
         Geocoder.reset();
         Application app = new Application();
-        Activity activity = new Activity(app);
-        FakeHost host = new FakeHost(activity);
+        FakeHost host = new FakeHost(new Activity(app));
         GofastrGeocoding adapter = new GofastrGeocoding();
-        List<JSONObject> retired = new ArrayList<>();
-        adapter.perform(host, forwardReq("Seattle"), retired::add);
-        assertEqual(1, host.executed.size(), "legacy lookup was queued");
-        assertEqual(0, Geocoder.calls, "legacy lookup ran on the main thread");
-        app.dispatchPaused(activity);
-        assertEqual(1, retired.size(), "pause cancelled the queued lookup");
-        assertEqual("cancelled", retired.get(0).optString("status"), "queued lookup status");
+        List<JSONObject> outcomes = new ArrayList<>();
 
-        List<JSONObject> current = new ArrayList<>();
-        adapter.perform(host, forwardReq("Boston"), current::add);
-        assertEqual(2, host.executed.size(), "replacement queued after retired lookup");
+        adapter.perform(host, request, outcomes::add);
+        assertEqual(1, host.executed.size(), "legacy lookup queued");
+        assertEqual(0, Geocoder.calls, "no Geocoder call before worker runs");
+        assertEqual(0, outcomes.size(), "lookup remains active while queued");
+
+        settle.accept(host, app);
+        assertEqual(1, outcomes.size(), "lookup settled while queued");
+        assertEqual(expectedStatus, outcomes.get(0).optString("status"), "settlement status");
+
+        FakeHost nextHost = new FakeHost(new Activity(app));
+        adapter.perform(nextHost, request, outcomes::add);
+        assertEqual(1, nextHost.executed.size(), "next legacy lookup queued");
         host.executed.remove(0).run();
+        assertEqual(0, Geocoder.calls, "settled lookup must not call Geocoder");
         host.drainPosted();
-        assertEqual(0, Geocoder.calls, "retired worker sent a lookup to Geocoder");
-        host.executed.remove(0).run();
-        host.drainPosted();
-        assertEqual(1, Geocoder.calls, "replacement reached Geocoder once");
-        assertEqual(1, current.size(), "replacement settled once");
-        assertEqual("completed", current.get(0).optString("status"), "replacement status");
-        assertEqual(1, retired.size(), "retired worker settled again");
+        assertEqual(1, outcomes.size(), "worker did not settle lookup again");
+
+        nextHost.executed.remove(0).run();
+        nextHost.drainPosted();
+        assertEqual(1, Geocoder.calls, "active lookup called Geocoder once");
+        assertEqual(2, outcomes.size(), "active lookup settled");
+        assertEqual("completed", outcomes.get(1).optString("status"), "active lookup status");
     }
 
     private static void testRequestParsingAndValidation() throws Exception {
