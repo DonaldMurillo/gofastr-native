@@ -202,6 +202,12 @@ This repository holds two Go modules, tagged separately:
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
+- AppKit screens can explicitly read and copy bounded PNG clipboard images
+  (up to 1 MiB and 2048 pixels per side) through `clipboard/v1` operations
+  `read-image` and `write-image`. Reads prefer `public.png` and convert
+  bounded `public.tiff` pasteboard items to PNG. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images)
+  and [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
 - AppKit advertises `sharing/v1` `text` and `files`. An explicit action can
   open the system sharing chooser with plain text (up to 64 KiB), up to four
   bounded documents (1 MiB combined), or both, with an optional subject,

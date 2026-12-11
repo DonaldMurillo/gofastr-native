@@ -148,7 +148,7 @@ func inspectProfiles() []inspectProfile {
 		if renderer == "appkit" {
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
