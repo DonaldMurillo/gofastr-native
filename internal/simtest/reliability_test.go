@@ -221,12 +221,18 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 				chromedp.Poll[chromedp.Void](fmt.Sprintf(`document.querySelector('[data-gfw-screen]') === window.__retainedRoot && document.querySelector('[data-gfw-select="%s"]').checked`, note.ID)))
 			var commands []string
 			check(keep(chromedp.Evaluate[[]string](`window.__simPort.onmessage = window.__recoveryOriginal; window.__recoveryCommands`), &commands))
+			reopenedCollection := false
 			for _, command := range commands {
 				switch command {
+				case "open-collection":
+					reopenedCollection = true
 				case "watch", "open", "close":
 				default:
 					t.Fatalf("read recovery issued %q: %v", command, commands)
 				}
+			}
+			if !reopenedCollection {
+				t.Fatalf("read recovery did not open a replacement collection: %v", commands)
 			}
 			persisted, err := service.Get(userContext, note.ID)
 			if err != nil || persisted.Title != note.Title || persisted.Body != note.Body {
