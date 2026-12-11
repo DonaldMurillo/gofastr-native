@@ -2,7 +2,6 @@ package dev.gofastr.nativeui;
 
 import android.content.Context;
 import android.media.AudioAttributes;
-import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -20,6 +19,7 @@ final class AudioObserver {
     static final String RECORD = "record";
     static final String OBSERVE_ROUTE = "observe-route";
     static final String OBSERVE_INTERRUPTIONS = "observe-interruptions";
+    private static final long ROUTE_POLL_MILLIS = 1000;
 
     private static final String[] OUTPUT_ORDER = {
             "speaker", "earpiece", "wired-headset", "wired-headphones",
@@ -32,63 +32,39 @@ final class AudioObserver {
         return (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
     }
 
-    /** Checks AudioManager availability without registering callbacks or requesting focus. */
-    static boolean available(Context context) {
-        return audioManager(context) != null;
-    }
-
     static List<String> operations(Context context, boolean microphoneEnabled) {
         List<String> ops = new ArrayList<>();
         if (microphoneEnabled) ops.add(RECORD);
-        if (available(context)) {
-            ops.add(OBSERVE_ROUTE);
+        if (audioManager(context) != null) {
+            if (Build.VERSION.SDK_INT >= 33) ops.add(OBSERVE_ROUTE);
             ops.add(OBSERVE_INTERRUPTIONS);
         }
         return ops;
     }
 
-    /** Registration, callbacks and cancellation run on main. */
+    /** Samples the selected media outputs while resumed and subscribed. */
     static Runnable observeRoute(Context context, Handler main, Consumer<JSONObject> changed) {
         AudioManager manager = audioManager(context);
-        if (manager == null) {
-            changed.accept(routeSnapshot(null));
-            return null;
-        }
-        class Observer extends AudioDeviceCallback {
+        if (manager == null || Build.VERSION.SDK_INT < 33) return null;
+        // Android exposes the selected media route as a query. A device callback
+        // can miss changes between outputs that remain connected.
+        AudioAttributes attributes = mediaAttributes();
+        class Observer implements Runnable {
             private String previous;
-            private boolean stopped;
 
-            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
-                if (!stopped) publish();
-            }
-
-            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
-                if (!stopped) publish();
-            }
-
-            void publish() {
-                JSONObject snapshot = routeSnapshot(manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS));
+            @Override public void run() {
+                JSONObject snapshot = routeSnapshot(Api33.outputs(manager, attributes));
                 String encoded = snapshot.toString();
-                if (encoded.equals(previous)) return;
-                previous = encoded;
-                changed.accept(snapshot);
-            }
-
-            void close() {
-                if (stopped) return;
-                stopped = true;
-                manager.unregisterAudioDeviceCallback(this);
+                if (!encoded.equals(previous)) {
+                    previous = encoded;
+                    changed.accept(snapshot);
+                }
+                main.postDelayed(this, ROUTE_POLL_MILLIS);
             }
         }
         Observer observer = new Observer();
-        manager.registerAudioDeviceCallback(observer, main);
-        try {
-            observer.publish();
-        } catch (RuntimeException failure) {
-            observer.close();
-            throw failure;
-        }
-        return observer::close;
+        observer.run();
+        return () -> main.removeCallbacks(observer);
     }
 
     /** Foreground-only audio focus observer; always invoke the returned Runnable on stop/pause/unsubscribe. */
@@ -186,13 +162,11 @@ final class AudioObserver {
         return observer::close;
     }
 
-    private static JSONObject routeSnapshot(AudioDeviceInfo[] devices) {
+    private static JSONObject routeSnapshot(List<AudioDeviceInfo> devices) {
         boolean[] present = new boolean[OUTPUT_ORDER.length];
-        if (devices != null) {
-            for (AudioDeviceInfo device : devices) {
-                if (device == null || !device.isSink()) continue;
-                present[outputIndex(device.getType())] = true;
-            }
+        for (AudioDeviceInfo device : devices) {
+            if (device == null || !device.isSink()) continue;
+            present[outputIndex(device.getType())] = true;
         }
         JSONArray outputs = new JSONArray();
         for (int i = 0; i < OUTPUT_ORDER.length; i++) {
@@ -240,6 +214,19 @@ final class AudioObserver {
         return JSON.object("kind", kind, "reason", reason, "shouldResume", shouldResume);
     }
 
+    private static AudioAttributes mediaAttributes() {
+        return new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build();
+    }
+
+    private static final class Api33 {
+        static List<AudioDeviceInfo> outputs(AudioManager manager, AudioAttributes attributes) {
+            return manager.getAudioDevicesForAttributes(attributes);
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static int requestLegacy(AudioManager manager, AudioManager.OnAudioFocusChangeListener listener) {
         return manager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
@@ -253,14 +240,10 @@ final class AudioObserver {
     // Keep references to API 26 AudioFocusRequest behind the SDK check.
     private static final class Api26 {
         static AudioFocusRequest buildRequest(AudioManager.OnAudioFocusChangeListener listener, Handler main) {
-            AudioAttributes attributes = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build();
             return new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attributes)
+                    .setAudioAttributes(mediaAttributes())
                     .setAcceptsDelayedFocusGain(false)
-                    .setWillPauseWhenDucked(false)
+                    .setWillPauseWhenDucked(true)
                     .setOnAudioFocusChangeListener(listener, main)
                     .build();
         }

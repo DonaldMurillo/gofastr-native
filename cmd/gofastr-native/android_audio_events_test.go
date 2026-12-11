@@ -250,7 +250,9 @@ public class AudioFocusRequest {
     }
 }`,
 		"AudioManager.java": `package android.media;
+import android.os.Build;
 import android.os.Handler;
+import java.util.List;
 public class AudioManager {
     public static final int GET_DEVICES_OUTPUTS = 2;
     public static final int STREAM_MUSIC = 3;
@@ -271,9 +273,8 @@ public class AudioManager {
     public AudioDeviceInfo[] devices = new AudioDeviceInfo[]{
             new AudioDeviceInfo(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, true)
     };
-    public AudioDeviceCallback deviceCallback;
-    public Handler deviceHandler;
-    public int deviceRegistrations, deviceRemovals;
+    public List<AudioDeviceInfo> selected = List.of(devices[0]);
+    public int routeQueries;
 
     public int focusOutcome = AUDIOFOCUS_REQUEST_GRANTED;
     public AudioFocusRequest activeFocusRequest;
@@ -285,20 +286,21 @@ public class AudioManager {
         return devices;
     }
 
+    public List<AudioDeviceInfo> getAudioDevicesForAttributes(AudioAttributes attributes) {
+        if (Build.VERSION.SDK_INT < 33 || attributes.usage != AudioAttributes.USAGE_MEDIA ||
+                attributes.contentType != AudioAttributes.CONTENT_TYPE_MUSIC) {
+            throw new AssertionError("invalid media route query");
+        }
+        routeQueries++;
+        return selected;
+    }
+
     public void registerAudioDeviceCallback(AudioDeviceCallback callback, Handler handler) {
-        if (deviceCallback != null) throw new AssertionError("duplicate AudioDeviceCallback registration");
-        if (handler == null) throw new AssertionError("AudioDeviceCallback must specify main handler");
-        deviceCallback = callback;
-        deviceHandler = handler;
-        deviceRegistrations++;
+        throw new AssertionError("connected-device callbacks cannot observe selected media routes");
     }
 
     public void unregisterAudioDeviceCallback(AudioDeviceCallback callback) {
-        if (deviceCallback != callback) throw new AssertionError("unregistered wrong AudioDeviceCallback");
-        deviceCallback = null;
-        deviceRemovals++;
-        // Verify late callback during/after unregister is ignored.
-        callback.onAudioDevicesAdded(new AudioDeviceInfo[0]);
+        throw new AssertionError("no connected-device callback to unregister");
     }
 
     public int requestAudioFocus(AudioFocusRequest request) {
@@ -306,6 +308,7 @@ public class AudioManager {
         if (request == null || request.listener == null || request.handler == null || request.acceptsDelayed) {
             throw new AssertionError("invalid AudioFocusRequest");
         }
+        if (!request.willPauseWhenDucked) throw new AssertionError("Android would duck without a callback");
         focusRequests++;
         if (focusOutcome == AUDIOFOCUS_REQUEST_GRANTED) activeFocusRequest = request;
         return focusOutcome;
@@ -342,7 +345,6 @@ public class AudioManager {
 const androidAudioEventChecks = `
 package dev.gofastr.nativeui;
 import android.content.Context;
-import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -360,6 +362,7 @@ public class AudioEventChecks {
     final AudioManager audio = new AudioManager();
     final Context context = new Context(audio);
     final List<String> phases = new ArrayList<>();
+    final List<String> audioPhases = new ArrayList<>();
     final List<JSONObject> routeChanges = new ArrayList<>();
     final List<JSONObject> interruptionChanges = new ArrayList<>();
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
@@ -368,26 +371,36 @@ public class AudioEventChecks {
             changed -> AudioObserver.observeInterruptions(context, main, changed));
 
     long routeGen = 1, interruptionGen = 1;
-    boolean wantRoute, wantInterruptions, hostLost;
+    boolean wantRoute, wantInterruptions, hostLost, audioResumed;
 
     JSONObject call(JSONObject request) {
         check("connection".equals(request.optString("connection")), "owner connection");
         switch (request.optString("kind")) {
             case "lifecycle":
                 phases.add(request.optString("lifecycle"));
+                if ("background".equals(request.optString("lifecycle"))) audioResumed = false;
+                return JSON.object();
+            case "audio-visibility":
+                String phase = request.optString("lifecycle");
+                audioPhases.add(phase);
+                audioResumed = "foreground".equals(phase);
+                routeGen++;
+                interruptionGen++;
                 return JSON.object();
             case "audio-route-interest":
+                check(audioResumed, "route interest requires audio resume");
                 return hostLost ? JSON.object("error", JSON.object("code", "expired"))
                         : JSON.object("audioRouteWatch", JSON.object("generation", routeGen, "active", wantRoute));
             case "audio-route-change":
-                check(!hostLost && wantRoute && request.optLong("eventGeneration") == routeGen, "active route generation");
+                check(!hostLost && audioResumed && wantRoute && request.optLong("eventGeneration") == routeGen, "active route generation");
                 routeChanges.add(request.optJSONObject("audioRouteChange"));
                 return JSON.object();
             case "audio-interruption-interest":
+                check(audioResumed, "interruption interest requires audio resume");
                 return hostLost ? JSON.object("error", JSON.object("code", "expired"))
                         : JSON.object("audioInterruptionWatch", JSON.object("generation", interruptionGen, "active", wantInterruptions));
             case "audio-interruption-change":
-                check(!hostLost && wantInterruptions && request.optLong("eventGeneration") == interruptionGen, "active interruption generation");
+                check(!hostLost && audioResumed && wantInterruptions && request.optLong("eventGeneration") == interruptionGen, "active interruption generation");
                 interruptionChanges.add(request.optJSONObject("audioInterruptionChange"));
                 return JSON.object();
             default:
@@ -415,6 +428,11 @@ public class AudioEventChecks {
     void deliver() { while (!control.isEmpty()) control.remove().run(); }
 
     void pollAll() {
+        main.drain();
+        while (!control.isEmpty()) {
+            deliver();
+            main.drain();
+        }
         int count = audioWaits.size();
         for (int i = 0; i < count; i++) audioWaits.remove().run();
         main.drain();
@@ -435,93 +453,71 @@ public class AudioEventChecks {
 
     void checkDiscovery() {
         Context missing = new Context(null);
-        check(!AudioObserver.available(missing), "null AudioManager unavailable");
         check(AudioObserver.operations(missing, false).isEmpty(), "no ops when AudioManager and mic absent");
         check(AudioObserver.operations(missing, true).equals(List.of("record")), "record only when AudioManager absent");
-        check(AudioObserver.available(context), "AudioManager available");
         check(AudioObserver.operations(context, false).equals(List.of("observe-route", "observe-interruptions")),
                 "observe ops without microphone");
         check(AudioObserver.operations(context, true).equals(List.of("record", "observe-route", "observe-interruptions")),
                 "record plus observe ops with microphone");
-        check(audio.deviceRegistrations == 0 && audio.focusRequests == 0 && audio.legacyFocusRequests == 0,
-                "discovery never registers callbacks or requests audio focus");
+        check(audio.routeQueries == 0 && audio.focusRequests == 0 && audio.legacyFocusRequests == 0,
+                "discovery never queries routes or requests audio focus");
+        int previousSdk = Build.VERSION.SDK_INT;
+        try {
+            Build.VERSION.SDK_INT = 32;
+            check(AudioObserver.operations(context, true).equals(List.of("record", "observe-interruptions")),
+                    "API 32 has recording and focus, but no selected route query");
+            check(AudioObserver.observeRoute(context, main, routeChanges::add) == null,
+                    "API 32 does not start a route observer");
+            Build.VERSION.SDK_INT = 33;
+            check(AudioObserver.operations(context, false).equals(List.of("observe-route", "observe-interruptions")),
+                    "API 33 introduces selected route support");
+        } finally {
+            Build.VERSION.SDK_INT = previousSdk;
+        }
+    }
+
+    void sampleRoute() {
+        check(main.delayed.size() == 1, "one scheduled route query");
+        main.delayed.remove().run();
+        deliver();
     }
 
     void checkRoutesAndInterruptions() {
-        // Visible without resumed (onStart before onResume) must not register callbacks or request focus.
-        relay.visibility(true);
-        check(audioWaits.isEmpty(), "no polls before foreground admission");
-        deliver();
-        main.drain();
-        pollAll();
-        check(audio.deviceRegistrations == 0 && audio.focusRequests == 0, "no registration before demand");
+        AudioDeviceInfo speaker = sink(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        AudioDeviceInfo bluetooth = sink(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
+        audio.devices = new AudioDeviceInfo[]{speaker, bluetooth};
+        audio.selected = List.of(bluetooth);
 
-        // Demand active while paused/not-resumed stays idle until onResume.
+        // onStart can make the activity visible while it is still paused.
+        relay.visibility(true);
         demandRoute(true);
         demandInterruptions(true);
-        check(audio.deviceRegistrations == 0 && audio.focusRequests == 0 &&
-                routeChanges.isEmpty() && interruptionChanges.isEmpty(),
-                "demand without resumed foreground must not register or hold focus");
+        check(audioWaits.isEmpty() && audio.routeQueries == 0 && audio.focusRequests == 0,
+                "no observation before audio resume");
 
-        // onResume activates both observers immediately without an extra poll round-trip.
         relay.audioVisibility(true);
-        deliver();
-        check(audio.deviceRegistrations == 1 && audio.deviceCallback != null, "route observer registered on resume");
+        check(audioWaits.isEmpty() && audio.focusRequests == 0, "resume waits for Go admission");
+        pollAll();
+        check(routeChanges.equals(List.of(route(true, true, "bluetooth-a2dp"))), "initial Bluetooth route");
+        check(audio.routeQueries == 1 && main.delayed.size() == 1, "initial route and scheduled query");
         check(audio.focusRequests == 1 && audio.activeFocusRequest != null, "focus requested on resume");
-        check(routeChanges.equals(List.of(route(false, false, "speaker"))), "initial speaker route snapshot");
         check(interruptionChanges.isEmpty(), "initial granted focus emits no interruption");
 
-        // Route transitions: add wired headphones, then Bluetooth A2DP + duplicate + source device.
-        AudioDeviceCallback cb = audio.deviceCallback;
-        audio.devices = new AudioDeviceInfo[]{
-                sink(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
-                sink(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
-        };
-        cb.onAudioDevicesAdded(new AudioDeviceInfo[]{sink(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)});
-        deliver();
-        check(routeChanges.size() == 2 && routeChanges.get(1).equals(route(false, true, "speaker", "wired-headphones")),
-                "wired headphones added");
+        // The selected output changes while both devices stay connected.
+        audio.selected = List.of(speaker);
+        sampleRoute();
+        check(routeChanges.equals(List.of(route(true, true, "bluetooth-a2dp"), route(false, false, "speaker"))),
+                "switch to speaker clears Bluetooth and external flags");
 
-        // Reversed order + duplicate A2DP + non-sink microphone: canonical ordering and deduplication.
-        audio.devices = new AudioDeviceInfo[]{
-                sink(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
-                sink(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
-                source(AudioDeviceInfo.TYPE_WIRED_HEADSET),
-                sink(AudioDeviceInfo.TYPE_WIRED_HEADPHONES),
-                sink(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-        };
-        cb.onAudioDevicesAdded(new AudioDeviceInfo[]{sink(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)});
-        // Second identical callback with different array order must be deduplicated.
-        audio.devices = new AudioDeviceInfo[]{
-                sink(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
-                sink(AudioDeviceInfo.TYPE_WIRED_HEADPHONES),
-                sink(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
-        };
-        cb.onAudioDevicesAdded(new AudioDeviceInfo[]{});
-        deliver();
-        check(routeChanges.size() == 3 &&
-                routeChanges.get(2).equals(route(true, true, "speaker", "wired-headphones", "bluetooth-a2dp")),
-                "bluetooth A2DP canonicalized and duplicate suppressed");
-
-        // Swap to USB + BLE + HDMI.
-        audio.devices = new AudioDeviceInfo[]{
-                sink(AudioDeviceInfo.TYPE_HDMI_EARC),
-                sink(AudioDeviceInfo.TYPE_USB_HEADSET),
-                sink(AudioDeviceInfo.TYPE_BLE_HEADSET),
-                sink(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-        };
-        cb.onAudioDevicesRemoved(new AudioDeviceInfo[]{sink(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)});
-        deliver();
-        check(routeChanges.size() == 4 &&
-                routeChanges.get(3).equals(route(true, true, "speaker", "bluetooth-le", "usb", "hdmi")),
-                "USB, BLE, and HDMI outputs reported");
-
-        // Remove all external outputs.
-        audio.devices = new AudioDeviceInfo[]{sink(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)};
-        cb.onAudioDevicesRemoved(new AudioDeviceInfo[]{});
-        deliver();
-        check(routeChanges.size() == 5 && routeChanges.get(4).equals(route(false, false, "speaker")),
-                "external outputs removed back to speaker");
+        AudioDeviceInfo usb = sink(AudioDeviceInfo.TYPE_USB_HEADSET);
+        AudioDeviceInfo ble = sink(AudioDeviceInfo.TYPE_BLE_HEADSET);
+        AudioDeviceInfo hdmi = sink(AudioDeviceInfo.TYPE_HDMI_EARC);
+        audio.selected = List.of(hdmi, usb, ble, ble, source(AudioDeviceInfo.TYPE_WIRED_HEADSET));
+        sampleRoute();
+        audio.selected = List.of(ble, usb, hdmi);
+        sampleRoute();
+        check(routeChanges.size() == 3 && routeChanges.get(2).equals(route(true, true, "bluetooth-le", "usb", "hdmi")),
+                "selected sinks use canonical order with duplicates suppressed");
 
         // Interruption focus transitions on API 34.
         AudioFocusRequest req = audio.activeFocusRequest;
@@ -548,72 +544,66 @@ public class AudioEventChecks {
                 interruption("ended", "regained", true)
         )), "all focus transitions mapped cleanly: " + interruptionChanges);
 
-        // onPause immediately unregisters AudioDeviceCallback and abandons AudioFocusRequest.
-        audio.devices = new AudioDeviceInfo[]{sink(AudioDeviceInfo.TYPE_WIRED_HEADSET)};
-        cb.onAudioDevicesAdded(new AudioDeviceInfo[0]);
+        // Queue an interest reply and a focus change before onPause.
+        audioWaits.remove().run();
         req.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
         relay.audioVisibility(false);
-        check(audio.deviceCallback == null && audio.deviceRemovals == 1, "onPause unregisters AudioDeviceCallback");
-        check(audio.activeFocusRequest == null && audio.focusAbandons == 1, "onPause abandons AudioFocusRequest");
-        deliver();
-        check(routeChanges.size() == 5 && interruptionChanges.size() == 9, "onPause fences queued and late callbacks");
+        check(main.delayed.isEmpty(), "onPause cancels the next route query");
+        check(audio.activeFocusRequest == null && audio.focusAbandons == 1, "onPause abandons focus");
+        pollAll();
+        check(audioWaits.isEmpty() && !audioResumed, "onPause reports audio background and stops polling");
+        check(phases.equals(List.of("foreground")), "onPause leaves app lifecycle foreground");
+        check(routeChanges.size() == 3 && interruptionChanges.size() == 9, "onPause fences queued and late callbacks");
 
-        // onResume re-registers and emits fresh route snapshot (wired headset plugged while paused).
+        // Resume without onStop and take a snapshot even when the route is unchanged.
         relay.audioVisibility(true);
-        deliver();
-        check(audio.deviceRegistrations == 2 && audio.focusRequests == 2, "onResume re-registers observers");
-        check(routeChanges.size() == 6 && routeChanges.get(5).equals(route(false, true, "wired-headset")),
-                "onResume delivers fresh route snapshot");
+        pollAll();
+        check(main.delayed.size() == 1 && audio.focusRequests == 2, "onResume restarts observers");
+        check(routeChanges.size() == 4 && routeChanges.get(3).equals(routeChanges.get(2)),
+                "onResume delivers a fresh snapshot of the same route");
 
-        // Unsubscribe releases callbacks and abandons focus immediately.
-        AudioDeviceCallback cb2 = audio.deviceCallback;
         AudioFocusRequest req2 = audio.activeFocusRequest;
         demandRoute(false);
         demandInterruptions(false);
-        cb2.onAudioDevicesRemoved(new AudioDeviceInfo[0]);
         req2.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
         deliver();
-        check(audio.deviceCallback == null && audio.deviceRemovals == 2, "unsubscribe unregisters route callback");
+        check(main.delayed.isEmpty(), "unsubscribe cancels the next route query");
         check(audio.activeFocusRequest == null && audio.focusAbandons == 2, "unsubscribe abandons focus");
-        check(routeChanges.size() == 6 && interruptionChanges.size() == 9, "unsubscribe fences late callbacks");
+        check(routeChanges.size() == 4 && interruptionChanges.size() == 9, "unsubscribe fences late callbacks");
 
-        // Re-subscribe then onStop (visibility false) releases both immediately.
+        // onStop is also a cleanup path.
         demandRoute(true);
         demandInterruptions(true);
-        check(audio.deviceRegistrations == 3 && audio.focusRequests == 3, "resubscribe re-registers");
+        check(main.delayed.size() == 1 && audio.focusRequests == 3, "resubscribe restarts observers");
         relay.visibility(false);
-        check(audio.deviceCallback == null && audio.deviceRemovals == 3, "onStop unregisters route callback");
+        check(main.delayed.isEmpty(), "onStop cancels the next route query");
         check(audio.activeFocusRequest == null && audio.focusAbandons == 3, "onStop abandons focus");
         pollAll();
         check(audioWaits.isEmpty(), "onStop stops pending polls");
 
-        // Return to foreground, then host loss (expired) releases both.
         relay.visibility(true);
-        deliver();
-        main.drain();
         pollAll();
-        check(audio.deviceRegistrations == 4 && audio.focusRequests == 4, "return to foreground re-registers");
+        check(main.delayed.size() == 1 && audio.focusRequests == 4, "return to foreground restarts observers");
         hostLost = true;
         pollAll();
-        check(audio.deviceCallback == null && audio.deviceRemovals == 4, "host loss unregisters route callback");
+        check(main.delayed.isEmpty(), "host loss cancels the next route query");
         check(audio.activeFocusRequest == null && audio.focusAbandons == 4, "host loss abandons focus");
         check(audioWaits.isEmpty(), "host loss stops polling");
 
-        // Reconnect then onDestroy (relay.close) releases both immediately.
         hostLost = false;
         relay.visibility(false);
         relay.visibility(true);
-        deliver();
-        main.drain();
         pollAll();
-        check(audio.deviceRegistrations == 5 && audio.focusRequests == 5, "reconnected foreground re-registers");
+        check(main.delayed.size() == 1 && audio.focusRequests == 5, "reconnected foreground restarts observers");
         relay.close();
         main.drain();
         deliver();
-        check(audio.deviceCallback == null && audio.deviceRemovals == 5, "onDestroy unregisters route callback");
+        check(main.delayed.isEmpty(), "onDestroy cancels the next route query");
         check(audio.activeFocusRequest == null && audio.focusAbandons == 5, "onDestroy abandons focus");
         check(phases.equals(List.of("foreground", "background", "foreground", "background", "foreground")),
-                "lifecycle phases tracked");
+                "app lifecycle phases tracked");
+        check(audioPhases.equals(List.of("foreground", "background", "foreground", "foreground", "foreground")),
+                "audio visibility tracks pause and resume separately");
     }
 
     void checkFocusFailureAndLegacyApi24() {

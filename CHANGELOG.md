@@ -16,12 +16,12 @@ This repository holds two Go modules, tagged separately:
   and audio focus interruptions through `nativeui.AppEvents`
   (`SubscribeAudioRoute` and `SubscribeAudioInterruptions`) using
   `audio/v1` operations `observe-route` and `observe-interruptions`. Route
-  observation is passive and never requests audio focus; interruption
-  observation requests permanent media audio focus (`AUDIOFOCUS_GAIN`) while
-  subscribed in the foreground (which stops other apps' music or podcast
-  playback, so subscribe only while actively playing audio) and abandons focus
-  on unsubscribe, pause, stop, destroy, or disconnect. Existing `audio/v1`
-  voice-note recording remains opt-in via `--microphone-usage` (`audio.Record`).
+  observation samples the selected media outputs on Android 13+ without
+  requesting focus. Interruption observation requests permanent media audio
+  focus while subscribed and resumed, which can stop other apps' playback.
+  Subscribe only during active playback and handle duck and unduck in the
+  subscriber. Check support for the `audio.Record` operation before offering
+  voice-note recording, which still requires `--microphone-usage`.
   See [audio route and interruption observation](docs/android.md#audio-route-and-interruption-observation).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

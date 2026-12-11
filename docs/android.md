@@ -117,9 +117,9 @@ independent one-shot or periodic Go handlers. Declare their names with
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled
   or backgrounded recordings do not become attachments.
 - [Audio route and interruption observation](#audio-route-and-interruption-observation)
-  advertises `observe-route` and `observe-interruptions` under `audio/v1` on
-  native Android without extra permissions or build flags. Subscriptions run
-  through `nativeui.AppEvents` only while resumed in the foreground.
+  reports the selected media route on Android 13+ and audio focus changes on
+  Android 7.0+. Subscriptions run through `nativeui.AppEvents` while the activity
+  is resumed.
 - [Speech services](#speech) speak text and transcribe one utterance using
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
@@ -709,14 +709,12 @@ teardown runs before directory cleanup.
 
 ## Audio route and interruption observation
 
-Native Android advertises `observe-route` (`audio.ObserveRoute`) and
-`observe-interruptions` (`audio.ObserveInterruptions`) under
-`nativeui.CapabilityAudio` (`audio/v1`) whenever Android's `AudioManager`
-service is present. When `--microphone-usage` is also enabled, `audio/v1`
-includes `record` (`audio.Record`) alongside the two observation operations.
-Discovery checks `AudioManager` availability without prompting, registering
-device callbacks, or requesting audio focus. No build flag or manifest
-permission is required for observation.
+Native Android advertises `observe-interruptions` (`audio.ObserveInterruptions`)
+under `nativeui.CapabilityAudio` (`audio/v1`) when `AudioManager` is present.
+Android 13 and later (API 33+) also advertises `observe-route`
+(`audio.ObserveRoute`). Discovery requires no build flag or manifest permission
+and does not query routes or request focus. The separate `record` operation
+(`audio.Record`) requires `--microphone-usage`.
 
 Check each operation independently from a screen or action using
 `nativeui.RendererContract(ctx)`:
@@ -732,9 +730,10 @@ Use the [app's event owner](mobile-lifecycle.md#foreground-and-background-events
 to subscribe:
 
 - `routes, cancel := events.SubscribeAudioRoute()` delivers an initial
-  `audio.Route` snapshot and distinct route changes while the activity is
-  resumed in the foreground. `Route.Outputs` contains bounded, deduplicated
-  coarse categories (`speaker`, `earpiece`, `wired-headset`,
+  `audio.Route` snapshot and samples Android's selected outputs for media
+  playback once per second while resumed. A Bluetooth-to-speaker switch can
+  appear even when both outputs remain connected. `Route.Outputs` contains
+  bounded, deduplicated categories (`speaker`, `earpiece`, `wired-headset`,
   `wired-headphones`, `bluetooth-a2dp`, `bluetooth-sco`, `bluetooth-le`, `usb`,
   `hdmi`, `other`) along with `BluetoothActive` and `HasExternalOutput` flags.
   Hardware addresses, device IDs, and user-assigned Bluetooth device names are
@@ -743,7 +742,9 @@ to subscribe:
   media audio focus and reports typed `audio.Interruption` focus transitions
   (`began`, `ended`, `duck`, `unduck`) with bounded reasons (`loss`,
   `transient`, `duck`, `regained`, `unknown`) and `ShouldResume` set only on
-  `ended` after a transient focus loss clears cleanly.
+  `ended` after a transient focus loss. On API 26+, the focus request opts out
+  of automatic ducking so Android delivers callbacks. Handle `duck` and
+  `unduck` in the playback code.
 
 > **Important (audio focus side effect):** Android delivers
 > `OnAudioFocusChangeListener` callbacks only to an app that holds audio focus.
@@ -754,17 +755,15 @@ to subscribe:
 > resume. That sends permanent `AUDIOFOCUS_LOSS` to other apps and stops any
 > music or podcast currently playing in the background. Hold an interruption
 > subscription **only while your app is actively playing or preparing to play
-> audio**, and call `cancel()` as soon as playback stops. By contrast,
-> `SubscribeAudioRoute()` (`observe-route`) is purely passive and never
-> requests audio focus.
+> audio**, and call `cancel()` as soon as playback stops.
+> `SubscribeAudioRoute()` (`observe-route`) does not request audio focus.
 
-Registration is strictly foreground-only: Android registers
-`AudioDeviceCallback` only while at least one Go route subscriber exists and
-the activity is resumed, and requests media audio focus only while at least one
-Go interruption subscriber exists and the activity is resumed. Unsubscribe,
-`onPause`, `onStop`, `onDestroy`, or host disconnect immediately unregisters the
-device callback and abandons audio focus so the app never holds focus in the
-background.
+Each observer requires a resumed activity and at least one subscriber.
+Unsubscribe, `onPause`, `onStop`, `onDestroy`, and host disconnect stop route
+sampling and release held focus. Go revokes audio demand at pause, drops
+pending events when audio observation stops, and waits for a fresh route
+snapshot on resume. The app lifecycle can stay foreground between `onPause`
+and `onStop`.
 
 ## Release builds
 
