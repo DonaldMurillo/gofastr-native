@@ -72,7 +72,7 @@ return nativeui.Result{
 | `enqueue` | Validates and registers a download or upload, persists its initial checkpoint, and queues work on the in-process worker pool. | `Transfer` metadata with opaque `xfer-<32 hex>` ID. |
 | `status` | Queries one `TransferID` or lists all tracked transfers (at most 8 entries). | Single `Transfer` or bounded `Transfers` slice. |
 | `pause` | Stops an active transfer cleanly, preserving `.part` checkpoints on downloads and resetting upload offsets to `0`. | Updated `Transfer` metadata (`paused` or terminal if already finished). |
-| `resume` | Restarts a `paused` transfer: downloads send `Range` + `If-Range` when a persisted validator exists (or restart from byte `0` otherwise); uploads restart cleanly from byte `0`. | Updated `Transfer` metadata. |
+| `resume` | Restarts a `paused` transfer. Downloads send `Range` and `If-Range` only to the URL that supplied the saved validator. Downloads without a matching validator and all uploads start at byte `0`. | Updated `Transfer` metadata. |
 | `cancel` | Stops the transfer, deletes any staged `.part` file immediately, clears headers, and marks it `cancelled` (`resumable: false`). | Updated `Transfer` metadata. |
 | `cleanup` | Removes terminal (`completed`, `cancelled`, `failed`) records and sweeps orphaned `.part` files left in staging. | `RemovedEntries` and `RemovedPartFiles` counts. |
 
@@ -92,7 +92,7 @@ return nativeui.Result{
 - **Forbidden-header denylist**: Custom headers are capped at `8` entries
   (`MaxHeaders`) and filtered through a forbidden-header denylist rejecting
   framing, routing, cookie, and range headers (`Host`, `Content-Length`,
-  `Transfer-Encoding`, `Connection`, `Cookie`, `Range`, `Content-Range`,
+  `Transfer-Encoding`, `Connection`, `Cookie`, `Range`, `If-Range`, `Content-Range`,
   `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`),
   case-insensitive duplicates, and CR/LF/control characters.
 - **Checkpoint persistence and credentials**: `Authorization` and
@@ -115,16 +115,18 @@ return nativeui.Result{
   exceeding `MaxBytes` or streaming bytes beyond a declared `Content-Length` or
   `Content-Range` total aborts the transfer and deletes `.part` without writing
   `LocalPath`.
-- **Honest download resume with `If-Range`**: Downloads persist a response
-  validator from the first response (preferring a strong `ETag`, falling back to
-  `Last-Modified`; weak ETags are ignored). Resuming from a non-zero `.part`
-  offset requires a persisted validator and sends `Range: bytes=<offset>-` with
-  `If-Range: <validator>`. If no validator was persisted, if the server responds
-  `200 OK`, or if a `206 Partial Content` response echoes a mismatched validator
-  or conflicting total length, `.part` is truncated and the download restarts
-  cleanly from byte `0` so two representations are never spliced. Before atomic
-  promotion to `files/<LocalPath>`, the staged file is hashed with SHA-256 and
-  checked against `ExpectedSHA256` when supplied.
+- **Download resume with `If-Range`**. Downloads save a strong `ETag` and a hash
+  of the final response URL. With no `ETag`, a valid `Last-Modified` at least 60
+  seconds before the response's valid `Date` qualifies. The adapter sends
+  `Range` and `If-Range` only to the URL that supplied the validator. A new
+  redirect target, a `200 OK`, or a conflicting validator or total starts the
+  download from byte `0`. Older checkpoints without a saved URL identity also
+  restart from byte `0`. A `206 Partial Content` body must fill its declared
+  range and reach a known total before promotion. If the server omits the total
+  in `Content-Range`, the adapter keeps the total from the checkpoint. A short
+  body or a range that cannot establish completion leaves the transfer paused.
+  The adapter hashes the staged file and checks `ExpectedSHA256` when supplied
+  before it atomically renames the file into `files/<LocalPath>`.
 - **Honest upload retries**: Plain HTTP `PUT` has no server offset-query
   protocol, so client bytes written to the socket on a paused, interrupted, or
   non-2xx upload are never treated as server-acknowledged progress. Pausing,
@@ -142,7 +144,7 @@ return nativeui.Result{
 
 | Target | Status |
 |---|---|
-| Native Android (`GofastrTransfers`, `TransferPolicy`) | Policy and unmodified Android adapter verified in CI-runnable JDK tests; Android SDK compilation verified locally when `android.jar` is installed (**SKIPPED in CI**) |
+| Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK 36 compilation passed locally. The per-test SDK compilation result in CI is unverified. |
 | UIKit / WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
 
 ### Checks run
@@ -152,11 +154,12 @@ return nativeui.Result{
   validation and `Accept` contract guards, URL error secret redaction, and
   `nativeuitest` end-to-end admission/settlement.
 - **CI-runnable JDK policy tests** (`TestAndroidTransferPolicyJVM`, no Android
-  SDK required): runs unmodified `TransferPolicy.java` across 22 controlled
+  SDK required): runs unmodified `TransferPolicy.java` across controlled
   scenarios including download + SHA-256 promotion, `If-Range` strong `ETag` and
   `Last-Modified` resume, version-A/version-B splice prevention (`200 OK`,
   mismatched `206`, and missing/weak validator restart), `Content-Range`
-  start/over-long/short-body guards, HTTP 4xx/429 handling, restart
+  start and body-length checks, short `206` bodies with an unknown total,
+  changes in redirect target with a reused ETag, HTTP 4xx/429 handling, restart
   reconciliation branches, malformed checkpoint reload filtering, upload
   503-after-full-body byte-0 restart, symlink confinement, pure-Java
   `HttpChunkTransport` redirect re-validation and cross-origin stripping of all
@@ -168,12 +171,13 @@ return nativeui.Result{
   single settlement, `rejectEnqueueFields`, `isNetworkAllowed`
   (offline/metered/unmetered), process-wide shared policy across recreated
   factories and non-canonical path aliases, cross-origin redirect header
-  stripping, and non-finishing vs finishing activity lifecycle teardown.
-- **Local Android SDK compilation** (`TestAndroidTransfersCompileAgainstSDK` and
-  `gofastr-native extension check --pkg ./extension/transfers --java`): compiles
-  unmodified `GofastrTransfers.java` and `TransferPolicy.java` against
-  `android.jar` and `render/android` when a local Android SDK is present;
-  **SKIPPED in CI** (no Android SDK installed in CI).
+  stripping, and replacement during finishing teardown while an old worker is
+  still active. The JVM checks also reject references to API 26 filesystem
+  classes in the transfer policy and adapter.
+- **Local Android SDK 36 compilation** (`TestAndroidTransfersCompileAgainstSDK`
+  and `gofastr-native extension check --pkg ./extension/transfers --java`) passed
+  against `android.jar` and the native renderer. The per-test SDK compilation
+  result in CI is unverified.
 
 ### Checks NOT RUN
 

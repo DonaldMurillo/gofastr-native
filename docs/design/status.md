@@ -33,16 +33,18 @@ and uploads without modifying `nativeui` or core renderer packages. Apps select
 `transfers.Definition()` explicitly and issue `enqueue`, `status`, `pause`,
 `resume`, `cancel`, and `cleanup` requests bounded to 8 tracked transfers,
 64 MiB per transfer, `https://`-only credential-free URLs, app-private relative
-paths, and at most 8 custom headers filtered through a 12-header
+paths, and at most 8 custom headers filtered through a 13-header
 forbidden-header denylist. On native Android, `GofastrTransfers.java` shares
 one process-wide `TransferPolicy` per canonical storage root on two in-process
 daemon worker threads while the app process is alive (not a foreground service
 or system background job); work stops if the process is killed and pauses on
-finishing teardown. Downloads stage into app-private `.part` files, validate
-conditional `206 Partial Content` resumes with `If-Range` (strong `ETag` or
-`Last-Modified`, restarting from byte 0 if missing or changed), reject
-over-long bodies, verify optional SHA-256 digests before atomic promotion, and
-strip all caller-supplied headers across cross-origin redirects. Uploads
+finishing teardown. A replacement waits for the old workers to exit before
+opening the same storage root. Downloads stage into app-private `.part` files.
+The adapter sends a saved strong `ETag` or qualifying `Last-Modified` as
+`If-Range` only to the response URL that supplied it. A `206 Partial Content`
+body must fill its declared range and reach a known total before promotion.
+Downloads verify optional SHA-256 digests before atomic promotion and strip all
+caller-supplied headers across cross-origin redirects. Uploads
 restart cleanly from byte 0 on retry/resume because plain `PUT` has no server
 offset-query protocol. `Authorization` headers are never persisted across
 restarts (authenticated transfers must be re-enqueued after restart), while
@@ -55,13 +57,14 @@ See [resumable transfers](../resumable-transfers.md).
 CI-runnable Go and JDK checks verify `extensiontest.Check`,
 `extensionlint.Static`, request/result validation, `nativeuitest` admission and
 settlement, unmodified `TransferPolicy.java` (`TestAndroidTransferPolicyJVM`,
-22 scenarios including `If-Range` splice prevention, byte-0 upload restart,
+including short `206` bodies, changed redirect targets, byte-0 upload restart,
 cross-origin header stripping, symlink confinement, and real-executor
 stale-generation fence tests), and unmodified `GofastrTransfers.java` against
-minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`). Compilation
-against `android.jar` (`TestAndroidTransfersCompileAgainstSDK` and
-`gofastr-native extension check --pkg ./extension/transfers --java`) passes
-locally where an Android SDK is installed and is **SKIPPED in CI**. Android
+minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
+replacement waiting for workers during finishing teardown). Compilation
+against Android SDK 36 passed locally (`TestAndroidTransfersCompileAgainstSDK`
+and `gofastr-native extension check --pkg ./extension/transfers --java`). The
+per-test SDK compilation result in CI is unverified. Android
 emulator runtime execution, physical-device transfers, real HTTPS servers,
 hardware network transitions, activity recreation on a device, and TalkBack
 checks are **NOT RUN**.
