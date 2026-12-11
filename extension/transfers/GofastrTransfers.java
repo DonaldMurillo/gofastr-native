@@ -12,18 +12,16 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URI;
-import java.net.URL;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,24 +31,45 @@ import java.util.function.Consumer;
  * Native Android service extension for {@code gofastr.transfers/v1}.
  *
  * <p>Uses only {@link ExtensionHost}, {@link Extensions}, and standard Android
- * SDK API 24+ classes. All transfer state transitions, checkpoint persistence,
- * staging cleanup, and validation are delegated to {@link TransferPolicy}.
+ * SDK API 24+ classes. Shares one process-wide {@link TransferPolicy} per
+ * canonical storage root across activity recreations and factory installs,
+ * delegates HTTP redirects and header stripping to
+ * {@link TransferPolicy.HttpChunkTransport}, and never pins destroyed
+ * activities in lifecycle hooks.
  */
 public final class GofastrTransfers implements Extensions.ServiceFactory {
     public static final String NAME = "gofastr.transfers/v1";
 
-    private static final int CONNECT_TIMEOUT_MS = 15_000;
-    private static final int READ_TIMEOUT_MS = 30_000;
-    private static final int MAX_REDIRECTS = 3;
-    private static final int UPLOAD_BUFFER_BYTES = 16 * 1024;
+    private static final Object POLICY_LOCK = new Object();
+    private static final Map<String, ManagedPolicy> POLICIES = new HashMap<>();
 
-    private final Object stateLock = new Object();
-    private TransferPolicy policy;
-    private ExecutorService transferWorkers;
-    private Application registeredApp;
-    private Application.ActivityLifecycleCallbacks lifecycleHook;
+    private static final class ManagedPolicy {
+        final String canonicalRoot;
+        final TransferPolicy policy;
+        final ExecutorService workers;
+        final Set<Activity> activeActivities = Collections.newSetFromMap(new WeakHashMap<>());
+        Application registeredApp;
+        Application.ActivityLifecycleCallbacks lifecycleHook;
 
-    public GofastrTransfers() {}
+        ManagedPolicy(String canonicalRoot, TransferPolicy policy, ExecutorService workers) {
+            this.canonicalRoot = canonicalRoot;
+            this.policy = policy;
+            this.workers = workers;
+        }
+    }
+
+    private final TransferPolicy.ChunkTransport transport;
+
+    public GofastrTransfers() {
+        this(new TransferPolicy.HttpChunkTransport());
+    }
+
+    GofastrTransfers(TransferPolicy.ChunkTransport transport) {
+        if (transport == null) {
+            throw new IllegalArgumentException("transport is required");
+        }
+        this.transport = transport;
+    }
 
     @Override
     public Map<String, String> capabilities(ExtensionHost host) {
@@ -99,62 +118,95 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
         });
     }
 
-    private TransferPolicy ensurePolicy(Activity activity) throws IOException {
-        synchronized (stateLock) {
-            if (policy != null && !policy.isDisposed()) {
-                return policy;
+    TransferPolicy ensurePolicy(Activity activity) throws IOException {
+        Context appContext = activity.getApplicationContext();
+        if (appContext == null) {
+            appContext = activity;
+        }
+        File storageRoot = new File(appContext.getFilesDir(), "gofastr-transfers");
+        String canonicalKey = canonicalStorageKey(storageRoot);
+        Context finalAppContext = appContext;
+
+        synchronized (POLICY_LOCK) {
+            ManagedPolicy existing = POLICIES.get(canonicalKey);
+            if (existing != null && !existing.policy.isDisposed()) {
+                existing.activeActivities.add(activity);
+                ensureLifecycleHookLocked(existing, activity.getApplication());
+                return existing.policy;
             }
-            Context appContext = activity.getApplicationContext();
-            File storageRoot = new File(appContext.getFilesDir(), "gofastr-transfers");
+
             ExecutorService workers = Executors.newFixedThreadPool(2, runnable -> {
                 Thread t = new Thread(runnable, "gofastr-transfers");
                 t.setDaemon(true);
                 return t;
             });
-            TransferPolicy.NetworkPolicy networkPolicy = allowMetered -> isNetworkAllowed(appContext, allowMetered);
-            TransferPolicy created = new TransferPolicy(storageRoot, new HttpChunkTransport(), networkPolicy, workers);
-            policy = created;
-            transferWorkers = workers;
-
-            Application app = activity.getApplication();
-            if (app != null && lifecycleHook == null) {
-                Application.ActivityLifecycleCallbacks hook = new Application.ActivityLifecycleCallbacks() {
-                    @Override public void onActivityCreated(Activity a, Bundle savedInstanceState) {}
-                    @Override public void onActivityStarted(Activity a) {}
-                    @Override public void onActivityResumed(Activity a) {}
-                    @Override public void onActivityPaused(Activity a) {}
-                    @Override public void onActivityStopped(Activity a) {}
-                    @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
-
-                    @Override
-                    public void onActivityDestroyed(Activity a) {
-                        if (a == activity && a.isFinishing()) {
-                            teardown();
-                        }
-                    }
-                };
-                app.registerActivityLifecycleCallbacks(hook);
-                registeredApp = app;
-                lifecycleHook = hook;
+            TransferPolicy.NetworkPolicy networkPolicy = allowMetered -> isNetworkAllowed(finalAppContext, allowMetered);
+            TransferPolicy created;
+            try {
+                created = new TransferPolicy(new File(canonicalKey), transport, networkPolicy, workers);
+            } catch (IOException | RuntimeException e) {
+                workers.shutdownNow();
+                throw e;
             }
+
+            ManagedPolicy managed = new ManagedPolicy(canonicalKey, created, workers);
+            managed.activeActivities.add(activity);
+            ensureLifecycleHookLocked(managed, activity.getApplication());
+            POLICIES.put(canonicalKey, managed);
             return created;
         }
     }
 
-    private void teardown() {
-        TransferPolicy activePolicy;
-        ExecutorService workers;
+    private static void ensureLifecycleHookLocked(ManagedPolicy managed, Application app) {
+        if (app == null || managed.lifecycleHook != null) {
+            return;
+        }
+        String rootKey = managed.canonicalRoot;
+        Application.ActivityLifecycleCallbacks hook = new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity a, Bundle savedInstanceState) {}
+            @Override public void onActivityStarted(Activity a) {}
+            @Override public void onActivityResumed(Activity a) {}
+            @Override public void onActivityPaused(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
+
+            @Override
+            public void onActivityDestroyed(Activity a) {
+                boolean shouldTeardown = false;
+                synchronized (POLICY_LOCK) {
+                    ManagedPolicy current = POLICIES.get(rootKey);
+                    if (current != managed) {
+                        return;
+                    }
+                    boolean wasTracked = current.activeActivities.remove(a);
+                    if (wasTracked && a.isFinishing() && current.activeActivities.isEmpty()) {
+                        shouldTeardown = true;
+                    }
+                }
+                if (shouldTeardown) {
+                    teardownManaged(rootKey, managed);
+                }
+            }
+        };
+        app.registerActivityLifecycleCallbacks(hook);
+        managed.registeredApp = app;
+        managed.lifecycleHook = hook;
+    }
+
+    private static void teardownManaged(String rootKey, ManagedPolicy target) {
         Application app;
         Application.ActivityLifecycleCallbacks hook;
-        synchronized (stateLock) {
-            activePolicy = policy;
-            workers = transferWorkers;
-            app = registeredApp;
-            hook = lifecycleHook;
-            policy = null;
-            transferWorkers = null;
-            registeredApp = null;
-            lifecycleHook = null;
+        synchronized (POLICY_LOCK) {
+            ManagedPolicy current = POLICIES.get(rootKey);
+            if (current != target) {
+                return;
+            }
+            POLICIES.remove(rootKey);
+            app = target.registeredApp;
+            hook = target.lifecycleHook;
+            target.registeredApp = null;
+            target.lifecycleHook = null;
+            target.activeActivities.clear();
         }
         if (app != null && hook != null) {
             try {
@@ -162,11 +214,25 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
             } catch (Exception ignored) {
             }
         }
-        if (activePolicy != null) {
-            activePolicy.shutdown();
+        target.policy.shutdown();
+        target.workers.shutdownNow();
+    }
+
+    static void shutdownAllPoliciesForTest() {
+        List<ManagedPolicy> snapshot;
+        synchronized (POLICY_LOCK) {
+            snapshot = new ArrayList<>(POLICIES.values());
         }
-        if (workers != null) {
-            workers.shutdownNow();
+        for (ManagedPolicy managed : snapshot) {
+            teardownManaged(managed.canonicalRoot, managed);
+        }
+    }
+
+    static String canonicalStorageKey(File storageRoot) {
+        try {
+            return storageRoot.getCanonicalPath();
+        } catch (IOException e) {
+            return storageRoot.getAbsoluteFile().toPath().normalize().toString();
         }
     }
 
@@ -307,7 +373,7 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
         return out;
     }
 
-    private static boolean isNetworkAllowed(Context context, boolean allowMetered) {
+    static boolean isNetworkAllowed(Context context, boolean allowMetered) {
         ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null) {
             return false;
@@ -324,137 +390,5 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
             return false;
         }
         return true;
-    }
-
-    /** Standard HttpURLConnection transport enforcing HTTPS-only requests and safe redirects. */
-    private static final class HttpChunkTransport implements TransferPolicy.ChunkTransport {
-        @Override
-        public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart) throws IOException {
-            String currentUrl = url;
-            Map<String, String> currentHeaders = new LinkedHashMap<>(headers);
-            for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
-                validateHttpsOrThrow(currentUrl);
-                HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                conn.setReadTimeout(READ_TIMEOUT_MS);
-                conn.setRequestMethod("GET");
-                for (Map.Entry<String, String> entry : currentHeaders.entrySet()) {
-                    conn.setRequestProperty(entry.getKey(), entry.getValue());
-                }
-                if (rangeStart > 0) {
-                    conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
-                }
-                int code = conn.getResponseCode();
-                if (isRedirect(code) && redirect < MAX_REDIRECTS) {
-                    String location = conn.getHeaderField("Location");
-                    conn.disconnect();
-                    if (location == null || location.isEmpty()) {
-                        throw new IOException("Redirect without location");
-                    }
-                    URI base = URI.create(currentUrl);
-                    URI next = base.resolve(location);
-                    String nextUrl = next.toString();
-                    validateHttpsOrThrow(nextUrl);
-                    if (!sameOrigin(base, next)) {
-                        stripAuthHeaders(currentHeaders);
-                    }
-                    currentUrl = nextUrl;
-                    continue;
-                }
-                long contentLength = conn.getContentLengthLong();
-                String contentRange = conn.getHeaderField("Content-Range");
-                InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-                return new TransferPolicy.DownloadResponse(code, contentLength, contentRange, stream, conn::disconnect);
-            }
-            throw new IOException("Too many redirects");
-        }
-
-        @Override
-        public TransferPolicy.UploadResponse upload(
-                String url,
-                Map<String, String> headers,
-                InputStream body,
-                long offset,
-                long totalBytes,
-                long maxBytes,
-                TransferPolicy.CancellationCheck cancelled) throws IOException {
-            validateHttpsOrThrow(url);
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestMethod("PUT");
-            conn.setDoOutput(true);
-            for (Map.Entry<String, String> entry : headers.entrySet()) {
-                conn.setRequestProperty(entry.getKey(), entry.getValue());
-            }
-            long remaining = Math.max(0L, totalBytes - offset);
-            if (remaining > maxBytes) {
-                conn.disconnect();
-                throw new IOException("Upload exceeds maxBytes");
-            }
-            if (offset > 0 && remaining > 0) {
-                conn.setRequestProperty("Content-Range", "bytes " + offset + "-" + (totalBytes - 1) + "/" + totalBytes);
-            }
-            conn.setFixedLengthStreamingMode(remaining);
-            long sent = offset;
-            try {
-                try (OutputStream out = conn.getOutputStream()) {
-                    byte[] buffer = new byte[UPLOAD_BUFFER_BYTES];
-                    long left = remaining;
-                    while (left > 0) {
-                        if (cancelled != null && cancelled.shouldStop()) {
-                            return new TransferPolicy.UploadResponse(499, sent);
-                        }
-                        int want = (int) Math.min(buffer.length, left);
-                        int read = body.read(buffer, 0, want);
-                        if (read == -1) {
-                            break;
-                        }
-                        out.write(buffer, 0, read);
-                        sent += read;
-                        left -= read;
-                    }
-                    out.flush();
-                }
-                int code = conn.getResponseCode();
-                return new TransferPolicy.UploadResponse(code, sent);
-            } finally {
-                conn.disconnect();
-            }
-        }
-
-        private static void validateHttpsOrThrow(String raw) throws IOException {
-            try {
-                TransferPolicy.validateUrl(raw);
-            } catch (TransferPolicy.PolicyException e) {
-                throw new IOException(e.getMessage());
-            }
-        }
-
-        private static boolean isRedirect(int code) {
-            return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
-        }
-
-        private static boolean sameOrigin(URI a, URI b) {
-            int portA = a.getPort() == -1 ? 443 : a.getPort();
-            int portB = b.getPort() == -1 ? 443 : b.getPort();
-            return "https".equals(a.getScheme())
-                && "https".equals(b.getScheme())
-                && a.getHost() != null
-                && a.getHost().equalsIgnoreCase(b.getHost())
-                && portA == portB;
-        }
-
-        private static void stripAuthHeaders(Map<String, String> headers) {
-            Iterator<Map.Entry<String, String>> it = headers.entrySet().iterator();
-            while (it.hasNext()) {
-                String lower = it.next().getKey().toLowerCase(Locale.ROOT);
-                if ("authorization".equals(lower) || "proxy-authorization".equals(lower)) {
-                    it.remove();
-                }
-            }
-        }
     }
 }
