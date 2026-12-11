@@ -397,7 +397,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("pending", "Finish the presented task before leaving this screen.")
 			return reply
 		}
-		if command.Choice == "discard" && session.editor != nil {
+		discardOnClose := command.Kind == "leave" && command.Choice == "discard-on-close"
+		if discardOnClose && session.uncertain {
+			reply.Error, reply.Editor = commandFailure("pending", "Resolve the pending edit before closing this screen."), runtime.editorState(session)
+			return reply
+		}
+		if (command.Choice == "discard" || discardOnClose) && session.editor != nil {
 			snapshot := session.editor.Snapshot()
 			if !snapshot.Pending && snapshot.Outcome != behavior.SaveUnknown {
 				if failure := runtime.clearDraft(ctx, session); failure != nil {
@@ -405,6 +410,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					return reply
 				}
 				session.editor.Checkpoint(snapshot.Baseline)
+				if discardOnClose {
+					// A later window can still veto quit. Leave the original
+					// durable baseline available for a recovery checkpoint.
+					reply.Editor = runtime.editorState(session)
+					return reply
+				}
 				session.restoreBaseline = nil
 			}
 		}
