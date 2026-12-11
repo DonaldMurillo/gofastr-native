@@ -47,7 +47,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 	return &buildFlags{
 		fs:                  fs,
 		networkStatus:       fs.Bool("network-status", false, "enable Android network status queries"),
-		bluetoothLE:         fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
+		bluetoothLE:         fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
 		location:            fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:       fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
 		calendar:            fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),

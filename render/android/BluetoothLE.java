@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,26 +31,50 @@ import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-/** One foreground scan. Lifecycle, permission, and scanner callbacks run on main. */
+/** One foreground BLE operation (scan or GATT). Lifecycle, permission, and platform callbacks run on main. */
 final class BluetoothLE {
     static final String CAPABILITY = "bluetooth-le/v1";
     static final String SCAN = "scan";
+    static final String CONNECT = "connect";
+    static final String DISCONNECT = "disconnect";
+    static final String READ = "read";
+    static final String WRITE = "write";
+    static final String READ_NOTIFICATIONS = "read-notifications";
+    static final Pattern UUID_TEXT = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    static final Pattern DEVICE_ID_TEXT = Pattern.compile("ble-[0-9a-f]{32}");
+    static final Pattern SESSION_ID_TEXT = Pattern.compile("bles-[0-9a-f]{32}");
     private static final String PERMISSION = Manifest.permission.BLUETOOTH_SCAN;
-    private static final Pattern UUID_TEXT = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final int MAX_KNOWN_DEVICES = 64;
     // Do not reuse a permission code after cancellation or activity recreation.
     private static int nextPermissionCode = 0x4800;
 
     private final GofastrActivity host;
     private final BooleanSupplier foreground;
+    private final Map<String, BluetoothDevice> knownDevices = new LinkedHashMap<String, BluetoothDevice>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, BluetoothDevice> eldest) {
+            return size() > MAX_KNOWN_DEVICES;
+        }
+    };
+    private final BluetoothLEGatt gatt;
     private ScanTask active;
 
     BluetoothLE(GofastrActivity host, BooleanSupplier foreground) {
         this.host = host;
         this.foreground = foreground;
+        this.gatt = new BluetoothLEGatt(host, foreground, knownDevices::get);
     }
 
     static boolean available(GofastrActivity host) {
         return adapter(host) != null;
+    }
+
+    static List<String> operations() {
+        return Arrays.asList(SCAN, CONNECT, DISCONNECT, READ, WRITE, READ_NOTIFICATIONS);
+    }
+
+    static int allocatePermissionCode() {
+        if (nextPermissionCode > 0xffff) return 0;
+        return nextPermissionCode++;
     }
 
     private static BluetoothAdapter adapter(GofastrActivity host) {
@@ -62,24 +87,33 @@ final class BluetoothLE {
     void perform(JSONObject request, Object owner, Consumer<JSONObject> callback) {
         BluetoothAdapter adapter = adapter(host);
         if (adapter == null) {
-            callback.accept(Services.outcome("unsupported", "Bluetooth LE discovery is unavailable on this build or device."));
+            callback.accept(Services.outcome("unsupported", "Bluetooth LE is unavailable on this build or device."));
             return;
         }
         if (owner == null || !foreground.getAsBoolean()) {
             callback.accept(cancelled());
             return;
         }
-        if (active != null) {
-            callback.accept(Services.outcome("failed", "A Bluetooth scan is already running."));
+        if (active != null || gatt.busy()) {
+            callback.accept(Services.outcome("failed", "A Bluetooth operation is already running."));
             return;
         }
-        try {
-            active = new ScanTask(request, adapter, owner, callback);
-        } catch (IllegalArgumentException error) {
-            callback.accept(Services.outcome("failed", "The Bluetooth scan filters or limits are invalid."));
+        Object operation = request == null ? null : request.opt("operation");
+        if (SCAN.equals(operation)) {
+            try {
+                active = new ScanTask(request, adapter, owner, callback);
+            } catch (IllegalArgumentException error) {
+                callback.accept(Services.outcome("failed", "The Bluetooth scan filters or limits are invalid."));
+                return;
+            }
+            advance(active, true);
             return;
         }
-        advance(active, true);
+        if (BluetoothLEGatt.handles(operation)) {
+            gatt.perform(request, adapter, owner, callback);
+            return;
+        }
+        callback.accept(Services.outcome("failed", "The Bluetooth operation or parameters are invalid."));
     }
 
     private boolean authorized() {
@@ -94,10 +128,13 @@ final class BluetoothLE {
                 start(task);
             } else if (!mayPrompt) {
                 finish(task, denied());
-            } else if (nextPermissionCode > 0xffff) {
-                finish(task, Services.outcome("failed", "Android cannot open another Bluetooth permission request."));
             } else {
-                task.permissionCode = nextPermissionCode++;
+                int code = allocatePermissionCode();
+                if (code == 0) {
+                    finish(task, Services.outcome("failed", "Android cannot open another Bluetooth permission request."));
+                    return;
+                }
+                task.permissionCode = code;
                 host.requestPermissions(new String[]{PERMISSION}, task.permissionCode);
             }
         } catch (SecurityException error) {
@@ -109,36 +146,51 @@ final class BluetoothLE {
 
     void permissionsResult(int code, int[] grants) {
         ScanTask task = active;
-        if (task == null || code == 0 || task.permissionCode != code) return;
-        task.permissionCode = 0;
-        if (grants.length == 0) finish(task, cancelled());
-        else if (grants.length != 1 || grants[0] != PackageManager.PERMISSION_GRANTED) finish(task, denied());
-        else if (foreground.getAsBoolean()) advance(task, false);
+        if (task != null && code != 0 && task.permissionCode == code) {
+            task.permissionCode = 0;
+            if (grants.length == 0) finish(task, cancelled());
+            else if (grants.length != 1 || grants[0] != PackageManager.PERMISSION_GRANTED) finish(task, denied());
+            else if (foreground.getAsBoolean()) advance(task, false);
+            return;
+        }
+        gatt.permissionsResult(code, grants);
     }
 
     void resume() {
         ScanTask task = active;
         if (task != null && task.permissionCode == 0 && task.listener == null) advance(task, false);
+        gatt.resume();
     }
 
     void pause() {
-        // Android's permission dialog can pause the activity. Scanning can
-        // only begin after the decision and return to the foreground.
+        // Android's permission dialog can pause the activity. Scanning and GATT
+        // operations can only begin after the decision and return to the foreground.
         if (active != null && active.permissionCode == 0) cancel();
+        gatt.pause();
+    }
+
+    void closeSessions() {
+        gatt.closeAllSessions();
     }
 
     void ownerLost(Object owner) {
-        if (active != null && active.owner == owner) cancel();
+        if (active != null && active.owner == owner) finish(active, cancelled());
+        gatt.ownerLost(owner);
     }
 
     boolean cancel() {
-        if (active == null) return false;
-        finish(active, cancelled());
-        return true;
+        boolean cancelledScan = false;
+        if (active != null) {
+            finish(active, cancelled());
+            cancelledScan = true;
+        }
+        return gatt.cancel() || cancelledScan;
     }
 
     void dispose() {
         if (active != null) release(active);
+        gatt.dispose();
+        knownDevices.clear();
     }
 
     private void start(ScanTask task) throws GeneralSecurityException {
@@ -182,6 +234,7 @@ final class BluetoothLE {
         String address = device == null ? null : device.getAddress();
         if (address == null || address.isEmpty()) return;
         String id = opaqueID(task.idMac, address);
+        knownDevices.put(id, device);
         task.devices.put(id, JSON.object("id", id, "serviceUUIDs", matched, "rssi", rssi));
         if (task.devices.size() == task.maxResults) complete(task);
     }
@@ -226,9 +279,9 @@ final class BluetoothLE {
         if (task.dialog != null) task.dialog.dismiss();
     }
 
-    private static JSONObject cancelled() { return Services.outcome("cancelled", "Bluetooth scan cancelled."); }
-    private static JSONObject denied() { return Services.outcome("denied", "Nearby devices permission was denied."); }
-    private static JSONObject unavailable() { return Services.outcome("failed", "Bluetooth is off or its radio is unavailable."); }
+    static JSONObject cancelled() { return Services.outcome("cancelled", "Bluetooth operation cancelled."); }
+    static JSONObject denied() { return Services.outcome("denied", "Nearby devices permission was denied."); }
+    static JSONObject unavailable() { return Services.outcome("failed", "Bluetooth is off or its radio is unavailable."); }
 
     private static String opaqueID(Mac mac, String address) {
         byte[] digest = mac.doFinal(address.getBytes(StandardCharsets.US_ASCII));
