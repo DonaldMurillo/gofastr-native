@@ -181,8 +181,9 @@ withholds data for a present `public.png` item; writes validate strict base64
 and PNG bounds before replacing `UIPasteboard` with a single `public.png` item.
 The encoded PNG can be at most 1 MiB, and each side can be at most 2048 pixels.
 Both hosts validate PNG structure and IHDR dimensions before decoding to verify
-the content before transfer. A read copies at most 1 MiB and excludes trailing
-bytes after `IEND` so allocation padding stays local. On Windows, a clipboard
+the content before transfer and excludes trailing bytes after `IEND`. On
+UIKit, the OS can materialize the full PNG representation as `Data`. The
+1 MiB limit applies before PNG decoding and transfer to Go. On Windows, a clipboard
 with only bitmap, DIB, file or text formats returns `unsupported`.
 
 On Windows, the action runs on the originating window's thread while its window

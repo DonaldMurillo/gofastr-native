@@ -138,6 +138,9 @@ if `UIPasteboard` withholds data for a present `public.png` item. Both
 operations require an admitted foreground active scene action (with Go
 refusing `read-image` from continuations and file drops); background or
 unadmitted requests settle as `cancelled` without touching `UIPasteboard`.
+Backgrounding invalidates pending admission replies and cancels an installed
+image task. UIKit can materialize the full pasteboard representation before
+the adapter applies the 1 MiB limit ahead of PNG decoding and transfer.
 Raw image bytes are omitted from pre-admission replies, traces, settled action
 records, and write outcomes. See
 [clipboard images](device-services.md#reading-and-copying-clipboard-images) and
