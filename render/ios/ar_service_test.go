@@ -40,7 +40,7 @@ func TestARServiceSourceWiring(t *testing.T) {
 		},
 		"GofastrServiceRunner.swift": {
 			`"ar/v1": "available"`,
-			"if !nativeServices, request.network != nil || request.deviceInfo != nil || request.speech != nil || request.openURL != nil || request.ar != nil",
+			"if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil",
 			"if let ar = request.ar { performAR(ar, token: token); return }",
 			"let placement = MobileARPlacementController(window: window)",
 			"if let ar = controller as? MobileARPlacementController { ar.cancel(); return }",
