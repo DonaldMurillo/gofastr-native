@@ -188,10 +188,10 @@ final class PhotoLibrary {
             committed = true;
             return JSON.object("status", "completed", "savePhoto", JSON.object("saved", true));
         } catch (SecurityException e) {
-            Log.e("gofastr-native", "photo library save denied", e);
+            Log.e("gofastr-native", "photo library save denied");
             return Services.outcome("denied", "Photo library access was denied.");
         } catch (Exception e) {
-            Log.e("gofastr-native", "photo library save failed", e);
+            Log.e("gofastr-native", "photo library save failed");
             return Services.outcome("failed", "The photo could not be saved to the photo library.");
         } finally {
             if (uri != null && !committed) {

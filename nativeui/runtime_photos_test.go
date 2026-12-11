@@ -345,6 +345,102 @@ func TestSavePhotoNegotiationAdmissionAndSettlement(t *testing.T) {
 	}
 }
 
+func TestSavePhotoRefusedFromFileAndPresentationContinuations(t *testing.T) {
+	save := &ServiceRequest{ID: "save-photo", SavePhoto: &photos.SaveRequest{
+		Name: "private.png", MediaType: "image/png", Data: testPhotoBytes(t, true),
+	}}
+	for _, kind := range []string{"file-result", "respond"} {
+		t.Run(kind, func(t *testing.T) {
+			var calls int
+			continuation := func() (Result, error) {
+				calls++
+				return Result{Service: save}, nil
+			}
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Photo", Text: "Choose a source", Actions: []Action{{ID: "open", Label: "Open"}}}, nil
+				},
+				Actions: map[string]Handle{"open": func(context.Context, Request) (Result, error) {
+					if kind == "file-result" {
+						return Result{Files: &FileRequest{ID: "pick", Pick: &files.Pick{Title: "Choose", MaxBytes: files.MaxBytes}}}, nil
+					}
+					return Result{Presentation: &Presentation{ID: "choose", Kind: PresentationSheet, Title: "Choose",
+						Choices: []PresentationChoice{{ID: "apply", Label: "Apply"}}}}, nil
+				}},
+				Files: map[string]FileRespond{"pick": func(context.Context, Request, FileResult) (Result, error) {
+					return continuation()
+				}},
+				Presentations: map[string]Respond{"choose": func(context.Context, Request, PresentationResult) (Result, error) {
+					return continuation()
+				}},
+				Services: map[string]ServiceRespond{"save-photo": func(context.Context, Request, ServiceResult) (Result, error) {
+					t.Error("unadmitted photo save continued")
+					return Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			connected := presentationCommand(t, runtime, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: "android",
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+					CapabilityFiles: SupportAvailable, CapabilityPresentation: SupportAvailable, CapabilityPhotos: SupportAvailable,
+				},
+				Operations: map[Capability][]string{CapabilityPhotos: {photos.Save}},
+			}})
+			if connected.Error != nil {
+				t.Fatal(connected.Error)
+			}
+			opened := presentationCommand(t, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			command := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "open", Action: "open"}
+			if reply := presentationCommand(t, runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			shown := presentationCommand(t, runtime, command)
+			if shown.Error != nil {
+				t.Fatal(shown.Error)
+			}
+			result := Command{Kind: kind, Connection: connected.Connection, Instance: opened.Instance, RequestID: "result"}
+			if kind == "file-result" {
+				result.FileID = shown.FileID
+				result.FileResult = &FileResult{Status: EffectCompleted, File: &files.Document{
+					Name: "notes.txt", MediaType: "text/plain", Data: []byte("notes"),
+				}}
+			} else {
+				result.PresentationID, result.Choice = shown.PresentationID, "apply"
+			}
+			for _, attempt := range []string{"first reply", "duplicate reply"} {
+				reply := presentationCommand(t, runtime, result)
+				if reply.Error != nil || reply.Response == nil {
+					t.Fatalf("%s failed: %+v", attempt, reply)
+				}
+				if reply.ServiceID != "" || reply.Response.Service != nil {
+					t.Errorf("%s exposed an unadmitted photo save", attempt)
+				}
+			}
+			result.Kind = "complete"
+			completed := presentationCommand(t, runtime, result)
+			if completed.Error == nil || completed.Error.Code != "invalid_request" || completed.ServiceID != "" ||
+				(completed.Response != nil && completed.Response.Service != nil) {
+				t.Fatalf("completion did not refuse the photo save: %+v", completed)
+			}
+			if calls != 1 {
+				t.Fatalf("continuation called %d times, want 1", calls)
+			}
+		})
+	}
+}
+
 func TestSavePhotoRequiresExplicitNonCommittingActionAndRefusesContinuations(t *testing.T) {
 	ctx := t.Context()
 	jpegBytes := testPhotoBytes(t, false)

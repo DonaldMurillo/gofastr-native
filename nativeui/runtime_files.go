@@ -143,7 +143,9 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This file result is already running.")
 		} else {
-			reply.Response, reply.Error = &previous.response, previous.failure
+			response := previous.response
+			response.Service = actionService(response.Service, session.contract.Renderer)
+			reply.Response, reply.Error = &response, previous.failure
 		}
 		return reply
 	}

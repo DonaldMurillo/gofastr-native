@@ -171,9 +171,21 @@ public class Base64 {
     }
 }`,
 		"Log.java": `package android.util;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.ArrayList;
+import java.util.List;
 public class Log {
-    public static int errors;
-    public static int e(String tag, String msg, Throwable tr) { errors++; return 0; }
+    public static final List<String> errors = new ArrayList<>();
+    public static int e(String tag, String msg) {
+        errors.add(tag + ": " + msg);
+        return 0;
+    }
+    public static int e(String tag, String msg, Throwable tr) {
+        StringWriter stack = new StringWriter();
+        tr.printStackTrace(new PrintWriter(stack));
+        return e(tag, msg + "\n" + stack);
+    }
 }`,
 		"Bitmap.java": `package android.graphics;
 public class Bitmap {
@@ -391,6 +403,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -435,7 +448,7 @@ public class PhotoSaveChecks {
         @Override public synchronized Uri insert(Uri url, ContentValues values) {
             threadNames.add(Thread.currentThread().getName());
             inserts++;
-            if (throwSecurity) throw new SecurityException("denied");
+            if (throwSecurity) throw new SecurityException("denied " + values.get(MediaStore.Images.Media.DISPLAY_NAME));
             check(MediaStore.Images.Media.EXTERNAL_CONTENT_URI.equals(url), "must insert into MediaStore.Images.Media.EXTERNAL_CONTENT_URI");
             check(Integer.valueOf(1).equals(values.get(MediaStore.Images.Media.IS_PENDING)), "insert must set IS_PENDING=1");
             check("Pictures".equals(values.get(MediaStore.Images.Media.RELATIVE_PATH)), "insert must set RELATIVE_PATH=Pictures");
@@ -462,7 +475,7 @@ public class PhotoSaveChecks {
                     }
                     if (failMidWrite) {
                         buffer.write(b, off, Math.min(4, len));
-                        throw new IOException("simulated disk full");
+                        throw new IOException("simulated disk full writing " + uri);
                     }
                     buffer.write(b, off, len);
                     written += len;
@@ -589,10 +602,15 @@ public class PhotoSaveChecks {
             // 5. Partial-write IO failure deletes the pending MediaStore row.
             h.resolver.reset();
             h.resolver.failMidWrite = true;
+            Log.errors.clear();
             JSONObject partialFail = h.dispatch(jpegReq, true);
             check("failed".equals(partialFail.optString("status")) && !partialFail.has("savePhoto"), "partial write must fail: " + partialFail);
             check(h.resolver.inserts == 1 && h.resolver.updates == 0 && h.resolver.deletes == 1 && h.resolver.rows.isEmpty(),
                     "partial write must delete pending MediaStore row");
+            String failedItemUri = h.resolver.deleted.get(0).toString();
+            check(!partialFail.toString().contains(failedItemUri), "failure outcome exposed the item URI");
+            check(Log.errors.equals(List.of("gofastr-native: photo library save failed")),
+                    "write failure must log only the fixed diagnostic");
 
             // 6. Publish failure (update returning 0) deletes the pending MediaStore row.
             h.resolver.reset();
@@ -605,8 +623,12 @@ public class PhotoSaveChecks {
             // 7. SecurityException returns denied.
             h.resolver.reset();
             h.resolver.throwSecurity = true;
+            Log.errors.clear();
             JSONObject denied = h.dispatch(jpegReq, true);
             check("denied".equals(denied.optString("status")), "SecurityException must return denied: " + denied);
+            check(!denied.toString().contains("sunset.jpg") && !denied.has("savePhoto"), "denied outcome exposed photo details");
+            check(Log.errors.equals(List.of("gofastr-native: photo library save denied")),
+                    "denial must log only the fixed diagnostic");
 
             // 8. Corrupt image, bad filename, mismatched MIME, oversized dimension rejected without touching MediaStore.
             h.resolver.reset();
