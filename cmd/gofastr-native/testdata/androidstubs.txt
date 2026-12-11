@@ -64,6 +64,7 @@ public class Activity extends android.content.Context {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {}
     public void startActivityForResult(android.content.Intent intent, int requestCode) {}
     public void setContentView(android.view.View view) {}
+    public void onWindowFocusChanged(boolean hasFocus) {}
     public final void runOnUiThread(Runnable action) {}
 }
 --- android/webkit/WebSettings.java
@@ -194,6 +195,7 @@ public final class WebViewServices {
     public void pause() {}
     public void stop() {}
     public void close() {}
+    public void windowFocusChanged(boolean hasFocus) {}
     public void navigationStarted() {}
     public void navigationCommitted(String url) {}
     public void observeGoReply(org.json.JSONObject snapshot) {}
