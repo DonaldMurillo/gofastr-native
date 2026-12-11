@@ -630,6 +630,11 @@ func (w *window) Alert(message string) {
 // After runs run on the window's thread once delay has passed, unless
 // the returned function cancels it first.
 func (w *window) After(delay time.Duration, run func()) func() {
+	if app := w.appWindows; w.closing && app != nil && app.main != w {
+		// Keep-awake cleanup may outlive the secondary HWND. The primary
+		// window can still dispatch it on the same thread.
+		return app.main.After(delay, run)
+	}
 	var cancelled atomic.Bool
 	timer := time.AfterFunc(delay, func() {
 		w.post(func() {
@@ -1809,6 +1814,9 @@ func (w *window) close() {
 func (w *window) destroy() {
 	if w.owner == nil && w.controller != nil {
 		w.controller.ReleaseKeepAwake()
+	}
+	if active == w && w.keepAwake != nil && !w.keepAwake.Close() {
+		w.closeErr = errors.Join(w.closeErr, errors.New("could not release keep-awake"))
 	}
 	w.work.Lock()
 	if w.work.closed {

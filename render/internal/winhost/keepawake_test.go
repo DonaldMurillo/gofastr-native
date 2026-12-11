@@ -80,6 +80,34 @@ func TestKeepAwakeFlagsAndOwnerScoping(t *testing.T) {
 	}
 }
 
+func TestKeepAwakeGroupCloseRetriesOutstandingRelease(t *testing.T) {
+	state := esContinuous
+	failRelease := false
+	group := NewKeepAwakeGroupWith(func(flags uint32) uint32 {
+		if flags == esContinuous && failRelease {
+			return 0
+		}
+		previous := state
+		state = flags
+		return previous
+	})
+	owner := group.Bind(func(use func(uintptr)) { use(1) })
+	if !owner(true) {
+		t.Fatal("enabling keep-awake failed")
+	}
+	failRelease = true
+	if owner(false) || group.Close() || state == esContinuous {
+		t.Fatalf("failed releases cleared thread state: %#x", state)
+	}
+	failRelease = false
+	if !group.Close() || state != esContinuous {
+		t.Fatalf("closing the group left thread state active: %#x", state)
+	}
+	if owner(true) || !owner(false) || state != esContinuous {
+		t.Fatalf("closed group changed thread state: %#x", state)
+	}
+}
+
 type keepAwakeTestSurface struct {
 	services nativeframe.DesktopServices
 }
@@ -156,9 +184,16 @@ func TestKeepAwakeGroupSharedAcrossControllers(t *testing.T) {
 		releaseFlags = esContinuous
 	)
 	var calls []uint32
+	threadState := releaseFlags
+	failRelease := false
 	group := NewKeepAwakeGroupWith(func(flags uint32) uint32 {
 		calls = append(calls, flags)
-		return esContinuous
+		if flags == releaseFlags && failRelease {
+			return 0
+		}
+		previous := threadState
+		threadState = flags
+		return previous
 	})
 
 	hwndA := uintptr(100)
@@ -225,18 +260,24 @@ func TestKeepAwakeGroupSharedAcrossControllers(t *testing.T) {
 		t.Fatalf("hiding A cleared B2's active keep-awake: calls = %#x", calls)
 	}
 	hwndB2 = 0
+	failRelease = true
 	ctrlB2.ReleaseKeepAwake()
+	if !slices.Equal(calls, []uint32{enableFlags, releaseFlags, enableFlags, releaseFlags}) || threadState != enableFlags {
+		t.Fatalf("failed automatic release: calls = %#x, thread state = %#x", calls, threadState)
+	}
+	failRelease = false
 	if err := ctrlB2.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(calls, []uint32{enableFlags, releaseFlags, enableFlags, releaseFlags}) {
-		t.Fatalf("closing B2 did not clear keep-awake: calls = %#x", calls)
+	want := []uint32{enableFlags, releaseFlags, enableFlags, releaseFlags, releaseFlags}
+	if !slices.Equal(calls, want) || threadState != releaseFlags {
+		t.Fatalf("shutdown did not retry B2's failed release: calls = %#x, thread state = %#x", calls, threadState)
 	}
 	hwndA = 0
 	if err := ctrlA.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(calls, []uint32{enableFlags, releaseFlags, enableFlags, releaseFlags}) {
+	if !slices.Equal(calls, want) {
 		t.Fatalf("Shutdown of inactive A added an extra call: calls = %#x", calls)
 	}
 	for i, outcome := range outcomes {

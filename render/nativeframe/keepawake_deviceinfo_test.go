@@ -407,6 +407,38 @@ func TestKeepAwakeCancelledOnClosedOrBackgroundScreenAndHostFailure(t *testing.T
 	}
 }
 
+func TestKeepAwakeRetriesFailedReleaseWhileHidden(t *testing.T) {
+	f := newDeviceAppFixture(t)
+	var calls []bool
+	hostAwake := false
+	failRelease := true
+	surface := &serviceSurface{services: DesktopServices{
+		KeepAwake: func(enabled bool) bool {
+			calls = append(calls, enabled)
+			if !enabled && failRelease {
+				return false
+			}
+			hostAwake = enabled
+			return true
+		},
+	}}
+	c := NewController(testRenderer, f.toApp(nil), surface, inline)
+	c.Start(t.TempDir())
+	t.Cleanup(func() { _ = c.Shutdown() })
+	c.Action(0, "awake")
+	c.SetWindowVisible(false)
+	if !hostAwake || !slices.Equal(calls, []bool{true, false}) || surface.pending() != 1 {
+		t.Fatalf("failed hide release: awake=%v, calls=%v, pending timers=%d", hostAwake, calls, surface.pending())
+	}
+
+	failRelease = false
+	surface.fire()
+	c.SetWindowVisible(true)
+	if hostAwake || !slices.Equal(calls, []bool{true, false, false}) || surface.pending() != 0 {
+		t.Fatalf("retry and restore: awake=%v, calls=%v, pending timers=%d", hostAwake, calls, surface.pending())
+	}
+}
+
 func TestKeepAwakeWideSheetNonNavigableAndWindowVisibility(t *testing.T) {
 	t.Run("modal sheet over navigable wide pane releases keep-awake", func(t *testing.T) {
 		f := newDeviceAppFixture(t)
