@@ -76,6 +76,30 @@ func TestDarwinServiceWiring(t *testing.T) {
 	}
 }
 
+func TestDarwinClipboardSkipsPromisedDataBeforeNativeFetch(t *testing.T) {
+	api := darwinPasteboardAPI{
+		count: func(_ uintptr, count *int) int32 {
+			*count = 1
+			return 0
+		},
+		item: func(_ uintptr, _ int, item *uintptr) int32 {
+			*item = 1
+			return 0
+		},
+		flags: func(_, _ uintptr, _ objc.ID, flags *uint32) int32 {
+			*flags = pasteboardPromised
+			return 0
+		},
+		copyData: func(_, _ uintptr, _ objc.ID, _ *objc.ID) int32 {
+			t.Error("read entered the native data fetch for an unfulfilled promise")
+			return -1
+		},
+	}
+	if data, err := readDarwinPasteboardText(t.Context(), api, 1, 1); len(data) != 0 || err == nil {
+		t.Fatalf("read returned %d bytes and error %v for promised data", len(data), err)
+	}
+}
+
 func TestDarwinMacServiceClipboardNeverInfersPasteboardType(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
