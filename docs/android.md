@@ -98,6 +98,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -564,7 +568,8 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
 
 ## Composers and dialer
 
@@ -713,15 +718,20 @@ continue without advertising grids.
   column widths, titles, subtitles, metadata badges, semantic icons, headers,
   footers, and `list.empty` states. Tile content descriptions include the
   title, detail, metadata, and selected or unavailable state for TalkBack.
+  Tiles do not expose `CollectionInfo` or `CollectionItemInfo`, so TalkBack
+  does not announce grid dimensions or tile coordinates.
 - **Selection, activation, and gating**: Single and multi selection sync to
   screen values, prune removed or disabled IDs on refresh, and preserve focus
   and selection by stable tile ID across refreshes and reflows. Disabled tiles
-  refuse activation, selection, and actions. Tile interactions are gated while
-  commands, navigation, or modal presentations are active.
+  refuse activation and selection. Tile interactions, the grid `Select` toggle,
+  and grid paging are gated while commands, navigation, or modal presentations
+  are active.
 
-Controlled JVM fixture tests and Android SDK compilation checks cover grid
-rendering, reflow, selection, focus preservation, gating, and legacy `hello`
-downgrade. Android emulator, physical-device layout/rotation, and TalkBack
+Controlled JVM fixture tests cover grid rendering, reflow, selection, focus
+preservation, activity interaction gating, and legacy `hello` downgrade.
+Android SDK compilation verifies source compilation against generated Go
+bindings where an SDK is available (not in CI). Android emulator,
+physical-device layout/rotation, keyboard/D-pad focus traversal, and TalkBack
 checks are **NOT RUN**.
 
 ## Release builds

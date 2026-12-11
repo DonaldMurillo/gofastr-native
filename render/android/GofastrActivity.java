@@ -128,6 +128,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
                 caps.put(Grids.CAPABILITY, "available");
+                boolean storeReview = StoreReview.available(this);
+                caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -158,6 +160,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
+                else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
@@ -449,6 +453,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, Grids.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
@@ -459,6 +464,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
                     advertised.remove(Grids.CAPABILITY);
+                    omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -476,6 +482,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
             omitStatusBar(hello);
+            omitStoreReview(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -492,6 +499,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitStatusBar(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(StatusBar.CAPABILITY);
         hello.getJSONObject("operations").remove(StatusBar.CAPABILITY);
+    }
+    private static void omitStoreReview(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(StoreReview.CAPABILITY);
+        hello.getJSONObject("operations").remove(StoreReview.CAPABILITY);
     }
     private static void omitScreenOrientation(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(ScreenOrientation.CAPABILITY);
@@ -1134,8 +1145,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 @Override public void onSelectionChanged() { revision++; }
                 @Override public void status(String message) { Frame.this.status(message); }
                 @Override public void navigate(String destination) { GofastrActivity.this.navigate(destination); }
-                @Override public void performRowAction(String rowId, String actionId) { action(Frame.this, actionId, Collections.singletonMap("row", rowId)); }
-                @Override public void showActionMenu(View anchor, List<JSONObject> actions, BooleanSupplier enabled, Consumer<JSONObject> onSelect) { GofastrActivity.this.showActionMenu(anchor, actions, enabled, onSelect); }
                 @Override public void identify(View view, String id) { GofastrActivity.identify(view, id); }
                 @Override public void styleHeader(TextView view) { appearance.typography(view, Appearance.Tone.SECTION); view.setPadding(GofastrActivity.this.dp(4), GofastrActivity.this.dp(12), GofastrActivity.this.dp(4), GofastrActivity.this.dp(12)); if (android.os.Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true); }
                 @Override public void styleFooter(TextView view) { view.setTextSize(12); appearance.apply(view, Appearance.Tone.SECONDARY); view.setPadding(GofastrActivity.this.dp(4), GofastrActivity.this.dp(16), GofastrActivity.this.dp(4), GofastrActivity.this.dp(8)); }
@@ -1152,7 +1161,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 @Override public void styleMetadata(TextView view, boolean disabled) { view.setTextSize(12); appearance.apply(view, Appearance.Tone.SECONDARY); view.setPadding(GofastrActivity.this.dp(6), GofastrActivity.this.dp(2), GofastrActivity.this.dp(6), GofastrActivity.this.dp(2)); view.setBackground(appearance.shape(appearance.subtle(), 10, 0)); }
                 @Override public void styleCheckBox(CheckBox box) { appearance.apply(box, Appearance.Tone.BODY); }
                 @Override public void styleIcon(TextView view, String iconName, boolean disabled) { view.setCompoundDrawables(appearance.icon(iconName, disabled ? muted() : accent(), 22), null, null, null); }
-                @Override public Button createActionButton(String label, String viewId, View.OnClickListener listener) { return iconButton(label, "more", viewId, listener); }
             };
         }
         void update() {

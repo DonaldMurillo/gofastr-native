@@ -3,11 +3,9 @@ package dev.gofastr.nativeui;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -17,8 +15,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 
 /** Controlled JVM harness exercising unmodified render/android/Grids.java against Android view stubs. */
 public final class AndroidGridFixture {
@@ -30,12 +26,7 @@ public final class AndroidGridFixture {
         int selectionChanges;
         String lastStatus = "";
         final List<String> navigated = new ArrayList<>();
-        final List<String> rowActions = new ArrayList<>();
         final ArrayDeque<Runnable> posted = new ArrayDeque<>();
-        int menuOpens;
-        List<JSONObject> lastMenuActions;
-        BooleanSupplier lastMenuEnabled;
-        Consumer<JSONObject> lastMenuSelect;
 
         @Override public Context context() { return ctx; }
         @Override public int dp(int value) { return Math.round(value * density); }
@@ -46,13 +37,6 @@ public final class AndroidGridFixture {
         @Override public void onSelectionChanged() { selectionChanges++; }
         @Override public void status(String message) { lastStatus = message; }
         @Override public void navigate(String destination) { navigated.add(destination); }
-        @Override public void performRowAction(String rowId, String actionId) { rowActions.add(rowId + ":" + actionId); }
-        @Override public void showActionMenu(View anchor, List<JSONObject> actions, BooleanSupplier enabled, Consumer<JSONObject> onSelect) {
-            menuOpens++;
-            lastMenuActions = new ArrayList<>(actions);
-            lastMenuEnabled = enabled;
-            lastMenuSelect = onSelect;
-        }
         @Override public void identify(View view, String id) { view.setTag(id); }
         @Override public void styleHeader(TextView view) {}
         @Override public void styleFooter(TextView view) {}
@@ -65,13 +49,6 @@ public final class AndroidGridFixture {
         @Override public void styleMetadata(TextView view, boolean disabled) {}
         @Override public void styleCheckBox(CheckBox box) {}
         @Override public void styleIcon(TextView view, String iconName, boolean disabled) { view.setText("icon:" + iconName); }
-        @Override public Button createActionButton(String label, String viewId, View.OnClickListener listener) {
-            Button b = new Button(ctx);
-            b.setContentDescription(label);
-            b.setOnClickListener(listener);
-            identify(b, viewId);
-            return b;
-        }
 
         void drainPosted() {
             while (!posted.isEmpty()) posted.remove().run();
@@ -125,17 +102,20 @@ public final class AndroidGridFixture {
     }
 
     public static void main(String[] args) throws Exception {
-        check(args.length == 6, "expected 6 JSON fixture paths");
+        check(args.length == 7, "expected 7 JSON fixture paths");
         JSONObject galleryInitial = readJSON(args[0]);
         JSONObject galleryReversed = readJSON(args[1]);
         JSONObject singleSelectScreen = readJSON(args[2]);
         JSONObject prunedScreen = readJSON(args[3]);
         JSONObject emptyScreen = readJSON(args[4]);
         JSONObject cappedScreen = readJSON(args[5]);
+        JSONObject defaultMaxScreen = readJSON(args[6]);
 
         verifyColumnMath();
         verifyGalleryRoundTripReflowAndGating(galleryInitial, galleryReversed);
-        verifySingleSelectionBadgesAndRowActions(singleSelectScreen);
+        verifySingleSelectionAndBadges(singleSelectScreen);
+        verifyDefaultSelectionMaximum(defaultMaxScreen);
+        verifyStaleReflowRunnableIgnored(galleryInitial, singleSelectScreen);
         verifySelectionPruningAndDisabledFocusDrop(singleSelectScreen, prunedScreen);
         verifyEmptyStateAndStaleSelectionPruning(emptyScreen);
         verifyTileCap128(cappedScreen);
@@ -200,29 +180,34 @@ public final class AndroidGridFixture {
         // Disabled tile refuses clicks and selection
         plumsTile.performClick();
         plumsCheck.performClick();
+        check(!plumsCheck.isChecked(), "disabled checkbox must stay unchecked");
+        check(host.selectionChanges == 0, "disabled tile must not trigger onSelectionChanged");
         check(host.navigated.isEmpty(), "disabled tile must not navigate");
         check("[]".equals(values.get("selected")), "disabled tile must not select: " + values.get("selected"));
 
-        // Selection toggling, value-map syncing, and max=3 enforcement
+        // Selection toggling, value-map syncing, onSelectionChanged notification, and max=3 enforcement
         pearsCheck.performClick();
+        check(host.selectionChanges == 1, "expected selectionChanges=1 after selecting pears, got " + host.selectionChanges);
         check("[\"pears\"]".equals(values.get("selected")), "selected pears: " + values.get("selected"));
         check(pearsTile.isSelected() && pearsCheck.isChecked(), "pears should be selected");
         check("Pears, Four ripe, Selected".equals(pearsTile.getContentDescription()),
                 "pears selected description: " + pearsTile.getContentDescription());
 
         ((CheckBox) findByTag(container, "native.grid.select.apples")).performClick();
+        check(host.selectionChanges == 2, "expected selectionChanges=2 after selecting apples, got " + host.selectionChanges);
         ((CheckBox) findByTag(container, "native.grid.select.oranges")).performClick();
+        check(host.selectionChanges == 3, "expected selectionChanges=3 after selecting oranges, got " + host.selectionChanges);
         check("[\"pears\",\"apples\",\"oranges\"]".equals(values.get("selected")),
                 "three selected: " + values.get("selected"));
-        int changesAtThree = host.selectionChanges;
         CheckBox figsCheck = (CheckBox) findByTag(container, "native.grid.select.figs");
         figsCheck.performClick();
-        check(!figsCheck.isChecked() && host.selectionChanges == changesAtThree, "fourth selection must be refused");
+        check(!figsCheck.isChecked() && host.selectionChanges == 3, "fourth selection must be refused without incrementing selectionChanges");
         check("You can select up to 3 items.".equals(host.lastStatus), "max selection status: " + host.lastStatus);
         check("[\"pears\",\"apples\",\"oranges\"]".equals(values.get("selected")), "selection unchanged after cap");
 
         // Deselect oranges -> back to pears + apples
         ((CheckBox) findByTag(container, "native.grid.select.oranges")).performClick();
+        check(host.selectionChanges == 4, "expected selectionChanges=4 after deselecting oranges, got " + host.selectionChanges);
         check("[\"pears\",\"apples\"]".equals(values.get("selected")), "deselected oranges: " + values.get("selected"));
 
         // Destination navigation when selectionMode == false
@@ -282,24 +267,21 @@ public final class AndroidGridFixture {
         // Selection mode: tapping tile body toggles selection instead of navigating
         Grids.render(host, container, reversedScreen.optJSONObject("list"), values, true, state);
         int navCount = host.navigated.size();
+        int changesBeforeModeTap = host.selectionChanges;
         findByTag(container, "native.grid.tile.figs").performClick();
         check(host.navigated.size() == navCount, "selectionMode tile tap must not navigate");
+        check(host.selectionChanges == changesBeforeModeTap + 1, "selectionMode tile tap must invoke onSelectionChanged");
         check("[\"pears\",\"apples\",\"figs\"]".equals(values.get("selected")),
                 "selectionMode tile tap must toggle selection: " + values.get("selected"));
     }
 
-    private static void verifySingleSelectionBadgesAndRowActions(JSONObject screen) throws Exception {
+    private static void verifySingleSelectionAndBadges(JSONObject screen) {
         FakeHost host = new FakeHost();
         host.availableWidthDp = 600;
         LinearLayout container = new LinearLayout(host.ctx);
         Grids.State state = new Grids.State();
         Map<String, String> values = JSON.values(screen.optJSONObject("values"));
-        JSONObject list = new JSONObject(screen.optJSONObject("list").toString());
-
-        // Attach explicit tile actions to row 0 (enabled) and row 2 (disabled) to verify action dispatch & gating
-        JSONArray rows = list.optJSONArray("rows");
-        rows.optJSONObject(0).put("actions", new JSONArray("[{\"id\":\"pin\",\"label\":\"Pin tile\"}]"));
-        rows.optJSONObject(2).put("actions", new JSONArray("[{\"id\":\"pin\",\"label\":\"Pin tile\"}]"));
+        JSONObject list = screen.optJSONObject("list");
 
         Grids.render(host, container, list, values, false, state);
         check(containsText(container, "Catalog Header"), "missing grid header");
@@ -311,41 +293,91 @@ public final class AndroidGridFixture {
         check("Alpha, First detail, #1, Not selected".equals(tileA.getContentDescription()),
                 "tileA description: " + tileA.getContentDescription());
 
-        // Single selection (maximum=1) replaces previous selection
+        // Single selection (maximum=1) replaces previous selection and notifies host on each change
         ((CheckBox) findByTag(container, "native.grid.select.a")).performClick();
+        check(host.selectionChanges == 1, "single select a must notify onSelectionChanged");
         check("[\"a\"]".equals(values.get("selected")), "single select a: " + values.get("selected"));
         ((CheckBox) findByTag(container, "native.grid.select.b")).performClick();
+        check(host.selectionChanges == 2, "single select replace must notify onSelectionChanged");
         check("[\"b\"]".equals(values.get("selected")), "single select must replace a with b: " + values.get("selected"));
         check(!((CheckBox) findByTag(container, "native.grid.select.a")).isChecked(), "a must uncheck on single-select replace");
         check("Alpha, First detail, #1, Not selected".equals(tileA.getContentDescription()), "a description must revert");
         ((CheckBox) findByTag(container, "native.grid.select.b")).performClick();
+        check(host.selectionChanges == 3, "single select clear must notify onSelectionChanged");
         check("[]".equals(values.get("selected")), "clicking selected single-select tile must clear");
+    }
 
-        // Explicit tile actions on enabled vs disabled tiles and busy/modal gating
-        Button actionsA = (Button) findByTag(container, "native.grid.actions.a");
-        Button actionsDisabled = (Button) findByTag(container, "native.grid.actions.c");
-        check(actionsA != null && actionsA.isEnabled(), "enabled tile action button");
-        check(actionsDisabled != null && !actionsDisabled.isEnabled(), "disabled tile action button");
+    private static void verifyDefaultSelectionMaximum(JSONObject defaultMaxScreen) {
+        FakeHost host = new FakeHost();
+        host.availableWidthDp = 600;
+        LinearLayout container = new LinearLayout(host.ctx);
+        Grids.State state = new Grids.State();
+        JSONObject list = defaultMaxScreen.optJSONObject("list");
+        JSONObject selection = list.optJSONObject("selection");
+        check(selection != null && selection.optInt("maximum", 0) == 0,
+                "fixture selection.maximum must be unset/0");
+        check(Grids.effectiveSelectionMaximum(selection) == Grids.DEFAULT_MAX_SELECTION,
+                "unset selection.maximum must default to " + Grids.DEFAULT_MAX_SELECTION);
 
-        actionsDisabled.performClick();
-        check(host.menuOpens == 0 && host.rowActions.isEmpty(), "disabled tile action button must refuse");
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("selected", "[\"x\"]");
+        Grids.render(host, container, list, values, false, state);
+        check("[\"x\"]".equals(values.get("selected")),
+                "saved selection must be retained when selection.maximum is unset: " + values.get("selected"));
+        check(((CheckBox) findByTag(container, "native.grid.select.x")).isChecked(),
+                "saved tile x must render checked with default maximum");
 
-        host.allowed = false;
-        actionsA.performClick();
-        check(host.menuOpens == 0, "busy/modal must block opening tile action menu");
+        ((CheckBox) findByTag(container, "native.grid.select.y")).performClick();
+        check(host.selectionChanges == 1, "toggle y must increment selectionChanges");
+        check("[\"x\",\"y\"]".equals(values.get("selected")),
+                "toggling y must succeed with unset maximum: " + values.get("selected"));
 
-        host.allowed = true;
-        actionsA.performClick();
-        check(host.menuOpens == 1 && host.lastMenuEnabled.getAsBoolean(), "action menu should open when allowed");
-        // Gate callback if busy/modal starts while menu is open
-        host.allowed = false;
-        check(!host.lastMenuEnabled.getAsBoolean(), "menu enabled supplier must track busy/modal state");
-        host.lastMenuSelect.accept(host.lastMenuActions.get(0));
-        check(host.rowActions.isEmpty(), "gated menu callback must refuse dispatch");
+        ((CheckBox) findByTag(container, "native.grid.select.z")).performClick();
+        check(host.selectionChanges == 2, "toggle z must increment selectionChanges");
+        check("[\"x\",\"y\",\"z\"]".equals(values.get("selected")),
+                "toggling z must succeed with unset maximum: " + values.get("selected"));
+    }
 
-        host.allowed = true;
-        host.lastMenuSelect.accept(host.lastMenuActions.get(0));
-        check(host.rowActions.equals(List.of("a:pin")), "row action must dispatch with tile ID: " + host.rowActions);
+    private static void verifyStaleReflowRunnableIgnored(JSONObject galleryScreen, JSONObject replacementScreen) {
+        FakeHost host = new FakeHost();
+        host.availableWidthDp = 320; // 2 columns for galleryScreen (columns=4)
+        LinearLayout container = new LinearLayout(host.ctx);
+        Grids.State state = new Grids.State();
+        Map<String, String> values = new LinkedHashMap<>();
+
+        Grids.render(host, container, galleryScreen.optJSONObject("list"), values, false, state);
+        LinearLayout oldGridRoot = (LinearLayout) findByTag(container, "native.grid");
+        check(state.renderedColumns == 2 && oldGridRoot.getChildCount() == 3,
+                "initial grid should be 2 columns, 3 rows");
+
+        // Trigger a width change that posts a reflow runnable for oldGridRoot (4 columns), but do NOT drain yet.
+        oldGridRoot.dispatchLayoutChange(0, 0, host.dp(600), 400);
+        check(host.posted.size() == 1, "expected 1 posted reflow runnable, got " + host.posted.size());
+
+        // Render a fresh grid update (replacementScreen, 2 columns at 320dp) BEFORE draining posted.
+        Grids.render(host, container, replacementScreen.optJSONObject("list"), values, false, state);
+        LinearLayout newGridRoot = (LinearLayout) findByTag(container, "native.grid");
+        check(newGridRoot != oldGridRoot && state.gridRoot == newGridRoot, "fresh render must install a new gridRoot");
+        check(state.renderedColumns == 2, "fresh grid expected 2 columns, got " + state.renderedColumns);
+        View liveTileA = findByTag(container, "native.grid.tile.a");
+        liveTileA.requestFocus();
+
+        // Drain the stale reflow runnable posted for oldGridRoot; it must be ignored completely.
+        host.drainPosted();
+
+        check(state.gridRoot == newGridRoot, "stale reflow must not replace gridRoot");
+        check(state.renderedColumns == 2, "stale reflow must not overwrite renderedColumns: " + state.renderedColumns);
+        check(state.focusTargets.get("native.grid.tile.a") == liveTileA,
+                "stale reflow must not overwrite focusTargets");
+        check(!state.focusTargets.containsKey("native.grid.tile.pears"),
+                "stale reflow must not reintroduce old tile IDs into focusTargets");
+        check(tileOrder(newGridRoot).equals(List.of("a", "b", "c")),
+                "new grid tiles must remain intact: " + tileOrder(newGridRoot));
+        check(oldGridRoot.getChildCount() == 3,
+                "stale reflow must not rebuild detached oldGridRoot (rows=" + oldGridRoot.getChildCount() + ")");
+        check(container.findFocus() == liveTileA, "focus on new grid must remain intact");
+        check(state.restoreFocus("native.grid.tile.a") && container.findFocus() == liveTileA,
+                "restoreFocus must still target new grid's live view");
     }
 
     private static void verifySelectionPruningAndDisabledFocusDrop(JSONObject beforeScreen, JSONObject afterScreen) {
@@ -368,6 +400,8 @@ public final class AndroidGridFixture {
         Grids.render(host, container, afterScreen.optJSONObject("list"), values, false, state);
         check("[]".equals(values.get("selected")), "removed and disabled IDs must be pruned: " + values.get("selected"));
         check(container.findFocus() == null, "focus must drop when focused tile becomes disabled");
+        check(state.focusedTileId.isEmpty() && state.focusedControlTag.isEmpty(),
+                "stale focusedTileId/focusedControlTag must clear when focused tile becomes disabled");
     }
 
     private static void verifyEmptyStateAndStaleSelectionPruning(JSONObject emptyScreen) {
