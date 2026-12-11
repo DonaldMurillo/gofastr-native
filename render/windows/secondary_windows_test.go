@@ -86,6 +86,9 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 		t.Fatal("failed open kept a window or connection")
 	}
 	second := open()
+	if main.keepAwake == nil || second.keepAwake != main.keepAwake {
+		t.Fatal("secondary window does not share the primary keep-awake group")
+	}
 	secondState, _ := second.controller.State(0)
 	var refused error
 	main.appWindows.openSecondary(gallery.Root, func(err error) { refused = err })

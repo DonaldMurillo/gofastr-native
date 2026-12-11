@@ -1,5 +1,7 @@
 package winhost
 
+import "sync"
+
 const (
 	esSystemRequired  uint32 = 0x00000001
 	esDisplayRequired uint32 = 0x00000002
@@ -16,20 +18,62 @@ func keepAwakeFlags(enabled bool) uint32 {
 	return esContinuous
 }
 
-// setKeepAwakeWith runs SetThreadExecutionState on the owning window's thread.
+// KeepAwakeGroup coordinates SetThreadExecutionState across windows sharing one
+// UI thread. Each window binds its own KeepAwake callback via Bind; the thread
+// enables keep-awake on the 0->1 active-owner transition and clears it only on
+// the 1->0 transition.
+type KeepAwakeGroup struct {
+	mu                sync.Mutex
+	setExecutionState func(uint32) uint32
+	active            int
+}
+
+// NewKeepAwakeGroupWith returns a KeepAwakeGroup backed by setExecutionState.
+func NewKeepAwakeGroupWith(setExecutionState func(uint32) uint32) *KeepAwakeGroup {
+	return &KeepAwakeGroup{setExecutionState: setExecutionState}
+}
+
+// Bind returns a KeepAwake callback for one window on the group's UI thread.
 // Enabling requires a live owner window (hwnd != 0). Releasing still runs on
 // the owning thread when hwnd == 0 so teardown after window hide or close can
-// clear the thread's execution state.
-func setKeepAwakeWith(withOwner func(func(uintptr)), setExecutionState func(uint32) uint32, enabled bool) bool {
-	if withOwner == nil || setExecutionState == nil {
-		return false
-	}
-	ok := false
-	withOwner(func(hwnd uintptr) {
-		if enabled && hwnd == 0 {
-			return
+// clear the thread's execution state once the last active owner releases.
+func (g *KeepAwakeGroup) Bind(withOwner func(func(uintptr))) func(enabled bool) bool {
+	var held bool
+	return func(enabled bool) bool {
+		if g == nil || withOwner == nil || g.setExecutionState == nil {
+			return false
 		}
-		ok = setExecutionState(keepAwakeFlags(enabled)) != 0
-	})
-	return ok
+		ok := false
+		withOwner(func(hwnd uintptr) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if enabled {
+				if hwnd == 0 {
+					return
+				}
+				if held {
+					ok = true
+					return
+				}
+				if g.active == 0 && g.setExecutionState(keepAwakeFlags(true)) == 0 {
+					return
+				}
+				held = true
+				g.active++
+				ok = true
+				return
+			}
+			if !held {
+				ok = true
+				return
+			}
+			if g.active == 1 && g.setExecutionState(keepAwakeFlags(false)) == 0 {
+				return
+			}
+			held = false
+			g.active--
+			ok = true
+		})
+		return ok
+	}
 }

@@ -26,12 +26,15 @@ type gpuWindow struct {
 	uncovered chan struct{}
 	// tooltipWake asks for the frame that shows a tooltip.
 	tooltipWake chan struct{}
-	tip         tooltipState
-	scene       scene
-	theme       gpuTheme
-	paintTheme  gpuTheme
-	deviceScale dpiScale
-	layoutSize  image.Point
+	// windowVisible reports whether the window is visible and not minimized.
+	// When nil, Update queries Ebitengine directly.
+	windowVisible func() bool
+	tip           tooltipState
+	scene         scene
+	theme         gpuTheme
+	paintTheme    gpuTheme
+	deviceScale   dpiScale
+	layoutSize    image.Point
 	// viewWidth is the width last given to the view's resize.
 	viewWidth  int
 	firstFrame bool
@@ -334,7 +337,7 @@ func (w *gpuWindow) Update() (err error) {
 		w.confirmInput()
 		return ebiten.Termination
 	}
-	w.syncVisibility(ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized())
+	w.syncVisibility(w.isWindowVisible())
 	if width := w.layoutSize.X; width != 0 && width != w.viewWidth {
 		w.viewWidth = width
 		if w.current.resize != nil && w.current.resize(width, w.scene.focus) {
@@ -360,6 +363,13 @@ func (w *gpuWindow) Update() (err error) {
 		w.updateFileDrops()
 	}
 	return w.err
+}
+
+func (w *gpuWindow) isWindowVisible() bool {
+	if w.windowVisible != nil {
+		return w.windowVisible()
+	}
+	return ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized()
 }
 
 func (w *gpuWindow) syncVisibility(visible bool) {

@@ -335,8 +335,9 @@ navigating away from the owning screen, opening a modal sheet over it,
 narrowing a split view so it leaves the view, minimizing or hiding the window,
 closing the window, or shutting down the app releases it. Restoring a
 minimized or hidden window does not re-acquire keep-awake until a fresh action
-requests it. Stale requests from inactive screens or a hidden window settle as
-`cancelled`.
+requests it. On Win32, the primary and secondary windows share one thread
+execution state and release it only when no window holds keep-awake. Stale
+requests from inactive screens or a hidden window settle as `cancelled`.
 
 Device-info snapshots are one-shot reads using `RtlGetVersion`, optional
 non-placeholder SMBIOS manufacturer/product values, `GetSystemPowerStatus`

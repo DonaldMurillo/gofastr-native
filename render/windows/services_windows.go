@@ -12,14 +12,18 @@ import (
 func (w *window) DesktopServices() nativeframe.DesktopServices { return w.services }
 
 func (w *window) platformServices() nativeframe.DesktopServices {
-	services := winhost.Services(func(use func(uintptr)) {
+	withOwner := func(use func(uintptr)) {
 		// The message loop already runs on the window thread.
 		if w.closing {
 			use(0)
 			return
 		}
 		use(w.dialogOwner())
-	}, w.post)
+	}
+	services := winhost.Services(withOwner, w.post)
+	if w.keepAwake != nil {
+		services.KeepAwake = w.keepAwake.Bind(withOwner)
+	}
 	if winhost.PrintAvailable() {
 		ctx, cancel := context.WithCancel(context.Background())
 		w.cancelPrint = cancel

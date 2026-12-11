@@ -70,9 +70,10 @@ platforms, locale shape, API levels, enum values and battery levels. Battery
 state and power-save mode are independent observations, not inferred from the
 percentage. A snapshot may become stale immediately.
 
-The service exposes no serial number, installation ID, advertising ID, screen
-metrics or permission state. Applications decide whether to display or retain
-these observations; no telemetry is sent by the service.
+The service exposes no serial number, SMBIOS UUID, MAC address, Windows
+`MachineGuid`, installation ID, advertising ID, screen metrics or permission
+state. Applications decide whether to display or retain these observations; no
+telemetry is sent by the service.
 
 ## Observe battery changes on Android
 
