@@ -201,7 +201,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + formControlChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
@@ -209,6 +209,9 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+let formFixturesPath = ProcessInfo.processInfo.environment["GOFASTR_FORM_FIXTURES"]!
+try checkGalleryDecodingAndControls(fixturesPath: formFixturesPath)
+try checkFormControlsRendererWiring(in: filesTemp, fixturesPath: formFixturesPath)
 print("ok")
 `
 
@@ -247,7 +250,10 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
+	fixturesPath := writeFormControlFixtures(t, dir)
+	cmd := exec.CommandContext(ctx, exe)
+	cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath)
+	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "ok" {
 		t.Fatalf("check: %v\n%s", err, out)
 	}
