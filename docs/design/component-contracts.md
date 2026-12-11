@@ -139,12 +139,15 @@ message appears when there are no rows in any section.
 Selection, destinations, row actions, search, filters, and paging keep
 their existing contracts. Selection IDs and the `row` action value always
 identify rows. Win32 and Windows GPU display headers in reading order and
-skip them when moving through rows with the keyboard.
+skip them when moving through rows with the keyboard. Native Android displays
+non-empty headers in declared order, marks them as accessibility headings on
+API 28+ (safe no-op on API 24–27), and preserves row focus and selection by
+stable ID while pruning removed or disabled IDs.
 
 Go adds a strict `sectioned-list/v1` requirement when the list declares
-sections. Win32 and Windows GPU advertise it. Other negotiated renderers
-refuse the screen. An application that can offer a flat view can return an
-ordinary list for those renderers.
+sections. Native Android, Win32, and Windows GPU advertise it. Other
+negotiated renderers refuse the screen. An application that can offer a flat
+view can return an ordinary list for those renderers.
 
 ### Numeric form fields
 
@@ -282,8 +285,12 @@ mutations that attempt to bypass that transition with a stale query/selection.
 An ordinary list can set `List.ReorderAction` to the ID of a registered Go
 handler reserved for moves. Each row needs a unique, stable ID. Use this
 option on a list without search, filters, paging or multiple selection.
-Win32 and Windows GPU advertise `list-reorder/v1`. A screen can require
-that capability when reordering is essential to the task.
+Native Android, Win32, and Windows GPU advertise `list-reorder/v1`. A screen
+can require that capability when reordering is essential to the task. On
+native Android, reorderable rows expose accessible **Move up** and **Move
+down** buttons disabled at boundaries and disabled neighbors, gated while
+commands, navigation, modal presentations, or services are active, and return
+focus to the moved row ID after refresh.
 
 Move up submits `row` and `moveBefore`. Move down submits `row` and
 `moveAfter`. Both values are row IDs. The second identifies the adjacent
