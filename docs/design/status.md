@@ -25,6 +25,20 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android app settings
+
+An explicit Go screen action can open the host app's system details page.
+The `app-settings/v1` capability advertises `open-app` when the Android
+renderer finds a system handler. Discovery performs a package-manager query.
+The typed result confirms handoff. Apps can read permission status with their
+existing service operations after returning. See [app settings](../android.md#app-settings).
+
+Go tests cover operation admission, result validation and draft preservation.
+An executable Java check covers discovery, launch and failure outcomes.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator and physical-device
+runtime checks and TalkBack acceptance: **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
@@ -706,6 +720,28 @@ CLI builds passed.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
 queries against a running GPU window and screen reader checks are NOT RUN.
 
+Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
+Windows fixtures checked tile activation and kept focus and selection on the
+same tile through data reorder and layout changes. The Win32 fixture queried
+the system UI Automation provider for names, enabled and checked state, Toggle
+and Invoke. The GPU fixture exercised the renderer's UI Automation provider
+callbacks. Portable controller tests cover arrow, Home and End movement over
+row and column edges and disabled tiles, column counts in narrow panes, the
+grid guards under a sheet or on a blocked screen, and finding the open tile
+by ID after a reorder, including an open deferred while busy. Portable GPU
+tests grant the capability on a cloned renderer and cover the keyboard,
+reflow and reveal, scroll height and the open tile's help text. The Windows
+fixtures run only on Windows, and CI has no Windows job. Interactive
+keyboard and pointer checks, live GPU UI Automation client checks, and
+screen reader acceptance are NOT RUN.
+
+Screen readers do not hear grid positions. On both renderers each tile is a
+separate button, or a check box when the list has a selection. Neither
+renderer gives the container a Grid pattern or a tile a GridItem row and
+column, so a screen reader cannot announce a tile's position, the grid's
+size or which way an arrow key moved.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -753,6 +789,20 @@ HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
+
+Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+operation when Windows COM is available (no `observe` subscription). Each
+snapshot queries the Windows Network List Manager (`INetworkListManager` and
+`INetworkCostManager`) and the default-route interface (`GetBestInterfaceEx`
+and `GetIfEntry2Ex`) off the window thread with a 5-second timeout and settles
+once on the controller's thread without disturbing an open editor draft.
+Portable tests cover raw flag and transport mapping, timeout and error
+forwarding, `nativeui` admission, `nativeframe` settlement, late answers after
+close, lost-settlement recovery, and GPU screen dispatch. Windows tests read
+live snapshots from the local Windows Network List Manager (including from an
+STA thread) and exercised the hidden Win32 window fixture. Manual Wi-Fi or
+Ethernet toggling, metered network checks, and accessibility checks for Windows
+network status: **NOT RUN**. See [network status](../network-status.md).
 
 Win32 and Windows GPU also advertise `read-image` and `write-image` for
 `clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
@@ -830,6 +880,24 @@ submission of live editor text, and rejection after screen, owner, command,
 or icon changes.
 Interactive notification-area clicks and menus, Explorer restart,
 keyboard input, UI Automation, and screen-reader checks were NOT RUN.
+
+Win32 advertises `secondary-windows/v1`. Gallery's **Open draft in new
+window** button uses `Action.WindowRoute` to open its draft form in a
+secondary window. Both windows share one Go app lifecycle. Each window
+has its own runtime connection, screen stack, and dialog owner. Closing
+the secondary window ends its connection and leaves the primary
+window open. A draft key can have only one window owner at a time.
+The notification-area icon and its menu stay with the primary window, so a
+secondary window's `NotificationAreaMenu` entries do not appear.
+
+A private Windows desktop fixture is the only test for these Win32 window
+decisions. It checks that the app opens at most one secondary window, refuses
+a different route while that window is open, and restores the existing window
+when asked for the same route. It checks that closing the primary window prompts
+the secondary editor first, and that Keep Editing cancels the close.
+The fixture also checks file chooser ownership, failed opens, draft recovery,
+and app shutdown. Physical keyboard and mouse input, UI Automation, and
+screen-reader checks for secondary windows were NOT RUN.
 
 Forms use native controls: an edit for `text` and `number`, a multiline edit for
 `multiline`, a check box for `toggle`, a drop-down list for `select`, and
@@ -1062,6 +1130,40 @@ fail without the fix:
   so a second row could not be added.
 - In a narrow window, saving a sheet that names a saved item closed the
   detail under the sheet.
+
+### Sortable tables
+
+Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
+Win32 uses a report list view and focusable header buttons. Windows GPU uses
+the virtual table and exposes sort buttons and single-row selection through
+its UI Automation provider. The active header shows an arrow and its
+accessible name spells out the direction. Tab reaches the sortable headers
+and the row list. Enter on a selected row opens its detail when declared.
+See the [table contract](component-contracts.md#sortable-tables) and the
+Gallery's **Sortable table**.
+
+Screen readers get a list, not a table, from Windows GPU. Its UI
+Automation provider publishes the table as a list with one list item per
+row. Each item's name and value are the row's cells joined with `" | "`, in
+column order, without column names. The provider implements no Grid,
+GridItem, Table or TableItem pattern, reports no row or column count, and
+does not link a cell to its column header. The sort headers are separate
+buttons before the list. Win32 hides the report list view's column header,
+so whether the system list-view provider reports column headers through its
+Table pattern is unverified (**NOT RUN**).
+
+Portable tests cover definition validation at the size bounds, stable
+ordering, capability refusal and action admission. Portable controller tests
+cover sort, select and open while a leave prompt, file prompt or sheet is
+pending, the capability checks, disabled rows, an open deferred while busy,
+and the selection a refresh removes or disables. Portable GPU tests grant
+the capability on a cloned renderer and cover keyboard movement that skips
+disabled rows, Enter and double-click on a disabled row, and the
+accessible rows' IDs, enabled, offscreen, selected and focused state. The
+Windows tests exercise Win32 control messages and the GPU provider
+callbacks; they run only on Windows, and CI has no Windows job. Both Windows
+Gallery CLI builds succeeded. Interactive Gallery runs, external UI
+Automation clients and screen-reader checks are **NOT RUN**.
 
 ### Numeric form fields
 
@@ -1297,12 +1399,17 @@ The typed result reports the observed OS outcome. An outcome-only
 continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
-AppKit advertises `text` under `sharing/v1`. A Go-admitted action opens the
-system chooser in its foreground window or app sheet. The provider can
-receive up to 64 KiB of plain text and an optional subject. AppKit reports
+AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
+opens the system chooser in its foreground window or app sheet. The provider
+can receive up to 64 KiB of plain text, up to four bounded documents totaling
+1 MiB, or both, with an optional subject. AppKit validates filenames, MIME types
+and bounds before staging documents in private temporary directories (`0700`
+directories, `0600` files) and deletes the staged files immediately on
+completion, cancellation, failure, timeout or owner loss. AppKit reports
 provider handoff, cancellation or failure through the typed continuation.
 Outcome-only responses leave the draft, selection and focus in place.
-See [AppKit text sharing](device-services.md#appkit-text-sharing).
+See [AppKit text sharing](device-services.md#appkit-text-sharing) and
+[AppKit file sharing](device-services.md#appkit-file-sharing).
 
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
@@ -1313,7 +1420,7 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard, attachment sharing,
+Quick Look and playback remain unavailable. Image clipboard,
 drag and drop, application-defined menus and key equivalents,
 multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
@@ -1439,8 +1546,20 @@ of the live draft, text selection and first responder. A separate AppKit
 probe opened the system chooser from an app sheet after an asynchronous
 callback. The native CLI built and ad-hoc signed Gallery, and strict
 signature verification passed.
-NOT RUN for sharing: manual chooser and provider interaction, recipient
-delivery, keyboard-only use, VoiceOver, Intel and other macOS versions.
+
+The file sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
+27.2 SDK exercised `sharing.ShareFiles` admission, file-only and text-plus-file
+requests, filename and MIME validation, file-count and individual/combined
+byte bounds, private `0700`/`0600` temporary staging, duplicate and
+case-equivalent filename isolation, symlinked staging-root refusal, busy
+rejection, pane and sheet ownership, provider callbacks, chooser dismissal,
+timeout, owner loss, and immediate temporary-directory cleanup across every
+terminal path and rejected request. They also checked a byte-identical result
+retry after acknowledgement loss and retention of the live draft, text
+selection and first responder.
+NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
+chooser and provider interaction, recipient delivery, keyboard-only use,
+VoiceOver, Intel and other macOS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -1878,6 +1997,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   of the open draft. Live clipboard access, browser handoff, hardware
   acceptance and screen-reader checks for these actions: NOT RUN. The
   macOS and Linux GPU hosts leave these typed operations unavailable.
+- On Windows, the GPU window also advertises `network/v1` (`status`) through
+  the same Network List Manager adapter as Win32; portable GPU screen tests
+  checked discovery, connected, disconnected, failure, draft preservation, and
+  shutdown teardown. Manual Wi-Fi or Ethernet toggling, metered networks, and
+  accessibility checks: **NOT RUN**. macOS and Linux GPU hosts leave
+  `network/v1` unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and
@@ -3205,6 +3330,23 @@ verified the original phone picker, Back cancellation and reopening.
 Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
 exited before coming online, and no Android 17 system image was installed.
 Physical device and accessibility acceptance are NOT RUN.
+
+## Android composers and dialer
+
+Native Android advertises installed handlers individually as `mail`, `sms`,
+and `dial` under `system-handoff/v1`. An explicit Go screen action opens
+the corresponding system app with bounded prefill. The renderer settles
+the launch once with the Go service ID. `completed` records Android accepting
+the launch. Sending, placing a call, and dismissing the system app remain
+outside the reported outcome.
+
+Go tests cover validation, owner and draft settlement, and stale results.
+Controlled JVM tests cover intent encoding, foreground changes, duplicate
+replies, missing providers, and denied launches. Manifest tests verify the narrow visibility
+queries and absence of call and SMS permissions. The renderer compiles against
+the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
+because the Android 14 emulator exited before coming online. Installed
+provider, physical-device, and accessibility acceptance are NOT RUN.
 
 ## Android WebView reminders
 

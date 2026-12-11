@@ -4,11 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -50,6 +50,11 @@ type StreamFileSurface interface {
 	StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult))
 }
 
+// WindowSurface opens a declared route in a secondary top-level window.
+type WindowSurface interface {
+	OpenWindow(route string)
+}
+
 // Runner moves backend work off the window's thread. work runs elsewhere;
 // the function it returns runs back on the window's thread.
 type Runner func(work func() func())
@@ -80,10 +85,14 @@ type session struct {
 	// destination is the route of that row. Rows can move when the list
 	// is read again, so row is found again from it.
 	destination string
-	// rowID identifies the row that opened this detail when the parent list
-	// is sectioned or reorderable.
+	// rowID identifies the row that opened this detail when the parent is a
+	// table, or a list that is sectioned, reorderable or a grid, including
+	// when two tiles open the same route.
 	// selectedID is this list's selection when it supports reordering.
 	rowID, selectedID string
+	// Grid focus belongs to the collection session.
+	gridKey   int
+	gridFocus string
 	// errors are field messages from the last failed action.
 	errors map[string]string
 	// message is shown under the form instead of its status.
@@ -105,9 +114,9 @@ type session struct {
 	pending map[string]string
 	// loading is set while Load More reads the next page.
 	loading bool
-	// picked are the selected row IDs of a list with multiple selection,
-	// sorted.
-	picked []string
+	// picked contains sorted row IDs. A table keeps at most one.
+	picked     []string
+	tableOrder nativeui.TableOrder
 	// opened is the controller's count of opened screens when this one
 	// opened. The runtime ends live reads of every screen opened before
 	// the newest.
@@ -128,6 +137,8 @@ type secureInput struct {
 }
 
 func (s *session) isForm() bool { return s.screen.Form != nil }
+
+func (s *session) key() string { return fmt.Sprint(s.paneSerial) }
 
 // dirty reports unsaved edits, typed or restored from a draft.
 func (s *session) dirty() bool {
@@ -213,10 +224,11 @@ type Controller struct {
 	tickets uint64
 	serving uint64
 
-	// startDone closes when the app's Start returns; appStarted is set
-	// first if it succeeded. Both are read by Shutdown.
-	startDone  chan struct{}
-	appStarted atomic.Bool
+	// The workers write appStarted and connected. Shutdown reads them after
+	// calls.Wait, even if the UI thread has stopped accepting replies.
+	appStarted bool
+	connected  string
+	shutdown   bool
 	// calls counts backend calls scheduled and not yet returned, so
 	// Shutdown never stops the app under an accepted action.
 	calls sync.WaitGroup
@@ -241,22 +253,31 @@ func NewController(renderer Renderer, app App, surface Surface, run Runner) *Con
 // opens the root route.
 func (c *Controller) Start(dataDir string) {
 	c.begin("Starting…")
-	c.startDone = make(chan struct{})
 	c.run(func() func() {
 		err := c.app.Start(dataDir)
 		if err == nil {
-			c.appStarted.Store(true)
+			c.appStarted = true
 		}
-		close(c.startDone)
 		if err != nil {
 			return func() { c.startFailed("The app could not start: " + err.Error()) }
 		}
 		root := c.app.Root()
-		return func() { c.hello(root) }
+		return func() { c.hello(root, c.startFailed, func() {}) }
 	})
 }
 
-func (c *Controller) hello(root string) {
+// Connect opens route using an already started app. The controller owns its
+// renderer connection. The caller owns the app lifecycle. Call Start or
+// Connect once per controller.
+func (c *Controller) Connect(route string, ready func(error)) {
+	c.begin("Opening…")
+	c.hello(route, func(message string) {
+		c.finish("")
+		ready(errors.New(message))
+	}, func() { ready(nil) })
+}
+
+func (c *Controller) hello(root string, failed func(string), ready func()) {
 	hello := &nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: c.renderer.Name, Capabilities: maps.Clone(c.renderer.Capabilities)}
 	if c.renderer.MediaComponent != "" {
 		hello.Components = []string{c.renderer.MediaComponent}
@@ -277,7 +298,7 @@ func (c *Controller) hello(root string) {
 	}
 	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-			c.startFailed(message)
+			failed(message)
 			return
 		}
 		c.connection = reply.Connection
@@ -287,7 +308,8 @@ func (c *Controller) hello(root string) {
 			c.started = true
 			c.stack = []*session{s}
 			c.finish("")
-		}, func(message string) { c.startFailed("The first screen could not be shown: " + message) })
+			ready()
+		}, func(message string) { failed("The first screen could not be shown: " + message) })
 	})
 }
 
@@ -301,13 +323,14 @@ func (c *Controller) startFailed(message string) {
 // Started reports whether the first screen is showing.
 func (c *Controller) Started() bool { return c.started }
 
-// Shutdown waits for a Start in progress and for every backend call
-// already scheduled, then runs the app's Stop if Start succeeded. Call it
-// once, after Close lets the window go.
+// Shutdown drains commands and releases a secondary-window renderer's
+// connection. Only a controller that started the app runs Stop. Call it
+// after Close lets the window go.
 func (c *Controller) Shutdown() error {
-	if c.startDone == nil {
+	if c.shutdown {
 		return nil
 	}
+	c.shutdown = true
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
 	}
@@ -317,11 +340,23 @@ func (c *Controller) Shutdown() error {
 	}
 	// A watch can wait for seconds; stopping it ends it in the runtime.
 	c.stopLive()
-	c.calls.Wait()
-	if !c.appStarted.Load() {
-		return nil
+	if c.cancelSearch != nil {
+		c.cancelSearch()
+		c.cancelSearch = nil
 	}
-	return c.app.Stop()
+	c.calls.Wait()
+	var err error
+	if c.connected != "" && c.renderer.Capabilities[nativeui.CapabilitySecondaryWindows] == nativeui.SupportAvailable {
+		reply, callErr := call(c.app, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: c.connected})
+		if message := replyFailure(reply, callErr, "Couldn't release the window's screens."); message != "" {
+			err = errors.New(message)
+		}
+	}
+	c.stack, c.waiting = nil, nil
+	if c.appStarted {
+		err = errors.Join(err, c.app.Stop())
+	}
+	return err
 }
 
 // Busy reports whether a request is in flight.
@@ -388,7 +423,7 @@ func (c *Controller) Frame(wide bool) Frame {
 		if picked := len(top.picked); picked > 1 {
 			frame.Placeholder = fmt.Sprintf("%d items selected", picked)
 		}
-	case wide && n >= 2 && c.navigable(c.stack[n-2].screen):
+	case wide && n >= 2 && c.detailParent(c.stack[n-2].screen, top):
 		frame.Panes = []PaneView{c.pane(n-2, top.row), c.pane(n-1, -1)}
 		frame.Panes[1].CanGoBack = false
 	default:
@@ -420,9 +455,9 @@ func (c *Controller) mainLen() int {
 
 func (c *Controller) pane(level, selected int) PaneView {
 	s := c.stack[level]
-	pane := c.renderer.mapScreen(s.screen, s.media)
+	pane := c.renderer.mapScreen(s.screen, s.media, s.tableOrder, s.picked)
 	pane.Level = level
-	pane.Key = fmt.Sprint(s.paneSerial)
+	pane.Key = s.key()
 	pane.CanGoBack = level > 0
 	if c.fileDrop && !c.busy && !c.asking && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
@@ -433,6 +468,10 @@ func (c *Controller) pane(level, selected int) PaneView {
 		}
 		list.Selected = selected
 		list.Loading = s.loading
+		if list.Grid != nil {
+			list.Grid.Key = s.gridKey
+			list.Grid.Focused = s.gridFocus
+		}
 		if list.Reorder {
 			list.Selected = rowIndex(s.screen.List, s.selectedID)
 			if c.reorderList(level) == s {
@@ -480,10 +519,16 @@ func (c *Controller) pane(level, selected int) PaneView {
 	return pane
 }
 
-// navigable reports whether a screen's list opens screens of its own, so
+// navigable reports whether a screen's collection opens details, so
 // it can sit beside them in master-detail.
 func (c *Controller) navigable(screen nativeui.Screen) bool {
-	if screen.List == nil || screen.Form != nil || c.renderer.blocked(screen) != "" {
+	if c.renderer.blocked(screen) != "" {
+		return false
+	}
+	if table := screen.Table; table != nil && c.renderer.Capabilities[nativeui.CapabilityTable] == nativeui.SupportAvailable {
+		return slices.ContainsFunc(table.Rows, func(row nativeui.TableRow) bool { return !row.Disabled && row.Destination != "" })
+	}
+	if screen.List == nil || screen.Form != nil {
 		return false
 	}
 	for _, row := range screen.List.OrderedRows() {
@@ -492,6 +537,12 @@ func (c *Controller) navigable(screen nativeui.Screen) bool {
 		}
 	}
 	return false
+}
+
+// A table refresh can remove its last navigable row while its editor
+// remains open. Keep both panes until the person leaves the editor.
+func (c *Controller) detailParent(parent nativeui.Screen, detail *session) bool {
+	return c.navigable(parent) || parent.Table != nil && detail.rowID != "" && c.renderer.blocked(parent) == ""
 }
 
 // rowFor is the index of the row on s that opens route, or -1.
@@ -532,7 +583,7 @@ func (c *Controller) OpenRow(level, index int) {
 		return
 	}
 	var rowID string
-	if len(s.screen.List.Sections) != 0 || c.renderer.reorders(s.screen.List) {
+	if len(s.screen.List.Sections) != 0 || c.renderer.reorders(s.screen.List) || s.screen.List.Grid != nil {
 		rowID = row.ID
 	}
 	if c.busy {
@@ -552,7 +603,14 @@ func (c *Controller) OpenRow(level, index int) {
 	if c.renderer.blocked(s.screen) != "" {
 		return
 	}
-	if len(c.stack) == level+2 && c.stack[level+1].row == index {
+	c.openRow(level, s, index, rowID, row.Destination)
+}
+
+// openRow opens destination above level. A list row is found by index and
+// a table row (index -1) by ID.
+func (c *Controller) openRow(level int, s *session, index int, id, destination string) {
+	if above := c.at(level + 1); len(c.stack) == level+2 &&
+		(index >= 0 && above.row == index || index < 0 && above.rowID == id && above.destination == destination) {
 		return // already open
 	}
 	serial := s.serial
@@ -562,9 +620,8 @@ func (c *Controller) OpenRow(level, index int) {
 			return
 		}
 		c.begin("Opening…")
-		c.open(row.Destination, nil, func(fresh *session) {
-			fresh.row, fresh.destination = index, row.Destination
-			fresh.rowID = rowID
+		c.open(destination, nil, func(fresh *session) {
+			fresh.row, fresh.rowID, fresh.destination = index, id, destination
 			c.replaceAbove(level, serial, fresh)
 			c.finish("")
 		}, c.openFailed)
@@ -621,19 +678,30 @@ func (c *Controller) Back() {
 // Close leaves every open form, top first, and calls proceed when the
 // window may close. A person who keeps editing cancels it.
 func (c *Controller) Close(proceed func()) {
+	c.CloseWithCancel(proceed, func() {})
+}
+
+// CloseWithCancel also reports when the close was blocked or declined.
+// Text recognition in progress is cancelled first and the close resumes
+// when it ends.
+func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
-		c.waiting = func() { c.Close(proceed) }
+		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
 		return
 	}
-	if c.filePending || c.servicePending {
+	if c.filePending || c.servicePending || c.asking {
+		cancelled()
 		return
 	}
 	if !c.started {
 		proceed()
 		return
 	}
-	c.leaveFrom(0, proceed, c.changed)
+	c.leaveFrom(0, proceed, func() {
+		c.changed()
+		cancelled()
+	})
 }
 
 // Edit records a change to field key of the form at level. A disabled
@@ -765,11 +833,18 @@ type fileStream func(string, nativeui.FileRequest, func(nativeui.FileResult))
 
 func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 	s := c.at(level)
-	if s == nil || c.busy || c.renderer.blocked(s.screen) != "" {
+	if s == nil || c.busy || c.asking || (c.sheetAt >= 0 && level < c.sheetAt) || c.renderer.blocked(s.screen) != "" {
 		return
 	}
 	if rowID == "" {
-		if !slices.ContainsFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id }) {
+		index := slices.IndexFunc(s.screen.Actions, func(a nativeui.Action) bool { return a.ID == id })
+		if index < 0 {
+			return
+		}
+		if route := s.screen.Actions[index].WindowRoute; route != "" {
+			if surface, ok := c.surface.(WindowSurface); ok && drop == nil {
+				surface.OpenWindow(route)
+			}
 			return
 		}
 	} else if list := s.screen.List; list == nil || len(list.Sections) == 0 || !slices.ContainsFunc(list.OrderedRows(), func(row nativeui.Row) bool {
@@ -792,8 +867,8 @@ func (c *Controller) runAction(s *session, id string, extra map[string]string, d
 		values = make(map[string]string)
 	}
 	maps.Copy(values, extra)
-	if s.screen.List != nil && s.screen.List.Selection != nil {
-		values[s.screen.List.Selection.Key] = encodeSelection(s.picked)
+	if selection := selectionFor(s.screen); selection != nil {
+		values[selection.Key] = encodeSelection(s.picked)
 	}
 	var secure map[string]secureInput
 	if drop == nil {
@@ -1175,7 +1250,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 			// Beside a list, a saved item stays open as the item it now
 			// is, with its row selected. The list is checked once it is
 			// read again: the first item saved gives an empty list a row.
-			if saved := response.Saved; saved != nil && c.sheetAt < 0 && c.stack[target].screen.List != nil {
+			if saved := response.Saved; saved != nil && c.sheetAt < 0 && (c.stack[target].screen.List != nil || c.stack[target].screen.Table != nil) {
 				c.reloadShowing(saved.Route, target)
 				return
 			}
@@ -1211,8 +1286,21 @@ func (c *Controller) reloadShowing(saved string, level int) {
 			// In a list with multiple selection, one picked row is the
 			// row that is open, as picking one opens it. Several picked
 			// rows stay picked.
-			if list := parent.screen.List; list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
+			if list := parent.screen.List; list != nil && list.Selection != nil && fresh.row >= 0 && len(parent.picked) <= 1 {
 				parent.picked = []string{list.OrderedRows()[fresh.row].ID}
+			}
+			if table := parent.screen.Table; table != nil {
+				match := func(row nativeui.TableRow) bool { return !row.Disabled && row.Destination == saved }
+				at := slices.IndexFunc(table.Rows, func(row nativeui.TableRow) bool {
+					return match(row) && slices.Contains(parent.picked, row.ID)
+				})
+				if at < 0 {
+					at = slices.IndexFunc(table.Rows, match)
+				}
+				if at >= 0 {
+					fresh.rowID = table.Rows[at].ID
+					parent.picked = []string{fresh.rowID}
+				}
 			}
 			c.replaceAbove(level, serial, fresh)
 			c.finish(c.status)
@@ -1359,6 +1447,10 @@ func (c *Controller) adopt(old, fresh *session) {
 	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
 		fresh.selectedID = old.selectedID
 	}
+	adoptTable(old, fresh)
+	if fresh.screen.List != nil && fresh.screen.List.Grid != nil && old.screen.List != nil && old.screen.List.Grid != nil {
+		fresh.gridKey, fresh.gridFocus = old.gridKey, old.gridFocus
+	}
 	if list := fresh.screen.List; list != nil && list.Selection != nil && old.screen.List != nil && old.screen.List.Selection != nil {
 		fresh.picked = nil
 		for _, row := range list.OrderedRows() {
@@ -1411,6 +1503,8 @@ func (c *Controller) Select(level int, indexes []int) bool {
 	previous := s.picked
 	s.picked = ids
 	switch {
+	case s.screen.List.Grid != nil:
+		c.changed()
 	// One row opens beside the list. A narrow window or a sheet keeps
 	// the list, so more rows can be picked; Enter or a double-click
 	// opens one.
@@ -1481,7 +1575,7 @@ func (c *Controller) reload(then func()) {
 		// A list is read again with its query and page; its selection
 		// is kept here and carried over.
 		values := old.screen.Values
-		if old.screen.List != nil {
+		if old.screen.List != nil || old.screen.Table != nil {
 			values = queryValues(old.screen, values)
 		}
 		c.open(old.screen.Route, values, func(fresh *session) {
@@ -1694,13 +1788,12 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 		c.serial++
 		c.opened++
 		fresh := &session{instance: reply.Instance, screen: *reply.Screen, media: c.renderer.mapMedia(*reply.Screen), editor: reply.Editor,
-			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, paneSerial: c.serial, listKey: c.serial, row: -1, opened: c.opened}
+			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, paneSerial: c.serial, listKey: c.serial, gridKey: c.serial, row: -1, opened: c.opened}
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
 		}
-		if list := reply.Screen.List; list != nil && list.Selection != nil {
-			fresh.picked = slices.Sorted(slices.Values(list.Selection.Selected))
-		}
+		fresh.picked = initialSelection(*reply.Screen)
+		fresh.tableOrder = initialTableOrder(*reply.Screen)
 		done(fresh)
 	})
 }
@@ -1729,6 +1822,9 @@ func (c *Controller) command(command nativeui.Command, done func(nativeui.Reply,
 		}
 		c.order.Unlock()
 		reply, err := call(c.app, command)
+		if command.Kind == "hello" && err == nil && reply.Error == nil {
+			c.connected = reply.Connection
+		}
 		c.order.Lock()
 		c.serving++
 		c.turn.Broadcast()
