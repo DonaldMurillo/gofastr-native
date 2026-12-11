@@ -1,3 +1,6 @@
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
 public class NfcReaderFixture {
     private static final byte[] RAW_UID = new byte[]{0x04, (byte) 0xA1, (byte) 0xB2, (byte) 0xC3, (byte) 0xD4, (byte) 0xE5, (byte) 0xF6};
     private final GofastrActivity host = new GofastrActivity();
@@ -6,11 +9,22 @@ public class NfcReaderFixture {
     private final Object owner = new Object();
 
     public static void main(String[] args) {
-        new NfcReaderFixture().availabilityAndBounds();
-        new NfcReaderFixture().decodeRecords();
-        new NfcReaderFixture().rejectMalformedAndOversized();
-        new NfcReaderFixture().ioErrorsAndNonNdef();
-        new NfcReaderFixture().lifecycleAndCleanup();
+        switch (args[0]) {
+            case "provider":
+                new NfcReaderFixture().availabilityAndBounds();
+                new NfcReaderFixture().decodeRecords();
+                new NfcReaderFixture().rejectMalformedAndOversized();
+                new NfcReaderFixture().ioErrorsAndNonNdef();
+                break;
+            case "lifecycle":
+                new NfcReaderFixture().lifecycleAndCleanup();
+                break;
+            case "cancel-during-connect":
+                new NfcReaderFixture().cancelDuringConnect();
+                break;
+            default:
+                throw new AssertionError("Unknown NFC test group: " + args[0]);
+        }
     }
 
     private void availabilityAndBounds() {
@@ -124,7 +138,9 @@ public class NfcReaderFixture {
 
         JSONObject outcome = expect("completed");
         require(adapter.disables == 1 && host.main.deadline == null && !host.dialog.showing, "completion did not release reader mode");
-        require(tag.ndef.connects == 1 && tag.ndef.closes == 1, "Ndef connect/close mismatch: " + tag.ndef.connects + "/" + tag.ndef.closes);
+        deliverTag(callback, tag.ndef);
+        require(tag.ndef.connects == 1 && tag.ndef.reads == 1 && tag.ndef.closes == 1, "completed request accessed the tag again");
+        require(host.main.posted.isEmpty(), "completed request posted another outcome");
 
         JSONObject nfc = (JSONObject) outcome.opt("nfc");
         String firstTagId = (String) nfc.opt("tagId");
@@ -283,7 +299,7 @@ public class NfcReaderFixture {
         NfcAdapter.defaultAdapter = adapter;
         NdefMessage valid = new NdefMessage(new NdefRecord[]{textRecord(false, "en", "late".getBytes(StandardCharsets.UTF_8))});
 
-        for (String reason : List.of("timeout", "dialog", "back", "pause", "owner")) {
+        for (String reason : List.of("timeout", "dialog", "back", "pause", "owner", "dispose")) {
             reader.perform(request(), true, owner, outcomes::add);
             int beforeDisables = adapter.disables;
             NfcAdapter.ReaderCallback oldCallback = adapter.callback;
@@ -305,26 +321,70 @@ public class NfcReaderFixture {
                     require(outcomes.isEmpty(), "unrelated owner cancelled NFC read");
                     reader.ownerLost(owner);
                     break;
+                case "dispose":
+                    reader.dispose();
+                    break;
             }
-            expect("cancelled");
+            if (!"dispose".equals(reason)) expect("cancelled");
+            require(outcomes.isEmpty(), reason + " delivered an unexpected outcome");
             require(adapter.disables == beforeDisables + 1 && host.main.deadline == null && !host.dialog.showing,
                     reason + " did not release NFC reader mode");
-            // Late tag discovery after cancellation must not settle anything.
-            oldCallback.onTagDiscovered(new Tag(RAW_UID, new Ndef(valid)));
+
+            reader.perform(request(), true, owner, outcomes::add);
+            Ndef stale = new Ndef(valid);
+            deliverTag(oldCallback, stale);
+            require(stale.connects == 0 && stale.reads == 0, reason + " let a retired callback access the tag");
+            require(host.main.posted.isEmpty(), reason + " let a retired callback post an outcome");
+
+            Ndef current = new Ndef(valid);
+            deliverTag(adapter.callback, current);
             host.main.drainPosts();
-            require(outcomes.isEmpty(), reason + " allowed a late NFC tag");
+            expect("completed");
+            require(current.connects == 1 && current.reads == 1, "replacement request did not read the tag");
         }
 
-        // Destroy/dispose releases reader mode without calling callback.
+        // A callback can arrive while Android is disabling reader mode.
         reader.perform(request(), true, owner, outcomes::add);
-        int beforeDisables = adapter.disables;
-        NfcAdapter.ReaderCallback oldCallback = adapter.callback;
-        reader.dispose();
-        require(adapter.disables == beforeDisables + 1 && host.main.deadline == null && !host.dialog.showing,
-                "dispose did not release NFC reader mode");
-        oldCallback.onTagDiscovered(new Tag(RAW_UID, new Ndef(valid)));
-        host.main.drainPosts();
-        require(outcomes.isEmpty(), "dispose delivered a late callback");
+        Ndef stale = new Ndef(valid);
+        NfcAdapter.ReaderCallback retiring = adapter.callback;
+        adapter.onDisable = () -> deliverTag(retiring, stale);
+        reader.cancel();
+        expect("cancelled");
+        require(stale.connects == 0 && stale.reads == 0, "callback accessed the tag during reader teardown");
+        require(host.main.posted.isEmpty(), "callback posted an outcome during reader teardown");
+    }
+
+    private void cancelDuringConnect() {
+        NfcAdapter adapter = new NfcAdapter();
+        NfcAdapter.defaultAdapter = adapter;
+        reader.perform(request(), true, owner, outcomes::add);
+
+        CompletableFuture<Void> connecting = new CompletableFuture<>();
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        Ndef ndef = new Ndef(null);
+        ndef.onConnect = () -> {
+            connecting.complete(null);
+            waitFor(resume);
+        };
+        NfcAdapter.ReaderCallback callback = adapter.callback;
+        CompletableFuture<Void> delivery = CompletableFuture.runAsync(() -> callback.onTagDiscovered(new Tag(RAW_UID, ndef)));
+        waitFor(connecting);
+        reader.cancel();
+        resume.complete(null);
+        waitFor(delivery);
+
+        expect("cancelled");
+        require(ndef.connects == 1 && ndef.closes == 1, "cancelled connection did not close");
+        require(ndef.reads == 0, "callback read NDEF after cancellation during connect");
+        require(host.main.posted.isEmpty(), "callback posted an outcome after cancellation during connect");
+    }
+
+    private static void deliverTag(NfcAdapter.ReaderCallback callback, Ndef ndef) {
+        waitFor(CompletableFuture.runAsync(() -> callback.onTagDiscovered(new Tag(RAW_UID, ndef))));
+    }
+
+    private static void waitFor(CompletableFuture<Void> event) {
+        event.orTimeout(5, TimeUnit.SECONDS).join();
     }
 
     private static JSONObject request() {
@@ -412,6 +472,7 @@ final class NfcAdapter {
     boolean enabled = true;
     int enables, disables, flags;
     ReaderCallback callback;
+    Runnable onDisable;
 
     interface ReaderCallback {
         void onTagDiscovered(Tag tag);
@@ -426,6 +487,7 @@ final class NfcAdapter {
     }
     void disableReaderMode(GofastrActivity host) {
         this.disables++;
+        if (onDisable != null) onDisable.run();
     }
 }
 
@@ -440,14 +502,17 @@ final class Ndef {
     final NdefMessage message;
     IOException readError;
     FormatException formatError;
-    int connects, closes;
+    int connects, reads, closes;
+    Runnable onConnect;
     Ndef(NdefMessage message) { this.message = message; }
     static Ndef get(Tag tag) { return tag.ndef; }
     void connect() throws IOException {
         connects++;
+        if (onConnect != null) onConnect.run();
         if (readError != null) throw readError;
     }
     NdefMessage getNdefMessage() throws IOException, FormatException {
+        reads++;
         if (formatError != null) throw formatError;
         return message;
     }

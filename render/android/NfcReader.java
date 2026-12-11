@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -168,24 +168,27 @@ final class NfcReader {
     }
 
     private void handleTag(ReadTask task, Tag tag) {
-        if (!task.claimed.compareAndSet(false, true)) return;
+        if (!task.state.compareAndSet(ReadState.WAITING, ReadState.READING)) return;
         JSONObject outcome = readTag(task, tag);
-        host.main.post(() -> finish(task, outcome));
+        if (outcome != null && !task.retired()) host.main.post(() -> finish(task, outcome));
     }
 
     private JSONObject readTag(ReadTask task, Tag tag) {
         if (tag == null) return Services.outcome("failed", "No NFC tag was detected.");
         Ndef ndef = Ndef.get(tag);
         if (ndef == null) return Services.outcome("failed", "The tag does not support NDEF.");
+        if (task.retired()) return null;
         NdefMessage message;
         try {
             ndef.connect();
+            if (task.retired()) return null;
             message = ndef.getNdefMessage();
         } catch (IOException | FormatException | RuntimeException error) {
             return Services.outcome("failed", "Could not read NDEF data from the NFC tag.");
         } finally {
             try { ndef.close(); } catch (IOException | RuntimeException ignored) {}
         }
+        if (task.retired()) return null;
         try {
             JSONArray decoded = decodeMessage(message, task.maxRecords, task.maxRecordBytes);
             String id = opaqueTagId(tag.getId());
@@ -392,6 +395,8 @@ final class NfcReader {
     }
 
     private void release(ReadTask task) {
+        // Reader callbacks can outlive reader mode.
+        task.state.set(ReadState.RETIRED);
         active = null;
         if (task.deadline != null) host.main.removeCallbacks(task.deadline);
         disableReader(task);
@@ -442,6 +447,8 @@ final class NfcReader {
         }
     }
 
+    private enum ReadState { WAITING, READING, RETIRED }
+
     private static final class ReadTask {
         final NfcAdapter adapter;
         final Object owner;
@@ -449,10 +456,12 @@ final class NfcReader {
         final int timeoutMillis;
         final int maxRecords;
         final int maxRecordBytes;
-        final AtomicBoolean claimed = new AtomicBoolean(false);
+        final AtomicReference<ReadState> state = new AtomicReference<>(ReadState.WAITING);
         boolean readerActive;
         AlertDialog dialog;
         Runnable deadline;
+
+        boolean retired() { return state.get() == ReadState.RETIRED; }
 
         ReadTask(JSONObject request, NfcAdapter adapter, Object owner, Consumer<JSONObject> callback) {
             this.adapter = adapter;

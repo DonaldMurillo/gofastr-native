@@ -424,5 +424,10 @@ func TestAndroidNFCProvider(t *testing.T) {
 	if !ok {
 		t.Fatal("missing NfcReader adapter")
 	}
-	runAndroidJavaFixture(t, "NfcReaderFixture", imports.String()+string(fixture)+"\nfinal class NfcReader"+body)
+	source := imports.String() + string(fixture) + "\nfinal class NfcReader" + body
+	for _, group := range []string{"provider", "lifecycle", "cancel-during-connect"} {
+		t.Run(group, func(t *testing.T) {
+			runAndroidJavaFixture(t, "NfcReaderFixture", source, group)
+		})
+	}
 }
