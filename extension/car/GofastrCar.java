@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,8 @@ public final class GofastrCar implements Extensions.ServiceFactory {
             "id", "label", "primary"));
 
     private static final Object SHARED_LOCK = new Object();
+    private static final Set<CarTemplatePolicy.HostBridge> RELEASING_BRIDGES =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     private static CarTemplatePolicy sharedPolicy = new CarTemplatePolicy(null);
 
     private final Supplier<CarTemplatePolicy> policy;
@@ -72,22 +75,26 @@ public final class GofastrCar implements Extensions.ServiceFactory {
     /**
      * Installs the bridge and returns a session factory bound to this installation.
      * Call it once per host session, when wiring that session's callbacks.
+     * A bridge can be reused after its previous teardown returns.
      */
     public static Supplier<CarTemplatePolicy.Session> installHostBridge(CarHostBridge bridge) {
         CarTemplatePolicy previous;
         CarTemplatePolicy installed;
         boolean releasePrevious;
         synchronized (SHARED_LOCK) {
+            if (RELEASING_BRIDGES.contains(bridge)) {
+                throw new IllegalStateException("The host bridge is still being released.");
+            }
             previous = sharedPolicy;
             if (!previous.isDisposed() && previous.bridge() == bridge) {
                 return previous::newSession;
             }
             installed = new CarTemplatePolicy(bridge);
-            releasePrevious = previous.dispose();
+            releasePrevious = beginSharedRelease(previous);
             sharedPolicy = installed;
         }
         if (releasePrevious) {
-            previous.releaseBridge();
+            finishSharedRelease(previous);
         }
         return installed::newSession;
     }
@@ -99,7 +106,34 @@ public final class GofastrCar implements Extensions.ServiceFactory {
 
     /** Tears down the shared policy and resets session, stack, and inbox state. */
     public static void teardown() {
-        sharedPolicy().teardown();
+        CarTemplatePolicy previous;
+        synchronized (SHARED_LOCK) {
+            previous = sharedPolicy;
+            if (!beginSharedRelease(previous)) {
+                return;
+            }
+        }
+        finishSharedRelease(previous);
+    }
+
+    private static boolean beginSharedRelease(CarTemplatePolicy previous) {
+        if (!previous.dispose()) {
+            return false;
+        }
+        if (previous.bridge() != null) {
+            RELEASING_BRIDGES.add(previous.bridge());
+        }
+        return true;
+    }
+
+    private static void finishSharedRelease(CarTemplatePolicy previous) {
+        try {
+            previous.releaseBridge();
+        } finally {
+            synchronized (SHARED_LOCK) {
+                RELEASING_BRIDGES.remove(previous.bridge());
+            }
+        }
     }
 
     @Override
