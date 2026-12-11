@@ -1,5 +1,49 @@
 package macos
 
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
+)
+
+func TestAppKitPrintBoundsMatchGoPolicy(t *testing.T) {
+	source, err := Sources.ReadFile("GofastrMacPrint.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parseSwiftInt := func(name string) int {
+		t.Helper()
+		re := regexp.MustCompile(`static\s+let\s+` + regexp.QuoteMeta(name) + `\s*=\s*([^\r\n/]+)`)
+		match := re.FindSubmatch(source)
+		if len(match) != 2 {
+			t.Fatalf("GofastrMacPrint.swift missing %s declaration", name)
+		}
+		expr := regexp.MustCompile(`\s+`).ReplaceAllString(string(match[1]), "")
+		if shift := regexp.MustCompile(`^(\d+)<<(\d+)$`).FindStringSubmatch(expr); len(shift) == 3 {
+			base, err1 := strconv.Atoi(shift[1])
+			exp, err2 := strconv.Atoi(shift[2])
+			if err1 == nil && err2 == nil {
+				return base << exp
+			}
+		}
+		val, err := strconv.Atoi(expr)
+		if err != nil {
+			t.Fatalf("could not parse Swift %s expression %q: %v", name, expr, err)
+		}
+		return val
+	}
+	if got := parseSwiftInt("maxPages"); got != winhost.PrintPageLimit {
+		t.Fatalf("MacPrintRequest.maxPages = %d, want shared Go PrintPageLimit %d", got, winhost.PrintPageLimit)
+	}
+	if got := parseSwiftInt("maxBytes"); got != files.MaxBytes {
+		t.Fatalf("MacPrintRequest.maxBytes = %d, want shared Go files.MaxBytes %d (%s)", got, files.MaxBytes, fmt.Sprintf("1 << 20"))
+	}
+}
+
 // Drive real PDFKit document parsing, NSPrintOperation construction, and
 // AppKit window/sheet print wiring with a controlled modal presentation seam.
 const printChecks = `
