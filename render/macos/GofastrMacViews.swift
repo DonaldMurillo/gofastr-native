@@ -375,7 +375,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func showMessage(_ text: String) { form?.setStatus(text, note: nil, emphasized: true) }
     func showErrors(_ errors: [String: String]) { form?.setErrors(errors) }
     func setValues(_ values: [String: String]) { form?.setValues(values) }
-    func currentFormValues() -> [String: String]? { form?.currentValues() }
+    func takeLiveFormTextEdits() -> [String: String]? { form?.takeLiveTextEdits() }
 
     // MARK: Table
 

@@ -19,10 +19,12 @@ This repository holds two Go modules, tagged separately:
   `disabled` and capped at 32 entries), and **Close**. Screen actions are
   disabled and refused while busy or while a sheet or modal alert owns the
   window, re-validate route, pane identity and eligibility before dispatch, and
-  read live form controls so unsaved edits are preserved. **Close** routes
-  through the normal window close flow so unsaved-draft prompts are always
-  honored, and the status item is removed cleanly on window close, stop and
-  teardown. See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
+  reconcile live text edits while preserving untouched and disabled field
+  values. **Close** uses the same reconciliation and follows the normal
+  unsaved-draft prompts. Stop disables menu dispatch immediately and removes
+  the status item on the main thread, including when called from a worker.
+  Window close and teardown also remove the item.
+  See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

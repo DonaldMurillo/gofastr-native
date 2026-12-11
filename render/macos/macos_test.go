@@ -21,6 +21,19 @@ func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
 
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] != "renderer" {
+    _ = NSApplication.shared
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    switch CommandLine.arguments[1] {
+    case "status-action": try checkStatusItemMenuSyncAndGating(in: dir)
+    case "status-close": try checkStatusItemCloseGuardsDrafts(in: dir)
+    case "status-stop": try checkStatusItemLifecycle(in: dir)
+    default: expect(false, "unknown renderer check")
+    }
+    print("ok")
+    exit(0)
+}
+
 func response(_ json: String) throws -> MacResponse {
     try decodeReply(#"{"version":1,"response":"# + json + "}").response!
 }
@@ -209,7 +222,8 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
-try checkStatusItem(in: filesTemp)
+try checkStatusItemProjection()
+try checkStatusItemDynamicReplaceAndStale(in: filesTemp)
 print("ok")
 `
 
@@ -248,9 +262,13 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	for _, check := range []string{"renderer", "status-action", "status-close", "status-stop"} {
+		t.Run(check, func(t *testing.T) {
+			out, err := exec.CommandContext(ctx, exe, check, t.TempDir()).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "ok" {
+				t.Fatalf("check: %v\n%s", err, out)
+			}
+		})
 	}
 }
 

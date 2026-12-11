@@ -1478,11 +1478,12 @@ when declared, otherwise `Screen.Actions` with primary actions first, honoring
 `disabled` and capped at 32 entries), and **Close**. Screen actions disable and
 refuse dispatch while busy or while a sheet or modal alert owns the window,
 re-validate screen route, pane identity and eligibility before activation and
-dispatch, and read live form control values before dispatch so unsaved edits
-are preserved. **Show** restores miniaturized or hidden windows and focuses the
-active sheet or modal window. **Close** routes through the window's normal
-close flow so unsaved-draft leave prompts are honored, and the status item is
-removed on window close, stop and teardown.
+dispatch, and reconcile in-progress text edits. **Show** restores miniaturized
+or hidden windows and focuses the active sheet or modal window. **Close**
+reconciles the same edits and follows the window's normal unsaved-draft
+prompts. Both paths preserve untouched and disabled fields' wire values.
+Stop disables menu dispatch immediately and removes the item on the main
+thread. Window close and teardown also remove the item.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1627,10 +1628,13 @@ accessibility-label setup, blank/control-character rejection, clean removal on
 stop, window close and `deinit`, menu synchronization across navigation and
 screen replacement, `NotificationAreaMenu` and `Screen.Actions` projection
 (primary ordering, `disabled`, invalid labels and the 32-entry cap), window
-restore and active-sheet focus, live form-control draft preservation on
-dispatch, busy, sheet and modal-alert gating, stale-click rejection across
-route changes and transient busy states while a menu is open, and **Close**
-routing through main-window and sheet unsaved-draft leave prompts.
+restore and active-sheet focus, busy, sheet and modal-alert gating, and
+stale-click rejection across route changes and transient busy states while
+a menu is open. It checked that status actions and **Close** collect live
+text edits and preserve empty enabled and disabled toggles. **Close** skips
+draft prompts on a clean form and follows the main-window and sheet prompts
+for unsaved drafts. It also checked that a worker can stop the backend while
+the main thread waits, with menu clicks refused before AppKit cleanup runs.
 NOT RUN for the menu-bar item: interactive macOS menu-bar UI runs against the
 live system status bar, VoiceOver checks, and Intel Mac runtime checks.
 
