@@ -238,8 +238,9 @@ visible to start an operation.
 
 Clipboard operations use the system pasteboard's `public.utf8-plain-text`
 representation. Reads require an original plain-text representation and
-reject missing, system-translated, oversized, NUL-containing or invalid UTF-8
-text without returning a payload. Reads cancel if focus is lost before
+reject missing, unfulfilled promised, system-translated, oversized,
+NUL-containing or invalid UTF-8 text without returning a payload.
+Reads cancel if focus is lost before
 delivery. Writes validate up to 64 KiB of UTF-8 without NUL and publish that
 type regardless of text prefixes. An empty write clears the pasteboard.
 

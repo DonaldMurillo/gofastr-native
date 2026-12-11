@@ -16,6 +16,8 @@ const (
 	darwinPasteboardTextType = "public.utf8-plain-text"
 	// kPasteboardFlavorSystemTranslated marks representations supplied by macOS.
 	pasteboardSystemTranslated = 1 << 8
+	// kPasteboardFlavorPromised marks data the clipboard owner still has to supply.
+	pasteboardPromised = 1 << 9
 )
 
 var (
@@ -92,39 +94,43 @@ func (name darwinPasteboard) withBoard(ctx context.Context, use func(darwinPaste
 func (name darwinPasteboard) readText(ctx context.Context) ([]byte, error) {
 	var result []byte
 	err := name.withBoard(ctx, func(api darwinPasteboardAPI, board uintptr) error {
-		var count int
-		if api.count(board, &count) != 0 {
-			return errors.New("could not enumerate the pasteboard")
-		}
-		plainText := axString(darwinPasteboardTextType)
-		for index := 1; index <= count; index++ {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			var item uintptr
-			var flags uint32
-			// AppKit can synthesize plain text from an RTF item, even when
-			// the caller asks for text data directly. Require its own flavor.
-			if api.item(board, index, &item) != 0 ||
-				api.flags(board, item, plainText, &flags) != 0 || flags&pasteboardSystemTranslated != 0 {
-				continue
-			}
-			var data objc.ID
-			if api.copyData(board, item, plainText, &data) != 0 || data == 0 {
-				return errors.New("could not read plain text from the pasteboard")
-			}
-			defer api.release(uintptr(data))
-			size := objc.Send[uint](data, selDataLength)
-			if size > sharing.MaxTextBytes {
-				return errMacClipboardTooLarge
-			}
-			// Copy before releasing the CFData so the result owns its bytes.
-			result = append([]byte(nil), unsafe.Slice(objc.Send[*byte](data, selDataBytes), size)...)
-			return nil
-		}
-		return errors.New("pasteboard has no plain text")
+		var err error
+		result, err = readDarwinPasteboardText(ctx, api, board, axString(darwinPasteboardTextType))
+		return err
 	})
 	return result, err
+}
+
+func readDarwinPasteboardText(ctx context.Context, api darwinPasteboardAPI, board uintptr, plainText objc.ID) ([]byte, error) {
+	var count int
+	if api.count(board, &count) != 0 {
+		return nil, errors.New("could not enumerate the pasteboard")
+	}
+	for index := 1; index <= count; index++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var item uintptr
+		var flags uint32
+		// Require original text whose bytes are already available. Requesting
+		// promised data can block on another process inside the Pasteboard API.
+		if api.item(board, index, &item) != 0 ||
+			api.flags(board, item, plainText, &flags) != 0 || flags&(pasteboardSystemTranslated|pasteboardPromised) != 0 {
+			continue
+		}
+		var data objc.ID
+		if api.copyData(board, item, plainText, &data) != 0 || data == 0 {
+			return nil, errors.New("could not read plain text from the pasteboard")
+		}
+		defer api.release(uintptr(data))
+		size := objc.Send[uint](data, selDataLength)
+		if size > sharing.MaxTextBytes {
+			return nil, errMacClipboardTooLarge
+		}
+		// Copy before releasing the CFData so the result owns its bytes.
+		return append([]byte(nil), unsafe.Slice(objc.Send[*byte](data, selDataBytes), size)...), nil
+	}
+	return nil, errors.New("pasteboard has no available original plain text")
 }
 
 func (name darwinPasteboard) writeText(ctx context.Context, text string) error {
