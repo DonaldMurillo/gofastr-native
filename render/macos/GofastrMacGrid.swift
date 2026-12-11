@@ -16,10 +16,15 @@ enum MacGridMetrics {
     static let maxColumns = 6
     static let minTileWidth: CGFloat = 144
     static let tileHeight: CGFloat = 88
-    static let tileHeightWithActions: CGFloat = 116
     static let spacing: CGFloat = 10
     static let horizontalInset: CGFloat = 20
     static let verticalInset: CGFloat = 6
+}
+
+struct MacGridState {
+    var selectedIDs: [String]
+    var focusedTileID: String?
+    var restoreKeyboardFocus = false
 }
 
 enum MacGridDirection: Equatable {
@@ -182,15 +187,12 @@ final class MacGridTileView: NSView {
     var onToggleSelect: (() -> Void)?
     var onActivate: (() -> Void)?
     var onMove: ((MacGridDirection) -> Void)?
-    var onAction: ((String) -> Void)?
 
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let badgeLabel = NSTextField(labelWithString: "")
     private let checkView = NSImageView()
     private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
-    private let actionBar = NSStackView()
-    private var actionButtons: [NSButton] = []
 
     init(tileID: String, row: MacRow) {
         self.tileID = tileID
@@ -239,12 +241,7 @@ final class MacGridTileView: NSView {
         topRow.spacing = 6
         topRow.setAccessibilityElement(false)
 
-        actionBar.orientation = .horizontal
-        actionBar.alignment = .centerY
-        actionBar.spacing = 6
-        actionBar.isHidden = true
-
-        let content = NSStackView(views: [topRow, subtitleLabel, actionBar])
+        let content = NSStackView(views: [topRow, subtitleLabel])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 4
@@ -270,7 +267,6 @@ final class MacGridTileView: NSView {
     var titleText: String { titleLabel.stringValue }
     var subtitleText: String { subtitleLabel.stringValue }
     var badgeText: String { badgeLabel.stringValue }
-    var inlineActionButtons: [NSButton] { actionButtons }
 
     func configure(row: MacRow, selectable: Bool, selected: Bool, focused: Bool) {
         self.row = row
@@ -303,7 +299,6 @@ final class MacGridTileView: NSView {
             checkView.isHidden = true
         }
 
-        rebuildActionButtons(row.rowActions)
         updateAppearance()
         updateAccessibility()
     }
@@ -322,34 +317,6 @@ final class MacGridTileView: NSView {
         }
         updateAppearance()
         updateAccessibility()
-    }
-
-    private func rebuildActionButtons(_ actions: [MacRowAction]) {
-        for view in actionBar.arrangedSubviews { view.removeFromSuperview() }
-        actionButtons = []
-        guard !actions.isEmpty else {
-            actionBar.isHidden = true
-            return
-        }
-        actionBar.isHidden = false
-        for action in actions {
-            let button = NSButton(title: action.label, target: self, action: #selector(actionButtonClicked(_:)))
-            button.identifier = NSUserInterfaceItemIdentifier(action.id)
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.isEnabled = !isDisabled
-            if action.role == "destructive" {
-                button.contentTintColor = .systemRed
-            }
-            button.setAccessibilityLabel("\(action.label), \(row.title)")
-            actionBar.addArrangedSubview(button)
-            actionButtons.append(button)
-        }
-    }
-
-    @objc private func actionButtonClicked(_ sender: NSButton) {
-        guard !isDisabled, canInteract?() != false, let id = sender.identifier?.rawValue else { return }
-        onAction?(id)
     }
 
     private func updateAppearance() {
@@ -386,7 +353,7 @@ final class MacGridTileView: NSView {
         setAccessibilityHelp(access.help)
         setAccessibilityEnabled(!isDisabled)
         setAccessibilityValue(isSelectable ? NSNumber(value: isSelected ? 1 : 0) : nil)
-        setAccessibilityChildren(actionButtons.isEmpty ? [] : actionButtons)
+        setAccessibilityChildren([])
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -469,7 +436,7 @@ final class MacGridView: NSView, NSMenuDelegate {
     var canInteract: (() -> Bool)?
     var onOpen: ((MacRow) -> Void)?
     var onSelectionChange: (([MacRow]) -> Void)?
-    var onRowAction: ((MacRow, MacRowAction) -> Void)?
+    var onFocusChange: ((String) -> Void)?
 
     private let scrollView = NSScrollView()
     private let documentView = MacGridDocumentView()
@@ -540,24 +507,29 @@ final class MacGridView: NSView, NSMenuDelegate {
         documentView.frame = .zero
     }
 
-    func configure(list: MacList, grid: MacGridLayout, keepState: Bool) {
-        let hadWindowFocus: Bool = {
-            guard let responder = window?.firstResponder as? NSView else { return false }
-            return responder.isDescendant(of: self)
-        }()
+    var hasKeyboardFocus: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: self)
+    }
+
+    func configure(list: MacList, grid: MacGridLayout, state: MacGridState?) {
+        let shouldFocus = state?.restoreKeyboardFocus == true || hasKeyboardFocus
 
         requestedColumns = grid.clampedColumns
         selectionSpec = list.selection
         rows = Array(list.rows.prefix(MacGridMetrics.maxTiles))
         tileIDs = rows.enumerated().map { macGridTileID($0.element, index: $0.offset) }
 
-        let maximum = (list.selection?.maximum ?? 0) > 0 ? list.selection!.maximum! : 200
-        let candidateSelection = keepState ? selectedIDs : (list.selection?.selected ?? [])
-        selectedIDs = macGridPruneSelection(candidateSelection, in: rows, maximum: maximum)
+        if let selectionSpec {
+            let candidateSelection = state?.selectedIDs ?? selectionSpec.selected ?? []
+            selectedIDs = macGridPruneSelection(candidateSelection, in: rows, maximum: selectionSpec.maximum ?? 0)
+        } else {
+            selectedIDs = []
+        }
 
         // Restore focus by stable tile ID if the tile still exists and is enabled.
         let preservedFocus: String?
-        if keepState, let existing = focusedTileID,
+        if let existing = state?.focusedTileID,
            let idx = tileIDs.firstIndex(of: existing), rows[idx].disabled != true {
             preservedFocus = existing
         } else if let firstSelected = selectedIDs.first,
@@ -600,7 +572,7 @@ final class MacGridView: NSView, NSMenuDelegate {
 
         reflow()
 
-        if hadWindowFocus, let id = focusedTileID, let tile = tilesByID[id],
+        if shouldFocus, let id = focusedTileID, let tile = tilesByID[id],
            window?.firstResponder !== tile {
             window?.makeFirstResponder(tile)
             documentView.scrollToVisible(tile.frame)
@@ -614,7 +586,6 @@ final class MacGridView: NSView, NSMenuDelegate {
         tile.onToggleSelect = { [weak self] in _ = self?.toggleSelection(tileID: tileID) }
         tile.onActivate = { [weak self] in _ = self?.activateTile(id: tileID) }
         tile.onMove = { [weak self] direction in _ = self?.moveFocus(direction) }
-        tile.onAction = { [weak self] actionID in _ = self?.triggerRowAction(tileID: tileID, actionID: actionID) }
         let menu = NSMenu()
         menu.delegate = self
         tile.menu = menu
@@ -714,22 +685,12 @@ final class MacGridView: NSView, NSMenuDelegate {
         return true
     }
 
-    @discardableResult
-    func triggerRowAction(tileID: String, actionID: String) -> Bool {
-        guard canInteract?() != false,
-              let index = tileIDs.firstIndex(of: tileID),
-              rows[index].disabled != true,
-              let action = rows[index].rowActions.first(where: { $0.id == actionID }) else { return false }
-        recordFocus(tileID)
-        onRowAction?(rows[index], action)
-        return true
-    }
-
     private func recordFocus(_ id: String) {
         focusedTileID = id
         for tile in tiles {
             tile.setFocused(tile.tileID == id)
         }
+        onFocusChange?(id)
     }
 
     // MARK: Layout & Reflow
@@ -749,8 +710,7 @@ final class MacGridView: NSView, NSMenuDelegate {
         let columns = macGridColumns(availableWidth: availableWidth, requestedColumns: requestedColumns)
         currentColumns = columns
 
-        let hasAnyActions = rows.contains { !$0.rowActions.isEmpty }
-        let tileHeight = hasAnyActions ? MacGridMetrics.tileHeightWithActions : MacGridMetrics.tileHeight
+        let tileHeight = MacGridMetrics.tileHeight
 
         for (index, tile) in tiles.enumerated() {
             tile.frame = macGridTileFrame(
@@ -774,33 +734,14 @@ final class MacGridView: NSView, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard canInteract?() != false else { return }
-        let tile = tiles.first { $0.menu === menu }
-        guard let tile, let index = tileIDs.firstIndex(of: tile.tileID),
-              rows[index].disabled != true else { return }
-        let row = rows[index]
-        let id = tile.tileID
-        if row.opens {
-            let openItem = menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "")
-            openItem.representedObject = id
-            if !row.rowActions.isEmpty { menu.addItem(.separator()) }
-        }
-        for action in row.rowActions {
-            let item = menu.addItem(withTitle: action.label, action: #selector(menuAction(_:)), keyEquivalent: "")
-            item.representedObject = [id, action.id]
-            if action.role == "destructive" {
-                item.attributedTitle = NSAttributedString(string: action.label, attributes: [.foregroundColor: NSColor.systemRed])
-            }
-        }
-        for item in menu.items { item.target = self }
+        guard let tile = tiles.first(where: { $0.menu === menu }), tile.row.opens else { return }
+        let openItem = menu.addItem(withTitle: "Open", action: #selector(menuOpen(_:)), keyEquivalent: "")
+        openItem.representedObject = tile.tileID
+        openItem.target = self
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         _ = activateTile(id: id)
-    }
-
-    @objc private func menuAction(_ sender: NSMenuItem) {
-        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
-        _ = triggerRowAction(tileID: pair[0], actionID: pair[1])
     }
 }
