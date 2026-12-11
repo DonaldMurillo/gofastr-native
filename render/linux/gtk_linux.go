@@ -277,8 +277,8 @@ var (
 	gSimpleActionGroupNew            func() uintptr
 	gtkWidgetInsertActionGroup       func(widget uintptr, name string, group uintptr)
 
-	// File dialogs and filters: GtkFileDialog (GTK 4.10+, portal-capable)
-	// with fallback to GtkFileChooserNative (GTK 4.0-4.8).
+	// File dialogs and filters. On supported GTK versions, use
+	// GtkFileChooserNative when the GtkFileDialog symbols are missing.
 	gCancellableNew               func() uintptr
 	gCancellableCancel            func(cancellable uintptr)
 	gFileGetPath                  func(file uintptr) unsafe.Pointer
