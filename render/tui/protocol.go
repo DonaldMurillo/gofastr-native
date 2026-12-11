@@ -30,7 +30,8 @@ var minimalCapabilities = map[nativeui.Capability]nativeui.Support{
 // protocolBridge wraps App.Command and App.Stop to provide legacy hello
 // downgrade, negotiated contract tracking, and clean connection disconnect.
 type protocolBridge struct {
-	raw App
+	raw             App
+	restoreTerminal func()
 
 	mu           sync.Mutex
 	connection   string
@@ -327,6 +328,14 @@ func (b *protocolBridge) Disconnect() error {
 }
 
 func (b *protocolBridge) stop() (err error) {
-	defer func() { err = errors.Join(err, b.raw.Stop()) }()
-	return b.Disconnect()
+	disconnectReturned := false
+	defer func() {
+		if !disconnectReturned && b.restoreTerminal != nil {
+			b.restoreTerminal()
+		}
+		err = errors.Join(err, b.raw.Stop())
+	}()
+	err = b.Disconnect()
+	disconnectReturned = true
+	return err
 }
