@@ -241,7 +241,12 @@ public class Uri {
     public final String raw;
     private final java.net.URI parsed;
     public Uri(String raw) { this.raw = raw; this.parsed = java.net.URI.create(raw); }
+    public static Uri withAppendedPath(Uri base, String path) { return new Uri(base.raw + "/" + path); }
     public String getScheme() { return parsed.getScheme(); }
+    public String getEncodedAuthority() { return parsed.getRawAuthority(); }
+    public String getEncodedPath() { return parsed.getRawPath(); }
+    public String getEncodedQuery() { return parsed.getRawQuery(); }
+    public String getEncodedFragment() { return parsed.getRawFragment(); }
     public List<String> getPathSegments() { return List.of(parsed.getPath().substring(1).split("/")); }
     public String getLastPathSegment() { List<String> s = getPathSegments(); return s.get(s.size() - 1); }
     @Override public boolean equals(Object o) { return o instanceof Uri && raw.equals(((Uri) o).raw); }
@@ -261,17 +266,29 @@ public class Intent {
     public final String action;
     public final Uri data;
     public String type;
+    public String packageName, className;
     public final Map<String, Object> extras = new HashMap<>();
     public Intent(String action) { this(action, null); }
     public Intent(String action, Uri data) { this.action = action; this.data = data; }
     public Intent setType(String type) { this.type = type; return this; }
+    public Intent setClassName(String pkg, String cls) { packageName = pkg; className = cls; return this; }
     public Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
     public Intent putStringArrayListExtra(String key, ArrayList<String> list) { return putExtra(key, list); }
     public Object resolveActivity(PackageManager pm) { return pm.resolveActivity(this, PackageManager.MATCH_DEFAULT_ONLY); }
     public Uri getData() { return data; }
 }`,
+		"android/content/pm/ResolveInfo.java": `package android.content.pm;
+public class ResolveInfo {
+    public static class ActivityInfo {
+        public String packageName, name;
+        public boolean exported = true;
+    }
+    public final ActivityInfo activityInfo = new ActivityInfo();
+    public ResolveInfo(String pkg, String cls) { activityInfo.packageName = pkg; activityInfo.name = cls; }
+}`,
 		"android/content/pm/PackageManager.java": `package android.content.pm;
 import android.content.Intent;
+import android.provider.ContactsContract;
 import java.util.*;
 public class PackageManager {
     public static final int MATCH_DEFAULT_ONLY = 1;
@@ -281,6 +298,7 @@ public class PackageManager {
     public boolean session;
     public boolean hasContactsProvider;
     public boolean revokedByPolicy;
+    public boolean untrustedContactPicker;
     public final Set<Object> activities = new HashSet<>();
     public int resolveProviderCalls;
     public Object resolveContentProvider(String authority, int flags) {
@@ -296,22 +314,39 @@ public class PackageManager {
         }
         return activities.contains(intent.data == null ? intent.type : intent.data) ? this : null;
     }
+    public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+        if (!ContactsContract.Contacts.CONTENT_URI.equals(intent.data) || !activities.contains(intent.data)) {
+            return List.of();
+        }
+        List<ResolveInfo> matches = new ArrayList<>();
+        if ((flags & MATCH_SYSTEM_ONLY) == 0) matches.add(new ResolveInfo("third.party", "ThirdPartyPicker"));
+        matches.add(new ResolveInfo("android", "ForwardIntentToManagedProfile"));
+        if (!untrustedContactPicker) matches.add(new ResolveInfo("system.contacts", "SystemPicker"));
+        return matches;
+    }
 }`,
 		"android/database/Cursor.java": `package android.database;
 import java.util.*;
 public class Cursor implements AutoCloseable {
+    public static final int FIELD_TYPE_INTEGER = 1;
     public final List<Map<String, Object>> rows;
     public final List<String> columns;
     public boolean closed;
+    public int rowsVisited;
     int index = -1;
     public Cursor(List<Map<String, Object>> rows, List<String> columns) {
         this.rows = rows;
         this.columns = columns;
     }
-    public boolean moveToNext() { return ++index < rows.size(); }
+    public boolean moveToNext() {
+        if (++index >= rows.size()) return false;
+        rowsVisited++;
+        return true;
+    }
     public String[] getColumnNames() { return columns.toArray(new String[0]); }
     private Object get(int column) { return rows.get(index).get(columns.get(column)); }
     public boolean isNull(int column) { return get(column) == null; }
+    public int getType(int column) { return get(column) instanceof Number ? FIELD_TYPE_INTEGER : 0; }
     public String getString(int column) { Object v = get(column); return v == null ? null : v.toString(); }
     public int getInt(int column) { return ((Number) get(column)).intValue(); }
     public long getLong(int column) { return ((Number) get(column)).longValue(); }
@@ -443,6 +478,11 @@ public final class ContactsContract {
     public static final String AUTHORITY = "com.android.contacts";
     public static final class Contacts {
         public static final Uri CONTENT_URI = new Uri("content://com.android.contacts/contacts");
+        public static final Uri CONTENT_LOOKUP_URI = Uri.withAppendedPath(CONTENT_URI, "lookup");
+        public static Uri getLookupUri(long id, String key) {
+            return Uri.withAppendedPath(Uri.withAppendedPath(CONTENT_LOOKUP_URI, key), Long.toString(id));
+        }
+        public static boolean isEnterpriseContactId(long id) { return id >= 1_000_000_000; }
         public static final String _ID = "_id";
         public static final String LOOKUP_KEY = "lookup";
         public static final String DISPLAY_NAME_PRIMARY = "display_name";
@@ -561,6 +601,50 @@ public class JSONArray {
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("javac expanded contacts checks: %v\n%s", err, output)
 	}
+	for _, tc := range []struct {
+		name   string
+		status nativeui.EffectStatus
+		count  int
+	}{
+		{name: "untrusted-picker", status: nativeui.EffectUnsupported},
+		{name: "invalid-picker-result", status: nativeui.EffectFailed},
+		{name: "stale-selection", status: nativeui.EffectCompleted, count: 1},
+		{name: "candidate-scan-limit", status: nativeui.EffectCompleted, count: contacts.MaxContacts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output, err := exec.Command(java, "-Dfile.encoding=UTF-8", "-cp", classes,
+				"dev.gofastr.nativeui.ContactsExpandedCheck", tc.name).CombinedOutput()
+			if err != nil {
+				t.Fatalf("expanded contacts %s: %v\n%s", tc.name, err, output)
+			}
+			var result nativeui.ServiceResult
+			if err := json.Unmarshal(output, &result); err != nil {
+				t.Fatalf("decode %s outcome: %v\n%s", tc.name, err, output)
+			}
+			if result.Status != tc.status {
+				t.Fatalf("status = %q, want %q", result.Status, tc.status)
+			}
+			if tc.count == 0 {
+				if result.Contacts != nil || result.Message == "" {
+					t.Fatal("rejected selection must carry only a status and message")
+				}
+				return
+			}
+			request := contacts.Request{Multiple: true, Fields: []contacts.Field{contacts.Phone}}
+			if err := request.Accept(result.Contacts); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(result.Contacts.Contacts); got != tc.count {
+				t.Fatalf("contact count = %d, want %d", got, tc.count)
+			}
+			if tc.name == "stale-selection" {
+				contact := result.Contacts.Contacts[0]
+				if contact.GivenName != "Current name" || len(contact.Phones) != 1 || contact.Phones[0].Value != "+1-555-0102" {
+					t.Fatalf("contact result used stale identity or data: %+v", contact)
+				}
+			}
+		})
+	}
 	var stderr strings.Builder
 	cmd := exec.Command(java, "-Dfile.encoding=UTF-8", "-cp", classes, "dev.gofastr.nativeui.ContactsExpandedCheck")
 	cmd.Stderr = &stderr
@@ -641,6 +725,7 @@ public class ContactsExpandedCheck {
     static Map<String, Object> dataRow(long contactId, String mime, Object d1, Object d2, Object d3) {
         Map<String, Object> m = new HashMap<>();
         m.put(Data.CONTACT_ID, contactId);
+        m.put(ContactsContract.Contacts.LOOKUP_KEY, "lk-" + contactId);
         m.put(Data.MIMETYPE, mime);
         m.put(Data.DATA1, d1);
         m.put(Data.DATA2, d2);
@@ -661,6 +746,15 @@ public class ContactsExpandedCheck {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0) {
+            switch (args[0]) {
+                case "untrusted-picker": testUntrustedPicker(); return;
+                case "invalid-picker-result": testInvalidPickerResults(); return;
+                case "stale-selection": testStaleSelection(); return;
+                case "candidate-scan-limit": testCandidateScanLimit(); return;
+                default: throw new AssertionError("unknown scenario");
+            }
+        }
         testDefaultPermissionFreeMode();
         testDiscoveryWithoutPrompting();
         testAdmittedForegroundGate();
@@ -668,6 +762,163 @@ public class ContactsExpandedCheck {
         testSingleMultiFieldAndBounds();
         testMultipleSelectionAndCap();
         testLifecycleCancellationAndErrors();
+    }
+
+    static Activity providerHost() {
+        Activity host = new Activity();
+        host.pm.hasContactsProvider = true;
+        host.pm.activities.add(ContactsContract.Contacts.CONTENT_URI);
+        host.readContactsGrant = PackageManager.PERMISSION_GRANTED;
+        return host;
+    }
+
+    static void testUntrustedPicker() {
+        Activity host = providerHost();
+        host.pm.untrustedContactPicker = true;
+        List<JSONObject> results = new ArrayList<>();
+        Contacts contacts = new Contacts(host, Runnable::run, true);
+        contacts.start(req(false, "phone", "email"), results::add);
+        check(host.launches == 0 && host.resolver.acquired == 0, "launched an untrusted or cross-profile picker");
+        System.out.println(take(results, "unsupported"));
+    }
+
+    static void testInvalidPickerResults() {
+        Activity host = providerHost();
+        List<JSONObject> results = new ArrayList<>();
+        long enterpriseId = 1_000_000_007L;
+        Uri enterpriseUri = ContactsContract.Contacts.getLookupUri(enterpriseId, "c-lk-7");
+        int[] queries = {0};
+        int[] dataQueries = {0};
+        host.resolver.provider = new ContentProviderClient((uri, proj, sel, args, sort, sig) -> {
+            queries[0]++;
+            if (Data.CONTENT_URI.equals(uri)) {
+                dataQueries[0]++;
+                return new Cursor(List.of(dataRow(7, Phone.CONTENT_ITEM_TYPE, "+1-555-0700", 0, "Home")), List.of(proj));
+            }
+            if (enterpriseUri.equals(uri)) {
+                return new Cursor(List.of(contactRow(enterpriseId, "c-lk-7", "Work contact")), List.of(proj));
+            }
+            return new Cursor(List.of(contactRow(7, "lk-7", "Ada")), List.of(proj));
+        });
+        Contacts contacts = new Contacts(host, Runnable::run, true);
+        List<String> invalid = List.of(
+            "content://example.invalid/contacts/7",
+            "content://10@" + ContactsContract.AUTHORITY + "/contacts/7",
+            "content://com.android.contacts/data/7",
+            "content://com.android.contacts/contacts",
+            "content://com.android.contacts/contacts/7?directory=2",
+            "content://com.android.contacts/contacts/7#fragment",
+            "content://com.android.contacts/contacts/8",
+            "content://com.android.contacts/contacts/lookup/lk-8/7",
+            "content://com.android.contacts/contacts/lookup/lk-7/8",
+            enterpriseUri.toString()
+        );
+        JSONObject rejected = null;
+        for (int i = 0; i < invalid.size(); i++) {
+            Uri uri = new Uri(invalid.get(i));
+            contacts.start(req(false, "phone", "email"), results::add);
+            check(contacts.activityResult(host.lastCode, Activity.RESULT_OK, new Intent(null, uri)), "result lost");
+            check(dataQueries[0] == 0, "rejected picker result reached the Data query");
+            if (i < 6) check(queries[0] == 0, "invalid source was queried");
+            rejected = take(results, "failed");
+            check("The selected contacts could not be read.".equals(rejected.optString("message")), "source error changed");
+        }
+        int before = queries[0];
+        contacts.start(req(false, "phone", "email"), results::add);
+        host.readContactsGrant = PackageManager.PERMISSION_DENIED;
+        contacts.activityResult(host.lastCode, Activity.RESULT_OK,
+            new Intent(null, new Uri("content://com.android.contacts/contacts/7")));
+        take(results, "denied");
+        check(queries[0] == before, "queried a result after READ_CONTACTS was revoked");
+        check("system.contacts".equals(host.lastIntent.packageName) && "SystemPicker".equals(host.lastIntent.className),
+            "expanded picker was not bound to the resolved system activity");
+        System.out.println(rejected);
+    }
+
+    static void testStaleSelection() {
+        Activity host = providerHost();
+        List<JSONObject> results = new ArrayList<>();
+        Queue<Runnable> work = new ArrayDeque<>();
+        Map<String, Object> original = contactRow(1, "lk-1", "Old identity");
+        Map<String, Object> replacement = contactRow(1, "replacement", "Different person");
+        List<Map<String, Object>> providerContacts = new ArrayList<>(List.of(
+            original, contactRow(2, "lk-2", "Old name")));
+        Uri stale = ContactsContract.Contacts.getLookupUri(1, "lk-1");
+        Uri current = ContactsContract.Contacts.getLookupUri(2, "lk-2");
+        List<String[]> dataQueries = new ArrayList<>();
+        host.resolver.provider = new ContentProviderClient((uri, proj, sel, args, sort, sig) -> {
+            if (ContactsContract.Contacts.CONTENT_URI.equals(uri)) return new Cursor(providerContacts, List.of(proj));
+            if (stale.equals(uri)) return new Cursor(List.of(providerContacts.get(0)), List.of(proj));
+            if (current.equals(uri)) return new Cursor(List.of(providerContacts.get(1)), List.of(proj));
+            check(Data.CONTENT_URI.equals(uri), "unexpected query URI");
+            dataQueries.add(args);
+            Map<String, Object> wrongIdentity = dataRow(2, Phone.CONTENT_ITEM_TYPE, "+1-555-9999", 0, "Other");
+            wrongIdentity.put(ContactsContract.Contacts.LOOKUP_KEY, "replaced-after-lookup");
+            return new Cursor(List.of(
+                wrongIdentity, dataRow(1, Phone.CONTENT_ITEM_TYPE, "+1-555-0101", 0, "Old"),
+                dataRow(2, Phone.CONTENT_ITEM_TYPE, "+1-555-0102", 0, "Home")), List.of(proj));
+        });
+        final List<Contacts.ContactSummary>[] presented = new List[1];
+        final Consumer<List<Contacts.ContactSummary>>[] confirmRef = new Consumer[1];
+        Contacts contacts = new Contacts(host, work::add, true, (h, shown, limit, confirm, cancel) -> {
+            presented[0] = shown;
+            confirmRef[0] = confirm;
+            return () -> {};
+        });
+        contacts.start(req(true, "phone"), results::add);
+        drain(work);
+        check(dataQueries.isEmpty(), "Data queried before confirmation");
+        providerContacts.set(0, replacement);
+        providerContacts.set(1, contactRow(2, "lk-2", "Current name"));
+        confirmRef[0].accept(presented[0]);
+        drain(work);
+        check(dataQueries.size() == 1 && !List.of(dataQueries.get(0)).contains("1")
+            && List.of(dataQueries.get(0)).containsAll(List.of("2", "lk-2")), "Data query included a stale or unverified identity");
+        JSONObject result = take(results, "completed");
+        providerContacts.set(0, original);
+        contacts.start(req(true, "phone"), results::add);
+        drain(work);
+        providerContacts.set(0, replacement);
+        confirmRef[0].accept(List.of(presented[0].get(0)));
+        drain(work);
+        take(results, "cancelled");
+        check(dataQueries.size() == 1, "all-stale selection reached Data");
+        System.out.println(result);
+    }
+
+    static void testCandidateScanLimit() {
+        Activity host = providerHost();
+        List<JSONObject> results = new ArrayList<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 55; i++) rows.add(contactRow(i, "lk-" + i, "Person " + i));
+        Map<String, Object> nullId = contactRow(1, "missing-id", "Missing ID");
+        nullId.remove(ContactsContract.Contacts._ID);
+        rows.add(nullId);
+        rows.add(contactRow(-1, "invalid-id", "Invalid ID"));
+        Map<String, Object> textId = contactRow(1, "text-id", "Text ID");
+        textId.put(ContactsContract.Contacts._ID, "999bad");
+        rows.add(textId);
+        rows.add(contactRow(1000, null, "Missing lookup"));
+        while (rows.size() < 500) rows.add(rows.get(0));
+        rows.add(contactRow(56, "lk-56", "Outside cap"));
+        Cursor[] listCursor = {null};
+        host.resolver.provider = new ContentProviderClient((uri, proj, sel, args, sort, sig) -> {
+            if (ContactsContract.Contacts.CONTENT_URI.equals(uri)) {
+                listCursor[0] = new Cursor(rows, List.of(proj));
+                return listCursor[0];
+            }
+            if (Data.CONTENT_URI.equals(uri)) return new Cursor(List.of(), List.of(proj));
+            int id = Integer.parseInt(uri.getLastPathSegment());
+            return new Cursor(List.of(rows.get(id - 1)), List.of(proj));
+        });
+        Contacts contacts = new Contacts(host, Runnable::run, true, (h, shown, limit, confirm, cancel) -> {
+            check(listCursor[0].closed && listCursor[0].rowsVisited == 500, "candidate scan exceeded 500 raw rows");
+            check(shown.size() == 55 && limit == 50, "wrong candidate list or selection limit");
+            confirm.accept(shown);
+            return () -> {};
+        });
+        contacts.start(req(true, "phone"), results::add);
+        System.out.println(take(results, "completed"));
     }
 
     static void testDefaultPermissionFreeMode() {
@@ -718,8 +969,7 @@ public class ContactsExpandedCheck {
     }
 
     static void testDiscoveryWithoutPrompting() {
-        Activity host = new Activity();
-        host.pm.hasContactsProvider = true;
+        Activity host = providerHost();
         List<String> modes = Contacts.modes(host, true);
         check(modes.equals(List.of("single-phone", "single-email", "single-postal", "multiple", "phone", "email", "postal", "organization")),
                 "expanded modes=" + modes);
@@ -811,7 +1061,10 @@ public class ContactsExpandedCheck {
         List<JSONObject> results = new ArrayList<>();
         Contacts contacts = new Contacts(host, work::add, true);
 
-        Uri pickedUri = new Uri("content://com.android.contacts/contacts/lookup/raw-secret-lookup/77");
+        String lookupKey = "raw-secret%2Flookup";
+        Uri pickedUri = ContactsContract.Contacts.getLookupUri(77, lookupKey);
+        Uri rowUri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_URI, "77");
+        Uri lookupWithoutId = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_LOOKUP_URI, lookupKey);
         List<String[]> seenProjections = new ArrayList<>();
         List<String[]> seenArgs = new ArrayList<>();
         List<Map<String, Object>> dataRows = new ArrayList<>();
@@ -828,10 +1081,13 @@ public class ContactsExpandedCheck {
         dataRows.add(dataRow(77L, Organization.CONTENT_ITEM_TYPE, "é".repeat(300), null, null));
         // Unrelated contact row returned by sloppy provider -> must be ignored.
         dataRows.add(dataRow(999L, Phone.CONTENT_ITEM_TYPE, "+1-555-9999", 0, "Other"));
+        for (Map<String, Object> row : dataRows) {
+            if (Long.valueOf(77).equals(row.get(Data.CONTACT_ID))) row.put(ContactsContract.Contacts.LOOKUP_KEY, lookupKey);
+        }
 
         ContentProviderClient client = new ContentProviderClient((uri, proj, sel, args, sort, sig) -> {
-            if (pickedUri.equals(uri)) {
-                return new Cursor(List.of(contactRow(77L, "raw-secret-lookup", "Ada Display")), List.of(proj));
+            if (List.of(pickedUri, rowUri, lookupWithoutId).contains(uri)) {
+                return new Cursor(List.of(contactRow(77L, lookupKey, "Ada Display")), List.of(proj));
             }
             check(Data.CONTENT_URI.equals(uri), "unexpected query uri " + uri);
             seenProjections.add(proj);
@@ -849,7 +1105,7 @@ public class ContactsExpandedCheck {
         check(client.closed, "provider not closed");
         JSONObject c = full.optJSONObject("contacts").optJSONArray("contacts").optJSONObject(0);
         String firstId = c.optString("id");
-        check(firstId.startsWith("contact-") && !firstId.contains("raw-secret-lookup") && !firstId.contains("77") && !firstId.contains("content://"),
+        check(firstId.startsWith("contact-") && !firstId.contains("raw-secret") && !firstId.contains("77") && !firstId.contains("content://"),
                 "leaked raw id/URI: " + firstId);
         check("Ada".equals(c.optString("givenName")) && "Lovelace".equals(c.optString("familyName")),
                 "structured name missing/unsanitized: " + c);
@@ -863,7 +1119,7 @@ public class ContactsExpandedCheck {
         // 2. Partial fields (phone + organization) -> provider sneaks email & postal rows; must NOT be queried OR returned!
         seenArgs.clear();
         contacts.start(req(false, "phone", "organization"), true, "owner", results::add);
-        check(contacts.activityResult(host.lastCode, Activity.RESULT_OK, new Intent(null, pickedUri)), "pick lost");
+        check(contacts.activityResult(host.lastCode, Activity.RESULT_OK, new Intent(null, rowUri)), "pick lost");
         drain(work);
         JSONObject partial = take(results, "completed");
         List<String> queriedArgs = List.of(seenArgs.get(0));
@@ -878,7 +1134,7 @@ public class ContactsExpandedCheck {
         // 3. Names-only (empty fields) -> Data.DATA1 must NOT even be projected!
         seenProjections.clear();
         contacts.start(req(false), true, "owner", results::add);
-        check(contacts.activityResult(host.lastCode, Activity.RESULT_OK, new Intent(null, pickedUri)), "pick lost");
+        check(contacts.activityResult(host.lastCode, Activity.RESULT_OK, new Intent(null, lookupWithoutId)), "pick lost");
         drain(work);
         JSONObject namesOnly = take(results, "completed");
         check(!List.of(seenProjections.get(0)).contains(Data.DATA1), "names-only projected DATA1");
@@ -910,8 +1166,10 @@ public class ContactsExpandedCheck {
             if (ContactsContract.Contacts.CONTENT_URI.equals(uri)) {
                 return new Cursor(allContacts, List.of(proj));
             }
-            check(Data.CONTENT_URI.equals(uri), "unexpected uri " + uri);
-            return new Cursor(allData, List.of(proj));
+            if (Data.CONTENT_URI.equals(uri)) return new Cursor(allData, List.of(proj));
+            int id = Integer.parseInt(uri.getLastPathSegment());
+            check(ContactsContract.Contacts.getLookupUri(id, "lk-" + id).equals(uri), "unexpected lookup URI");
+            return new Cursor(List.of(allContacts.get(id - 1)), List.of(proj));
         });
 
         // Confirm 2 contacts with all 4 fields.

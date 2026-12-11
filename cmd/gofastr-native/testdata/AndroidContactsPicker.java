@@ -4,6 +4,7 @@ import java.util.*;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 // Synthetic Android environment for executable provider and activity-result checks.
 class AndroidContactsPicker {
@@ -44,7 +45,12 @@ class AndroidContactsPicker {
         static final String AUTHORITY = "com.android.contacts";
         static class Contacts {
             static final Uri CONTENT_URI = new Uri("content://com.android.contacts/contacts");
+            static final Uri CONTENT_LOOKUP_URI = Uri.withAppendedPath(CONTENT_URI, "lookup");
             static final String _ID = "_id";
+            static Uri getLookupUri(long id, String key) {
+                return Uri.withAppendedPath(Uri.withAppendedPath(CONTENT_LOOKUP_URI, key), Long.toString(id));
+            }
+            static boolean isEnterpriseContactId(long id) { return id >= 1_000_000_000; }
         }
     }
     static class Process {
@@ -54,7 +60,12 @@ class AndroidContactsPicker {
     static class Uri {
         final java.net.URI value;
         Uri(String value) { this.value = java.net.URI.create(value); }
+        static Uri withAppendedPath(Uri uri, String path) { return new Uri(uri.value + "/" + path); }
         String getScheme() { return value.getScheme(); }
+        String getEncodedAuthority() { return value.getRawAuthority(); }
+        String getEncodedPath() { return value.getRawPath(); }
+        String getEncodedQuery() { return value.getRawQuery(); }
+        String getEncodedFragment() { return value.getRawFragment(); }
         List<String> getPathSegments() { return List.of(value.getPath().substring(1).split("/")); }
         String getLastPathSegment() { return getPathSegments().get(getPathSegments().size() - 1); }
     }
@@ -68,18 +79,29 @@ class AndroidContactsPicker {
         Intent(String action) { this(action, null); }
         Intent(String action, Uri data) { this.action = action; this.data = data; }
         Intent setType(String type) { this.type = type; return this; }
+        Intent setClassName(String pkg, String cls) { throw new AssertionError("unexpected expanded picker"); }
         Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
         Intent putStringArrayListExtra(String key, ArrayList<String> list) { return putExtra(key, list); }
         Object resolveActivity(PackageManager pm) { return pm.resolveActivity(this, PackageManager.MATCH_DEFAULT_ONLY); }
         Uri getData() { return data; }
     }
     static class ActivityNotFoundException extends RuntimeException {}
+    static class ResolveInfo {
+        static class ActivityInfo {
+            boolean exported;
+            String packageName, name;
+        }
+        ActivityInfo activityInfo;
+    }
     static class PackageManager {
         static final int MATCH_DEFAULT_ONLY = 1, MATCH_SYSTEM_ONLY = 2, PERMISSION_GRANTED = 0;
         boolean session;
         final Set<Object> legacy = new HashSet<>();
         Object resolveContentProvider(String authority, int flags) { return null; }
         boolean isPermissionRevokedByPolicy(String permission, String pkg) { return false; }
+        List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+            throw new AssertionError("unexpected expanded picker lookup");
+        }
         Object resolveActivity(Intent intent, int flags) {
             if (SESSION.equals(intent.action)) {
                 check(flags == (MATCH_DEFAULT_ONLY | MATCH_SYSTEM_ONLY), "session discovery must match the system picker");
@@ -150,6 +172,7 @@ class AndroidContactsPicker {
         public void close() { closed = true; }
     }
     static class Cursor implements AutoCloseable {
+        static final int FIELD_TYPE_INTEGER = 1;
         final List<Map<String, Object>> rows;
         final List<String> columns;
         boolean closed, badColumns;
@@ -164,6 +187,7 @@ class AndroidContactsPicker {
         }
         String getString(int column) { return (String) get(column); }
         boolean isNull(int column) { return get(column) == null; }
+        int getType(int column) { return get(column) instanceof Number ? FIELD_TYPE_INTEGER : 0; }
         int getInt(int column) { return (int) get(column); }
         long getLong(int column) { return ((Number) get(column)).longValue(); }
         public void close() { closed = true; }
