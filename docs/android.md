@@ -482,14 +482,13 @@ font scale. Each action requires a non-empty unique token `ID` (at most 64
 bytes), a non-empty plain-text `Label` (at most 48 UTF-8 bytes without control
 characters), and a local `Route` registered on the Go `nativeui.App`.
 
-Each delivered action attaches a distinct immutable `PendingIntent` with its
-own request code per `(identifier, action index)` so buttons never overwrite
-each other. Persisted reminder records keep their actions across repeating
-deliveries and boot/app-update restores, and `Cancel` removes the stored
-record and displayed notification. Tapping either the notification body or an
-action button cancels the displayed notification and opens the validated local
-route through `GofastrActivity`'s guarded navigation path on both cold launch
-and warm resume; unregistered routes are never bypassed.
+The notification body and each action have an immutable `PendingIntent` with a
+distinct data URI. The app dismisses a tapped reminder only when its delivery
+token matches the displayed notification. The tap opens the validated local route
+through the same guarded navigation path on cold launch and warm resume.
+Persisted reminder records keep their actions across repeating deliveries and
+boot or app-update restores. `Cancel` removes the stored record and any displayed
+notification.
 
 `RepeatEvery24Hours` and `RepeatEvery7Days` are fixed intervals. Omit
 `Repeat` for a one-shot reminder. Android interprets the first

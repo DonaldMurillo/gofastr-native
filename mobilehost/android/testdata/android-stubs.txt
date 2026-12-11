@@ -66,16 +66,47 @@ public class PendingIntent {
 }
 --- android/app/NotificationManager.java
 package android.app;
+import android.service.notification.StatusBarNotification;
 public class NotificationManager {
     public static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
     public boolean enabled = true;
     public NotificationChannel channel;
     public PendingIntent tap;
+    private StatusBarNotification active;
     public boolean areNotificationsEnabled() { return enabled; }
     public NotificationChannel getNotificationChannel(String id) { return channel; }
     public void createNotificationChannel(NotificationChannel value) { if (channel == null) channel = value; }
-    public void notify(String tag, int id, Notification value) { tap = value.tap; }
-    public void cancel(String tag, int id) { tap = null; }
+    public StatusBarNotification[] getActiveNotifications() {
+        return active == null ? new StatusBarNotification[0] : new StatusBarNotification[]{active};
+    }
+    public void notify(String tag, int id, Notification value) {
+        tap = value.tap;
+        active = new StatusBarNotification(tag, id, value);
+    }
+    public void cancel(String tag, int id) { tap = null; active = null; }
+}
+--- android/service/notification/StatusBarNotification.java
+package android.service.notification;
+import android.app.Notification;
+public class StatusBarNotification {
+    private final String tag;
+    private final int id;
+    private final Notification notification;
+    public StatusBarNotification(String tag, int id, Notification notification) {
+        this.tag = tag; this.id = id; this.notification = notification;
+    }
+    public String getTag() { return tag; }
+    public int getId() { return id; }
+    public Notification getNotification() { return notification; }
+}
+--- android/os/Bundle.java
+package android.os;
+import java.util.HashMap;
+import java.util.Map;
+public class Bundle {
+    private final Map<String, String> values = new HashMap<>();
+    public void putString(String key, String value) { values.put(key, value); }
+    public String getString(String key) { return values.get(key); }
 }
 --- android/app/NotificationChannel.java
 package android.app;
@@ -91,9 +122,11 @@ public class Icon {}
 package android.app;
 import android.content.Context;
 import android.graphics.drawable.Icon;
+import android.os.Bundle;
 import java.util.ArrayList;
 import java.util.List;
 public class Notification {
+    public final Bundle extras = new Bundle();
     PendingIntent tap;
     final List<Action> actions = new ArrayList<>();
     public static class BigTextStyle {
@@ -120,6 +153,7 @@ public class Notification {
         public Builder setStyle(BigTextStyle style) { return this; }
         public Builder setAutoCancel(boolean enabled) { return this; }
         public Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
+        public Bundle getExtras() { return value.extras; }
         public Builder addAction(Action action) { value.actions.add(action); return this; }
         public Notification build() { return value; }
     }
@@ -257,18 +291,20 @@ public class Uri {
     public String getScheme() { return uri.getScheme(); }
     public String getHost() { return uri.getHost(); }
     public String getAuthority() { return uri.getAuthority(); }
+    public String getFragment() { return uri.getFragment(); }
     public String getLastPathSegment() { return uri.getPath().substring(uri.getPath().lastIndexOf('/') + 1); }
     public java.util.List<String> getPathSegments() { return java.util.Arrays.asList(uri.getPath().substring(1).split("/")); }
     public String getUserInfo() { return uri.getUserInfo(); }
     public int getPort() { return uri.getPort(); }
     public String toString() { return uri.toString(); }
     public static class Builder {
-        private String scheme, authority;
+        private String scheme, authority, fragment;
         private final StringBuilder path = new StringBuilder();
         public Builder scheme(String value) { scheme = value; return this; }
         public Builder authority(String value) { authority = value; return this; }
         public Builder appendPath(String value) { path.append('/').append(value); return this; }
-        public Uri build() { return Uri.parse(scheme + "://" + authority + path); }
+        public Builder fragment(String value) { fragment = value; return this; }
+        public Uri build() { return Uri.parse(scheme + "://" + authority + path + (fragment == null ? "" : "#" + fragment)); }
     }
 }
 --- android/net/ConnectivityManager.java
