@@ -17,7 +17,6 @@ import android.widget.*;
 import org.json.*;
 import java.io.*;
 import java.util.*;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** One foreground device operation, settled once through the Go-owned task ID. */
@@ -214,7 +213,7 @@ public final class Services {
     public void run(JSONObject request,Consumer<JSONObject> callback) {
         run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, callback);
     }
-    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
+    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,ClipboardAccess.Owner clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));

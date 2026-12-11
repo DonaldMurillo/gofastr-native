@@ -181,11 +181,13 @@ a missing owner returns `unsupported`. Clipboard contention, unreadable memory
 and invalid or oversized PNGs return `failed`.
 
 On native Android, both `read-image` and `write-image` require an explicit
-action from the current, resumed screen in a focused window; losing focus or
-ownership before or during the worker step cancels the operation (`cancelled`)
-without touching the clipboard or delivering image bytes. Writes validate the
-PNG before staging a read-only `content://` URI through `TransferProvider` and
-clean up the previous staged file on overwrite, text write/clear or disposal.
+action from the current, resumed screen in a focused window. Losing focus or
+ownership cancels the operation (`cancelled`). A queued read checks ownership
+before querying the provider and again before opening its stream. The main
+thread checks ownership before delivering image bytes or setting the clipboard.
+Writes validate the PNG before staging a read-only `content://` URI through
+`TransferProvider` and clean up the previous staged file on overwrite, text
+write/clear or disposal.
 Reads accept one `content://` image item: valid bounded static PNGs pass
 through, bounded static JPEG and WebP images transcode to a bounded PNG, empty
 or non-image or animated clipboards return `unsupported`, corrupt or oversized

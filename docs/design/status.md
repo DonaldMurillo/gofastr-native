@@ -2815,9 +2815,11 @@ image item (PNG directly or static JPEG/WebP transcoded to PNG, up to 1 MiB and
 2048 pixels per side) after an explicit action on the current, resumed and
 focused screen. Image writes validate PNG bytes and stage a single read-only
 `TransferProvider` `content://` URI, deleting and revoking the prior file on
-overwrite, text write/clear or disposal. Controlled JVM tests cover discovery,
-focus loss before and during async worker execution, `TransferProvider` staging
-and cleanup, PNG/JPEG/WebP handling, animated/corrupt/oversized rejection,
+overwrite, text write/clear or disposal. Controlled JVM tests verify that a queued
+read makes zero provider calls after focus loss, skips opening the stream if
+focus ends during type lookup, and cancels delivery if focus ends after reading.
+They also cover discovery, `TransferProvider` staging and cleanup,
+PNG/JPEG/WebP handling, animated/corrupt/oversized rejection,
 UTF-8 bounds and write/clear compatibility. Go tests cover `android` admission,
 unadvertised rejection, trace/replay stripping and settlement with an edited
 draft. The renderer compiled against the Android SDK and generated Go bindings.
