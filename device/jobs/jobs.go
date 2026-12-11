@@ -4,6 +4,8 @@ package jobs
 import (
 	"errors"
 	"regexp"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 // Name is a stable identifier declared by the app.
@@ -41,11 +43,74 @@ const (
 	NetworkUnmetered Network = "unmetered"
 )
 
+// StatusPhase describes the persisted lifecycle state of a named job.
+// An empty phase represents a legacy renderer that reports only scheduling presence.
+type StatusPhase string
+
 const (
-	MinIntervalMinutes = 15
-	MaxIntervalMinutes = 7 * 24 * 60
-	MaxDelayMinutes    = 7 * 24 * 60
+	PhaseNone      StatusPhase = ""
+	PhaseIdle      StatusPhase = "idle"
+	PhaseScheduled StatusPhase = "scheduled"
+	PhaseRunning   StatusPhase = "running"
+	PhaseSucceeded StatusPhase = "succeeded"
+	PhaseFailed    StatusPhase = "failed"
+	PhaseCancelled StatusPhase = "cancelled"
 )
+
+func (phase StatusPhase) Validate() error {
+	switch phase {
+	case PhaseNone, PhaseIdle, PhaseScheduled, PhaseRunning, PhaseSucceeded, PhaseFailed, PhaseCancelled:
+		return nil
+	default:
+		return errors.New("jobs: unsupported status phase")
+	}
+}
+
+const (
+	MinIntervalMinutes    = 15
+	MaxIntervalMinutes    = 7 * 24 * 60
+	MaxDelayMinutes       = 7 * 24 * 60
+	MaxProgressLabelBytes = 128
+	MaxErrorCodeBytes     = 64
+)
+
+// Safe fixed error tokens for State.LastErrorCode.
+const (
+	ErrorCodeFailed             = "failed"
+	ErrorCodeTimeout            = "timeout"
+	ErrorCodeCancelled          = "cancelled"
+	ErrorCodeNetworkUnavailable = "network_unavailable"
+	ErrorCodeInterrupted        = "interrupted"
+)
+
+var errorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// ValidErrorCode reports whether code is a bounded lowercase token safe to
+// persist and return without exposing OS error text, stack traces, or paths.
+func ValidErrorCode(code string) bool {
+	return len(code) <= MaxErrorCodeBytes && errorCodePattern.MatchString(code)
+}
+
+// Progress reports bounded execution progress for a named job.
+// When Total is 0, progress is indeterminate.
+type Progress struct {
+	Completed int64  `json:"completed"`
+	Total     int64  `json:"total"`
+	Label     string `json:"label,omitempty"`
+}
+
+func (progress Progress) Validate() error {
+	if progress.Completed < 0 || progress.Total < 0 {
+		return errors.New("jobs: progress counts must be non-negative")
+	}
+	if progress.Total > 0 && progress.Completed > progress.Total {
+		return errors.New("jobs: completed progress cannot exceed total")
+	}
+	if !uitext.Plain(progress.Label, MaxProgressLabelBytes) {
+		return errors.New("jobs: progress label must be plain UTF-8 text of at most 128 bytes")
+	}
+	return nil
+}
 
 // Spec gives the host a minimum delay for a one-shot job or an interval for a
 // periodic job. The OS chooses actual run times and applies the constraints.
@@ -65,10 +130,53 @@ type Request struct {
 	Spec      *Spec     `json:"spec,omitempty"`
 }
 
-// State reports whether the scheduler holds a job with this name.
+// State reports whether the scheduler holds a job with this name along with
+// optional persisted status, bounded progress, and run metadata.
 type State struct {
-	Name      Name `json:"name"`
-	Scheduled bool `json:"scheduled"`
+	Name            Name        `json:"name"`
+	Scheduled       bool        `json:"scheduled"`
+	Phase           StatusPhase `json:"phase,omitempty"`
+	Progress        *Progress   `json:"progress,omitempty"`
+	LastRunAtMillis int64       `json:"lastRunAtMillis,omitempty"`
+	AttemptCount    int         `json:"attemptCount,omitempty"`
+	LastErrorCode   string      `json:"lastErrorCode,omitempty"`
+	Persisted       bool        `json:"persisted,omitempty"`
+}
+
+// Validate checks every populated field on State. Legacy states that set only
+// Name and Scheduled are valid.
+func (state State) Validate() error {
+	if err := state.Name.Validate(); err != nil {
+		return err
+	}
+	if err := state.Phase.Validate(); err != nil {
+		return err
+	}
+	if state.Progress != nil {
+		if err := state.Progress.Validate(); err != nil {
+			return err
+		}
+	}
+	if state.LastRunAtMillis < 0 {
+		return errors.New("jobs: last run timestamp must be non-negative")
+	}
+	if state.AttemptCount < 0 {
+		return errors.New("jobs: attempt count must be non-negative")
+	}
+	if state.LastErrorCode != "" && !ValidErrorCode(state.LastErrorCode) {
+		return errors.New("jobs: error code must be a lowercase token of at most 64 bytes")
+	}
+	switch state.Phase {
+	case PhaseScheduled:
+		if !state.Scheduled {
+			return errors.New("jobs: scheduled phase requires scheduled=true")
+		}
+	case PhaseIdle, PhaseCancelled:
+		if state.Scheduled {
+			return errors.New("jobs: idle or cancelled phase cannot be scheduled")
+		}
+	}
+	return nil
 }
 
 func (request Request) Validate() error {
@@ -113,12 +221,22 @@ func (spec Spec) validate() error {
 }
 
 // Accept checks a completed result against the requested job and operation.
+// Legacy renderers that populate only Name and Scheduled remain accepted.
 func (request Request) Accept(state State) error {
 	if err := request.Validate(); err != nil {
 		return err
 	}
+	if err := state.Validate(); err != nil {
+		return err
+	}
 	if state.Name != request.Name || request.Operation == Schedule && !state.Scheduled || request.Operation == Cancel && state.Scheduled {
 		return errors.New("jobs: result does not match the requested job or operation")
+	}
+	if request.Operation == Schedule && state.Phase != PhaseNone && state.Phase != PhaseScheduled {
+		return errors.New("jobs: schedule result must report scheduled phase")
+	}
+	if request.Operation == Cancel && state.Phase != PhaseNone && state.Phase != PhaseCancelled && state.Phase != PhaseIdle {
+		return errors.New("jobs: cancel result must report cancelled or idle phase")
 	}
 	return nil
 }
