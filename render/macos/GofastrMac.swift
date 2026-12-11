@@ -563,6 +563,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let filePanel: MacFilePanel
     private let services: MacDesktopServices
     private let share: MacShare
+    private let printer: MacPrint
     private let isForeground: (NSWindow) -> Bool
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
@@ -608,11 +609,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
-         share: MacShare = MacShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
+         share: MacShare = MacShare(), printer: MacPrint = MacPrint(),
+         isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
         self.backend = backend
         self.filePanel = filePanel
         self.services = services
         self.share = share
+        self.printer = printer
         self.isForeground = isForeground
         super.init()
     }
@@ -688,7 +691,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
-        if Thread.isMainThread { cancelWindowShare() }
+        if Thread.isMainThread { cancelWindowServices() }
         queue.sync { try? backend.stop() }
     }
 
@@ -708,8 +711,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
-                            "sharing/v1": "available"]
-        var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
+                            "sharing/v1": "available", "print/v1": "available"]
+        var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"],
+                          "print/v1": ["pdf"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
@@ -1095,13 +1099,17 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func sheetEnded(_ window: NSWindow) {
         filePanel.ownerLost(window)
+        printer.ownerLost(window)
         guard let index = sheets.firstIndex(where: { $0.window === window }) else { return }
         let removed = Array(sheets[index...])
         sheets.removeSubrange(index...)
-        // A platform dismissal can take the owner away during a file copy
-        // or share. Settle the task before closing its instance in Go.
+        // A platform dismissal can take the owner away during a file copy,
+        // share or print. Settle the task before closing its instance in Go.
         retiredSheets += removed.flatMap(\.stack)
-        for layer in removed { share.ownerLost(layer.window) }
+        for layer in removed {
+            share.ownerLost(layer.window)
+            printer.ownerLost(layer.window)
+        }
         for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
         if let pending = serviceRetry, retiredSheets.contains(where: { $0 === pending.session }) {
             serviceRetry = nil
@@ -1530,12 +1538,30 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func performService(_ service: MacServiceRequest, id: String, session: MacSession, column: MacColumn,
                                 values: [String: String]) {
         let anchor = serviceAnchor(session, in: column)
-        guard let shareRequest = service.share, service.clipboard == nil, service.openURL == nil else {
+        if let printRequest = service.print,
+           service.clipboard == nil, service.openURL == nil, service.share == nil {
+            let settle = { (outcome: MacServiceOutcome) in
+                self.serviceResult(outcome, id: id, session: session, column: column, values: values, retryTransport: true)
+            }
+            guard let anchor, let owner = anchor.window else { return settle(.ownerLost) }
+            let focus = MacPaneFocus(window: owner)
+            printer.show(printRequest, on: owner, isForeground: isForeground) { [weak owner] outcome in
+                guard let owner, !self.windowClosed, owner.isVisible, self.session(column) === session,
+                      column != .sheet || owner.sheetParent?.attachedSheet === owner else { return settle(.ownerLost) }
+                if self.serviceAnchor(session, in: column)?.window === owner,
+                   owner.firstResponder == nil || owner.firstResponder === owner {
+                    focus.restore(in: owner)
+                }
+                settle(outcome)
+            }
+            return
+        }
+        guard let shareRequest = service.share, service.clipboard == nil, service.openURL == nil, service.print == nil else {
             return serviceResult(anchor == nil ? .ownerLost : services.perform(service),
                                  id: id, session: session, column: column, values: values)
         }
         let settle = { (outcome: MacServiceOutcome) in
-            self.serviceResult(outcome, id: id, session: session, column: column, values: values, isShare: true)
+            self.serviceResult(outcome, id: id, session: session, column: column, values: values, isShare: true, retryTransport: true)
         }
         guard let anchor, let owner = anchor.window, isForeground(owner) else { return settle(.ownerLost) }
         let focus = MacPaneFocus(window: owner)
@@ -1551,7 +1577,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func serviceResult(_ outcome: MacServiceOutcome, id: String, session: MacSession, column: MacColumn,
-                               values: [String: String], isShare: Bool = false) {
+                               values: [String: String], isShare: Bool = false, retryTransport: Bool = false) {
         session.checkpoint?.cancel()
         session.checkpoint = nil
         let request = UUID().uuidString
@@ -1559,7 +1585,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let submitted = session.isForm ? values.merging(session.values) { $1 } : values
         send(session, "service-result", extra: ["requestId": request, "serviceId": id,
                                                 "serviceResult": outcome.wire, "values": submitted],
-             retryTransport: isShare) { [self, session] result in
+             retryTransport: retryTransport) { [self, session] result in
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
                 let current = !self.windowClosed && self.session(column) === session
                 let fields = Set(session.screen.form?.fields.map(\.key) ?? [])
@@ -2085,7 +2111,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         windowClosed = true
         waiting = nil
         filePanel.ownerLost(window)
-        cancelWindowShare()
+        cancelWindowServices()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
@@ -2094,11 +2120,17 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     public func windowDidMiniaturize(_ notification: Notification) {
-        cancelWindowShare()
+        cancelWindowServices()
     }
 
-    private func cancelWindowShare() {
-        if let window { share.ownerLost(window) }
-        for layer in sheets { share.ownerLost(layer.window) }
+    private func cancelWindowServices() {
+        if let window {
+            share.ownerLost(window)
+            printer.ownerLost(window)
+        }
+        for layer in sheets {
+            share.ownerLost(layer.window)
+            printer.ownerLost(layer.window)
+        }
     }
 }
