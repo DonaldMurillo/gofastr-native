@@ -28,6 +28,8 @@ func TestAndroidAudioWiringAndManifest(t *testing.T) {
 		t.Fatal("audio capability discovery must only call AudioObserver.operations")
 	}
 	for _, wiring := range []string{
+		`eventControl = Executors.newSingleThreadExecutor();`,
+		`new AppEventRelay(connection, this::command, main::post, eventControl, eventWaits,`,
 		`audioWaits = Executors.newFixedThreadPool(2);`,
 		`canObserveAudioRoute = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_ROUTE);`,
 		`canObserveAudioInterruptions = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_INTERRUPTIONS);`,
@@ -47,6 +49,9 @@ func TestAndroidAudioWiringAndManifest(t *testing.T) {
 	destroy := androidJavaSection(t, activity, "protected void onDestroy()", "JSONObject command(JSONObject request)")
 	if !strings.Contains(destroy, "audioWaits.shutdown();") {
 		t.Fatal("activity destroy must shut down audioWaits")
+	}
+	if !strings.Contains(destroy, "eventControl.shutdown();") {
+		t.Fatal("activity destroy must shut down eventControl")
 	}
 
 	// Default native manifest without microphone opt-in needs zero new permissions.
@@ -144,6 +149,12 @@ class AudioHelloDowngradeChecks {
 }
 
 func TestAndroidAudioObserverWithFakeAudioManager(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const relayStart = "new AppEventRelay(connection, this::command, main::post, "
+	control := strings.TrimPrefix(androidJavaSection(t, string(activity), relayStart, ", eventWaits,"), relayStart)
 	runAndroidAppEventChecks(t, "AudioEventChecks", []string{"AudioObserver.java"}, map[string]string{
 		"JSONArray.java": `package org.json;
 import java.util.ArrayList;
@@ -338,7 +349,7 @@ public class AudioManager {
         return AUDIOFOCUS_REQUEST_GRANTED;
     }
 }`,
-		"AudioEventChecks.java": androidAudioEventChecks,
+		"AudioEventChecks.java": strings.Replace(androidAudioEventChecks, "CONTROL_EXECUTOR", control, 1),
 	})
 }
 
@@ -358,7 +369,8 @@ import org.json.JSONObject;
 
 public class AudioEventChecks {
     final Handler main = new Handler();
-    final ArrayDeque<Runnable> control = new ArrayDeque<>(), waits = new ArrayDeque<>(), audioWaits = new ArrayDeque<>();
+    final ArrayDeque<Runnable> snapshots = new ArrayDeque<>(), eventControl = new ArrayDeque<>();
+    final ArrayDeque<Runnable> control = CONTROL_EXECUTOR, waits = new ArrayDeque<>(), audioWaits = new ArrayDeque<>();
     final AudioManager audio = new AudioManager();
     final Context context = new Context(audio);
     final List<String> phases = new ArrayList<>();
@@ -546,10 +558,14 @@ public class AudioEventChecks {
 
         // Queue an interest reply and a focus change before onPause.
         audioWaits.remove().run();
+        snapshots.add(() -> { throw new AssertionError("screen command should stay queued during pause"); });
         req.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
         relay.audioVisibility(false);
         check(main.delayed.isEmpty(), "onPause cancels the next route query");
         check(audio.activeFocusRequest == null && audio.focusAbandons == 1, "onPause abandons focus");
+        while (!eventControl.isEmpty()) eventControl.remove().run();
+        check(!audioResumed && snapshots.size() == 1, "audio pause reaches Go while the screen command is queued");
+        snapshots.remove();
         pollAll();
         check(audioWaits.isEmpty() && !audioResumed, "onPause reports audio background and stops polling");
         check(phases.equals(List.of("foreground")), "onPause leaves app lifecycle foreground");
