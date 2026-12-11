@@ -2,12 +2,11 @@ package dev.gofastr.nativeui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Application;
 import android.content.Context;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Build;
-import android.os.Bundle;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayDeque;
@@ -35,11 +34,12 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
     private static final Set<String> REQUEST_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "operation", "serviceType", "durationMillis", "maxPeers", "name", "port", "attributes", "registrationId")));
 
-    private Activity boundActivity;
-    private Application boundApplication;
-    private Application.ActivityLifecycleCallbacks lifecycleCallbacks;
-    private NearbyPolicy.Controller controller;
-    private boolean foreground = true;
+    private final NearbyPolicy.Controller controller = new NearbyPolicy.Controller(
+        new AndroidNsdPlatform(), NearbyPolicy.IdGenerator.processDefault());
+    private ExtensionHost boundHost;
+    private NsdManager boundManager;
+    private Extensions.ForegroundScope boundScope;
+    private Runnable removeScopeListener;
 
     public GofastrNearby() {}
 
@@ -54,9 +54,18 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
     }
 
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
+        perform(host, request, null, result);
+    }
+
+    @Override public void perform(ExtensionHost host, JSONObject request, Extensions.ForegroundScope scope,
+                                  Consumer<JSONObject> result) {
         NsdManager manager = nsdManager(host);
         if (manager == null) {
             result.accept(errorJson("unsupported", "Nearby peer discovery is unavailable on this device."));
+            return;
+        }
+        if (scope == null || !scope.isActive()) {
+            result.accept(errorJson("cancelled", "Nearby operations require a current foreground screen action."));
             return;
         }
         NearbyPolicy.Request parsed;
@@ -66,9 +75,14 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
             result.accept(errorJson("failed", invalid.getMessage()));
             return;
         }
-        Activity activity = host.activity();
-        NearbyPolicy.Controller active = ensureController(host, activity, manager);
-        active.perform(parsed, activity, outcome -> result.accept(toJson(outcome)));
+        if (boundHost != host || boundScope != scope) {
+            releaseBinding();
+            boundHost = host;
+            boundManager = manager;
+            boundScope = scope;
+            removeScopeListener = scope.onLost(this::releaseBinding);
+        }
+        controller.perform(parsed, scope, outcome -> result.accept(toJson(outcome)));
     }
 
     private static NsdManager nsdManager(ExtensionHost host) {
@@ -83,63 +97,16 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
         }
     }
 
-    private NearbyPolicy.Controller ensureController(ExtensionHost host, Activity activity, NsdManager manager) {
-        if (boundActivity == activity && controller != null && !controller.isDisposed()) {
-            return controller;
-        }
-        releaseBinding();
-        boundActivity = activity;
-        foreground = !activity.isFinishing() && !activity.isDestroyed();
-        controller = new NearbyPolicy.Controller(new AndroidNsdPlatform(host, activity, manager), NearbyPolicy.IdGenerator.processDefault());
-        Application app = activity.getApplication();
-        if (app != null) {
-            boundApplication = app;
-            lifecycleCallbacks = new Application.ActivityLifecycleCallbacks() {
-                @Override public void onActivityResumed(Activity current) {
-                    if (current == boundActivity) foreground = true;
-                }
-
-                @Override public void onActivityPaused(Activity current) {
-                    if (current == boundActivity) {
-                        foreground = false;
-                        if (controller != null) controller.onPause();
-                    }
-                }
-
-                @Override public void onActivityStopped(Activity current) {
-                    if (current == boundActivity) {
-                        foreground = false;
-                        if (controller != null) controller.onStop();
-                    }
-                }
-
-                @Override public void onActivityDestroyed(Activity current) {
-                    if (current == boundActivity) {
-                        foreground = false;
-                        releaseBinding();
-                    }
-                }
-
-                @Override public void onActivityCreated(Activity current, Bundle state) {}
-                @Override public void onActivityStarted(Activity current) {}
-                @Override public void onActivitySaveInstanceState(Activity current, Bundle state) {}
-            };
-            app.registerActivityLifecycleCallbacks(lifecycleCallbacks);
-        }
-        return controller;
-    }
-
     private void releaseBinding() {
-        NearbyPolicy.Controller old = controller;
-        controller = null;
-        boundActivity = null;
-        if (boundApplication != null && lifecycleCallbacks != null) {
-            try { boundApplication.unregisterActivityLifecycleCallbacks(lifecycleCallbacks); }
-            catch (RuntimeException ignored) {}
-        }
-        boundApplication = null;
-        lifecycleCallbacks = null;
-        if (old != null) old.dispose();
+        Extensions.ForegroundScope old = boundScope;
+        if (old == null) return;
+        Runnable remove = removeScopeListener;
+        boundScope = null;
+        boundHost = null;
+        boundManager = null;
+        removeScopeListener = null;
+        if (remove != null) remove.run();
+        controller.onOwnerLost(old);
     }
 
     private static NearbyPolicy.Request parseRequest(JSONObject json) {
@@ -295,31 +262,22 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
     }
 
     private final class AndroidNsdPlatform implements NearbyPolicy.Platform {
-        private final ExtensionHost host;
-        private final Activity activity;
-        private final NsdManager manager;
-
-        AndroidNsdPlatform(ExtensionHost host, Activity activity, NsdManager manager) {
-            this.host = host;
-            this.activity = activity;
-            this.manager = manager;
-        }
-
         @Override public boolean isAvailable() {
-            return manager != null && !activity.isDestroyed();
+            return boundManager != null;
         }
 
-        @Override public boolean isForeground() {
-            return foreground && !activity.isFinishing() && !activity.isDestroyed();
+        @Override public boolean isForeground(Object owner) {
+            return boundScope != null && owner == boundScope && boundScope.isActive();
         }
 
         @Override public Runnable scheduleTimeout(Runnable task, long delayMillis) {
+            ExtensionHost host = boundHost;
             host.postDelayed(task, delayMillis);
             return () -> host.removeCallbacks(task);
         }
 
         @Override public NearbyPolicy.DiscoveryHandle startDiscovery(String serviceType, NearbyPolicy.DiscoverySink sink) {
-            AndroidDiscoveryTask task = new AndroidDiscoveryTask(host, activity, manager, serviceType, sink);
+            AndroidDiscoveryTask task = new AndroidDiscoveryTask(boundHost, boundManager, serviceType, sink);
             task.start();
             return task;
         }
@@ -328,45 +286,42 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
             String serviceType, String name, int port,
             Map<String, String> attributes, NearbyPolicy.RegistrationSink sink
         ) {
-            AndroidRegistrationTask task = new AndroidRegistrationTask(host, manager, serviceType, name, port, attributes, sink);
+            AndroidRegistrationTask task = new AndroidRegistrationTask(boundHost, boundManager, serviceType, name, port, attributes, sink);
             task.start();
             return task;
         }
     }
 
-    private final class AndroidDiscoveryTask implements NearbyPolicy.DiscoveryHandle {
+    private static final class AndroidDiscoveryTask implements NearbyPolicy.DiscoveryHandle {
         private static final int MAX_PENDING_RESOLVES = NearbyPolicy.MAX_PEERS * 2;
 
         private final ExtensionHost host;
-        private final Activity activity;
         private final NsdManager manager;
         private final String serviceType;
         private final NearbyPolicy.DiscoverySink sink;
         private final ArrayDeque<NsdServiceInfo> legacyQueue = new ArrayDeque<>();
-        private final List<Object> api34Callbacks = new ArrayList<>();
+        private final List<ServiceInfoSubscription> api34Callbacks = new ArrayList<>();
+        private final CleanupRetry stopRetry;
         private NsdManager.DiscoveryListener listener;
         private AlertDialog dialog;
+        private boolean stoppingDiscovery;
         private boolean resolvingLegacy;
         private boolean stopped;
 
-        AndroidDiscoveryTask(ExtensionHost host, Activity activity, NsdManager manager,
+        AndroidDiscoveryTask(ExtensionHost host, NsdManager manager,
                              String serviceType, NearbyPolicy.DiscoverySink sink) {
             this.host = host;
-            this.activity = activity;
             this.manager = manager;
             this.serviceType = serviceType;
             this.sink = sink;
+            stopRetry = new CleanupRetry(host, this::stopDiscoverySafely);
         }
 
         void start() {
             listener = new NsdManager.DiscoveryListener() {
                 @Override public void onDiscoveryStarted(String regType) {
                     host.post(() -> {
-                        if (stopped) {
-                            stopDiscoverySafely();
-                            return;
-                        }
-                        sink.onDiscoveryStarted();
+                        if (stopped) stopDiscoverySafely();
                     });
                 }
 
@@ -383,18 +338,24 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
                 @Override public void onServiceLost(NsdServiceInfo serviceInfo) {}
 
                 @Override public void onDiscoveryStopped(String type) {
-                    host.post(sink::onDiscoveryStopped);
+                    host.post(() -> {
+                        finishDiscoveryListener();
+                        if (!stopped) sink.onDiscoveryFailed("Nearby discovery stopped unexpectedly.");
+                    });
                 }
 
                 @Override public void onStartDiscoveryFailed(String type, int errorCode) {
                     host.post(() -> {
-                        stopDiscoverySafely();
+                        finishDiscoveryListener();
                         sink.onDiscoveryFailed("Nearby discovery could not start.");
                     });
                 }
 
                 @Override public void onStopDiscoveryFailed(String type, int errorCode) {
-                    host.post(sink::onDiscoveryStopped);
+                    host.post(() -> {
+                        stoppingDiscovery = false;
+                        stopRetry.schedule();
+                    });
                 }
             };
             manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener);
@@ -402,17 +363,14 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
         }
 
         private void showDialog() {
+            Activity activity = host.activity();
             if (stopped || activity.isFinishing() || activity.isDestroyed()) return;
             try {
                 dialog = new AlertDialog.Builder(activity)
                     .setMessage("Looking for nearby peers…")
-                    .setNegativeButton("Cancel", (d, which) -> {
-                        if (controller != null) controller.cancelDiscovery();
-                    })
+                    .setNegativeButton("Cancel", (d, which) -> sink.onCancelled())
                     .create();
-                dialog.setOnCancelListener(d -> {
-                    if (controller != null) controller.cancelDiscovery();
-                });
+                dialog.setOnCancelListener(d -> sink.onCancelled());
                 dialog.show();
             } catch (RuntimeException ignored) {
                 dialog = null;
@@ -430,69 +388,74 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
 
         private boolean registerApi34Callback(NsdServiceInfo serviceInfo) {
             if (api34Callbacks.size() >= MAX_PENDING_RESOLVES) return true;
-            Object[] holder = new Object[1];
+            ServiceInfoSubscription subscription = null;
             try {
                 Class<?> callbackType = Class.forName("android.net.nsd.NsdManager$ServiceInfoCallback");
                 Method register = NsdManager.class.getMethod(
                     "registerServiceInfoCallback", NsdServiceInfo.class, Executor.class, callbackType);
                 Method unregister = NsdManager.class.getMethod("unregisterServiceInfoCallback", callbackType);
-                Object proxy = Proxy.newProxyInstance(
-                    callbackType.getClassLoader(),
-                    new Class<?>[]{callbackType},
-                    (p, method, args) -> {
-                        String name = method.getName();
-                        if ("onServiceUpdated".equals(name) && args != null && args.length == 1 && args[0] instanceof NsdServiceInfo) {
-                            NsdServiceInfo updated = (NsdServiceInfo) args[0];
-                            unregisterApi34Callback(unregister, holder[0]);
-                            if (!stopped) {
-                                sink.onPeerResolved(
-                                    updated.getServiceName(),
-                                    updated.getServiceType(),
-                                    updated.getPort(),
-                                    updated.getAttributes());
-                            }
-                        } else if ("onServiceInfoCallbackRegistrationFailed".equals(name)
-                            || "onServiceLost".equals(name)
-                            || "onServiceInfoCallbackUnregistered".equals(name)) {
-                            api34Callbacks.remove(holder[0]);
-                        } else if ("toString".equals(name)) {
-                            return "GofastrNearbyServiceInfoCallback";
-                        } else if ("hashCode".equals(name)) {
-                            return System.identityHashCode(p);
-                        } else if ("equals".equals(name)) {
-                            return args != null && args.length == 1 && p == args[0];
-                        }
-                        return null;
-                    });
-                holder[0] = proxy;
-                api34Callbacks.add(proxy);
+                subscription = new ServiceInfoSubscription(callbackType, unregister);
+                api34Callbacks.add(subscription);
                 Executor mainExecutor = host::post;
-                register.invoke(manager, serviceInfo, mainExecutor, proxy);
+                register.invoke(manager, serviceInfo, mainExecutor, subscription.callback);
                 return true;
             } catch (ReflectiveOperationException | RuntimeException fallback) {
-                if (holder[0] != null) api34Callbacks.remove(holder[0]);
+                api34Callbacks.remove(subscription);
                 return false;
             }
         }
 
-        private void unregisterApi34Callback(Method unregister, Object proxy) {
-            if (proxy == null || !api34Callbacks.remove(proxy)) return;
-            try { unregister.invoke(manager, proxy); }
-            catch (ReflectiveOperationException | RuntimeException ignored) {}
-        }
+        private final class ServiceInfoSubscription implements InvocationHandler {
+            final Object callback;
+            private final Method unregister;
+            private final CleanupRetry retry = new CleanupRetry(host, this::stop);
+            private boolean resolved;
+            private boolean stopping;
 
-        private void unregisterAllApi34Callbacks() {
-            if (api34Callbacks.isEmpty()) return;
-            List<Object> pending = new ArrayList<>(api34Callbacks);
-            api34Callbacks.clear();
-            try {
-                Class<?> callbackType = Class.forName("android.net.nsd.NsdManager$ServiceInfoCallback");
-                Method unregister = NsdManager.class.getMethod("unregisterServiceInfoCallback", callbackType);
-                for (Object proxy : pending) {
-                    try { unregister.invoke(manager, proxy); }
-                    catch (ReflectiveOperationException | RuntimeException ignored) {}
+            ServiceInfoSubscription(Class<?> type, Method unregister) {
+                this.unregister = unregister;
+                callback = Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, this);
+            }
+
+            @Override public Object invoke(Object proxy, Method method, Object[] args) {
+                switch (method.getName()) {
+                    case "onServiceUpdated":
+                        if (!stopped && !resolved && api34Callbacks.contains(this)) {
+                            resolved = true;
+                            NsdServiceInfo updated = (NsdServiceInfo) args[0];
+                            stop();
+                            sink.onPeerResolved(updated.getServiceName(), updated.getServiceType(),
+                                updated.getPort(), updated.getAttributes());
+                        }
+                        return null;
+                    case "onServiceInfoCallbackRegistrationFailed":
+                    case "onServiceInfoCallbackUnregistered":
+                        api34Callbacks.remove(this);
+                        retry.cancel();
+                        return null;
+                    case "toString":
+                        return "GofastrNearbyServiceInfoCallback";
+                    case "hashCode":
+                        return System.identityHashCode(proxy);
+                    case "equals":
+                        return proxy == args[0];
+                    default:
+                        // onServiceLost can be followed by another onServiceUpdated.
+                        return null;
                 }
-            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+            }
+
+            void stop() {
+                if (stopping || !api34Callbacks.contains(this)) return;
+                retry.cancel();
+                stopping = true;
+                try {
+                    unregister.invoke(manager, callback);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    stopping = false;
+                    retry.schedule();
+                }
+            }
         }
 
         @SuppressWarnings("deprecation") // API 24-33 fallback when ServiceInfoCallback (API 34+) is unavailable.
@@ -534,18 +497,26 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
             if (stopped) return;
             stopped = true;
             legacyQueue.clear();
-            unregisterAllApi34Callbacks();
+            for (ServiceInfoSubscription subscription : new ArrayList<>(api34Callbacks)) subscription.stop();
             stopDiscoverySafely();
             dismissDialogSafely();
         }
 
         private void stopDiscoverySafely() {
-            NsdManager.DiscoveryListener active = listener;
-            listener = null;
-            if (active != null) {
-                try { manager.stopServiceDiscovery(active); }
-                catch (RuntimeException ignored) {}
+            if (listener == null || stoppingDiscovery) return;
+            stopRetry.cancel();
+            stoppingDiscovery = true;
+            try {
+                manager.stopServiceDiscovery(listener);
+            } catch (RuntimeException error) {
+                stoppingDiscovery = false;
+                stopRetry.schedule();
             }
+        }
+
+        private void finishDiscoveryListener() {
+            listener = null;
+            stopRetry.cancel();
         }
 
         private void dismissDialogSafely() {
@@ -567,7 +538,9 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
         private final Map<String, String> attributes;
         private final NearbyPolicy.RegistrationSink sink;
         private NsdManager.RegistrationListener listener;
-        private boolean unregistered;
+        private final CleanupRetry stopRetry;
+        private boolean stopRequested;
+        private boolean stopping;
 
         AndroidRegistrationTask(ExtensionHost host, NsdManager manager, String serviceType, String name,
                                 int port, Map<String, String> attributes, NearbyPolicy.RegistrationSink sink) {
@@ -578,6 +551,7 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
             this.port = port;
             this.attributes = attributes;
             this.sink = sink;
+            stopRetry = new CleanupRetry(host, this::unregisterSafely);
         }
 
         void start() {
@@ -592,7 +566,8 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
                 @Override public void onServiceRegistered(NsdServiceInfo registered) {
                     String assigned = registered == null ? name : registered.getServiceName();
                     host.post(() -> {
-                        if (unregistered) {
+                        if (listener == null) return;
+                        if (stopRequested) {
                             unregisterSafely();
                             return;
                         }
@@ -602,36 +577,86 @@ public final class GofastrNearby implements Extensions.ServiceFactory {
 
                 @Override public void onRegistrationFailed(NsdServiceInfo failed, int errorCode) {
                     host.post(() -> {
-                        listener = null;
-                        unregistered = true;
+                        finishRegistration();
                         sink.onRegistrationFailed("Nearby advertisement failed.");
                     });
                 }
 
                 @Override public void onServiceUnregistered(NsdServiceInfo removed) {
-                    host.post(sink::onUnregistered);
+                    host.post(() -> {
+                        finishRegistration();
+                        sink.onUnregistered();
+                    });
                 }
 
                 @Override public void onUnregistrationFailed(NsdServiceInfo failed, int errorCode) {
-                    host.post(sink::onUnregistered);
+                    host.post(AndroidRegistrationTask.this::unregistrationFailed);
                 }
             };
             manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
         }
 
         @Override public void unregister() {
-            if (unregistered) return;
-            unregistered = true;
+            stopRequested = true;
+            stopRetry.reset();
             unregisterSafely();
         }
 
         private void unregisterSafely() {
-            NsdManager.RegistrationListener active = listener;
-            listener = null;
-            if (active != null) {
-                try { manager.unregisterService(active); }
-                catch (RuntimeException ignored) {}
+            if (listener == null || stopping) return;
+            stopRetry.cancel();
+            stopping = true;
+            try {
+                manager.unregisterService(listener);
+            } catch (RuntimeException error) {
+                unregistrationFailed();
             }
+        }
+
+        private void unregistrationFailed() {
+            if (listener == null || !stopping) return;
+            stopping = false;
+            stopRetry.schedule();
+            sink.onUnregistrationFailed();
+        }
+
+        private void finishRegistration() {
+            listener = null;
+            stopRetry.cancel();
+        }
+    }
+
+    private static final class CleanupRetry {
+        private static final int MAX_ATTEMPTS = 3;
+        private static final long INITIAL_DELAY_MILLIS = 250;
+        private final ExtensionHost host;
+        private final Runnable run;
+        private int attempts;
+        private boolean scheduled;
+
+        CleanupRetry(ExtensionHost host, Runnable task) {
+            this.host = host;
+            run = () -> {
+                scheduled = false;
+                task.run();
+            };
+        }
+
+        void schedule() {
+            if (scheduled || attempts >= MAX_ATTEMPTS) return;
+            scheduled = true;
+            host.postDelayed(run, INITIAL_DELAY_MILLIS << attempts++);
+        }
+
+        void cancel() {
+            if (!scheduled) return;
+            host.removeCallbacks(run);
+            scheduled = false;
+        }
+
+        void reset() {
+            attempts = 0;
+            cancel();
         }
     }
 }

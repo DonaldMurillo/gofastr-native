@@ -24,7 +24,7 @@ public final class NearbyPolicyTest {
         testDiscoverDeduplicationAndMaxPeersCap();
         testDiscoverLateCallbacksAndErrors();
         testAdvertiseAndStopLifecycle();
-        testPauseStopOwnerLossAndDisposeTeardown();
+        testOwnerLossTeardown();
         testInFlightAdvertiseTeardownRace();
         testUnavailableAndBackgroundRefusal();
         System.out.println("PASS: NearbyPolicyTest (10 suites)");
@@ -262,8 +262,7 @@ public final class NearbyPolicyTest {
         checkEqual(1, platform.registrationStops, "unregisterService not called twice");
     }
 
-    private static void testPauseStopOwnerLossAndDisposeTeardown() {
-        // 1. Pause stops both active discovery and active advertisement.
+    private static void testOwnerLossTeardown() {
         FakePlatform platform = new FakePlatform();
         NearbyPolicy.Controller controller = new NearbyPolicy.Controller(platform, fixedIds());
         Object owner = new Object();
@@ -274,15 +273,15 @@ public final class NearbyPolicyTest {
         platform.lastRegistrationSink.onRegistered("Studio");
         controller.perform(NearbyPolicy.Request.discover("_gofastr._tcp.", 5000, 8), owner, discOut::add);
 
-        controller.onPause();
-        checkEqual(1, platform.discoveryStops, "pause stops discovery");
-        checkEqual(1, platform.registrationStops, "pause unregisters advertisement");
-        checkEqual(1, discOut.size(), "pause settles pending discovery");
-        checkEqual("cancelled", discOut.get(0).status, "pause cancels discovery");
-        check(!controller.hasActiveDiscovery(), "no active discovery after pause");
-        check(!controller.hasActiveAdvertisement(), "no active advertisement after pause");
+        controller.onOwnerLost(owner);
+        checkEqual(1, platform.discoveryStops, "owner loss stops discovery");
+        checkEqual(1, platform.registrationStops, "owner loss unregisters advertisement");
+        checkEqual(1, discOut.size(), "owner loss settles pending discovery");
+        checkEqual("cancelled", discOut.get(0).status, "owner loss cancels discovery");
+        check(!controller.hasActiveDiscovery(), "no active discovery after owner loss");
+        check(!controller.hasActiveAdvertisement(), "no active advertisement after owner loss");
 
-        // 2. Owner loss only tears down sessions belonging to that owner.
+        // Owner loss only tears down sessions belonging to that owner.
         Object ownerA = new Object();
         Object ownerB = new Object();
         List<NearbyPolicy.Outcome> advA = new ArrayList<>();
@@ -300,22 +299,11 @@ public final class NearbyPolicyTest {
         checkEqual(2, platform.registrationStops, "owner loss unregisters advertisement");
         checkEqual("cancelled", discA.get(0).status, "owner loss cancels discovery");
 
-        // 3. Dispose tears down everything and refuses further work.
-        List<NearbyPolicy.Outcome> advDispose = new ArrayList<>();
-        controller.perform(NearbyPolicy.Request.advertise("_gofastr._tcp.", "PeerDispose", 6001, null), ownerA, advDispose::add);
-        platform.lastRegistrationSink.onRegistered("PeerDispose");
-        controller.dispose();
-        checkEqual(3, platform.registrationStops, "dispose unregisters advertisement");
-        check(controller.isDisposed(), "controller marked disposed");
-
-        List<NearbyPolicy.Outcome> afterDispose = new ArrayList<>();
-        controller.perform(NearbyPolicy.Request.discover("_gofastr._tcp.", 5000, 4), ownerA, afterDispose::add);
-        checkEqual("cancelled", afterDispose.get(0).status, "post-dispose request cancelled");
-        checkEqual(2, platform.discoveryStarts, "post-dispose never starts NSD discovery");
     }
 
     private static void testInFlightAdvertiseTeardownRace() {
         FakePlatform platform = new FakePlatform();
+        platform.confirmUnregistration = false;
         NearbyPolicy.Controller controller = new NearbyPolicy.Controller(platform, fixedIds());
         Object owner = new Object();
         List<NearbyPolicy.Outcome> advOut = new ArrayList<>();
@@ -324,7 +312,7 @@ public final class NearbyPolicyTest {
         NearbyPolicy.RegistrationSink sink = platform.lastRegistrationSink;
 
         // Activity pauses before onRegistered fires.
-        controller.onPause();
+        controller.onOwnerLost(owner);
         checkEqual(1, advOut.size(), "in-flight advertise cancelled on pause");
         checkEqual("cancelled", advOut.get(0).status, "status cancelled");
         checkEqual(1, platform.registrationStops, "unregister called on pause");
@@ -332,6 +320,8 @@ public final class NearbyPolicyTest {
         // Late onRegistered arrives after pause -> must not settle again or re-activate advertisement.
         sink.onRegistered("Race");
         checkEqual(1, advOut.size(), "late onRegistered does not double-settle");
+        check(controller.hasActiveAdvertisement(), "registration tracked until teardown completes");
+        sink.onUnregistered();
         check(!controller.hasActiveAdvertisement(), "late onRegistered does not leave background ad");
     }
 
@@ -393,6 +383,7 @@ public final class NearbyPolicyTest {
     private static final class FakePlatform implements NearbyPolicy.Platform {
         boolean available = true;
         boolean foreground = true;
+        boolean confirmUnregistration = true;
         int discoveryStarts;
         int discoveryStops;
         int registrationStarts;
@@ -405,7 +396,7 @@ public final class NearbyPolicyTest {
         NearbyPolicy.RegistrationSink lastRegistrationSink;
 
         @Override public boolean isAvailable() { return available; }
-        @Override public boolean isForeground() { return foreground; }
+        @Override public boolean isForeground(Object owner) { return foreground; }
 
         @Override public Runnable scheduleTimeout(Runnable task, long delayMillis) {
             lastTimeoutTask = task;
@@ -437,7 +428,10 @@ public final class NearbyPolicyTest {
         ) {
             registrationStarts++;
             lastRegistrationSink = sink;
-            return () -> registrationStops++;
+            return () -> {
+                registrationStops++;
+                if (confirmUnregistration) sink.onUnregistered();
+            };
         }
     }
 }
