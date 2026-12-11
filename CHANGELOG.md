@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- macOS AppKit (`render/macos`) advertises `sectioned-list/v1` and
+  `list-reorder/v1`. Sectioned lists group rows under non-selectable
+  `NSTableView` group headers in declared order, omit empty section headers,
+  show the list's empty message when all sections are empty, and preserve
+  selection and keyboard focus by stable row ID across section reorders and
+  cross-section moves. Reorderable lists provide accessible **Move Up** and
+  **Move Down** controls, context-menu items, and Option+Up / Option+Down
+  shortcuts that submit `row` with `moveBefore` or `moveAfter` and return focus
+  to the moved row. See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network

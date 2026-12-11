@@ -89,11 +89,11 @@ The root has four tabs.
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
-| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (Win32 and Windows GPU) |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (AppKit, Win32 and Windows GPU) |
 | `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
-| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (Win32 and Windows GPU) |
+| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (AppKit, Win32 and Windows GPU) |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
 | `/feedback/effects/{effect}` | haptic, announcement and share effects | haptics or share fallback; announcement |
 | `/feedback/navigation` | Push and pop | navigation |
@@ -115,9 +115,13 @@ select a row. Press Enter to open its stock note. In a wide window, type a
 note, then sort or use **Refresh counts** while the editor is still open.
 
 In **Sectioned list**, pick a task and choose **Reverse sections** to see
-the selection follow it. On Win32, right-click **Review budget** or use
-Shift+F10 on the row to choose **Mark done**. On Windows GPU, use the
-row's **Actions for Review budget** menu.
+the selection follow it. On AppKit and Win32, open the context menu on
+**Review budget** (right-click, or Shift+F10 on Win32) to choose **Mark done**.
+On Windows GPU, use the row's **Actions for Review budget** menu.
+
+In **Reorder a list**, on AppKit use each row's **Move Up** and **Move Down**
+buttons, context-menu items, or Option+Up / Option+Down while focused on a row
+to move enabled steps while preserving focus on the moved row.
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,

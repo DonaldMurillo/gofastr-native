@@ -205,7 +205,28 @@ struct MacList: Decodable {
     let filters: [MacField]?
     let selection: MacListSelection?
     let paging: MacPaging?
+    let reorderAction: String?
     let rows: [MacRow]
+    let sections: [MacListSection]?
+
+    private enum CodingKeys: String, CodingKey {
+        case header, footer, empty, searchKey, searchPlaceholder, filters, selection, paging, reorderAction, rows, sections
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        header = try container.decodeIfPresent(String.self, forKey: .header)
+        footer = try container.decodeIfPresent(String.self, forKey: .footer)
+        empty = try container.decodeIfPresent(String.self, forKey: .empty)
+        searchKey = try container.decodeIfPresent(String.self, forKey: .searchKey)
+        searchPlaceholder = try container.decodeIfPresent(String.self, forKey: .searchPlaceholder)
+        filters = try container.decodeIfPresent([MacField].self, forKey: .filters)
+        selection = try container.decodeIfPresent(MacListSelection.self, forKey: .selection)
+        paging = try container.decodeIfPresent(MacPaging.self, forKey: .paging)
+        reorderAction = try container.decodeIfPresent(String.self, forKey: .reorderAction)
+        rows = try container.decodeIfPresent([MacRow].self, forKey: .rows) ?? []
+        sections = try container.decodeIfPresent([MacListSection].self, forKey: .sections)
+    }
 
     /// The keys a reload of this list carries: its search, filters and page.
     var queryKeys: Set<String> {
@@ -708,7 +729,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
-                            "sharing/v1": "available"]
+                            "sharing/v1": "available", "sectioned-list/v1": "available", "list-reorder/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
@@ -841,12 +862,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         window.title = screen.title
         window.subtitle = screen.prompt ?? ""
+        let restoreFocus = content.hasPendingFocus
         content.show(session)
         // A screen without a list has nothing to open beside it: it takes
         // the content column alone, unless it has opened something there.
         detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
         if let open = detailStack.first {
-            content.select(route: open.screen.route)
+            if !restoreFocus { content.select(route: open.screen.route) }
         } else {
             showSelectionCount()
         }
@@ -1118,10 +1140,23 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         return sheetWindow == nil && window.attachedSheet == nil
     }
 
+    private func canInteract(in column: MacColumn) -> Bool {
+        !busy && !windowClosed && allowsInteraction(in: column)
+    }
+
     private func connectMedia(_ pane: MacPaneController) {
         let column = pane.column
         pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
+        pane.canInteract = { [weak self] in self?.canInteract(in: column) == true }
+        pane.onReorder = { [weak self] payload in self?.reorder(payload, from: column) }
         pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
+    }
+
+    private func reorder(_ payload: MacReorderPayload, from column: MacColumn) {
+        guard canInteract(in: column), let session = session(column),
+              session.screen.list?.reorderAction == payload.action else { return }
+        pane(session)?.expectFocusAfterReload(rowID: payload.rowID)
+        perform(payload.action, extra: payload.extraValues, from: column)
     }
 
     private func openMedia(_ route: String, card: NSButton, in column: MacColumn) {
@@ -1351,9 +1386,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
         }
         var extra = extra
-        // An action on the list acts on its selected rows.
-        if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
-            extra[key] = macSelectionValue(content.selectedRows.compactMap(\.id))
+        // An action on a list acts on its selected rows.
+        if let key = session.screen.list?.selection?.key, !key.isEmpty, let pane = pane(session) {
+            extra[key] = macSelectionValue(pane.selectedRows.compactMap(\.id))
         }
         busy = true
         session.checkpoint?.cancel()
@@ -1368,6 +1403,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.report(reply.error!, in: session, column: column)
             case .failure(let error):
                 self.busy = false
+                self.pane(session)?.clearPendingFocus()
                 self.fail(error)
             default:
                 self.complete(request, session: session, column: column, values: values, retries: 1)
@@ -1815,7 +1851,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             if column == .detail, !session.isForm, detailStack.last === session {
                 let route = session.screen.route
                 reloadContent {
-                    self.open(route, failed: { _ in }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
+                    self.open(route, failed: { _ in self.detail.clearPendingFocus() }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
                 }
             } else {
                 if session.isForm { refreshMedia(session) }
@@ -1834,6 +1870,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Shows a failed action: beside a form's fields, or as an alert.
     private func report(_ error: MacActionError, in session: MacSession, column: MacColumn) {
+        pane(session)?.clearPendingFocus()
         if session.isForm, let pane = pane(session) {
             pane.showErrors(session.editor?.fields ?? error.fields ?? [:])
             notify(session, error.message)
