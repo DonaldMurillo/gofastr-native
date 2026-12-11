@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
@@ -172,7 +173,7 @@ final class USBPolicy {
         void requestPermission(String systemKey, Consumer<Boolean> callback);
         void cancelPermissionRequest();
         void setDetachMonitoring(boolean active);
-        ConnectionHandle openConnection(String systemKey, int interfaceIndex) throws Exception;
+        ConnectionHandle openConnection(String systemKey, int interfaceIndex, BooleanSupplier cancelled) throws Exception;
         void runBackground(Runnable work);
         void runMain(Runnable work);
         void scheduleTimeout(Runnable work, long delayMillis);
@@ -586,7 +587,7 @@ final class USBPolicy {
             String errorStatus = null;
             String errorMessage = null;
             try {
-                handle = transport.openConnection(task.systemKey, task.interfaceIndex);
+                handle = transport.openConnection(task.systemKey, task.interfaceIndex, () -> task.cancelled);
                 if (handle == null) {
                     errorStatus = "failed";
                     errorMessage = "Unable to open USB device connection.";
