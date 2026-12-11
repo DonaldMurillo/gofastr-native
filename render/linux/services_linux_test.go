@@ -49,6 +49,7 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 	var source uintptr
 	var deliverStream func()
 	oldDisplay, oldClipboard := gtkWidgetGetDisplay, gdkDisplayGetClipboard
+	oldTypeName := gTypeNameFromInstance
 	oldRead, oldFinish, oldTimeout := gdkClipboardReadAsync, gdkClipboardReadFinish, gTimeoutAdd
 	readBytes := gInputStreamReadBytesAsync
 	finishBytes := gInputStreamReadBytesFinish
@@ -76,12 +77,14 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 	}
 	defer func() {
 		gtkWidgetGetDisplay, gdkDisplayGetClipboard = oldDisplay, oldClipboard
+		gTypeNameFromInstance = oldTypeName
 		gdkClipboardReadAsync, gdkClipboardReadFinish, gTimeoutAdd = oldRead, oldFinish, oldTimeout
 		gInputStreamReadBytesAsync = readBytes
 		gInputStreamReadBytesFinish = finishBytes
 		gCancellableCancel = cancelRead
 	}()
 	gtkWidgetGetDisplay = func(uintptr) uintptr { return 1 }
+	gTypeNameFromInstance = func(uintptr) string { return "GdkWaylandDisplay" }
 	gdkDisplayGetClipboard = func(uintptr) uintptr { return 1 }
 	gdkClipboardReadAsync = func(clipboard, _ uintptr, _ int32, _, _, id uintptr) {
 		deliverStream = func() { handleClipboardReadCallback(clipboard, source, id) }

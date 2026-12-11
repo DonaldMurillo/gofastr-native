@@ -178,23 +178,24 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 // Controller keeps the navigation stack, talks to the runtime and turns
 // screens into frames. Call its methods only on the window's thread.
 type Controller struct {
-	renderer       Renderer
-	app            App
-	surface        Surface
-	run            Runner
-	connection     string
-	stack          []*session
-	serial         int
-	busy           bool
-	filePending    bool
-	fileDrop       bool
-	servicePending bool
-	ocr            *textRecognition
-	services       DesktopServices
-	status         string
-	started        bool
-	failed         string
-	wide           bool
+	renderer          Renderer
+	app               App
+	surface           Surface
+	run               Runner
+	connection        string
+	stack             []*session
+	serial            int
+	busy              bool
+	filePending       bool
+	fileDrop          bool
+	servicePending    bool
+	closeAfterService func()
+	ocr               *textRecognition
+	services          DesktopServices
+	status            string
+	started           bool
+	failed            string
+	wide              bool
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
@@ -352,7 +353,7 @@ func (c *Controller) Shutdown() error {
 			err = errors.New(message)
 		}
 	}
-	c.stack, c.waiting = nil, nil
+	c.stack, c.waiting, c.closeAfterService = nil, nil, nil
 	if c.appStarted {
 		err = errors.Join(err, c.app.Stop())
 	}
@@ -688,6 +689,9 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
+		return
+	}
+	if c.cancelServiceForClose(func() { c.CloseWithCancel(proceed, cancelled) }) {
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1344,10 +1348,19 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
-	if c.busy || c.sheetAt < 0 {
+	if c.sheetAt < 0 || c.cancelServiceForClose(c.CloseSheet) || c.busy {
 		return
 	}
 	c.endSheet(c.changed)
+}
+
+func (c *Controller) cancelServiceForClose(close func()) bool {
+	if !c.servicePending || c.services.CancelPending == nil {
+		return false
+	}
+	c.closeAfterService = close
+	c.services.CancelPending()
+	return true
 }
 
 // Search asks for a list's results once typing in its search box pauses.
@@ -1874,6 +1887,12 @@ func (c *Controller) begin(status string) {
 func (c *Controller) finish(status string) {
 	c.busy, c.status = false, status
 	c.changed()
+	if close := c.closeAfterService; close != nil && !c.servicePending {
+		c.closeAfterService = nil
+		c.waiting = nil
+		close()
+		return
+	}
 	if next := c.waiting; next != nil {
 		c.waiting = nil
 		next()

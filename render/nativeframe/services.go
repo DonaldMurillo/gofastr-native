@@ -28,6 +28,8 @@ type DesktopServices struct {
 	OpenURL             func(url string) bool
 	// OpenURLAsync hands off a validated URL and answers once on the controller's thread.
 	OpenURLAsync func(url string, answer func(nativeui.ServiceResult))
+	// CancelPending cancels the active window-owned operation and settles it once.
+	CancelPending func()
 	// ShareText answers on the controller's thread. Completed means the system
 	// received the content for its chooser.
 	ShareText func(title, text string, answer func(nativeui.EffectStatus))
@@ -251,6 +253,10 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 		}
 		c.settleService(s, values, id, outcome, service.Print != nil)
 	}
+	if c.closeAfterService != nil {
+		answer(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "The window is closing."})
+		return
+	}
 	if service.OCR != nil {
 		c.recognizeText(s, id, answer)
 		return
@@ -284,6 +290,7 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 					return
 				}
 				s.retryService = retry
+				c.closeAfterService = nil
 				s.errors = reply.Error.Fields
 				c.notify(s, reply.Error.Message)
 				return
