@@ -197,7 +197,7 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 						const message = JSON.parse(event.data);
 						if (message.method === 'POST' && new URL(message.url).pathname === '/_mobile/actions') {
 							const command = JSON.parse(atob(message.body || ''));
-							window.__recoveryCommands.push(command.kind);
+							window.__recoveryCommands.push({ kind: command.kind, route: command.route });
 							if (command.kind === 'watch' && window.__retireOnce) {
 								window.__retireOnce = false;
 								const headers = { 'Content-Type': 'application/json', 'X-GoFastr-Mobile-Protocol': '1' };
@@ -219,20 +219,29 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 				chromedp.Poll[chromedp.Void](`window.__retiredReply?.instance && !window.__retiredReply.error`),
 				chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-screen]').dataset.gfwInstance !== window.__retainedInstance && ['idle', 'watching'].includes(window.__retainedRoot.dataset.gfwLiveState)`),
 				chromedp.Poll[chromedp.Void](fmt.Sprintf(`document.querySelector('[data-gfw-screen]') === window.__retainedRoot && document.querySelector('[data-gfw-select="%s"]').checked`, note.ID)))
-			var commands []string
-			check(keep(chromedp.Evaluate[[]string](`window.__simPort.onmessage = window.__recoveryOriginal; window.__recoveryCommands`), &commands))
+			type tracedCommand struct {
+				Kind  string `json:"kind"`
+				Route string `json:"route"`
+			}
+			var commands []tracedCommand
+			check(keep(chromedp.Evaluate[[]tracedCommand](`window.__simPort.onmessage = window.__recoveryOriginal; window.__recoveryCommands`), &commands))
 			reopenedCollection := false
 			for _, command := range commands {
-				switch command {
+				switch command.Kind {
 				case "open-collection":
 					reopenedCollection = true
-				case "watch", "open", "close":
-				default:
-					t.Fatalf("read recovery issued %q: %v", command, commands)
+					continue
+				case "watch", "close":
+					continue
+				case "open":
+					if command.Route == "/settings" {
+						continue // The fixture opens settings to retire the list instance.
+					}
 				}
+				t.Fatalf("read recovery issued %q for route %q: %+v", command.Kind, command.Route, commands)
 			}
 			if !reopenedCollection {
-				t.Fatalf("read recovery did not open a replacement collection: %v", commands)
+				t.Fatalf("read recovery did not open a replacement collection: %+v", commands)
 			}
 			persisted, err := service.Get(userContext, note.ID)
 			if err != nil || persisted.Title != note.Title || persisted.Body != note.Body {
