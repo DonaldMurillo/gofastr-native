@@ -44,9 +44,13 @@ The Android adapter (`GofastrGeocoding.java` and `GeocodingPolicy.java`) uses
 only the standard Android SDK `android.location.Geocoder` and
 `android.location.Address` APIs with no external dependencies:
 
-- **Permissions**: Declares `android.permission.INTERNET` only. No location
-  permissions are declared or requested; lookups operate strictly on
-  caller-supplied queries or coordinates.
+- **Permissions and privacy**: Declares `android.permission.INTERNET` only. No
+  location permissions are declared or requested; lookups operate strictly on
+  caller-supplied queries or coordinates. Forward query text and reverse
+  coordinates are passed to the platform `android.location.Geocoder` backend,
+  which normally resolves them over the network off the device. Apps using this
+  extension must cover geocoding queries and coordinates in their own privacy
+  disclosures.
 - **Capability discovery**: Calls `Geocoder.isPresent()` without performing any
   network lookup. Advertises `gofastr.geocoding/v1` as `available` with
   operations `forward` and `reverse` when present, or `unavailable` when the
@@ -57,8 +61,12 @@ only the standard Android SDK `android.location.Geocoder` and
   `ExtensionHost.execute` on Android 7.0–12 (API 24–32).
 - **Lifecycle and bounds**: Enforces one active lookup at a time, single
   settlement, deadline timeout, late-callback suppression, non-sensitive error
-  messages, UTF-8 byte-safe field sanitization/truncation, result capping, and
-  immediate cancellation on activity pause, owner loss, or disposal.
+  messages, UTF-8 byte-safe field sanitization/truncation, and result capping.
+  `android.location.Geocoder` provides no cancel API: on activity pause, owner
+  loss, or disposal, the adapter immediately settles the Go task as `cancelled`
+  and discards late replies without recalling a request already sent to the
+  platform provider (and on API 24–32 the blocking call keeps a shared worker
+  thread busy until the provider returns).
 
 UIKit and WebView adapters are not yet included in `extension/geocoding`;
 renderers without a compiled adapter settle requests as `unsupported`.
@@ -71,17 +79,20 @@ renderers without a compiled adapter settle requests as `unsupported`.
   control-character text fields, country code validation, unknown and
   cross-operation fields, zero-place completion, and end-to-end admission
   through `nativeui.NewWithExtensions` and `nativeuitest`.
-- Executable JVM checks (`GeocodingPolicyTest.java`) compile and run unmodified
-  `GeocodingPolicy.java` against controlled scheduler and provider doubles,
-  covering capability discovery, unavailable provider settlement, forward
-  (bounded and unbounded) and reverse lookups, zero-place results, coordinate
-  rejection, UTF-8 truncation and control-character sanitization, result
-  capping, non-sensitive error mapping, deadline timeouts, single active
-  lookup, single settlement, late-callback suppression, pause, owner loss, and
-  disposal.
-- SDK compilation (`TestAndroidGeocodingCompilesAgainstSDK` and
-  `gofastr-native extension check --pkg ./extension/geocoding --java`) compiles
-  unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` against the
-  Android SDK and adapter API 2 with `javac --release 11`.
+- Executable JVM checks (`GeocodingPolicyTest.java` and
+  `GofastrGeocodingAdapterTest.java`, run in CI with JDK 17) compile and run
+  unmodified `GeocodingPolicy.java` and `GofastrGeocoding.java` against
+  controlled doubles, covering capability discovery, unavailable provider
+  settlement, forward (bounded and unbounded) and reverse lookups, zero-place
+  results, coordinate and request-key rejection, UTF-8 truncation and
+  control-character sanitization, result capping, non-sensitive error mapping,
+  deadline timeouts, single active lookup, single settlement, stale-callback
+  token fencing across consecutive lookups, and pause/stop/destroy/activity-switch
+  teardown.
+- Local Android SDK compilation (`TestAndroidGeocodingCompilesAgainstSDK` and
+  `gofastr-native extension check --pkg ./extension/geocoding --java`) compiled
+  unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` locally with
+  Android SDK 36 and JDK 17 (`javac --release 11`); CI installs no Android SDK
+  and skips SDK compilation (**NOT RUN** in CI).
 - Android emulator runs, physical-device geocoding network/provider runs, and
   TalkBack checks are **NOT RUN**.
