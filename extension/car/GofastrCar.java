@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -25,7 +26,7 @@ import org.json.JSONObject;
  * <p>Compiles against standard Android SDK API 24+ with zero external
  * dependencies. Applications integrating Android Auto's Car App Library wire
  * their {@code ScreenManager}/{@code Session} callbacks through
- * {@link CarHostBridge} and the static lifecycle notification helpers without
+ * {@link CarHostBridge} and session-scoped callbacks without
  * adding Play or Jetpack dependencies to GoFastr core.
  */
 public final class GofastrCar implements Extensions.ServiceFactory {
@@ -48,90 +49,69 @@ public final class GofastrCar implements Extensions.ServiceFactory {
     private static final Object SHARED_LOCK = new Object();
     private static CarTemplatePolicy sharedPolicy = new CarTemplatePolicy(null);
 
-    private final CarTemplatePolicy policy;
+    private final Supplier<CarTemplatePolicy> policy;
 
     /** Public no-argument constructor required by the generated extension catalog. */
     public GofastrCar() {
-        this.policy = sharedPolicy();
+        this.policy = GofastrCar::sharedPolicy;
     }
 
     /** Constructs an isolated adapter instance backed by a dedicated policy. */
     public GofastrCar(CarTemplatePolicy policy) {
-        this.policy = Objects.requireNonNull(policy, "policy");
+        Objects.requireNonNull(policy, "policy");
+        this.policy = () -> policy;
     }
 
     /** Returns the process-shared policy used by the default catalog instance. */
-    public static CarTemplatePolicy sharedPolicy() {
+    private static CarTemplatePolicy sharedPolicy() {
         synchronized (SHARED_LOCK) {
             return sharedPolicy;
         }
     }
 
-    /** Installs a Car App Library host bridge for the process-shared adapter. */
-    public static void installHostBridge(CarHostBridge bridge) {
+    /**
+     * Installs the bridge and returns a session factory bound to this installation.
+     * Call it once per host session, when wiring that session's callbacks.
+     */
+    public static Supplier<CarTemplatePolicy.Session> installHostBridge(CarHostBridge bridge) {
+        CarTemplatePolicy previous;
+        CarTemplatePolicy installed;
+        boolean releasePrevious;
         synchronized (SHARED_LOCK) {
-            if (sharedPolicy.isDisposed()) {
-                sharedPolicy = new CarTemplatePolicy(bridge);
-            } else {
-                sharedPolicy.setBridge(bridge);
+            previous = sharedPolicy;
+            if (!previous.isDisposed() && previous.bridge() == bridge) {
+                return previous::newSession;
             }
+            installed = new CarTemplatePolicy(bridge);
+            releasePrevious = previous.dispose();
+            sharedPolicy = installed;
         }
+        if (releasePrevious) {
+            previous.releaseBridge();
+        }
+        return installed::newSession;
     }
 
     /** Clears the installed host bridge from the process-shared adapter. */
     public static void clearHostBridge() {
-        synchronized (SHARED_LOCK) {
-            sharedPolicy.setBridge(null);
-        }
-    }
-
-    /** Notifies the shared policy that a car projection session connected. */
-    public static boolean notifyConnected() {
-        return sharedPolicy().onConnected();
-    }
-
-    /** Notifies the shared policy that the car session moved to the foreground. */
-    public static boolean notifyForeground() {
-        return sharedPolicy().onForeground();
-    }
-
-    /** Notifies the shared policy that the car session moved to the background. */
-    public static boolean notifyBackground() {
-        return sharedPolicy().onBackground();
-    }
-
-    /** Notifies the shared policy that the car session disconnected. */
-    public static boolean notifyDisconnected() {
-        return sharedPolicy().onDisconnected();
-    }
-
-    /** Notifies the shared policy that the driver invoked an action ID. */
-    public static boolean notifyAction(String actionId) {
-        return sharedPolicy().onAction(actionId);
-    }
-
-    /** Notifies the shared policy that the head unit popped the top template. */
-    public static boolean notifyTemplatePopped() {
-        return sharedPolicy().onHeadUnitPop();
+        installHostBridge(null);
     }
 
     /** Tears down the shared policy and resets session, stack, and inbox state. */
     public static void teardown() {
-        synchronized (SHARED_LOCK) {
-            sharedPolicy.teardown();
-        }
+        sharedPolicy().teardown();
     }
 
     @Override
     public Map<String, String> capabilities(ExtensionHost host) {
         return Collections.singletonMap(
                 CarTemplatePolicy.CAPABILITY,
-                policy.capabilityState(isInCarUiMode(host)));
+                policy.get().capabilityState(isInCarUiMode(host)));
     }
 
     /** Returns honestly supported operations without prompting or starting sessions. */
     public List<String> operations(ExtensionHost host) {
-        return policy.operations(isInCarUiMode(host));
+        return policy.get().operations(isInCarUiMode(host));
     }
 
     @Override
@@ -145,22 +125,16 @@ public final class GofastrCar implements Extensions.ServiceFactory {
 
     @Override
     public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
-        if (policy.isDisposed()) {
-            new CarTemplatePolicy.SingleSettlement<>(result, () -> false)
-                    .settle(errorOutcome("failed", "Car adapter has been torn down."));
-            return;
-        }
-        CarTemplatePolicy.SingleSettlement<JSONObject> settlement =
-                new CarTemplatePolicy.SingleSettlement<>(result, policy::isDisposed);
+        CarTemplatePolicy current = policy.get();
         CarTemplatePolicy.Request parsed;
         try {
             parsed = parseRequest(request);
         } catch (IllegalArgumentException | JSONException error) {
-            settlement.settle(errorOutcome("failed", error.getMessage()));
+            result.accept(errorOutcome("failed", error.getMessage()));
             return;
         }
-        CarTemplatePolicy.Outcome outcome = policy.execute(parsed, isInCarUiMode(host));
-        settlement.settle(encodeOutcome(outcome));
+        CarTemplatePolicy.Outcome outcome = current.execute(parsed, isInCarUiMode(host));
+        result.accept(encodeOutcome(outcome));
     }
 
     private static boolean isInCarUiMode(ExtensionHost host) {
