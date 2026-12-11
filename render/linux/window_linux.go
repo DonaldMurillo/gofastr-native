@@ -33,16 +33,23 @@ type window struct {
 	dir        string
 	controller *nativeframe.Controller
 
-	gapp, win     uintptr
-	back, spinner uintptr
-	actions       uintptr // box at the end of the header bar
-	sidebar, rule uintptr
-	stack         uintptr
-	status        uintptr
-	backAction    uintptr
-	pages         map[string]uintptr
-	shownTabs     []tab
-	switching     bool
+	gapp, win         uintptr
+	back, spinner     uintptr
+	actions           uintptr // box at the end of the header bar
+	menuBar           uintptr
+	menuAction        uintptr
+	menuActionHandler uint64
+	keyController     uintptr
+	keyHandler        uint64
+	appMenu           appMenu
+	frame             nativeframe.Frame
+	sidebar, rule     uintptr
+	stack             uintptr
+	status            uintptr
+	backAction        uintptr
+	pages             map[string]uintptr
+	shownTabs         []tab
+	switching         bool
 	// wantTab is the tab picked in the sidebar while its route opens, or
 	// -1. The sidebar keeps showing it until the request ends.
 	wantTab int
@@ -161,6 +168,11 @@ var (
 	onDialogClose uintptr
 	// onPainted handles GdkFrameClock::after-paint for afterPaint.
 	onPainted uintptr
+	// onKeyPressed handles GtkEventControllerKey::key-pressed for
+	// focus-scoped screen action shortcuts.
+	onKeyPressed uintptr
+	// onDestroy cleans up menu models, actions and key handlers on destroy.
+	onDestroy uintptr
 )
 
 // Handler user data.
@@ -169,6 +181,10 @@ const (
 	actionRun       = 2
 	actionSheetBack = 3
 	actionSheetRun  = 4
+	actionAppMenu   = 5
+
+	destroyMain  = 1
+	destroySheet = 2
 
 	// A list factory's data is the pane, then itemBind, then itemChecks.
 	itemBind   = 2
@@ -197,6 +213,7 @@ func makeHandlers() {
 		if w := current; w != nil && !w.closing {
 			w.controller.Close(func() {
 				w.closing = true
+				w.syncAppMenu()
 				post(func() { gtkWindowDestroy(w.win) })
 			})
 			return 1
@@ -220,6 +237,10 @@ func makeHandlers() {
 		case actionSheetRun:
 			if parameter != 0 && w.sheet != nil {
 				w.controller.Action(w.sheet.pane.shown.Level, gVariantGetString(parameter, 0))
+			}
+		case actionAppMenu:
+			if parameter != 0 {
+				w.activateAppMenu(gVariantGetString(parameter, 0))
 			}
 		}
 	})
@@ -316,6 +337,17 @@ func makeHandlers() {
 			w.runPainted()
 		}
 	})
+	onKeyPressed = purego.NewCallback(func(controller, keyval, keycode, state, data uintptr) uintptr {
+		if w := current; w != nil && w.handleKeyPressed(uint32(keyval), uint32(keycode), uint32(state), data) {
+			return 1
+		}
+		return 0
+	})
+	onDestroy = purego.NewCallback(func(widget, data uintptr) {
+		if w := current; w != nil {
+			w.handleDestroy(widget, data)
+		}
+	})
 	onIdle = purego.NewCallback(func(data uintptr) uintptr {
 		runPosted()
 		return sourceRemove
@@ -341,6 +373,7 @@ func makeHandlers() {
 		if w := current; w != nil {
 			if answer, ok := w.dialogs[data]; ok {
 				delete(w.dialogs, data)
+				w.syncAppMenu()
 				answer(int(index))
 			}
 		}
@@ -396,6 +429,7 @@ func (w *window) activate() {
 	gtkWindowSetTitle(w.win, w.app.Name)
 	gtkWindowSetDefaultSize(w.win, 900, 640)
 	connect(w.win, "close-request", onCloseAsked, 0)
+	connect(w.win, "destroy", onDestroy, destroyMain)
 
 	header := gtkHeaderBarNew()
 	w.back = gtkButtonNewFromIconName(IconBack)
@@ -413,9 +447,13 @@ func (w *window) activate() {
 	gActionMapAddAction(w.win, w.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
-	gVariantTypeFree(stringType)
 	connect(run, "activate", onAction, actionRun)
 	gActionMapAddAction(w.win, run)
+	w.menuAction = gSimpleActionNew("menu", stringType)
+	gVariantTypeFree(stringType)
+	w.menuActionHandler = gSignalConnectData(w.menuAction, "activate", onAction, actionAppMenu, 0, 0)
+	gSimpleActionSetEnabled(w.menuAction, false)
+	gActionMapAddAction(w.win, w.menuAction)
 
 	// Alt+Left goes back and Ctrl+F finds, as in other GNOME apps. The
 	// capture phase sees them before a focused list or entry.
@@ -424,6 +462,13 @@ func (w *window) activate() {
 	gtkShortcutControllerAddShortcut(shortcuts, gtkShortcutNew(gtkShortcutTriggerParseString("<Alt>Left"), gtkNamedActionNew("win.back")))
 	addShortcut(shortcuts, "<Control>f", shortcutFind)
 	gtkWidgetAddController(w.win, shortcuts)
+
+	// Screen action shortcuts run in the bubble phase after focused
+	// widgets, popovers and input methods have first chance at the key.
+	w.keyController = gtkEventControllerKeyNew()
+	gtkEventControllerSetPropagationPhase(w.keyController, phaseBubble)
+	w.keyHandler = gSignalConnectData(w.keyController, "key-pressed", onKeyPressed, paneMain, 0, 0)
+	gtkWidgetAddController(w.win, w.keyController)
 
 	body := gtkBoxNew(orientationHorizontal, 0)
 	w.stack = gtkStackNew()
@@ -438,6 +483,9 @@ func (w *window) activate() {
 	connect(w.stack, "notify::visible-child-name", onTabChanged, 0)
 
 	outer := gtkBoxNew(orientationVertical, 0)
+	w.menuBar = gtkPopoverMenuBarNewFromModel(0)
+	gtkWidgetSetVisible(w.menuBar, false)
+	gtkBoxAppend(outer, w.menuBar)
 	gtkWidgetSetVexpand(body, true)
 	gtkBoxAppend(outer, body)
 	w.status = statusLine()
@@ -476,7 +524,9 @@ func (w *window) Changed() {
 	if w.win == 0 {
 		return
 	}
-	v := mapFrame(w.controller.Frame(false))
+	frame := w.controller.Frame(false)
+	w.frame = frame
+	v := mapFrame(frame)
 	gtkWindowSetTitle(w.win, v.Title)
 	gtkWidgetSetVisible(w.back, v.Back)
 	gSimpleActionSetEnabled(w.backAction, v.Back)
@@ -506,6 +556,7 @@ func (w *window) Changed() {
 	gtkWidgetSetVisible(w.status, v.Status != "")
 	w.shown, w.drawn = v, true
 	w.updateSheet(v.Sheet, v.Status)
+	w.syncAppMenu()
 }
 
 // drawPane shows c in p, whose widgets are in the window owner. A new
@@ -810,6 +861,7 @@ func (w *window) choose(message, detail string, labels []string, cancel, preferr
 			answer(index)
 		}
 	}
+	w.syncAppMenu()
 	gtkAlertDialogChoose(dialog, parent, 0, onAnswered, w.nextDialog)
 }
 

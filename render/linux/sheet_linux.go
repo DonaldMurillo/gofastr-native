@@ -21,6 +21,8 @@ import "reflect"
 type sheetWindow struct {
 	win, back, dismiss, actions, status uintptr
 	backAction                          uintptr
+	keyController                       uintptr
+	keyHandler                          uint64
 	// primary is the suggested action's button, or 0.
 	primary uintptr
 	pane    *pane
@@ -33,6 +35,7 @@ func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
 			w.sheet = nil
+			disconnectSheetKey(ws)
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)
 		}
@@ -84,6 +87,7 @@ func (w *window) openSheet() bool {
 	gtkAccessibleUpdateFlag(win, accessibleModal, 1, -1)
 	gtkWindowSetDefaultSize(win, 560, 560)
 	connect(win, "close-request", onDialogClose, closeSheet)
+	connect(win, "destroy", onDestroy, destroySheet)
 
 	ws := &sheetWindow{win: win}
 	header := gtkHeaderBarNew()
@@ -125,6 +129,11 @@ func (w *window) openSheet() bool {
 	late := gtkShortcutControllerNew()
 	addShortcut(late, "Escape", shortcutSheetEscape)
 	gtkWidgetAddController(win, late)
+
+	ws.keyController = gtkEventControllerKeyNew()
+	gtkEventControllerSetPropagationPhase(ws.keyController, phaseBubble)
+	ws.keyHandler = gSignalConnectData(ws.keyController, "key-pressed", onKeyPressed, paneSheet, 0, 0)
+	gtkWidgetAddController(win, ws.keyController)
 
 	outer := gtkBoxNew(orientationVertical, 0)
 	ws.pane = &pane{index: paneSheet, box: gtkBoxNew(orientationVertical, 12)}

@@ -706,6 +706,39 @@ confirmed the refusal in both phone shapes.
 Interactive Gallery runs, end-to-end UI Automation, and screen readers are
 **NOT RUN** for sectioned lists.
 
+### Application menus and keyboard shortcuts
+
+`render/linux` projects `Screen.AppMenu` into a `GtkPopoverMenuBar` backed by
+GIO `GMenu` / `GMenuItem` and a window `GSimpleAction` (`win.menu`), bound
+through `purego` with no cgo. Each `MenuGroup` becomes a submenu in declared
+order with literal underscores escaped and optional GTK accelerator hints
+derived from declared `Action.Shortcut` chords. The menu bar hides when
+`Screen.AppMenu` is empty, disables entries while a pending command, modal
+sheet, presentation or alert/leave dialog owns the window, rejects stale
+activations after a screen change, and disconnects signals and clears its model
+on window destroy.
+
+Focus-scoped `Action.Shortcut` dispatch runs through `GtkEventControllerKey` in
+the bubble phase on both the main window and modal sheet windows so focused
+widgets, popovers and input methods take precedence. Standard text-editing
+chords (`Ctrl+A`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+Y` and control
+editing keys) are never hijacked in editable text entries or views, and
+shortcuts dispatch only to the active owning pane (content, detail or modal
+sheet) while no busy command, presentation or modal dialog blocks input.
+
+Portable unit tests in `render/linux/menu_test.go` verify wire JSON keys
+(`appMenu`, `actionId`, `shortcut`), `Screen.AppMenu` projection and filtering,
+GTK 4 accelerator conversion and GDK key-event matching, text-editing chord
+preservation, modal/busy/stale-screen guards, and end-to-end
+`nativeframe.Controller` dispatch. Cross-compilation and `go vet` passed with
+`GOOS=linux CGO_ENABLED=0` for both `amd64` and `arm64`.
+
+NOT RUN for Linux GTK 4 application menus and keyboard shortcuts:
+
+- Live Linux GTK 4 desktop menu-bar tracking and popover interaction.
+- Physical keyboard and input-method (IBus/Fcitx) shortcut dispatch on Linux.
+- Orca screen-reader checks of the menu bar and shortcut announcements.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the

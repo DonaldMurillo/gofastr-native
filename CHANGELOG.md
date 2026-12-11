@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Linux GTK 4 (`render/linux`) supports `Screen.AppMenu` via `GtkPopoverMenuBar`
+  over GIO `GMenu`/`GSimpleAction` and focus-scoped `Action.Shortcut` dispatch
+  via `GtkEventControllerKey` (purego, zero cgo), preserving standard
+  text-editing shortcuts in editable fields and honoring busy and modal
+  sheet/presentation/dialog gating.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

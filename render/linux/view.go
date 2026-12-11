@@ -24,6 +24,8 @@ type view struct {
 	// Menu holds the actions without an icon, in the header bar's More
 	// menu.
 	Menu []button
+	// AppMenu holds the top screen's application menu bar, if declared.
+	AppMenu appMenu
 	// Tabs fill the stack sidebar; none hides it. ActiveTab is an index
 	// into Tabs, or -1.
 	Tabs      []tab
@@ -182,6 +184,7 @@ func mapFrame(frame nativeframe.Frame) view {
 	pane := frame.Panes[len(frame.Panes)-1]
 	v.Back = pane.CanGoBack
 	v.Buttons, v.Menu = mapActions(pane)
+	v.AppMenu = projectAppMenu(frame, menuState{HasController: true, Busy: frame.Busy, Sheet: frame.Sheet != nil})
 	v.Content = mapContent(pane)
 	if s := frame.Sheet; s != nil {
 		v.TabsLocked = true
