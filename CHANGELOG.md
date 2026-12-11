@@ -12,6 +12,10 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android advertises `rich-text/v1` and renders read-only `Screen.RichText`
+  literal spans with optional bold emphasis in a selectable `TextView` that
+  updates in place on refresh. See the
+  [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
