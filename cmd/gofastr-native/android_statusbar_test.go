@@ -179,6 +179,9 @@ public class StatusBarActivityChecks extends Activity {
         String run(String operation, long lease) { return "cancelled"; }
         void release() {}
     }
+    final class PdfPreviewCoordinator {
+        void closeActive() {}
+    }
     final class Services {
         final StatusBarActivityChecks host = StatusBarActivityChecks.this;
         final Brightness brightness = new Brightness();
@@ -203,6 +206,7 @@ public class StatusBarActivityChecks extends Activity {
     private final Orientation orientation = new Orientation();
     private final Window window = new Window();
     private final StatusBar statusBar = new StatusBar(window, () -> false);
+    private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
 
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}
