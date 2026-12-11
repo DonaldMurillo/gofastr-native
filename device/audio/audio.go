@@ -20,8 +20,9 @@ const (
 
 	// Record identifies foreground voice-note recording support under audio/v1.
 	Record = "record"
-	// ObserveRoute identifies foreground audio route observation under audio/v1.
-	// Subscribe through nativeui.AppEvents.
+	// ObserveRoute identifies foreground media route observation under audio/v1.
+	// Native Android supports it on API 33 and later. Subscribe through
+	// nativeui.AppEvents.
 	ObserveRoute = "observe-route"
 	// ObserveInterruptions identifies foreground media audio focus request and
 	// interruption reporting under audio/v1. On Android this acquires
@@ -85,7 +86,7 @@ func (kind OutputKind) IsExternal() bool {
 	}
 }
 
-// Route describes the active foreground audio output categories.
+// Route describes the output categories selected for foreground media playback.
 type Route struct {
 	Outputs           []OutputKind `json:"outputs"`
 	BluetoothActive   bool         `json:"bluetoothActive"`
@@ -154,7 +155,8 @@ const (
 	InterruptionReasonUnknown   InterruptionReason = "unknown"
 )
 
-// Interruption describes a foreground audio focus change.
+// Interruption describes a foreground audio focus change. On duck and unduck,
+// the subscriber is responsible for adjusting its playback.
 type Interruption struct {
 	Kind         InterruptionKind   `json:"kind"`
 	Reason       InterruptionReason `json:"reason"`

@@ -241,8 +241,13 @@ func runAndroidAppEventChecks(t *testing.T, class string, rendererSources []stri
 import java.util.ArrayDeque;
 public class Handler {
     public final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+    public final ArrayDeque<Runnable> delayed = new ArrayDeque<>();
     public boolean post(Runnable task) { return tasks.add(task); }
-    public void removeCallbacks(Runnable task) { tasks.remove(task); }
+    public boolean postDelayed(Runnable task, long millis) {
+        if (millis <= 0) throw new AssertionError("expected a positive delay");
+        return delayed.add(task);
+    }
+    public void removeCallbacks(Runnable task) { tasks.remove(task); delayed.remove(task); }
     public void drain() { while (!tasks.isEmpty()) tasks.remove().run(); }
 }`,
 		"Log.java": `package android.util;

@@ -15,8 +15,8 @@ final class AppEventRelay {
     private final Executor main, control, waits;
     private final Observation network, battery, thermal, locale, audioRoute, audioInterruption;
     private final MotionEventRelay motion;
-    private boolean closed, visible, ready, motionVisible, audioVisible;
-    private volatile long epoch;
+    private boolean closed, visible, ready, motionVisible, audioVisible, audioReady;
+    private volatile long epoch, audioEpoch;
 
     AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
                   Function<Consumer<JSONObject>, Runnable> observeNetwork,
@@ -52,13 +52,33 @@ final class AppEventRelay {
     void audioVisibility(boolean visible) {
         if (closed || audioVisible == visible) return;
         audioVisible = visible;
-        if (visible) {
-            audioRoute.resume();
-            audioInterruption.resume();
-        } else {
-            audioRoute.pause();
-            audioInterruption.pause();
-        }
+        if (ready) sendAudioVisibility();
+    }
+
+    private void sendAudioVisibility() {
+        if (audioRoute.observe == null && audioInterruption.observe == null) return;
+        resetAudio();
+        long current = audioEpoch;
+        boolean resumed = audioVisible;
+        control.execute(() -> {
+            JSONObject reply = send(JSON.object("kind", "audio-visibility", "connection", connection,
+                    "lifecycle", resumed ? "foreground" : "background"));
+            if (resumed && reply != null && !reply.has("error")) {
+                main.execute(() -> {
+                    if (closed || current != audioEpoch) return;
+                    audioReady = true;
+                    audioRoute.poll();
+                    audioInterruption.poll();
+                });
+            }
+        });
+    }
+
+    private void resetAudio() {
+        audioReady = false;
+        audioEpoch++;
+        audioRoute.reset();
+        audioInterruption.reset();
     }
 
     void motionVisibility(boolean visible) {
@@ -78,8 +98,7 @@ final class AppEventRelay {
         battery.reset();
         thermal.reset();
         locale.reset();
-        audioRoute.reset();
-        audioInterruption.reset();
+        resetAudio();
         if (motion != null) motion.stop();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
@@ -92,8 +111,7 @@ final class AppEventRelay {
                     battery.poll();
                     thermal.poll();
                     locale.poll();
-                    audioRoute.poll();
-                    audioInterruption.poll();
+                    if (audioVisible) sendAudioVisibility();
                     if (motion != null && motionVisible) motion.foreground();
                 });
             }
@@ -106,7 +124,7 @@ final class AppEventRelay {
         private final boolean requireResumed;
         private final Function<Consumer<JSONObject>, Runnable> observe;
         private long generation;
-        private boolean waiting, active;
+        private boolean waiting;
         private volatile Object lease;
         private Runnable cancel;
 
@@ -120,15 +138,19 @@ final class AppEventRelay {
         }
 
         private boolean canRun() {
-            return !closed && ready && (!requireResumed || audioVisible);
+            return !closed && ready && (!requireResumed || audioReady);
+        }
+
+        private long observationEpoch() {
+            return requireResumed ? audioEpoch : epoch;
         }
 
         void poll() {
-            if (observe == null || closed || !ready || waiting) return;
+            if (observe == null || !canRun() || waiting) return;
             waiting = true;
-            long current = epoch, cursor = generation;
+            long current = observationEpoch(), cursor = generation;
             waitPool.execute(() -> {
-                JSONObject reply = current == epoch
+                JSONObject reply = current == observationEpoch()
                         ? send(JSON.object("kind", kind + "-interest", "connection", connection, "eventGeneration", cursor))
                         : null;
                 JSONObject demand = reply == null ? null : reply.optJSONObject(fieldPrefix + "Watch");
@@ -138,13 +160,12 @@ final class AppEventRelay {
 
         private void interest(long current, JSONObject demand) {
             waiting = false;
-            if (closed || !ready) return;
-            if (current != epoch) {
+            if (!canRun()) return;
+            if (current != observationEpoch()) {
                 poll();
                 return;
             }
             if (demand == null) {
-                active = false;
                 stop();
                 return;
             }
@@ -152,19 +173,8 @@ final class AppEventRelay {
             if (next != generation) {
                 stop();
                 generation = next;
-                active = demand.optBoolean("active");
-                if (active && canRun()) start(next);
+                if (demand.optBoolean("active")) start(next);
             }
-            poll();
-        }
-
-        void pause() {
-            if (requireResumed) stop();
-        }
-
-        void resume() {
-            if (!requireResumed || !canRun()) return;
-            if (active && lease == null) start(generation);
             poll();
         }
 
@@ -187,7 +197,6 @@ final class AppEventRelay {
 
         void reset() {
             generation = 0;
-            active = false;
             stop();
         }
 
@@ -217,8 +226,7 @@ final class AppEventRelay {
         battery.reset();
         thermal.reset();
         locale.reset();
-        audioRoute.reset();
-        audioInterruption.reset();
+        resetAudio();
         if (motion != null) motion.stop();
     }
 }

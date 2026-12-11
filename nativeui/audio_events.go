@@ -4,9 +4,9 @@ import "github.com/DonaldMurillo/gofastr-native/device/audio"
 
 const audioInterruptionBuffer = 8
 
-// SubscribeAudioRoute receives the initial audio output route snapshot and
-// distinct changes while a supporting native Android renderer is in the
-// foreground. A slow reader receives the newest pending snapshot. Observation
+// SubscribeAudioRoute receives the initial selected media route and distinct
+// changes while a supporting native Android activity is resumed. A slow
+// reader receives the newest pending snapshot. Observation
 // restarts with a fresh snapshot after pausing or backgrounding. Cancel
 // discards pending snapshots and closes the channel. Cancel is safe to call
 // twice.
@@ -14,12 +14,12 @@ func (events *AppEvents) SubscribeAudioRoute() (<-chan audio.Route, func()) {
 	events.mu.Lock()
 	defer events.mu.Unlock()
 	ch := events.audioRoute.subscribe(events.closed)
-	events.updateDemand(nil)
+	events.updateAudioDemand(nil)
 	return ch, func() {
 		events.mu.Lock()
 		defer events.mu.Unlock()
 		events.audioRoute.cancel(ch)
-		events.updateDemand(nil)
+		events.updateAudioDemand(nil)
 	}
 }
 
@@ -27,18 +27,19 @@ func (events *AppEvents) SubscribeAudioRoute() (<-chan audio.Route, func()) {
 // supporting native Android renderer and reports focus interruption transitions
 // while subscribed and resumed. On Android, requesting AUDIOFOCUS_GAIN stops
 // other apps' media playback; subscribe only while this app is actively playing
-// audio and cancel as soon as playback stops. Cancel discards pending events,
+// audio and cancel as soon as playback stops. The subscriber handles playback
+// changes on duck and unduck. Cancel discards pending events,
 // abandons audio focus, and closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeAudioInterruptions() (<-chan audio.Interruption, func()) {
 	events.mu.Lock()
 	defer events.mu.Unlock()
 	ch := events.audioInterruption.subscribe(events.closed)
-	events.updateDemand(nil)
+	events.updateAudioDemand(nil)
 	return ch, func() {
 		events.mu.Lock()
 		defer events.mu.Unlock()
 		events.audioInterruption.cancel(ch)
-		events.updateDemand(nil)
+		events.updateAudioDemand(nil)
 	}
 }
 

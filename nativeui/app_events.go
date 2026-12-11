@@ -206,6 +206,7 @@ func (event *latestEvent[T]) clearPending() {
 
 type appEventSource struct {
 	phase             LifecycleState
+	audioResumed      bool
 	network           *appEventWatch
 	battery           *appEventWatch
 	locale            *appEventWatch
@@ -317,15 +318,13 @@ func (events *AppEvents) updateLifecycle() {
 }
 
 func (events *AppEvents) updateDemand(transition *appEventSource) {
-	var observingNetwork, observingBattery, observingThermal, observingLocale, observingAudioRoute, observingAudioInterruption bool
+	var observingNetwork, observingBattery, observingThermal, observingLocale bool
 	for _, source := range events.sources {
 		visible := source.phase == Foreground
 		observingNetwork = source.network.update(visible && len(events.network.subscribers) > 0, source == transition) || observingNetwork
 		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
 		observingThermal = source.thermal.update(visible && len(events.thermal.subscribers) > 0, source == transition) || observingThermal
 		observingLocale = source.locale.update(visible && len(events.locale.subscribers) > 0, source == transition) || observingLocale
-		observingAudioRoute = source.audioRoute.update(visible && len(events.audioRoute.subscribers) > 0, source == transition) || observingAudioRoute
-		observingAudioInterruption = source.audioInterruption.update(visible && len(events.audioInterruption.subscribers) > 0, source == transition) || observingAudioInterruption
 	}
 	if !observingNetwork {
 		events.network.known = false
@@ -338,6 +337,16 @@ func (events *AppEvents) updateDemand(transition *appEventSource) {
 	}
 	if !observingLocale {
 		events.locale.clearPending()
+	}
+	events.updateAudioDemand(transition)
+}
+
+func (events *AppEvents) updateAudioDemand(transition *appEventSource) {
+	var observingAudioRoute, observingAudioInterruption bool
+	for _, source := range events.sources {
+		resumed := source.phase == Foreground && source.audioResumed
+		observingAudioRoute = source.audioRoute.update(resumed && len(events.audioRoute.subscribers) > 0, source == transition) || observingAudioRoute
+		observingAudioInterruption = source.audioInterruption.update(resumed && len(events.audioInterruption.subscribers) > 0, source == transition) || observingAudioInterruption
 	}
 	if !observingAudioRoute {
 		events.audioRoute.clearPending()
@@ -386,9 +395,26 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		source.phase = command.Lifecycle
+		if source.phase == Background {
+			source.audioResumed = false
+		}
 		events.motion.updateDemand(source)
 		events.updateLifecycle()
 		events.updateDemand(source)
+	case "audio-visibility":
+		if source.audioRoute == nil && source.audioInterruption == nil {
+			reply.Error = commandFailure("unsupported", "Audio observation is unavailable.")
+			return reply
+		}
+		if command.Lifecycle != Foreground && command.Lifecycle != Background {
+			reply.Error = commandFailure("invalid_request", "Invalid audio visibility state.")
+			return reply
+		}
+		resumed := source.phase == Foreground && command.Lifecycle == Foreground
+		if resumed != source.audioResumed {
+			source.audioResumed = resumed
+			events.updateAudioDemand(source)
+		}
 	case "network-change":
 		if !source.network.accepts(command.EventGeneration) {
 			reply.Error = commandFailure("stale", "This network observation has ended.")

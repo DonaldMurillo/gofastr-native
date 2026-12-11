@@ -294,7 +294,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
 		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
-		"audio-route-interest", "audio-route-change",
+		"audio-visibility", "audio-route-interest", "audio-route-change",
 		"audio-interruption-interest", "audio-interruption-change",
 		"events-close":
 		return runtime.options.Events.handle(ctx, command, reply)

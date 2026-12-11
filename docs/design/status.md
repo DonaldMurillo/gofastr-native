@@ -27,35 +27,25 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 
 ## Android audio route and interruption observation
 
-Native Android advertises `observe-route` and `observe-interruptions` under
-`audio/v1` without extra permissions or build flags, while keeping opt-in
-voice-note recording (`--microphone-usage`, `record`) backward compatible.
-Apps subscribe through `nativeui.AppEvents.SubscribeAudioRoute` and
-`SubscribeAudioInterruptions` and discover each operation independently via
-`Contract.OperationSupport`. `AudioObserver` reports only coarse output
-categories without Bluetooth MAC addresses or user-assigned device names, and
-`observe-route` registers `AudioDeviceCallback` passively without requesting
-audio focus. Because Android delivers focus-change callbacks only to a focus
-holder, `observe-interruptions` requests permanent media audio focus
-(`AUDIOFOCUS_GAIN` via `AudioFocusRequest` on API 26+ or legacy
-`requestAudioFocus` on API 24-25) while subscribed and resumed, which sends
-`AUDIOFOCUS_LOSS` and stops other apps' playback; apps should hold an
-interruption subscription only while actively playing audio. Unsubscribe,
-`onPause`, `onStop`, `onDestroy`, or disconnect immediately unregisters device
-callbacks and abandons audio focus. See
+Native Android's `observe-route` operation samples selected media outputs on
+API 33+ without requesting focus. It reports coarse output categories and
+detects switches between outputs that remain connected. The
+`observe-interruptions` operation requests permanent media audio focus while
+subscribed and resumed, which can stop other apps' playback. API 26+ delivers
+duck and unduck callbacks for the subscriber to handle. API 24-25 uses the
+legacy focus request. Apps discover both operations independently of opt-in
+voice-note recording under `audio/v1`. Pause stops the Android observers and
+revokes Go audio demand without changing app lifecycle. See
 [audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
 
-Go checks cover `device/audio` route and interruption validation, independent
-capability/operation discovery, typed event delivery, malformed payload
-rejection, voice-note recording compatibility, and unsubscribe/background/close
-teardown. Controlled JVM fixture checks cover `AudioObserver` discovery, route
-add/remove deduplication, focus loss/transient/duck/gain transitions, API 24
-legacy focus fallback, cleanup on pause/stop/destroy/unsubscribe/host loss, and
-`GofastrActivity.connect` legacy-hello downgrade. The renderer compiled locally
-against the Android SDK and generated Go bindings (CI skips the Android SDK
-compile), and inspect profiles match renderer declarations. Physical Android
-headset, Bluetooth, and call-interruption tests, Android emulator runs, and
-TalkBack checks are **NOT RUN**.
+Go checks cover payload validation, independent operation support, voice-note
+recording compatibility, and pause/resume without `onStop`. Subscribers added
+during the pause receive a fresh route after resume. JVM checks cover the
+selected-output switch, route deduplication, the explicit duck callback
+policy, the API 24 focus fallback, observer cleanup, and legacy Go bindings.
+The renderer compiled against Android SDK 36 and generated Go bindings.
+Android emulator service smoke, physical headset, Bluetooth, call interruption,
+and TalkBack checks are **NOT RUN**.
 
 ## Android store review handoff
 

@@ -140,6 +140,7 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		watch(send(Command{Kind: "audio-route-interest"}), false)
 		noEvent(t, routes)
 		send(Command{Kind: "lifecycle", Lifecycle: Foreground})
+		send(Command{Kind: "audio-visibility", Lifecycle: Foreground})
 		gen := watch(send(Command{Kind: "audio-route-interest"}), true)
 
 		// Route demand does not activate interruption or network watches.
@@ -191,6 +192,7 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		change(gen, &wired, "stale")
 
 		send(Command{Kind: "lifecycle", Lifecycle: Foreground})
+		send(Command{Kind: "audio-visibility", Lifecycle: Foreground})
 		resumed := watch(send(Command{Kind: "audio-route-interest"}), true)
 		change(gen, &wired, "stale")
 		change(resumed, &wired, "")
@@ -256,6 +258,7 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 		watch(send(Command{Kind: "audio-interruption-interest"}), false)
 		noEvent(t, interruptions)
 		send(Command{Kind: "lifecycle", Lifecycle: Foreground})
+		send(Command{Kind: "audio-visibility", Lifecycle: Foreground})
 		gen := watch(send(Command{Kind: "audio-interruption-interest"}), true)
 
 		if other := send(Command{Kind: "audio-route-interest"}); other.Error != nil || other.AudioRouteWatch == nil || other.AudioRouteWatch.Active {
@@ -323,6 +326,7 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 		change(gen, &endedResume, "stale")
 
 		send(Command{Kind: "lifecycle", Lifecycle: Foreground})
+		send(Command{Kind: "audio-visibility", Lifecycle: Foreground})
 		resumed := watch(send(Command{Kind: "audio-interruption-interest"}), true)
 		waiting = wait(resumed)
 		change(resumed, &beganTransient, "")
@@ -345,6 +349,81 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 		closedEvents(t, interruptions)
 		change(active, &endedResume, "expired")
 	})
+}
+
+func TestAppEventsAudioPauseWithoutBackgrounding(t *testing.T) {
+	events := new(AppEvents)
+	defer events.Close()
+	runtime := eventRuntime(t, events, nil)
+	hello := audioEventHello(t, runtime, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
+	send := func(command Command, wantCode string) Reply {
+		t.Helper()
+		reply := sendAppEvent(runtime, hello.Connection, command)
+		code := ""
+		if reply.Error != nil {
+			code = reply.Error.Code
+		}
+		if code != wantCode {
+			t.Fatalf("%s returned %+v, want error code %q", command.Kind, reply.Error, wantCode)
+		}
+		return reply
+	}
+	watches := func(active bool) (uint64, uint64) {
+		t.Helper()
+		route := send(Command{Kind: "audio-route-interest"}, "").AudioRouteWatch
+		interruption := send(Command{Kind: "audio-interruption-interest"}, "").AudioInterruptionWatch
+		if route == nil || interruption == nil || route.Active != active || interruption.Active != active {
+			t.Fatalf("audio demand = route %+v, interruption %+v, want active %t", route, interruption, active)
+		}
+		return route.Generation, interruption.Generation
+	}
+	speaker := audio.Route{Outputs: []audio.OutputKind{audio.OutputSpeaker}}
+	duck := audio.Interruption{Kind: audio.InterruptionDuck, Reason: audio.InterruptionReasonDuck}
+	publish := func(route, interruption uint64, code string) {
+		t.Helper()
+		send(Command{Kind: "audio-route-change", EventGeneration: route, AudioRouteChange: &speaker}, code)
+		send(Command{Kind: "audio-interruption-change", EventGeneration: interruption, AudioInterruptionChange: &duck}, code)
+	}
+
+	lifecycle, _ := events.SubscribeLifecycle()
+	routes, _ := events.SubscribeAudioRoute()
+	interruptions, _ := events.SubscribeAudioInterruptions()
+	send(Command{Kind: "lifecycle", Lifecycle: Foreground}, "")
+	needEvent(t, lifecycle, Foreground)
+	watches(false)
+	send(Command{Kind: "audio-visibility", Lifecycle: Foreground}, "")
+	routeGen, interruptionGen := watches(true)
+	publish(routeGen, interruptionGen, "")
+
+	send(Command{Kind: "audio-visibility", Lifecycle: Background}, "")
+	watches(false)
+	noEvent(t, lifecycle)
+	noEvent(t, routes)
+	noEvent(t, interruptions)
+	publish(routeGen, interruptionGen, "stale")
+	pausedRoutes, _ := events.SubscribeAudioRoute()
+	pausedInterruptions, _ := events.SubscribeAudioInterruptions()
+	noEvent(t, pausedRoutes)
+	noEvent(t, pausedInterruptions)
+	watches(false)
+
+	send(Command{Kind: "audio-visibility", Lifecycle: Foreground}, "")
+	newRouteGen, newInterruptionGen := watches(true)
+	publish(routeGen, interruptionGen, "stale")
+	publish(newRouteGen, newInterruptionGen, "")
+	for _, ch := range []<-chan audio.Route{routes, pausedRoutes} {
+		select {
+		case got := <-ch:
+			if !got.Equal(speaker) {
+				t.Fatalf("resumed route = %+v, want %+v", got, speaker)
+			}
+		default:
+			t.Fatal("missing fresh route after resume")
+		}
+	}
+	needEvent(t, interruptions, duck)
+	needEvent(t, pausedInterruptions, duck)
+	noEvent(t, lifecycle)
 }
 
 func TestAudioRecordingCompatibilityWithObservationOperations(t *testing.T) {
