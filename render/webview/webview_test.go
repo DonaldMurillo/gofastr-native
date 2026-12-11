@@ -150,15 +150,15 @@ func TestWebViewRefusesNumberFieldsBeforeMountOrLegacySubmit(t *testing.T) {
 	}
 }
 
-func TestWebViewRefusesGridBeforeMountOrLegacySubmit(t *testing.T) {
+func TestWebViewRendersGridAndAcceptsActions(t *testing.T) {
 	fixture := newFixture(t, mobileui.IOS)
 	status, _, body := fixture.request(t, "GET", "/grid", "", "text/html", "")
-	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs a grid.") || strings.Contains(body, "First tile") {
+	if status != http.StatusOK || !strings.Contains(body, `role="grid"`) || !strings.Contains(body, `data-gfw-grid-columns="2"`) || !strings.Contains(body, "First tile") {
 		t.Fatalf("grid GET: %d %s", status, body)
 	}
 	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
 		`{"route":"/grid","action":"save","values":{"title":"Item"}}`)
-	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
+	if status != http.StatusOK || fixture.calls != 1 {
 		t.Fatalf("grid POST: %d %s, handler called %d times", status, body, fixture.calls)
 	}
 }
@@ -176,16 +176,16 @@ func TestWebViewRefusesRichTextBeforeMountOrLegacySubmit(t *testing.T) {
 	}
 }
 
-func TestWebViewLegacyListRendersWithoutReordering(t *testing.T) {
+func TestWebViewListRendersAccessibleReorderControlsAndDispatches(t *testing.T) {
 	fixture := newFixture(t, mobileui.IOS)
 	status, _, body := fixture.request(t, "GET", "/ordered", "", "text/html", "")
-	if status != http.StatusOK || !strings.Contains(body, `href="/items/a"`) || strings.Contains(body, "Move up") {
+	if status != http.StatusOK || !strings.Contains(body, `href="/items/a"`) || !strings.Contains(body, "Move up") || !strings.Contains(body, "Move down") || !strings.Contains(body, `data-gfw-move-before="a"`) || !strings.Contains(body, `data-gfw-move-after="b"`) {
 		t.Fatalf("ordered list GET: %d %s", status, body)
 	}
 	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
 		`{"route":"/ordered","action":"move","values":{"row":"b","moveBefore":"a"}}`)
-	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
-		t.Fatalf("legacy move: %d %s, handler called %d times", status, body, fixture.calls)
+	if status != http.StatusOK || fixture.calls != 1 {
+		t.Fatalf("ordered list move: %d %s, handler called %d times", status, body, fixture.calls)
 	}
 }
 
