@@ -109,7 +109,7 @@ func testDirectXAppMenu() error {
 }
 
 func TestGPUAppMenuNativeSelection(t *testing.T) {
-	hwnd := openAppMenuTestWindow(t)
+	hwnd := openPrivateGPUWindow(t)
 	h := menuScreens(t, func(work func() func()) { work()() })
 	menu := &gpuAppMenu{}
 	menu.attach(hwnd)
@@ -203,7 +203,7 @@ func TestGPUAppMenuNativeSelection(t *testing.T) {
 	}
 }
 
-func openAppMenuTestWindow(t *testing.T) uintptr {
+func openPrivateGPUWindow(t *testing.T) uintptr {
 	t.Helper()
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
@@ -211,7 +211,7 @@ func openAppMenuTestWindow(t *testing.T) uintptr {
 	if previous == 0 {
 		t.Skipf("cannot get the current desktop: %v", err)
 	}
-	name := wide(fmt.Sprintf("GoFastrGPUAppMenuTest-%d", windows.GetCurrentProcessId()))
+	name := wide(fmt.Sprintf("GoFastrGPUTest-%d", windows.GetCurrentProcessId()))
 	desktop, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x000F01FF, 0) // DESKTOP_ALL_ACCESS
 	runtime.KeepAlive(name)
 	if desktop == 0 {
@@ -227,7 +227,7 @@ func openAppMenuTestWindow(t *testing.T) uintptr {
 	if err != nil {
 		t.Fatal(err)
 	}
-	class, title := wide(windowClassName), wide("GPU app menu fixture")
+	class, title := wide(windowClassName), wide("GPU window fixture")
 	hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)),
 		0x00cf0000, 40, 40, 800, 600, 0, 0, instance, 0)
 	runtime.KeepAlive(class)

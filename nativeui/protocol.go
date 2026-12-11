@@ -90,6 +90,9 @@ const (
 // CapabilitySecondaryWindows lets a screen open a declared route in another window.
 const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
 
+// CapabilityStoreReview hands off a review request for the running app to the OS or store.
+const CapabilityStoreReview Capability = "store-review/v1"
+
 // Support distinguishes a service from an explicitly disclosed fallback.
 type Support string
 
@@ -182,6 +185,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: multi-file import requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -252,7 +259,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }
 

@@ -60,7 +60,7 @@ func refreshGPUNotificationTest(w *gpuWindow) {
 
 func TestGPUNotificationAreaContracts(t *testing.T) {
 	// All scenarios use the same private desktop and its locked window thread.
-	hwnd := openAppMenuTestWindow(t)
+	hwnd := openPrivateGPUWindow(t)
 	testGPUNotificationAreaUsesActivePaneAndLiveDraft(t, hwnd)
 	testGPUNotificationAreaRejectsObsoleteAndBlockedChoices(t, hwnd)
 	testGPUNotificationAreaCloseGuardsDirtySheet(t, hwnd)
