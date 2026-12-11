@@ -232,6 +232,9 @@ public final class Services {
                 if(authentication==null) finish(outcome("failed", "The sign-in request is invalid."));
                 else oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));
             }
+            else if(request.has("storeReview")) {
+                finish(StoreReview.request(host, request.optJSONObject("storeReview"), admittedAction && foreground));
+            }
             else if(request.has("statusBar")) {
                 String operation = request.getJSONObject("statusBar").optString("operation");
                 finish(JSON.object("status", host.statusBarAppearance(operation, admittedAction && foreground)));
@@ -292,7 +295,7 @@ public final class Services {
             else if(request.has("iap")) {
                 JSONObject operation=request.getJSONObject("iap");
                 if(!iapOperations().contains(operation.optString("operation"))){finish(outcome("unsupported","This purchase operation is unavailable."));return;}
-                iap.perform(operation,taskCallback(this::finish));
+                iap.perform(operation,admittedAction && foreground,taskCallback(this::finish));
             }
             else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),taskCallback(this::finish));
             else if(request.has("extension")) {

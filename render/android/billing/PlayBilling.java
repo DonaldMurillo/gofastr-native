@@ -78,6 +78,14 @@ public final class PlayBilling implements IAP {
 
     @Override public void close() { flow.close(); }
 
+    @Override public void perform(JSONObject operation, boolean admittedAction, Consumer<JSONObject> reply) {
+        if ("purchase".equals(operation.optString("operation")) && !admittedAction) {
+            reply.accept(Services.outcome("cancelled", "Choose a purchase action while the app is open."));
+            return;
+        }
+        perform(operation, reply);
+    }
+
     private static JSONObject wire(Result result) {
         if (!"completed".equals(result.status)) return Services.outcome(result.status, result.message);
         JSONObject payload = JSON.object();

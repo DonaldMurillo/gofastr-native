@@ -8,5 +8,8 @@ import java.util.function.Consumer;
 public interface IAP {
     List<String> operations();
     void perform(JSONObject operation, Consumer<JSONObject> reply);
+    default void perform(JSONObject operation, boolean admittedAction, Consumer<JSONObject> reply) {
+        perform(operation, reply);
+    }
     void close();
 }

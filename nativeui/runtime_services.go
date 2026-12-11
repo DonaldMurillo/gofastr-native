@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
@@ -46,6 +47,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
 		return
+	}
+	if review := definition.StoreReview; review != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
+			return
+		}
 	}
 	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
@@ -102,6 +113,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to open a system composer or dialer.")
 			return
 		}
+	}
+	if definition.IAP != nil && definition.IAP.Operation == iap.Purchase && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to start a purchase.")
+		return
 	}
 	if definition.AppSettings != nil {
 		if session.contract.Renderer != "android" ||

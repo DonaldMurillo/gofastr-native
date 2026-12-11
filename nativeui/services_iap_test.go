@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -105,5 +106,110 @@ func TestPlayBillingContract(t *testing.T) {
 		if (err == nil) != tt.valid {
 			t.Errorf("%+v with %s: valid=%t, got %v", tt.request, tt.wire, tt.valid, err)
 		}
+	}
+}
+
+func TestIAPPurchaseRequiresExplicitAction(t *testing.T) {
+	ctx := context.Background()
+	purchaseReq := &ServiceRequest{ID: "buy", IAP: &iap.Request{Operation: iap.Purchase, ProductID: "demo.monthly"}}
+	app, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Store",
+				Text:  "Plans",
+				Actions: []Action{
+					{ID: "check", Label: "Check"},
+					{ID: "buy", Label: "Subscribe"},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"check": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "check", IAP: &iap.Request{Operation: iap.Entitlements}}}, nil
+			},
+			"buy": func(context.Context, Request) (Result, error) {
+				return Result{Service: purchaseReq}, nil
+			},
+		},
+		Services: map[string]ServiceRespond{
+			"check": func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{Service: purchaseReq}, nil
+			},
+			"buy": func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{Announcement: "Purchased."}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := serviceCommand(t, ctx, runtime, Command{
+		Kind: "hello",
+		Hello: &Hello{
+			Minimum: ProtocolVersion, Maximum: ProtocolVersion, Renderer: "android",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable,
+				CapabilityEditor:     SupportAvailable,
+				CapabilityIAP:        SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityIAP: {string(iap.Entitlements), string(iap.Purchase)},
+			},
+		},
+	})
+	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+	if opened.Error != nil || opened.Instance == "" {
+		t.Fatalf("open failed: %+v", opened)
+	}
+
+	// 1. Continuation returning iap.Purchase must be refused with invalid_request.
+	checkCmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "c1", Action: "check", Revision: 1}
+	serviceCommand(t, ctx, runtime, checkCmd)
+	checkCmd.Kind = "complete"
+	checkAdmitted := serviceCommand(t, ctx, runtime, checkCmd)
+	if checkAdmitted.Error != nil || checkAdmitted.ServiceID == "" {
+		t.Fatalf("entitlements check not admitted: %+v", checkAdmitted)
+	}
+	settle := Command{
+		Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "r1", ServiceID: checkAdmitted.ServiceID, Revision: 1,
+		ServiceResult: &ServiceResult{Status: EffectCompleted, IAP: &iap.Result{}},
+	}
+	if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil {
+		t.Fatalf("entitlements service-result failed: %+v", reply)
+	}
+	settle.Kind = "complete"
+	chained := serviceCommand(t, ctx, runtime, settle)
+	if chained.Error == nil || chained.Error.Code != "invalid_request" || chained.ServiceID != "" {
+		t.Fatalf("continuation returning iap.Purchase must fail with invalid_request, got %+v", chained)
+	}
+
+	// 2. Defense-in-depth: presentService refuses dropRevision != nil for iap.Purchase.
+	session := runtime.sessions[opened.Instance]
+	rev := session.revision
+	session.mu.Lock()
+	dropReply := Reply{Version: ProtocolVersion, Response: &Response{Version: ProtocolVersion, Result: Result{Service: purchaseReq}}}
+	runtime.presentService(ctx, session, &runtimeAction{
+		sourceAction: "buy",
+		dropRevision: &rev,
+		response:     Response{Version: ProtocolVersion, Result: Result{Service: purchaseReq}},
+	}, Command{Revision: session.revision}, &dropReply)
+	session.mu.Unlock()
+	if dropReply.Error == nil || dropReply.Error.Code != "invalid_request" || dropReply.ServiceID != "" {
+		t.Fatalf("presentService did not refuse file-drop iap.Purchase: %+v", dropReply)
+	}
+
+	// 3. Direct explicit screen action is admitted normally.
+	buyCmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "b1", Action: "buy", Revision: 1}
+	serviceCommand(t, ctx, runtime, buyCmd)
+	buyCmd.Kind = "complete"
+	buyAdmitted := serviceCommand(t, ctx, runtime, buyCmd)
+	if buyAdmitted.Error != nil || buyAdmitted.ServiceID == "" || buyAdmitted.Response == nil || buyAdmitted.Response.Service == nil {
+		t.Fatalf("direct explicit iap.Purchase action was not admitted: %+v", buyAdmitted)
 	}
 }

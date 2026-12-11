@@ -583,6 +583,8 @@ public class BillingClient {
         public static List<ProductDetails> subsProducts = Collections.emptyList();
         public static List<Purchase> inappPurchases = Collections.emptyList();
         public static List<Purchase> subsPurchases = Collections.emptyList();
+        public static int inappQueryCode = BillingResponseCode.OK;
+        public static int subsQueryCode = BillingResponseCode.OK;
         public static List<String> queriedProductTypes = new ArrayList<>();
         public static List<String> ackTokens = new ArrayList<>();
         public static int connectCount, launchCount, endCount;
@@ -592,6 +594,8 @@ public class BillingClient {
             subsProducts = Collections.emptyList();
             inappPurchases = Collections.emptyList();
             subsPurchases = Collections.emptyList();
+            inappQueryCode = BillingResponseCode.OK;
+            subsQueryCode = BillingResponseCode.OK;
             queriedProductTypes = new ArrayList<>();
             ackTokens = new ArrayList<>();
             connectCount = 0; launchCount = 0; endCount = 0;
@@ -627,8 +631,10 @@ public class BillingClient {
         return new BillingResult(BillingResponseCode.ERROR);
     }
     public void queryPurchasesAsync(QueryPurchasesParams params, PurchasesResponseListener l) {
-        List<Purchase> source = ProductType.INAPP.equals(params.type) ? Stub.inappPurchases : Stub.subsPurchases;
-        l.onQueryPurchasesResponse(new BillingResult(BillingResponseCode.OK), source);
+        boolean isInapp = ProductType.INAPP.equals(params.type);
+        int code = isInapp ? Stub.inappQueryCode : Stub.subsQueryCode;
+        List<Purchase> source = isInapp ? Stub.inappPurchases : Stub.subsPurchases;
+        l.onQueryPurchasesResponse(new BillingResult(code), code == BillingResponseCode.OK ? source : Collections.emptyList());
     }
     public void acknowledgePurchase(AcknowledgePurchaseParams params, AcknowledgePurchaseResponseListener l) {
         Stub.ackTokens.add(params.token);
@@ -762,4 +768,13 @@ public class BillingClient {
 	subTxID := observed["purchase_sub"].IAP.Transaction.ID
 	checkWire("finish_sub", iap.Request{Operation: iap.Finish, TransactionID: subTxID}, nativeui.EffectCompleted, nil)
 	checkWire("finish_sub_idempotent", iap.Request{Operation: iap.Finish, TransactionID: subTxID}, nativeui.EffectCompleted, nil)
+	checkWire("entitlements_inapp_failed", iap.Request{Operation: iap.Entitlements}, nativeui.EffectFailed, nil)
+	checkWire("entitlements_subs_failed", iap.Request{Operation: iap.Entitlements}, nativeui.EffectFailed, nil)
+	checkWire("purchase_unadmitted", iap.Request{Operation: iap.Purchase, ProductID: "demo.monthly"}, nativeui.EffectCancelled, nil)
+
+	// Verify Services.java passes admittedAction && foreground to iap.perform.
+	servicesSrc := readBillingTestFile(t, filepath.Join("..", "..", "render", "android", "Services.java"))
+	if !strings.Contains(servicesSrc, "iap.perform(operation,admittedAction && foreground,taskCallback(this::finish));") {
+		t.Fatal("Services.java must pass admittedAction && foreground to iap.perform")
+	}
 }
