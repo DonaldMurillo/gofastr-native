@@ -2,6 +2,7 @@ package watch_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -159,6 +160,106 @@ func TestValidOperationsAndResults(t *testing.T) {
 	}
 }
 
+func TestRequestEnvelopeBoundary(t *testing.T) {
+	state := watch.Request{Operation: watch.UpdateState, Revision: 9223372036854775807, Entries: map[string]string{}}
+	for i := 0; i < 7; i++ {
+		state.Entries[fmt.Sprintf("key-%d", i)] = strings.Repeat("a", watch.MaxValueBytes)
+	}
+	state.Entries["last"] = "<\n☃"
+
+	send := watch.Request{Operation: watch.SendMessage, Topic: `a"<&`, Payload: "<\n☃"}
+	for _, tc := range []struct {
+		name    string
+		request watch.Request
+	}{
+		{"state", state},
+		{"send-default-timeout", send},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := tc.request
+			wireRequest := request
+			if request.Operation == watch.SendMessage {
+				wireRequest.TimeoutMillis = watch.DefaultTimeoutMillis
+			}
+			encoded, err := json.Marshal(wireRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			padding := strings.Repeat("a", extension.MaxPayload-len(encoded))
+			add := func(suffix string) {
+				if request.Operation == watch.UpdateState {
+					request.Entries["last"] += suffix
+				} else {
+					request.Payload += suffix
+				}
+			}
+			add(padding)
+			if err := request.Validate(); err != nil {
+				t.Fatalf("Validate at the limit: %v", err)
+			}
+			op, err := watch.Service(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(op.Payload) != extension.MaxPayload {
+				t.Fatalf("encoded length = %d, want %d", len(op.Payload), extension.MaxPayload)
+			}
+			if err := watch.Definition().ValidateService(*op); err != nil {
+				t.Fatalf("service admission at the limit: %v", err)
+			}
+			add("a")
+			if err := request.Validate(); err == nil {
+				t.Error("Validate accepted one byte over the limit")
+			}
+			if _, err := watch.Service(request); err == nil {
+				t.Error("Service accepted one byte over the limit")
+			}
+		})
+	}
+}
+
+func TestMessageResultsKeepFullPayloadLimit(t *testing.T) {
+	registry, err := extension.New(watch.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		request watch.Request
+		result  watch.Result
+	}{
+		{
+			name:    "reply",
+			request: watch.Request{Operation: watch.SendMessage, Topic: "ping"},
+			result:  watch.Result{MessageID: validMessageID, ReplyPayload: strings.Repeat("<", watch.MaxReplyBytes)},
+		},
+		{
+			name:    "inbox",
+			request: watch.Request{Operation: watch.NextMessage},
+			result: watch.Result{HasMessage: true, Message: &watch.Message{
+				ID: validMessageID, Topic: "ping", Payload: strings.Repeat("<", watch.MaxInboxPayloadBytes), ReceivedAtMillis: 1,
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op, err := watch.Service(tc.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(tc.result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(encoded) <= extension.MaxPayload {
+				t.Fatal("fixture must exercise the larger result envelope")
+			}
+			if err := registry.AcceptService(*op, string(encoded)); err != nil {
+				t.Fatalf("full-size payload should fit the result envelope: %v", err)
+			}
+		})
+	}
+}
+
 func TestRequestValidationAndBounds(t *testing.T) {
 	tooManyEntries := make(map[string]string, watch.MaxStateEntries+1)
 	for i := 0; i <= watch.MaxStateEntries; i++ {
@@ -173,12 +274,6 @@ func TestRequestValidationAndBounds(t *testing.T) {
 	wireOversizedState := make(map[string]string, 10)
 	for i := 0; i < 10; i++ {
 		wireOversizedState[fmt.Sprintf("k%02d", i)] = strings.Repeat("b", 900)
-	}
-	if err := (watch.Request{Operation: watch.UpdateState, Revision: 1, Entries: wireOversizedState}).Validate(); err != nil {
-		t.Fatalf("state within 16 KiB domain limit should pass Request.Validate: %v", err)
-	}
-	if _, err := watch.Service(watch.Request{Operation: watch.UpdateState, Revision: 1, Entries: wireOversizedState}); err == nil {
-		t.Fatal("Service accepted wire payload exceeding extension.MaxPayload")
 	}
 
 	invalidRequests := []struct {
@@ -201,11 +296,12 @@ func TestRequestValidationAndBounds(t *testing.T) {
 		{"update-state-nul-value", watch.Request{Operation: watch.UpdateState, Revision: 1, Entries: map[string]string{"k": "a\x00b"}}},
 		{"update-state-invalid-utf8-key", watch.Request{Operation: watch.UpdateState, Revision: 1, Entries: map[string]string{string([]byte{0xff}): "v"}}},
 		{"update-state-oversized-json", watch.Request{Operation: watch.UpdateState, Revision: 1, Entries: oversizedState}},
+		{"update-state-oversized-envelope", watch.Request{Operation: watch.UpdateState, Revision: 1, Entries: wireOversizedState}},
 		{"send-message-empty-topic", watch.Request{Operation: watch.SendMessage, Topic: ""}},
 		{"send-message-long-topic", watch.Request{Operation: watch.SendMessage, Topic: strings.Repeat("t", watch.MaxMessageTopicBytes+1)}},
 		{"send-message-control-topic", watch.Request{Operation: watch.SendMessage, Topic: "bad\ttopic"}},
 		{"send-message-nul-payload", watch.Request{Operation: watch.SendMessage, Topic: "ping", Payload: "a\x00b"}},
-		{"send-message-oversized-payload", watch.Request{Operation: watch.SendMessage, Topic: "ping", Payload: strings.Repeat("p", watch.MaxMessageBytes+1)}},
+		{"send-message-oversized-payload", watch.Request{Operation: watch.SendMessage, Topic: "ping", Payload: strings.Repeat("p", watch.MaxRequestBytes+1)}},
 		{"send-message-negative-timeout", watch.Request{Operation: watch.SendMessage, Topic: "ping", TimeoutMillis: -1}},
 		{"send-message-excessive-timeout", watch.Request{Operation: watch.SendMessage, Topic: "ping", TimeoutMillis: watch.MaxTimeoutMillis + 1}},
 		{"send-message-with-revision", watch.Request{Operation: watch.SendMessage, Topic: "ping", Revision: 1}},
@@ -261,7 +357,7 @@ func TestStrictWirePayloadAndResultValidation(t *testing.T) {
 	nextOp, _ := watch.Service(watch.Request{Operation: watch.NextMessage})
 	ackOp, _ := watch.Service(watch.Request{Operation: watch.Acknowledge, MessageID: validMessageID})
 
-	oversizedReply := strings.Repeat("r", watch.MaxMessageBytes+1)
+	oversizedReply := strings.Repeat("r", watch.MaxReplyBytes+1)
 	invalidResults := []struct {
 		name string
 		op   extension.ServiceOperation

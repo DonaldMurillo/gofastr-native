@@ -79,6 +79,11 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
 
     @Override
     public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
+        perform(host, request, null, result);
+    }
+
+    @Override
+    public void perform(ExtensionHost host, JSONObject request, Extensions.ForegroundAction action, Consumer<JSONObject> result) throws Exception {
         if (host == null || result == null) {
             throw new IllegalArgumentException("GofastrWatch requires host and result callback");
         }
@@ -95,7 +100,10 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
             return;
         }
         WatchCompanionPolicy policy = policyFor(host, activity);
-        policy.perform(parsed, activity, outcome -> result.accept(toJson(outcome)));
+        if (WatchCompanionPolicy.OP_SEND_MESSAGE.equals(parsed.operation) && action != null) {
+            action.onLost(() -> policy.onOwnerLost(action));
+        }
+        policy.perform(parsed, action, () -> action != null && action.isCurrent(), outcome -> result.accept(toJson(outcome)));
     }
 
     private boolean isAvailable(ExtensionHost host) {
@@ -118,7 +126,6 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
                 return boundPolicy;
             }
             if (boundPolicy != null) {
-                boundPolicy.onOwnerLost(current);
                 boundPolicy.dispose();
                 boundPolicy = null;
             }
@@ -148,7 +155,7 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
 
                     @Override public void onActivityStopped(Activity a) {
                         if (a == activity) {
-                            policy.onOwnerLost(a);
+                            policy.onOwnerLost(null);
                         }
                     }
 
@@ -360,16 +367,6 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
         return Api26.manager(context) != null;
     }
 
-    private static boolean hasCompanionAssociations(Context context) {
-        if (!hasCompanionDeviceManager(context)) {
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            return Api33.hasAssociations(context);
-        }
-        return Api26.hasAssociations(context);
-    }
-
     private static final class SharedPreferencesStore implements WatchCompanionPolicy.Store {
         private final SharedPreferences preferences;
 
@@ -405,8 +402,7 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
 
     /**
      * Delegates to an installed Transport (e.g. Wear OS Data Layer) when present,
-     * otherwise falls back to read-only CompanionDeviceManager association checks
-     * with honest unreachable/queued-only behavior.
+     * otherwise uses CompanionDeviceManager for capability discovery only.
      */
     private static final class DelegatingTransport implements WatchCompanionPolicy.Transport {
         private final Context context;
@@ -428,8 +424,7 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
             if (custom != null) {
                 return custom.status();
             }
-            boolean paired = hasCompanionAssociations(context);
-            return new WatchCompanionPolicy.StatusSnapshot(paired, false, false);
+            return new WatchCompanionPolicy.StatusSnapshot(false, false, false);
         }
 
         @Override public boolean publishState(long revision, Map<String, String> entries) {
@@ -447,7 +442,7 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
             if (custom != null) {
                 return custom.sendMessage(messageId, topic, payload, timeoutMillis, callback);
             }
-            callback.onFailure("failed", "Watch companion is not reachable.");
+            callback.onFailure("failed", null);
             return () -> {};
         }
     }
@@ -458,34 +453,6 @@ public final class GofastrWatch implements Extensions.ServiceFactory {
                 return context.getSystemService(CompanionDeviceManager.class);
             } catch (RuntimeException e) {
                 return null;
-            }
-        }
-
-        @SuppressWarnings("deprecation")
-        static boolean hasAssociations(Context context) {
-            CompanionDeviceManager manager = manager(context);
-            if (manager == null) {
-                return false;
-            }
-            try {
-                List<String> associations = manager.getAssociations();
-                return associations != null && !associations.isEmpty();
-            } catch (RuntimeException e) {
-                return false;
-            }
-        }
-    }
-
-    private static final class Api33 {
-        static boolean hasAssociations(Context context) {
-            CompanionDeviceManager manager = Api26.manager(context);
-            if (manager == null) {
-                return false;
-            }
-            try {
-                return !manager.getMyAssociations().isEmpty();
-            } catch (RuntimeException e) {
-                return false;
             }
         }
     }

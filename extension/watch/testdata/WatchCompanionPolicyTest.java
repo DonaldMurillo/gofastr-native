@@ -111,7 +111,7 @@ public final class WatchCompanionPolicyTest {
 
     private static WatchCompanionPolicy.Outcome performSync(WatchCompanionPolicy policy, WatchCompanionPolicy.Request req) {
         List<WatchCompanionPolicy.Outcome> results = new ArrayList<>();
-        policy.perform(req, "screen-1", results::add);
+        policy.perform(req, "screen-1", () -> true, results::add);
         assertEquals(1, results.size(), "expected synchronous single settlement");
         return results.get(0);
     }
@@ -211,7 +211,7 @@ public final class WatchCompanionPolicyTest {
         // Reachable with reply + duplicate late callbacks ignored (single settlement).
         transport.reachable = true;
         List<WatchCompanionPolicy.Outcome> outcomes = new ArrayList<>();
-        policy.perform(WatchCompanionPolicy.Request.sendMessage("workout.lap", "{\"lap\":1}", 0), "owner-A", outcomes::add);
+        policy.perform(WatchCompanionPolicy.Request.sendMessage("workout.lap", "{\"lap\":1}", 0), "owner-A", () -> true, outcomes::add);
         assertEquals(1, transport.sendCalls, "send called once");
         assertEquals(WatchCompanionPolicy.DEFAULT_TIMEOUT_MILLIS, transport.lastSendTimeout, "default timeout 5000");
         assertTrue(WatchCompanionPolicy.validMessageId(transport.lastSendMessageId), "valid opaque messageId");
@@ -233,7 +233,7 @@ public final class WatchCompanionPolicyTest {
 
         // Timeout cancels transport handle and settles once.
         outcomes.clear();
-        policy.perform(WatchCompanionPolicy.Request.sendMessage("slow", "body", 2000), "owner-A", outcomes::add);
+        policy.perform(WatchCompanionPolicy.Request.sendMessage("slow", "body", 2000), "owner-A", () -> true, outcomes::add);
         int cancelsBefore = transport.cancelCalls;
         scheduler.fireTimeout();
         transport.lastCallback.onReply("too-late");
@@ -243,9 +243,9 @@ public final class WatchCompanionPolicyTest {
 
         // Oversized reply (> 8 KiB) rejected cleanly.
         outcomes.clear();
-        policy.perform(WatchCompanionPolicy.Request.sendMessage("big-reply", "", 2000), "owner-A", outcomes::add);
+        policy.perform(WatchCompanionPolicy.Request.sendMessage("big-reply", "", 2000), "owner-A", () -> true, outcomes::add);
         StringBuilder huge = new StringBuilder();
-        for (int i = 0; i < WatchCompanionPolicy.MAX_MESSAGE_BYTES + 1; i++) {
+        for (int i = 0; i < WatchCompanionPolicy.MAX_REPLY_BYTES + 1; i++) {
             huge.append('r');
         }
         transport.lastCallback.onReply(huge.toString());
@@ -261,7 +261,7 @@ public final class WatchCompanionPolicyTest {
 
         // 1. onPause cancels pending foreground send.
         List<WatchCompanionPolicy.Outcome> outcomes = new ArrayList<>();
-        policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 4000), "owner-1", outcomes::add);
+        policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 4000), "owner-1", () -> true, outcomes::add);
         int cancelsBefore = transport.cancelCalls;
         policy.onPause();
         transport.lastCallback.onReply("late-after-pause");
@@ -271,7 +271,7 @@ public final class WatchCompanionPolicyTest {
 
         // 2. onOwnerLost ignores unrelated owner, cancels matching owner.
         outcomes.clear();
-        policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 4000), "owner-2", outcomes::add);
+        policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 4000), "owner-2", () -> true, outcomes::add);
         policy.onOwnerLost("other-owner");
         assertEquals(0, outcomes.size(), "unrelated owner loss does not cancel");
         cancelsBefore = transport.cancelCalls;
@@ -282,7 +282,7 @@ public final class WatchCompanionPolicyTest {
 
         // 3. dispose cancels pending send and rejects future requests.
         outcomes.clear();
-        policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 4000), "owner-3", outcomes::add);
+        policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 4000), "owner-3", () -> true, outcomes::add);
         cancelsBefore = transport.cancelCalls;
         policy.dispose();
         assertEquals(1, outcomes.size(), "dispose settles once");
@@ -363,21 +363,21 @@ public final class WatchCompanionPolicyTest {
         }
         assertEquals("failed", performSync(policy, WatchCompanionPolicy.Request.updateState(1, tooMany)).status, ">32 entries rejected");
 
-        // Oversized state (> 16 KiB JSON)
+        // Oversized state (> 8 KiB JSON)
         Map<String, String> tooBig = new LinkedHashMap<>();
         StringBuilder val900 = new StringBuilder();
         for (int i = 0; i < 900; i++) val900.append('x');
         for (int i = 0; i < 20; i++) {
             tooBig.put("key" + i, val900.toString());
         }
-        assertEquals("failed", performSync(policy, WatchCompanionPolicy.Request.updateState(1, tooBig)).status, ">16 KiB state rejected");
+        assertEquals("failed", performSync(policy, WatchCompanionPolicy.Request.updateState(1, tooBig)).status, ">8 KiB state rejected");
 
         // Control char in key
         assertEquals("failed", performSync(policy, WatchCompanionPolicy.Request.updateState(1, Collections.singletonMap("bad\nkey", "ok"))).status, "control char key rejected");
 
         // Oversized send-message payload (> 8 KiB)
         StringBuilder payloadOver = new StringBuilder();
-        for (int i = 0; i < WatchCompanionPolicy.MAX_MESSAGE_BYTES + 1; i++) payloadOver.append('p');
+        for (int i = 0; i < WatchCompanionPolicy.MAX_REQUEST_BYTES + 1; i++) payloadOver.append('p');
         assertEquals("failed", performSync(policy, WatchCompanionPolicy.Request.sendMessage("topic", payloadOver.toString(), 1000)).status, ">8 KiB send payload rejected");
 
         // Oversized / invalid inbound enqueue rejected
@@ -389,7 +389,29 @@ public final class WatchCompanionPolicyTest {
         assertEquals("failed", performSync(policy, WatchCompanionPolicy.Request.acknowledge("not-a-wmsg")).status, "invalid ack id rejected");
     }
 
+    private static void testTransportFailureMessages() {
+        FakeTransport transport = new FakeTransport();
+        WatchCompanionPolicy policy = new WatchCompanionPolicy(new MemoryStore(), transport, new FakeScheduler(), () -> 1L);
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("denied", "Watch message was denied.");
+        expected.put("unsupported", "Watch messaging is unsupported.");
+        expected.put("cancelled", "Watch message was cancelled.");
+        expected.put("transport-specific-error", "Watch message could not be sent.");
+        expected.put(null, "Watch message could not be sent.");
+        for (Map.Entry<String, String> failure : expected.entrySet()) {
+            List<WatchCompanionPolicy.Outcome> outcomes = new ArrayList<>();
+            policy.perform(WatchCompanionPolicy.Request.sendMessage("ping", "", 1000), "screen", () -> true, outcomes::add);
+            transport.lastCallback.onFailure(failure.getKey(), "Connection to /dev/watch failed for node-12345678");
+            assertEquals(1, outcomes.size(), "transport failure settles once");
+            assertEquals(failure.getValue(), outcomes.get(0).message, "adapter-owned failure message");
+            String status = failure.getKey();
+            if (status == null || status.equals("transport-specific-error")) status = "failed";
+            assertEquals(status, outcomes.get(0).status, "normalized transport failure status");
+        }
+    }
+
     public static void main(String[] args) {
+        testTransportFailureMessages();
         testCapabilityDiscoveryAndUnavailable();
         testStatusAndMonotonicStatePersistence();
         testSendMessageReachableUnreachableTimeoutAndSingleSettlement();

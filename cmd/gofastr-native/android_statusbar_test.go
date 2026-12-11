@@ -183,8 +183,10 @@ public class StatusBarActivityChecks extends Activity {
         final StatusBarActivityChecks host = StatusBarActivityChecks.this;
         final Brightness brightness = new Brightness();
         boolean foreground = true;
+        int foregroundLosses;
         JSONObject finished;
         void pause() { foreground = false; }
+        void foregroundScreenLost() { foregroundLosses++; }
         void finish(JSONObject outcome) { finished = outcome; }
         void run(JSONObject request, boolean admittedAction) {
             finished = null;
@@ -281,17 +283,22 @@ public class StatusBarActivityChecks extends Activity {
         onTopResumedActivityChanged(true);
 
         generation = hold(screen);
+        int losses = services.foregroundLosses;
         onPause();
         check(pauses == 1 && !foreground, "onPause did not finish");
+        check(services.foregroundLosses == losses + 1, "pausing must revoke compiled service authority");
         ended(generation, screen, "pausing the activity");
         foreground = true;
         services.foreground = true;
 
         generation = hold(screen);
+        losses = services.foregroundLosses;
         show(screen);
+        check(services.foregroundLosses == losses, "showing the same screen must keep compiled service authority");
         check(lightIcons() && request(screen, generation, "reset").equals("completed"), "showing the same screen ended its override");
         generation = hold(screen);
         show(other);
+        check(services.foregroundLosses == losses + 1, "changing screens must revoke compiled service authority");
         current = other;
         ended(generation, other, "showing another screen");
 
