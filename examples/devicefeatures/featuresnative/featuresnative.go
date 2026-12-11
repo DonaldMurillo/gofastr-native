@@ -395,6 +395,9 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		}
 		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
 		if contract, ok := nativeui.RendererContract(ctx); ok {
+			if _, ok := contract.Capabilities[nativeui.CapabilitySystemHandoff]; ok {
+				rows = append(rows, nativeui.Row{ID: "handoff", Title: "Composers and dialer", Destination: "/features/handoff"})
+			}
 			if len(orientationActions(contract)) > 0 {
 				rows = append(rows, nativeui.Row{ID: "orientation", Title: "App orientation", Destination: "/features/orientation"})
 			}
@@ -428,6 +431,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Scan result", Text: scanMessage}, nil
 		}},
 		networkRoute,
+		handoffRoute(),
 		localeRoute,
 		device,
 		deviceRoute("/features/inbox", "Shared inbox", "Share text or files from another app, then choose Read next. Read does not consume it. Discard removes only the reviewed share.", []nativeui.Action{
