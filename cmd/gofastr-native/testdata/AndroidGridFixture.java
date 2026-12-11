@@ -102,6 +102,10 @@ public final class AndroidGridFixture {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 2 && args[0].equals("queued-reflow")) {
+            verifyQueuedReflowUsesLatestWidth(readJSON(args[1]));
+            return;
+        }
         check(args.length == 7, "expected 7 JSON fixture paths");
         JSONObject galleryInitial = readJSON(args[0]);
         JSONObject galleryReversed = readJSON(args[1]);
@@ -119,6 +123,45 @@ public final class AndroidGridFixture {
         verifySelectionPruningAndDisabledFocusDrop(singleSelectScreen, prunedScreen);
         verifyEmptyStateAndStaleSelectionPruning(emptyScreen);
         verifyTileCap128(cappedScreen);
+    }
+
+    private static void verifyQueuedReflowUsesLatestWidth(JSONObject screen) {
+        FakeHost host = new FakeHost();
+        LinearLayout container = new LinearLayout(host.ctx);
+        Grids.State state = new Grids.State();
+        Map<String, String> values = JSON.values(screen.optJSONObject("values"));
+        Grids.render(host, container, screen.optJSONObject("list"), values, false, state);
+
+        LinearLayout gridRoot = state.gridRoot;
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(320), 400);
+        check(state.renderedColumns == 2, "320 dp must start with two columns");
+        View firstRow = gridRoot.getChildAt(0);
+
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(600), 400);
+        check(!host.posted.isEmpty(), "the 600 dp layout must queue a reflow");
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(320), 400);
+        host.drainPosted();
+        check(state.renderedColumns == 2, "returning to 320 dp must keep two columns, got " + state.renderedColumns);
+        check(gridRoot.getChildCount() == 3 && gridRoot.getChildAt(0) == firstRow,
+                "returning to 320 dp must keep the original rows");
+
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(600), 400);
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(448), 400);
+        host.posted.remove().run();
+        check(state.renderedColumns == 3, "the first job must use 448 dp, got " + state.renderedColumns + " columns");
+        View reflowedRow = gridRoot.getChildAt(0);
+        check(gridRoot.getChildCount() == 2 && ((ViewGroup) reflowedRow).getChildCount() == 3,
+                "448 dp must lay out six tiles in two rows of three");
+        host.drainPosted();
+        check(gridRoot.getChildAt(0) == reflowedRow, "a later job must keep the rows already laid out at 448 dp");
+
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(600), 400);
+        gridRoot.dispatchLayoutChange(0, 0, 0, 400);
+        host.drainPosted();
+        check(state.renderedColumns == 3, "a zero-width grid must keep its rendered columns");
+        gridRoot.dispatchLayoutChange(0, 0, host.dp(600), 400);
+        host.drainPosted();
+        check(state.renderedColumns == 4, "restoring the 600 dp layout must reflow to four columns");
     }
 
     private static void verifyColumnMath() {

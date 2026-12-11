@@ -3440,9 +3440,10 @@ provider, physical-device, and accessibility acceptance are NOT RUN.
 Native Android advertises `grid/v1` and renders `List.Grid` collections with up
 to 128 tiles in row-major order using standard Android SDK views. Responsive
 column calculation caps `List.Grid.Columns` (1–6) to the available width and
-reflows when container width or configuration changes. Single and multi
-selection sync to screen values, prune removed or disabled IDs on refresh, and
-preserve focus and selection by stable tile ID across refreshes and reflows.
+reflows when container width or configuration changes. Queued reflows use the
+grid's width when they run. Single and multi selection sync to screen values,
+prune removed or disabled IDs on refresh, and preserve focus and selection by
+stable tile ID across refreshes and reflows.
 Tile activation, selection, the grid `Select` toggle, and grid paging refuse
 disabled tiles and are gated while commands, navigation, or modal presentations
 are active. `GofastrActivity.connect` downgrades cleanly when an older Go
@@ -3454,9 +3455,10 @@ Controlled JDK fixture tests compile unmodified `render/android/Grids.java`
 against stubbed Android views and round-trip real Go-marshaled `nativeui.Screen`
 JSON including Gallery's `/lists/grid` screen, covering responsive columns,
 row-major ordering, TalkBack descriptions, empty state, selection toggling
-(including default unset maximum) and pruning, focus preservation, stale reflow
-fencing, tile activation, busy/modal/uncertain/settling gating via extracted
-`GofastrActivity` guards, and legacy `hello` downgrade. Android SDK compilation
+(including default unset maximum) and pruning, focus preservation, queued reflow
+after rapid width changes and grid replacement, tile activation,
+busy/modal/uncertain/settling gating via extracted `GofastrActivity` guards, and
+legacy `hello` downgrade. Android SDK compilation
 (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) runs outside CI
 where an Android SDK is installed. Android emulator runs, physical-device
 layout and rotation checks, keyboard/D-pad traversal, and TalkBack acceptance

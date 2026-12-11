@@ -285,12 +285,15 @@ final class Grids {
                     values, selected, selectionMode, state);
             gridRoot.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 int width = right - left;
-                if (width <= 0 || width == state.lastWidthPx || state.generation != generation) return;
+                if (width == state.lastWidthPx || state.generation != generation) return;
                 state.lastWidthPx = width;
-                int nextColumns = columnsForWidthPx(width, host.density(), requestedColumns);
-                if (nextColumns == state.renderedColumns) return;
+                if (width <= 0 || columnsForWidthPx(width, host.density(), requestedColumns) == state.renderedColumns) return;
                 host.post(() -> {
                     if (state.generation != generation || state.gridRoot != gridRoot) return;
+                    int latestWidth = gridRoot.getWidth();
+                    if (latestWidth <= 0) return;
+                    int nextColumns = columnsForWidthPx(latestWidth, host.density(), requestedColumns);
+                    if (nextColumns == state.renderedColumns) return;
                     reflow(host, gridRoot, items, nextColumns, selection != null, selectionKey, selectionMax,
                             values, selected, selectionMode, state);
                 });
