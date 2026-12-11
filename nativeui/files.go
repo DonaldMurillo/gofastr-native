@@ -15,6 +15,9 @@ const FileStreamOperation = "stream"
 // FileMultiImportOperation is the files/v1 operation for importing multiple files.
 const FileMultiImportOperation = "multi-import"
 
+// FileDocumentScanOperation is the files/v1 operation for camera scans to PDF.
+const FileDocumentScanOperation = "scan-document"
+
 // FileDropOperation is the files/v1 operation for dropping one file onto a pane.
 const FileDropOperation = "drop"
 
@@ -27,6 +30,7 @@ type FileRequest struct {
 	Export       *files.Document          `json:"export,omitempty"`
 	StreamPick   *files.StreamPick        `json:"streamPick,omitempty"`
 	MultiPick    *files.MultiPick         `json:"multiPick,omitempty"`
+	DocumentScan *files.DocumentScan      `json:"documentScan,omitempty"`
 	StreamExport *files.StreamExport      `json:"streamExport,omitempty"`
 	Commit       bool                     `json:"commit,omitempty"`
 }
@@ -35,7 +39,7 @@ type FileRequest struct {
 type FileResult struct {
 	Status EffectStatus    `json:"status"`
 	File   *files.Document `json:"file,omitempty"`
-	// Handle is populated in Go after a successful stream import. A
+	// Handle is populated in Go after a successful stream import or document scan. A
 	// continuation that returns success owns it and must call Close.
 	Handle *files.Handle `json:"-"`
 	// Handles holds a completed MultiPick in picker result order. After
@@ -49,7 +53,7 @@ type FileRespond func(context.Context, Request, FileResult) (Result, error)
 
 func validateFiles(request FileRequest, continuations map[string]FileRespond, extensions *extension.Registry) error {
 	operations := 0
-	for _, present := range []bool{request.Pick != nil, request.Photo != nil, request.Export != nil, request.Extension != nil, request.StreamPick != nil, request.MultiPick != nil, request.StreamExport != nil} {
+	for _, present := range []bool{request.Pick != nil, request.Photo != nil, request.Export != nil, request.Extension != nil, request.StreamPick != nil, request.MultiPick != nil, request.DocumentScan != nil, request.StreamExport != nil} {
 		if present {
 			operations++
 		}
@@ -74,6 +78,9 @@ func validateFiles(request FileRequest, continuations map[string]FileRespond, ex
 		if request.MultiPick != nil {
 			return request.MultiPick.Validate()
 		}
+		if request.DocumentScan != nil {
+			return request.DocumentScan.Validate()
+		}
 		return request.Pick.Validate()
 	}
 	if request.StreamExport != nil {
@@ -83,7 +90,11 @@ func validateFiles(request FileRequest, continuations map[string]FileRespond, ex
 }
 
 func (request FileRequest) acquires() bool {
-	return request.Pick != nil || request.Photo != nil || request.Extension != nil || request.StreamPick != nil || request.MultiPick != nil
+	return request.Pick != nil || request.Photo != nil || request.Extension != nil || request.singleStreamImport() || request.MultiPick != nil
+}
+
+func (request FileRequest) singleStreamImport() bool {
+	return request.StreamPick != nil || request.DocumentScan != nil
 }
 
 func (request FileRequest) capability() Capability {
