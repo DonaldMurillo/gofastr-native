@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -18,6 +19,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
@@ -26,101 +28,114 @@ import java.util.function.Consumer;
  */
 public final class MediaPlaybackService extends Service {
     static final String ACTION_START = "dev.gofastr.nativeui.media.START";
-    static final String ACTION_UPDATE = "dev.gofastr.nativeui.media.UPDATE";
-    static final String ACTION_STOP = "dev.gofastr.nativeui.media.STOP";
-    static final String ACTION_CONTROL = "dev.gofastr.nativeui.media.CONTROL";
-    static final String EXTRA_COMMAND = "command";
+    private static final String ACTION_CONTROL = "dev.gofastr.nativeui.media.CONTROL:";
+    private static final String EXTRA_COMMAND = "command";
+    private static final String EXTRA_SESSION = "session";
+    private static final String EXTRA_START = "start";
 
     private static final String CHANNEL_ID = "gofastr-media-playback";
-    private static final int NOTIFICATION_ID = 0x474D;
 
     static final class Snapshot {
         final String title;
         final String artist;
         final String album;
-        final String state;
         final Set<String> allowedActions;
         final MediaSession.Token token;
+        final String session;
         final Consumer<String> onCommand;
+        final Runnable onLost;
 
-        Snapshot(String title, String artist, String album, String state,
-                 Set<String> allowedActions, MediaSession.Token token, Consumer<String> onCommand) {
+        Snapshot(String title, String artist, String album,
+                 Set<String> allowedActions, MediaSession.Token token, String session,
+                 Consumer<String> onCommand, Runnable onLost) {
             this.title = title;
             this.artist = artist;
             this.album = album;
-            this.state = state;
             this.allowedActions = Collections.unmodifiableSet(new LinkedHashSet<>(allowedActions));
             this.token = token;
+            this.session = session;
             this.onCommand = onCommand;
+            this.onLost = onLost;
         }
     }
 
-    private static final Object LOCK = new Object();
-    private static Snapshot activeSnapshot;
-    private static boolean started;
-
+    // The activity, its MediaSession callbacks, and this service run on main.
+    private static int nextNotificationId = 0x474D;
+    private static Start pending;
+    private static MediaPlaybackService running;
+    private final int notificationId = nextNotificationId++;
+    private Snapshot snapshot;
     private boolean foregrounded;
 
-    static void startOrUpdate(Context context, Snapshot snapshot) {
-        boolean needsStart;
-        synchronized (LOCK) {
-            activeSnapshot = snapshot;
-            needsStart = !started;
-            started = true;
+    private static final class Start {
+        final String id = UUID.randomUUID().toString();
+        final Snapshot snapshot;
+        final Consumer<Boolean> settled;
+
+        Start(Snapshot snapshot, Consumer<Boolean> settled) {
+            this.snapshot = snapshot;
+            this.settled = settled;
         }
-        Intent intent = new Intent(context, MediaPlaybackService.class)
-                .setAction(needsStart ? ACTION_START : ACTION_UPDATE);
+    }
+
+    static void startOrUpdate(Context context, Snapshot snapshot, Consumer<Boolean> settled) {
+        if (pending != null) {
+            settled.accept(false);
+            return;
+        }
+        if (running != null && running.foregrounded) {
+            settled.accept(running.promote(snapshot));
+            return;
+        }
+        Start attempt = new Start(snapshot, settled);
+        pending = attempt;
+        Intent intent = new Intent(context, MediaPlaybackService.class).setAction(ACTION_START)
+                .putExtra(EXTRA_START, attempt.id);
         try {
-            if (needsStart && Build.VERSION.SDK_INT >= 26) {
-                context.startForegroundService(intent);
-            } else {
-                context.startService(intent);
-            }
+            ComponentName service = Build.VERSION.SDK_INT >= 26
+                    ? context.startForegroundService(intent) : context.startService(intent);
+            if (service != null) return;
         } catch (RuntimeException failure) {
-            synchronized (LOCK) {
-                if (activeSnapshot == snapshot) started = false;
-            }
             Log.w("gofastr-native", "Could not start media playback service", failure);
         }
+        pending = null;
+        settled.accept(false);
     }
 
-    static void updateIfRunning(Context context, Snapshot snapshot) {
-        synchronized (LOCK) {
-            if (!started) return;
-            activeSnapshot = snapshot;
-        }
+    static boolean pauseIfRunning(Snapshot snapshot) {
+        if (!owns(snapshot.session)) return true;
         try {
-            context.startService(new Intent(context, MediaPlaybackService.class).setAction(ACTION_UPDATE));
+            running.showPaused(snapshot);
+            return true;
         } catch (RuntimeException failure) {
             Log.w("gofastr-native", "Could not update media playback service", failure);
+            return false;
         }
     }
 
-    static void stop(Context context) {
-        boolean wasStarted;
-        synchronized (LOCK) {
-            activeSnapshot = null;
-            wasStarted = started;
-            started = false;
+    static void stop(String session) {
+        if (pending != null && pending.snapshot.session.equals(session)) {
+            pending = null;
         }
-        if (!wasStarted) return;
-        try {
-            context.stopService(new Intent(context, MediaPlaybackService.class));
-        } catch (RuntimeException failure) {
-            Log.w("gofastr-native", "Could not stop media playback service", failure);
+        if (owns(session)) {
+            MediaPlaybackService service = running;
+            running = null;
+            service.snapshot = null;
+            service.removeNotification();
+            if (pending == null) service.stopSelf();
         }
     }
 
-    static Snapshot currentSnapshot() {
-        synchronized (LOCK) {
-            return activeSnapshot;
+    static void cancelOtherStart(String session) {
+        if (pending != null && !pending.snapshot.session.equals(session)) {
+            Snapshot previous = pending.snapshot;
+            pending = null;
+            previous.onLost.run();
         }
     }
 
-    static boolean isStarted() {
-        synchronized (LOCK) {
-            return started;
-        }
+    private static boolean owns(String session) {
+        return running != null && running.snapshot.session.equals(session);
     }
 
     @Override
@@ -131,95 +146,85 @@ public final class MediaPlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            stopForegroundNow();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_CONTROL.equals(action)) {
-            Snapshot snapshot = currentSnapshot();
+        if (action != null && action.startsWith(ACTION_CONTROL)) {
             String command = intent.getStringExtra(EXTRA_COMMAND);
-            if (snapshot != null && snapshot.onCommand != null && command != null) {
+            if (running == this && snapshot.session.equals(intent.getStringExtra(EXTRA_SESSION))
+                    && snapshot.allowedActions.contains(command)) {
                 snapshot.onCommand.accept(command);
             }
-            return START_NOT_STICKY;
-        }
-        if (!ACTION_START.equals(action) && !ACTION_UPDATE.equals(action)) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        Snapshot snapshot = currentSnapshot();
-        if (snapshot == null || MediaControls.STATE_STOPPED.equals(snapshot.state)) {
-            if (ACTION_START.equals(action)) {
-                // Satisfy startForegroundService contract before stopping.
+        } else if (ACTION_START.equals(action)) {
+            if (pending != null && pending.id.equals(intent.getStringExtra(EXTRA_START))) {
+                Start attempt = pending;
+                pending = null;
+                attempt.settled.accept(promote(attempt.snapshot));
+            } else if (!foregrounded) {
+                // A clear can arrive before Android delivers the foreground start.
                 try {
-                    enterForeground(buildFallbackNotification());
-                } catch (RuntimeException ignored) {}
-            }
-            stopForegroundNow();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        boolean ongoing = MediaControls.STATE_PLAYING.equals(snapshot.state)
-                || MediaControls.STATE_BUFFERING.equals(snapshot.state);
-        Notification notification = buildNotification(snapshot, ongoing);
-        if (ACTION_START.equals(action) || ongoing) {
-            try {
-                enterForeground(notification);
-            } catch (RuntimeException failure) {
-                Log.w("gofastr-native", "Foreground media playback start refused", failure);
-                synchronized (LOCK) {
-                    started = false;
+                    enterForeground(snapshot == null ? buildFallbackNotification() : buildNotification(snapshot, false));
+                    if (snapshot != null) showPaused(snapshot);
+                } catch (RuntimeException failure) {
+                    Log.w("gofastr-native", "Could not finish a cancelled media playback start", failure);
                 }
-                stopSelf();
-                return START_NOT_STICKY;
             }
-        } else {
-            if (foregrounded) {
-                stopForeground(STOP_FOREGROUND_DETACH);
-                foregrounded = false;
-            }
-            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (manager != null) {
-                manager.notify(NOTIFICATION_ID, notification);
-            }
+        }
+        if (running != this && pending == null) {
+            removeNotification();
+            stopSelf(startId);
         }
         return START_NOT_STICKY;
     }
 
     @Override
-    public void onTaskRemoved(Intent rootIntent) {
-        Snapshot snapshot = currentSnapshot();
-        if (snapshot == null || MediaControls.STATE_STOPPED.equals(snapshot.state)) {
-            stopForegroundNow();
-            stopSelf();
+    public void onDestroy() {
+        if (running == this) {
+            running = null;
+            Snapshot lost = snapshot;
+            snapshot = null;
+            lost.onLost.run();
         }
-        super.onTaskRemoved(rootIntent);
+        removeNotification();
+        super.onDestroy();
     }
 
-    @Override
-    public void onDestroy() {
-        stopForegroundNow();
-        synchronized (LOCK) {
-            started = false;
+    private boolean promote(Snapshot next) {
+        try {
+            enterForeground(buildNotification(next, true));
+        } catch (RuntimeException failure) {
+            Log.w("gofastr-native", "Foreground media playback start refused", failure);
+            return false;
         }
-        super.onDestroy();
+        snapshot = next;
+        running = this;
+        return true;
+    }
+
+    private void showPaused(Snapshot next) {
+        Notification notification = buildNotification(next, false);
+        if (foregrounded) {
+            stopForeground(STOP_FOREGROUND_DETACH);
+            foregrounded = false;
+        }
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null) manager.notify(notificationId, notification);
+        snapshot = next;
     }
 
     private void enterForeground(Notification notification) {
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+            startForeground(notificationId, notification);
         }
         foregrounded = true;
     }
 
-    private void stopForegroundNow() {
+    private void removeNotification() {
         if (foregrounded) {
             stopForeground(STOP_FOREGROUND_REMOVE);
             foregrounded = false;
         }
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null) manager.cancel(notificationId);
     }
 
     private Notification.Builder createBuilder() {
@@ -272,12 +277,13 @@ public final class MediaPlaybackService extends Service {
         if (snapshot.allowedActions.contains(MediaControls.ACTION_NEXT)) buttonOrder.add(MediaControls.ACTION_NEXT);
         if (snapshot.allowedActions.contains(MediaControls.ACTION_STOP)) buttonOrder.add(MediaControls.ACTION_STOP);
 
-        int requestCode = 10;
         for (String command : buttonOrder) {
             Intent controlIntent = new Intent(this, MediaPlaybackService.class)
-                    .setAction(ACTION_CONTROL)
+                    // Extras do not distinguish PendingIntents.
+                    .setAction(ACTION_CONTROL + snapshot.session + ":" + command)
+                    .putExtra(EXTRA_SESSION, snapshot.session)
                     .putExtra(EXTRA_COMMAND, command);
-            PendingIntent pending = PendingIntent.getService(this, requestCode++, controlIntent, immutable);
+            PendingIntent pending = PendingIntent.getService(this, 0, controlIntent, PendingIntent.FLAG_IMMUTABLE);
             builder.addAction(new Notification.Action.Builder(
                     Icon.createWithResource(this, iconFor(command)),
                     labelFor(command),

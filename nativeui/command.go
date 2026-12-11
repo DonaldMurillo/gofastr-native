@@ -35,6 +35,7 @@ type Command struct {
 	LocaleChange    *deviceinfo.Locale          `json:"localeChange,omitempty"`
 	ThermalChange   *deviceinfo.Thermal         `json:"thermalChange,omitempty"`
 	MediaControl    *mediacontrols.ControlEvent `json:"mediaControl,omitempty"`
+	MediaUpdateID   string                      `json:"mediaUpdateId,omitempty"`
 	EventGeneration uint64                      `json:"eventGeneration,omitempty"`
 
 	Acceleration    *motion.Acceleration    `json:"acceleration,omitempty"`
@@ -92,9 +93,11 @@ type Reply struct {
 	ThermalWatch  *ThermalWatch `json:"thermalWatch,omitempty"`
 	// MediaControlEvents confirms the app runtime implements media-control event commands.
 	// Older runtimes can echo operation names without implementing them.
-	MediaControlEvents bool                `json:"mediaControlEvents,omitempty"`
-	MediaControlsWatch *MediaControlsWatch `json:"mediaControlsWatch,omitempty"`
-	MotionWatch        *MotionWatch        `json:"motionWatch,omitempty"`
+	MediaControlEvents   bool                 `json:"mediaControlEvents,omitempty"`
+	MediaControlsUpdates bool                 `json:"mediaControlsUpdates,omitempty"`
+	MediaControlsUpdate  *mediaControlsUpdate `json:"mediaControlsUpdate,omitempty"`
+	MediaControlsWatch   *MediaControlsWatch  `json:"mediaControlsWatch,omitempty"`
+	MotionWatch          *MotionWatch         `json:"motionWatch,omitempty"`
 }
 
 // NetworkWatch tells the renderer whether Go wants a foreground observation.

@@ -34,7 +34,9 @@ Native Android builds can opt into bounded background audio and lock-screen
 `MediaPlaybackService`. When enabled, Go screens publish or clear bounded Now
 Playing metadata and playback state through `device/mediacontrols` and receive
 filtered remote lock-screen, notification, and headset transport commands
-through `nativeui.AppEvents.SubscribeMediaControls()`. The adapter uses
+through `nativeui.AppEvents.SubscribeMediaControls()`. A completed background
+publication returns a session handle that can update or clear Now Playing
+and settle the Android outcome while the activity is hidden. The adapter uses
 standard Android SDK `MediaSession`, `Notification.MediaStyle`, and a
 non-exported `mediaPlayback` foreground service without external dependencies,
 preserving `audio/v1` voice-note recording and playback unchanged.
@@ -46,8 +48,9 @@ and background control delivery, CLI/manifest flag gating, and permission
 deduplication. Controlled JVM fixtures compile unmodified `MediaControls.java`,
 `MediaPlaybackService.java`, and `GofastrActivity.connect` against stubbed
 Android APIs covering publish, updates, `AllowedActions` filtering, remote
-callbacks, negative seek rejection, `clear` teardown, background survival while
-playing, disposal teardown, and legacy `hello` downgrade. The native Android
+callbacks, negative seek rejection, paused notification removal, owner and
+session replacement, launch and promotion refusal, and hidden Pause and Stop
+settlement. They also cover legacy `hello` downgrade. The native Android
 renderer compiles against the Android SDK and generated Go bindings. Android
 emulator runs, physical-device lock-screen media controls, Bluetooth headset
 media-button handling, hardware background audio persistence, and TalkBack

@@ -33,7 +33,7 @@ public final class Services {
     private final IAP iap;
     private final Contacts contacts;
     private final ClipboardAccess clipboard;
-    private final MediaControls mediaControls;
+    final MediaControls mediaControls;
     private final StreamFiles.Bridge fileBridge;
     private final DocumentScan documentScan;
     private StreamFiles stream;
@@ -57,7 +57,6 @@ public final class Services {
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
     Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);this.mediaControls=new MediaControls(host,host::backgroundAudioEnabled);TransferProvider.clean(host);}
-    Runnable observeMediaControls(Consumer<JSONObject> listener) { return mediaControls.observe(listener); }
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
@@ -255,7 +254,7 @@ public final class Services {
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));
-            else if(request.has("mediaControls")) finish(mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground));
+            else if(request.has("mediaControls")) mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground, taskCallback(this::finish));
             else if(request.has("speech")) speech(request.getJSONObject("speech"));
             else if(request.has("network")) {
                 if(!host.networkStatusEnabled()){finish(outcome("unsupported","Network status is disabled."));return;}

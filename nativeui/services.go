@@ -120,6 +120,11 @@ type ServiceResult struct {
 
 	// Clipboard is present only after a completed read.
 	Clipboard *sharing.ClipboardResult `json:"clipboard,omitempty"`
+
+	// MediaControls is available after a supported background publication completes.
+	MediaControls *MediaControlsPublication `json:"-"`
+	// MediaControlsID is the renderer's opaque session identifier.
+	MediaControlsID string `json:"mediaControlsId,omitempty"`
 }
 
 // ServiceRespond receives every validated outcome, including cancellation.
@@ -325,6 +330,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if request.MediaControls != nil && outcome.Permission != "" {
 		return errors.New("nativeui: media controls cannot report permission")
+	}
+	if outcome.MediaControlsID != "" && (request.MediaControls == nil ||
+		request.MediaControls.Operation != mediacontrols.Publish || !request.MediaControls.BackgroundAudio ||
+		request.MediaControls.State == mediacontrols.StateStopped || outcome.Status != EffectCompleted ||
+		!uitext.Plain(outcome.MediaControlsID, 64)) {
+		return errors.New("nativeui: unexpected media controls publication")
 	}
 	if request.StoreReview != nil && outcome.Permission != "" {
 		return errors.New("nativeui: store review outcomes cannot report permission")

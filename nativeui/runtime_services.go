@@ -317,6 +317,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, screen := pending.definition, session.screen
 	session.mu.Unlock()
+	if definition.MediaControls != nil && outcome.Status == EffectCompleted {
+		outcome.MediaControls = runtime.options.Events.mediaControlsPublication(command.Connection, outcome.MediaControlsID)
+	}
 	if definition.Commit {
 		runtime.mutations.Lock()
 	}

@@ -261,7 +261,18 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 ```
 
 Subscribe to remote lock-screen, notification, and headset transport commands
-through `AppEvents.SubscribeMediaControls()`. The Android adapter uses the
+through `AppEvents.SubscribeMediaControls()`. Keep the non-nil
+`ServiceResult.MediaControls` handle from the completed background publish
+with the player. After Pause changes playback, call `handle.Update(ctx, request)`
+with the new position, `StatePaused`, `BackgroundAudio: true`, and the actions
+that now apply. After Stop, pass a `mediacontrols.Clear` request. The same
+handle accepts updates after playback ends or an interruption changes its state.
+`Update` waits for the Android outcome and works while the activity is hidden.
+Android can refuse to promote the playback service, including on a hidden
+resume. A refusal returns `failed` with a fixed message. A handle for a
+cleared, replaced, or disposed session cannot start a new publication.
+
+The Android adapter uses the
 standard SDK `android.media.session.MediaSession` and `Notification.MediaStyle`
 (API 24+ / API 34+, zero external dependencies), exposes only actions declared
 in `AllowedActions`, rejects negative seek positions, clamps seeks to positive
@@ -270,10 +281,17 @@ subscription.
 
 Sessions published with `BackgroundAudio: true` in `playing` or `buffering`
 state keep their `MediaSession`, foreground `mediaPlayback` service, and remote
-control relay alive across `onPause()` and `onStop()`. Foreground-only sessions
-release on pause, and `clear`, `stopped`, or activity disposal immediately
-deactivates and releases the `MediaSession` and stops `MediaPlaybackService`.
-Existing `audio/v1` voice-note recording and foreground playback are unaffected.
+control relay alive across `onPause()` and `onStop()`. Publishing `paused` keeps
+the session and moves an existing media notification out of the foreground.
+Foreground-only sessions release on pause. A clear, a stopped publication,
+or activity disposal releases the session, stops its service, and removes
+its notification.
+
+The application or its player owns audio playback and audio focus. Request
+focus before starting or resuming the player, react to focus loss and other
+interruptions, and release focus when playback ends. Publish the resulting
+state through the same handle. The adapter publishes state and forwards
+transport commands. See [Manage audio focus](https://developer.android.com/media/optimize/audio-focus).
 
 Android emulator runs, physical-device lock-screen and Bluetooth headset media
 controls, background audio persistence on hardware, and TalkBack checks are
