@@ -426,7 +426,7 @@ final class MobileCollectionGridView: UIView, UICollectionViewDataSource, UIColl
 
     init(columns: Int) {
         self.declaredColumns = columns
-        var layoutRef: MobileCollectionGridView?
+        weak var layoutRef: MobileCollectionGridView?
         let layout = UICollectionViewCompositionalLayout { _, environment in
             let owner = layoutRef
             let declared = owner?.declaredColumns ?? columns

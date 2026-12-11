@@ -525,3 +525,83 @@ enum TableGridRichTextChecks {
     }
 }
 `
+
+func TestUIKitGridDisposalAndRefreshOwnership(t *testing.T) {
+	runUIKitCatalystChecks(t, `
+import UIKit
+
+private final class ReadBackend {
+    private let lock = NSLock()
+    private(set) var release = DispatchSemaphore(value: 0)
+    private var started = false
+    private var closed: [String] = []
+
+    var isReading: Bool { lock.withLock { started } }
+    var retired: [String] { lock.withLock { closed } }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        switch request["kind"] as? String {
+        case "open":
+            lock.withLock { started = true }
+            precondition(release.wait(timeout: .now() + 10) == .success)
+            return #"{"version":1,"instance":"refresh","screen":{"route":"/list","title":"New content","text":"Details"}}"#
+        case "close":
+            lock.withLock { closed.append(request["instance"] as! String) }
+        default:
+            preconditionFailure("Unexpected command")
+        }
+        return #"{"version":1}"#
+    }
+}
+
+@main
+enum GridOwnershipChecks {
+    static func wait(_ message: String, for ready: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !ready() && Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(ready(), message)
+    }
+
+    static func main() throws {
+        let parent = UIViewController()
+        parent.loadViewIfNeeded()
+        parent.view.frame = CGRect(x: 0, y: 0, width: 500, height: 500)
+        weak var mounted: MobileCollectionGridView?
+        autoreleasepool {
+            let grid = MobileCollectionGridView(columns: 3)
+            grid.frame = parent.view.bounds
+            parent.view.addSubview(grid)
+            grid.layoutIfNeeded()
+            mounted = grid
+        }
+        precondition(mounted != nil, "Grid must be mounted before removal")
+        autoreleasepool { mounted?.removeFromSuperview() }
+        wait("Removed grid retained its layout owner") { mounted == nil }
+        for late in [false, true] {
+            let backend = ReadBackend()
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/list" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: backend.command))
+            let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+                {"version":1,"instance":"source","screen":{"route":"/list","title":"Rich",
+                 "richText":[{"text":"Original"}]}}
+                """#.utf8))
+            var controller: NativeScreenController? = NativeScreenController(reply.screen!, host: host, reply: reply)
+            var delivered = false
+            precondition(controller!.openReadOnlyRefresh(keeping: \.richText) { _ in delivered = true })
+            wait("Refresh request was not sent") { backend.isReading }
+            if late {
+                controller!.closeSession()
+                controller = nil
+            }
+            backend.release.signal()
+            wait("Unused screen instance was not closed") { backend.retired.contains("refresh") }
+            precondition(delivered != late)
+        }
+    }
+}
+`)
+}
