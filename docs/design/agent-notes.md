@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit draft recovery after a quit error
+- Scope: AppKit multi-window close and local drafts.
+- Trigger: an earlier discard succeeds and a later draft clear fails during quit.
+- Approach: re-checkpoint all attempted discards before replying to AppKit. A clear can unlink the draft before directory sync reports an error.
+- Evidence: `TestAppKitSecondaryWindowsWithNativeUIRuntime` injects a second-clear error after unlink and checks both dirty editors, both stored drafts, the cancelled quit, and a successful retry.
+- Next time: inject the failure through the draft store so the fixture exercises the runtime's real discard and checkpoint paths.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

@@ -159,9 +159,11 @@ app) checks dirty secondary windows before checking the primary window. Each
 leave decision applies to the form revision it approved. After each decision,
 AppKit checks every window for new edits or work in progress because a leave
 sheet only blocks input in its own window. Keep Editing or a busy window
-cancels the close and leaves all windows and connections open. Closing and
-disconnecting begin once all windows are ready. The Go menu's Back shortcut
-(`Cmd-[`) targets whichever window is currently key.
+cancels the close and leaves all windows and connections open. Discards begin
+after all windows approve. If a draft clear fails, AppKit cancels the close
+and re-checkpoints every editor whose discard was attempted. A failed recovery
+write leaves the text open and reports that the draft could not be restored.
+The Go menu's Back shortcut (`Cmd-[`) targets whichever window is currently key.
 
 ## Windows: Win32 controls
 

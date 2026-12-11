@@ -170,10 +170,41 @@ final class MacWindowCoordinator {
             return
         }
 
-        guard renderers.allSatisfy({ $0.applyCloseDiscards(approvals) }) else { return cancelled() }
+        guard applyCloseDiscards(approvals, in: renderers) else { return cancelled() }
         closeAllSecondariesImmediately()
         closingAll = false
         proceed()
+    }
+
+    private func applyCloseDiscards(_ approvals: [MacCloseApproval], in renderers: [GofastrMacRenderer]) -> Bool {
+        var attempted: [(renderer: GofastrMacRenderer, session: MacSession)] = []
+        for renderer in renderers {
+            for session in renderer.approvedCloseDiscards(approvals) {
+                attempted.append((renderer, session))
+                do {
+                    try renderer.discardForClose(session)
+                } catch {
+                    // A clear can remove the file before returning an error.
+                    // Re-checkpoint every attempted discard before cancelling.
+                    var failures = [(renderer, session, error)]
+                    for (owner, editor) in attempted {
+                        do {
+                            try owner.checkpointAfterFailedClose(editor)
+                        } catch {
+                            failures.append((owner, editor, error))
+                        }
+                    }
+                    for (owner, editor, failure) in failures {
+                        owner.notify(editor, failure.localizedDescription)
+                    }
+                    return false
+                }
+            }
+        }
+        for (_, session) in attempted {
+            session.leftAt = session.revision
+        }
+        return true
     }
 
     func secondaryDidClose(_ renderer: GofastrMacRenderer) {
