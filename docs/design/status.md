@@ -25,6 +25,28 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android foreground video player
+
+`device/video` and `nativeui.Screen.Video` define a bounded foreground video
+player contract under `video/v1` with `play-local`, `play-stream`, and `seek`
+operations. Go validates single-source exclusivity (relative app-private
+`.mp4`/`.webm`/`.m4v` key or credential-free `https://` URL), label and seek
+bounds, and bounded playback events with safe error codes, and gates `open` and
+`render-media` on capability and operation support. Native Android implements
+`render/android/VideoPlayer.java` with standard SDK views (`VideoView`,
+`MediaPlayer`, `SeekBar`, play/pause/mute controls, TalkBack descriptions),
+canonical app-directory sandbox enforcement, transient audio focus, deterministic
+fenced release, and legacy `hello` downgrade. See [foreground video playback](../video.md).
+
+Go tests cover contract validation, capability/operation gating, and redacted
+outlines. Controlled JDK 17 JVM fixture checks compile unmodified
+`VideoPlayer.java` against stubbed Android media/view classes and round-trip
+Go-marshaled JSON across sandbox/symlink rejection, stream URL validation,
+bounded seek clamping, audio focus acquire/abandon, late-callback fencing, and
+legacy `hello` downgrade. The native renderer compiles against the Android SDK
+and generated Go bindings. Android emulator playback, physical-device
+codec/stream/audio-focus acceptance, and TalkBack checks: **NOT RUN**.
+
 ## Android app settings
 
 An explicit Go screen action can open the host app's system details page.

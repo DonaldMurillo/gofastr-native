@@ -360,8 +360,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = runtime.fail(ctx, err)
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
+			reply.Error = commandFailure("unsupported", err.Error())
 		} else {
-			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
+			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Video: screen.Video, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
 		}
 		return reply
@@ -440,6 +442,11 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	}
 	if err := contract.Check(screen.Requires); err != nil {
 		runtime.noteRefused(ctx, contract, screen.Requires)
+		reply.Error = commandFailure("unsupported", err.Error())
+		return reply
+	}
+	if err := checkScreenOperations(contract, screen); err != nil {
+		runtime.noteRefusedCapability(ctx, CapabilityVideo)
 		reply.Error = commandFailure("unsupported", err.Error())
 		return reply
 	}

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/video"
 )
 
 func validateFields(fields []Field, keys map[string]bool, form bool) error {
@@ -525,6 +526,27 @@ func (app *App) validateTabs(screen Screen) error {
 	}
 	if len(screen.Tabs) != 0 && !seen[screen.ActiveTab] {
 		return errors.New("nativeui: active tab must identify a declared tab")
+	}
+	return nil
+}
+
+func validateVideo(player video.Player) error {
+	if err := player.Validate(); err != nil {
+		return fmt.Errorf("nativeui: invalid video player: %w", err)
+	}
+	return nil
+}
+
+func checkScreenOperations(contract Contract, screen Screen) error {
+	if screen.Video == nil {
+		return nil
+	}
+	operation := screen.Video.RequiredOperation()
+	if contract.OperationSupport(CapabilityVideo, operation) != SupportAvailable {
+		return fmt.Errorf("nativeui: required capability %q operation %q is unavailable", CapabilityVideo, operation)
+	}
+	if screen.Video.InitialPositionMillis > 0 && contract.OperationSupport(CapabilityVideo, video.Seek) != SupportAvailable {
+		return fmt.Errorf("nativeui: required capability %q operation %q is unavailable", CapabilityVideo, video.Seek)
 	}
 	return nil
 }
