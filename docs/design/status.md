@@ -789,6 +789,19 @@ renderer gives the container a Grid pattern or a tile a GridItem row and
 column, so a screen reader cannot announce a tile's position, the grid's
 size or which way an arrow key moved.
 
+UIKit (`render/ios`) also advertises `grid/v1` (downgrading cleanly on older
+Go runtimes that reject the capability in `hello`) and renders up to 128 tiles
+in a `UICollectionView` compositional layout whose column count adapts to the
+container width, contract bounds (1–6), and accessibility Dynamic Type
+categories. Tiles display icons, metadata badges, titles, subtitles, and
+selection state while enforcing `Selection.Maximum`, disabled rows, busy
+states, and stable-ID reconciliation across reflows. Automated checks cover
+Go `RenderJSON` wire-key pinning, `nativeui.Runtime` admission for `"uikit"`,
+executable Swift Foundation state/layout/selection checks, and optimized iOS
+simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
+device checks, VoiceOver on hardware, and Dynamic Type visual checks are
+**NOT RUN**.
+
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
 or Save As dialog and the stream's cancellable copy dialog. The host
@@ -1212,6 +1225,18 @@ callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
 
+UIKit (`render/ios`) also advertises `table/v1` (downgrading cleanly on older
+Go runtimes) with pinned column headers, tap-to-sort cycling matching Go's
+case-sensitive UTF-8 text and signed `int64` stable tie order, single-row
+selection and row activation, disabled/busy gating, VoiceOver header/row
+labels and traits, and sort/selection/scroll preservation across refreshes and
+Back navigation. Automated checks cover Go `RenderJSON` wire-key pinning,
+`nativeui.Runtime` admission for `"uikit"`, executable Swift Foundation sort,
+selection, reconciliation and accessibility checks, and optimized iOS
+simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
+device checks, VoiceOver on hardware, and Dynamic Type visual checks are
+**NOT RUN**.
+
 ### Numeric form fields
 
 Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
@@ -1255,6 +1280,18 @@ its current form. No test checks which face paints a bold run.
 Windows GPU exposes the text as a read-only value rather than a text
 pattern, so screen-reader navigation by word or line can differ from Win32.
 Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
+**NOT RUN**.
+
+UIKit (`render/ios`) also advertises `rich-text/v1` (downgrading cleanly on
+older Go runtimes) and renders literal text spans with optional bold emphasis
+using read-only selectable `UITextView`, `NSAttributedString` with exact
+UTF-16 ranges, Dynamic Type font scaling, disabled auto-detection
+(`dataDetectorTypes = []`), and strict `http`/`https`-only link validation
+via `MobileRichTextLinkGuard`. Automated checks cover Go `RenderJSON`
+wire-key pinning, `nativeui.Runtime` admission for `"uikit"`, executable Swift
+Foundation span/UTF-16 range and safe-link guard checks, and optimized iOS
+simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
+device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 **NOT RUN**.
 
 ### Secure text fields
