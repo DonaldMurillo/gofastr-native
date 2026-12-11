@@ -28,6 +28,56 @@ The bridge buffers: a bridged request returns its whole body at once, capped
 at 64 MiB. A long-lived stream (SSE) or a large download goes through the
 interception path and `Open`, which hands chunks over as they arrive.
 
+## iOS native services
+
+The generated iOS WKWebView host exposes a reply-capable `gofastrServices`
+script message handler backed by `GofastrServiceRunner`. Every message must
+come from the trusted app main frame whose security origin and current
+`WKWebView.url` match the app origin; subframes and other origins are refused.
+
+Discovery replies to `{ kind: "capabilities" }` without prompting and returns
+both capability support and an `operations` map (also queryable directly with
+`{ kind: "operations" }`). Each operation is negotiated into Go's renderer
+hello:
+
+| Capability | Operations | Availability |
+| --- | --- | --- |
+| `browser/v1` | `open` | Always available (`SFSafariViewController`) |
+| `network/v1` | `status` | Always available (`NWPathMonitor`, one-shot snapshot) |
+| `deviceinfo/v1` | `info`, `battery` | Always available (`UIDevice` / `ProcessInfo`) |
+| `calendar/v1` | `status`, `add`, `read`, `edit`, `calendars`, `update`, `delete` | Opt-in via `--calendar --calendar-usage` |
+| `location/v1` | `status`, `authorize`, `current`, `track` | Opt-in via `--location --location-usage` |
+| `notifications/v1` | `status`, `schedule`, `cancel` | Always available (one-shot local reminders) |
+| `contacts/v1` | `single-phone`, `single-email`, `single-postal`, `session` | Always available (`CNContactPickerViewController`) |
+| `sharing/v1` | `text`, `files` | Always available (`UIActivityViewController`) |
+| `clipboard/v1` | `write` | Always available (explicit text write only) |
+| `audio/v1` | — | Opt-in via `--microphone-usage` |
+
+`iap/v1` and UIKit-only services (speech, AR, APNs push, secure storage,
+widgets, incoming shares, Sign in with Apple / OAuth, background refresh,
+external URL handoff, and native scanner/extensions) remain explicitly refused
+and are never advertised by the iOS WebView bridge. Unsupported operations
+within bridged capabilities (such as `network/v1` `observe`, `deviceinfo/v1`
+`locale`/`thermal`, repeating reminders, and clipboard reads or image writes)
+are refused explicitly.
+
+Service execution is bound to Go-admitted actions in the current document
+generation. `mobilehost.Host.Bridge` attaches typed `iosService` admission and
+retirement metadata on validated `/_mobile/actions` `complete` and
+`service-result` exchanges; `GoBridge` strips that field before handing the
+reply to JavaScript and forwards it to `GofastrWebViewServices.observeGoReply`.
+Each `perform` message must supply the Go-issued `serviceId` along with a
+service kind, operation, and canonical payload matching the unconsumed Go
+admission for the current document generation, and the host executes the
+Go-admitted payload once before consuming the ID so replays and forged or
+tampered page calls are refused. Provisional navigation increments the
+generation, clears pending admissions and active state, rejects the previous
+document's pending reply once, cancels the active runner, and discards late
+completion callbacks so the previous document's reply is discarded rather than
+settling on a new screen (an EventKit write already received by the OS can
+still commit). Only one native service may run at a time; concurrent calls are
+rejected without cancelling the active task.
+
 ## Android native snapshots
 
 The generated Android WebView host supports these foreground service operations
