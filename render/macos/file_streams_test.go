@@ -768,7 +768,7 @@ func checkMultiFileImports(in dir: URL) throws {
         chooser = nil
         owner = nil
         (sheetWindow.contentViewController as! MacSheetController).onAction?("import")
-        awaitUI("multi-file Open panel admitted") { answer != nil }
+        awaitUI("multi-file Open panel admitted (\(importSeq))") { answer != nil }
         let picker = chooser as! NSOpenPanel
         expect(owner === sheetWindow && picker.title == "Choose Files" &&
             picker.canChooseFiles && !picker.canChooseDirectories &&
@@ -777,6 +777,11 @@ func checkMultiFileImports(in dir: URL) throws {
         // Model a dismissed modal panel returning focus to the window itself.
         sheetWindow.makeFirstResponder(sheetWindow)
         return "opaque-multi-\(importSeq)"
+    }
+    func awaitSettled(on sheetWindow: NSWindow, id: String, _ message: String) {
+        awaitUI(message) {
+            contains(sheetWindow.contentView!, id + " settled") && sheetWindow.attachedSheet == nil
+        }
     }
     func assertDraftAndFocus(on sheetWindow: NSWindow, body: NSTextView, _ context: String) {
         expect(host.attachedSheet === sheetWindow, "sheet stayed open: " + context)
@@ -797,7 +802,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 1. Dismissed Open starts no copy and preserves draft & focus.
     let cancelOpenID = triggerImport(on: sheetWindow)
     answer?(.cancel, [])
-    awaitUI("dismissed Open settled") { contains(sheetWindow.contentView!, cancelOpenID + " settled") }
+    awaitSettled(on: sheetWindow, id: cancelOpenID, "dismissed Open settled")
     assertResult(cancelOpenID, status: "cancelled")
     expect(!log.matching("beginImport").contains { $0["id"] as? String == cancelOpenID }, "dismissed Open starts no copy")
     expect(log.matching("release").contains { $0["id"] as? String == cancelOpenID }, "dismissed Open releases transfer")
@@ -806,7 +811,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 2. Over-count selection rejected whole without starting a copy.
     let overCountID = triggerImport(on: sheetWindow)
     answer?(.OK, [second, first, empty])
-    awaitUI("over-count selection settled") { contains(sheetWindow.contentView!, overCountID + " settled") }
+    awaitSettled(on: sheetWindow, id: overCountID, "over-count selection settled")
     assertResult(overCountID, status: "failed")
     expect(!log.matching("beginImport").contains { $0["id"] as? String == overCountID }, "over-count selection starts no copy")
     expect(log.matching("release").contains { $0["id"] as? String == overCountID }, "over-count selection releases transfer")
@@ -815,7 +820,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 3. Empty selection rejected whole without starting a copy.
     let emptySelID = triggerImport(on: sheetWindow)
     answer?(.OK, [])
-    awaitUI("empty selection settled") { contains(sheetWindow.contentView!, emptySelID + " settled") }
+    awaitSettled(on: sheetWindow, id: emptySelID, "empty selection settled")
     assertResult(emptySelID, status: "failed")
     expect(!log.matching("beginImport").contains { $0["id"] as? String == emptySelID }, "empty selection starts no copy")
     assertDraftAndFocus(on: sheetWindow, body: body, "empty selection")
@@ -823,7 +828,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 4. Failed later file cleans up earlier snapshot and preserves draft & focus.
     let missingID = triggerImport(on: sheetWindow)
     answer?(.OK, [second, missing])
-    awaitUI("missing later file settled") { contains(sheetWindow.contentView!, missingID + " settled") }
+    awaitSettled(on: sheetWindow, id: missingID, "missing later file settled")
     assertResult(missingID, status: "failed")
     expect(log.matching("finishImport").contains { $0["id"] as? String == missingID }, "first file copied before missing second")
     expect(!log.matching("finishMultiImport").contains { $0["id"] as? String == missingID }, "missing second file never finishes multi-import")
@@ -834,7 +839,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 5. Oversized per-file rejected whole.
     let perFileID = triggerImport(on: sheetWindow)
     answer?(.OK, [second, oversized])
-    awaitUI("oversized per-file settled") { contains(sheetWindow.contentView!, perFileID + " settled") }
+    awaitSettled(on: sheetWindow, id: perFileID, "oversized per-file settled")
     assertResult(perFileID, status: "failed")
     expect(!log.matching("finishMultiImport").contains { $0["id"] as? String == perFileID }, "oversized per-file never finishes")
     expect(log.matching("release").contains { $0["id"] as? String == perFileID }, "oversized per-file releases")
@@ -842,7 +847,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 6. Oversized combined total rejected whole.
     let totalID = triggerImport(on: sheetWindow)
     answer?(.OK, [fourA, fourB])
-    awaitUI("oversized combined total settled") { contains(sheetWindow.contentView!, totalID + " settled") }
+    awaitSettled(on: sheetWindow, id: totalID, "oversized combined total settled")
     assertResult(totalID, status: "failed")
     expect(!log.matching("finishMultiImport").contains { $0["id"] as? String == totalID }, "combined overflow never finishes")
     expect(log.matching("release").contains { $0["id"] as? String == totalID }, "combined overflow releases")
@@ -851,7 +856,7 @@ func checkMultiFileImports(in dir: URL) throws {
     for (label, badURL) in [("directory", subDir), ("symlink", symlink), ("fifo", fifo), ("wrong extension", wrongExt)] {
         let badID = triggerImport(on: sheetWindow)
         answer?(.OK, [second, badURL])
-        awaitUI("\(label) settled") { contains(sheetWindow.contentView!, badID + " settled") }
+        awaitSettled(on: sheetWindow, id: badID, "\(label) settled")
         assertResult(badID, status: "unsupported")
         expect(!log.matching("finishMultiImport").contains { $0["id"] as? String == badID }, label + " never finishes")
         expect(log.matching("release").contains { $0["id"] as? String == badID }, label + " releases earlier snapshots")
@@ -860,7 +865,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 8. Ordered multi-file import succeeds and preserves picker order, exact bytes, draft and focus.
     let okID = triggerImport(on: sheetWindow)
     answer?(.OK, [second, first])
-    awaitUI("ordered multi-import settled") { contains(sheetWindow.contentView!, okID + " settled") }
+    awaitSettled(on: sheetWindow, id: okID, "ordered multi-import settled")
     assertResult(okID, status: "completed")
     expect(log.matching("finishMultiImport").contains { $0["id"] as? String == okID }, "completed multi-import calls finishMultiImport")
     let batch = stateLock.withLock { completedBatches[okID] }
@@ -871,7 +876,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 8b. Empty file alongside full-size file fits within exact combined budget.
     let emptyFitID = triggerImport(on: sheetWindow)
     answer?(.OK, [fourA, empty])
-    awaitUI("empty file batch settled") { contains(sheetWindow.contentView!, emptyFitID + " settled") }
+    awaitSettled(on: sheetWindow, id: emptyFitID, "empty file batch settled")
     assertResult(emptyFitID, status: "completed")
     let emptyBatch = stateLock.withLock { completedBatches[emptyFitID] }
     expect(emptyBatch?.map(\.name) == ["fourA.txt", "empty.txt"] &&
@@ -887,7 +892,7 @@ func checkMultiFileImports(in dir: URL) throws {
             log.matching("blocked").contains { $0["id"] as? String == cancelCopyID }
     }
     cancelButton(in: sheetWindow.attachedSheet!.contentView!)!.performClick(nil)
-    awaitUI("cancelled copy settled") { contains(sheetWindow.contentView!, cancelCopyID + " settled") }
+    awaitSettled(on: sheetWindow, id: cancelCopyID, "cancelled copy settled")
     stateLock.withLock { blockOnWriteID = nil }
     assertResult(cancelCopyID, status: "cancelled")
     expect(!log.matching("finishMultiImport").contains { $0["id"] as? String == cancelCopyID }, "cancelled copy never calls finishMultiImport")
