@@ -7,7 +7,7 @@ go 1.27.4
 
 require (
 	github.com/DonaldMurillo/gofastr-native v0.0.0
-	github.com/DonaldMurillo/gofastr-native/tui v0.0.0
+	github.com/DonaldMurillo/gofastr-native/tui v0.3.0
 	golang.org/x/sys v0.50.0
 )
 
