@@ -32,6 +32,7 @@ func TestAndroidPdfPreviewAndPrintHostWiring(t *testing.T) {
 		{"print operation", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(caps, operations);", `operations.put("print/v1", Collections.singletonList("pdf"));`},
 		{"connect pdf-preview downgrade literal", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitUnknownCapability(hello, "pdf-preview/v1", message)`},
 		{"connect print downgrade literal", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitUnknownCapability(hello, "print/v1", message)`},
+		{"onCreate cleans preview temp files", string(activity), "@Override public void onCreate(", "private JSONObject connect(", `PdfPreview.cleanTempFiles(getCacheDir());`},
 		{"onPause closes active PDF preview", string(activity), "@Override protected void onPause()", "@Override protected void onSaveInstanceState(", `pdfPreviews.closeActive();`},
 		{"onStop closes active PDF preview", string(activity), "@Override protected void onStop()", "@Override protected void onResume()", `pdfPreviews.closeActive();`},
 		{"onDestroy closes active PDF preview", string(activity), "@Override protected void onDestroy()", "JSONObject command(", `pdfPreviews.closeActive();`},
@@ -209,11 +210,16 @@ func TestAndroidPdfPreviewAndPrintBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pdfCacheSrc, err := renderandroid.Sources.ReadFile("PdfCache.java")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	dir := t.TempDir()
 	files := map[string]string{
 		"dev/gofastr/nativeui/PdfPreview.java":             string(pdfPreviewSrc),
 		"dev/gofastr/nativeui/PdfPrint.java":               string(pdfPrintSrc),
+		"dev/gofastr/nativeui/PdfCache.java":               string(pdfCacheSrc),
 		"dev/gofastr/nativeui/AndroidPdfPrintFixture.java": string(fixture),
 		"dev/gofastr/nativeui/JSON.java": `package dev.gofastr.nativeui;
 import org.json.JSONObject;
@@ -262,6 +268,8 @@ public class GofastrActivity extends Context {
         super(base.service);
         this.main = main;
         this.cacheDir = cacheDir;
+        PdfPreview.cleanTempFiles(getCacheDir());
+        PdfPrint.cleanTempFiles(getCacheDir());
     }
     @Override public File getCacheDir() { return cacheDir; }
     public Resources getResources() { return new Resources(); }
@@ -315,7 +323,7 @@ public class Base64 {
 public class Bundle {}`,
 		"android/os/CancellationSignal.java": `package android.os;
 public class CancellationSignal {
-    public boolean canceled;
+    public volatile boolean canceled;
     public boolean isCanceled() { return canceled; }
 }`,
 		"android/os/Looper.java": `package android.os;
@@ -353,12 +361,18 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 public class ParcelFileDescriptor implements Closeable {
     public static final int MODE_READ_ONLY = 0x10000000;
     public static final int MODE_READ_WRITE = 0x30000000;
     public static volatile int openCount;
+    public CountDownLatch entered;
+    public CountDownLatch proceed;
+    public boolean failClose;
+    public boolean failWrite;
     private final RandomAccessFile raf;
-    private boolean closed;
+    public volatile boolean closed;
     private ParcelFileDescriptor(RandomAccessFile raf) {
         this.raf = raf;
         openCount++;
@@ -366,12 +380,25 @@ public class ParcelFileDescriptor implements Closeable {
     public static ParcelFileDescriptor open(File file, int mode) throws IOException {
         return new ParcelFileDescriptor(new RandomAccessFile(file, mode == MODE_READ_ONLY ? "r" : "rw"));
     }
-    public FileDescriptor getFileDescriptor() throws IOException { return raf.getFD(); }
+    public FileDescriptor getFileDescriptor() throws IOException {
+        if (entered != null) entered.countDown();
+        if (proceed != null) {
+            try {
+                if (!proceed.await(5, TimeUnit.SECONDS)) throw new IOException("destination timed out");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+        }
+        if (failWrite) return new FileDescriptor();
+        return raf.getFD();
+    }
     @Override public void close() throws IOException {
         if (!closed) {
             closed = true;
             openCount--;
             raf.close();
+            if (failClose) throw new IOException("destination close failed");
         }
     }
 }`,
@@ -423,7 +450,9 @@ public class PdfRenderer implements AutoCloseable {
     public static volatile int lastRenderMode;
     public static volatile CountDownLatch onRenderStart;
     public static volatile CountDownLatch renderGate;
+    public static volatile boolean ignoreRenderInterrupt;
 
+    private final ParcelFileDescriptor input;
     private boolean closed;
 
     public static void reset() {
@@ -437,12 +466,14 @@ public class PdfRenderer implements AutoCloseable {
         lastRenderMode = 0;
         onRenderStart = null;
         renderGate = null;
+        ignoreRenderInterrupt = false;
     }
 
     public PdfRenderer(ParcelFileDescriptor input) throws IOException {
         createdCount++;
         if (openSecurityError) throw new SecurityException("password required");
         if (openIoError) throw new IOException("corrupt pdf");
+        this.input = input;
         activeRenderers++;
     }
 
@@ -459,7 +490,8 @@ public class PdfRenderer implements AutoCloseable {
     @Override public void close() {
         if (!closed) {
             closed = true;
-            activeRenderers--;
+            try { input.close(); } catch (IOException e) { throw new IllegalStateException(e); }
+            finally { activeRenderers--; }
         }
     }
 
@@ -477,7 +509,14 @@ public class PdfRenderer implements AutoCloseable {
             if (started != null) started.countDown();
             CountDownLatch gate = renderGate;
             if (gate != null) {
-                try { gate.await(); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                for (;;) {
+                    try { gate.await(); break; } catch (InterruptedException ignored) {
+                        if (!ignoreRenderInterrupt) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
             }
         }
         @Override public void close() {
@@ -600,9 +639,10 @@ public abstract class PrintDocumentAdapter {
         public boolean finished;
         public boolean cancelled;
         public CharSequence failed;
-        public void onWriteFinished(PageRange[] pages) { this.finished = true; }
-        public void onWriteCancelled() { this.cancelled = true; }
-        public void onWriteFailed(CharSequence error) { this.failed = error; }
+        public volatile int calls;
+        public void onWriteFinished(PageRange[] pages) { this.finished = true; calls++; }
+        public void onWriteCancelled() { this.cancelled = true; calls++; }
+        public void onWriteFailed(CharSequence error) { this.failed = error; calls++; }
     }
     public abstract void onLayout(PrintAttributes oldAttributes, PrintAttributes newAttributes,
             CancellationSignal cancellationSignal, LayoutResultCallback callback, Bundle extras);
@@ -654,7 +694,11 @@ public class PrintManager {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android PDF preview/print fixture: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidPdfPrintFixture").CombinedOutput(); err != nil {
-		t.Fatalf("Android PDF preview/print fixture failed: %v\n%s", err, output)
+	for _, scenario := range []string{"existing", "print-retry", "print-destination", "shared-cache", "retired-preview"} {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidPdfPrintFixture", scenario).CombinedOutput(); err != nil {
+				t.Fatalf("Android PDF preview/print fixture failed: %v\n%s", err, output)
+			}
+		})
 	}
 }

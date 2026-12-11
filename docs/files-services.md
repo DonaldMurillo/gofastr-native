@@ -249,11 +249,12 @@ matching byte count up to 1 MiB, `%PDF-` header, and absence of `/Encrypt`
 before staging a private cache file for `android.graphics.pdf.PdfRenderer`. It
 admits 1 to 1,000 pages with source dimensions up to 16,384 points per edge,
 caps rendered `ARGB_8888` bitmaps at 2,048 pixels per edge on a white
-background, and enforces a 10-second per-page timeout. **Previous page**,
+background, and gives each page a 10-second UI deadline. **Previous page**,
 **Next page**, and **Close preview** navigate one page at a time with TalkBack
 descriptions. Closing, navigating, detaching, pausing/stopping, or locking a
-protected screen closes `PdfRenderer` and `ParcelFileDescriptor` and deletes
-the temporary file. See [Android PDF previews and printing](android.md#pdf-previews-and-printing).
+protected screen closes the viewer. If the renderer is busy, it releases the
+descriptor and cache file after the native call returns. New previews use
+the same worker. See [Android PDF previews and printing](android.md#pdf-previews-and-printing).
 
 ### Print a PDF on Android
 
@@ -266,10 +267,10 @@ action. Before presenting the system print sheet, `PdfPrint` validates the
 1 MiB byte cap, `application/pdf` media type, `%PDF-` header, absence of
 `/Encrypt`, and 1–64 page count (matching the shared Go print page limit) via
 `PdfRenderer` with a 10-second staging timeout. The `PrintDocumentAdapter`
-streams from a private cache file only while the job is active and deletes it
-on `onFinish`, cancellation, write failure, Back, owner loss, protected-screen
-lock, or activity disposal. Completion confirms submission to Android's print
-service; physical printer delivery is unverified. See
+streams from a private cache file on a worker, closes the destination before
+each result, and retains the source for retries while the sheet is open.
+Completion confirms submission to Android's print service. Physical printer
+delivery is unverified. See
 [Android PDF previews and printing](android.md#pdf-previews-and-printing).
 
 ### Scan documents on Android

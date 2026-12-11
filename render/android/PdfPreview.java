@@ -13,18 +13,18 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
  * Bounded, explicitly activated single-page PDF attachment preview backed by
  * Android's PdfRenderer. Opening a preview closes any other active preview in
- * the activity so at most one decoded PDF and page bitmap are held at a time.
+ * the activity. The activity worker serializes native renders and cleanup.
  */
 final class PdfPreview {
     static final int MAX_BYTES = 1 << 20;
@@ -33,9 +33,17 @@ final class PdfPreview {
     static final int MAX_RENDER_EDGE = 2048;
     static final long DEFAULT_TIMEOUT_MS = 10_000L;
 
-    /** Ensures at most one PDF preview is open across an activity at a time. */
+    /** Keeps one active viewer and one native render worker per activity. */
     static final class Coordinator {
         private PdfPreview active;
+        private final ThreadPoolExecutor worker = new ThreadPoolExecutor(
+                1, 1, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1), task -> {
+                    Thread thread = new Thread(task, "gofastr-pdf-preview");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+
+        Coordinator() { worker.allowCoreThreadTimeOut(true); }
 
         PdfPreview active() { return active; }
 
@@ -59,6 +67,15 @@ final class PdfPreview {
             if (previous != null) {
                 previous.close();
             }
+        }
+
+        void submit(FutureTask<Void> render) {
+            worker.execute(render);
+        }
+
+        void cancel(FutureTask<Void> render) {
+            render.cancel(true);
+            worker.remove(render);
         }
     }
 
@@ -114,7 +131,6 @@ final class PdfPreview {
     private final float renderScale;
     private final long timeoutMs;
     private final Coordinator coordinator;
-    private final ExecutorService executor;
     private final LinearLayout root;
     private final Button openButton;
     private final TextView statusView;
@@ -128,11 +144,9 @@ final class PdfPreview {
     private JSONObject previewPayload;
     private String fileName = "";
     private byte[] pdfBytes;
-    private PdfRenderer renderer;
-    private ParcelFileDescriptor descriptor;
-    private File tempFile;
+    private NativePdf document;
     private Bitmap displayedBitmap;
-    private Future<?> pendingFuture;
+    private FutureTask<Void> pendingRender;
     private Runnable timeoutTask;
     private int pageCount;
     private int currentPage;
@@ -159,13 +173,8 @@ final class PdfPreview {
         this.cacheDir = cacheDir;
         this.renderScale = Math.max(0.5f, renderScale);
         this.timeoutMs = Math.max(1L, timeoutMs);
-        this.coordinator = coordinator;
+        this.coordinator = coordinator == null ? new Coordinator() : coordinator;
         this.previewPayload = preview;
-        this.executor = Executors.newSingleThreadExecutor(task -> {
-            Thread thread = new Thread(task, "gofastr-pdf-preview");
-            thread.setDaemon(true);
-            return thread;
-        });
 
         this.root = ui.column();
         int padH = ui.dp(16);
@@ -228,12 +237,7 @@ final class PdfPreview {
     }
 
     static void cleanTempFiles(File cacheDir) {
-        if (cacheDir == null) return;
-        File[] files = cacheDir.listFiles((dir, name) -> name.startsWith("pdf-preview-") && name.endsWith(".pdf"));
-        if (files == null) return;
-        for (File file : files) {
-            file.delete();
-        }
+        PdfCache.clean(cacheDir, "pdf-preview-");
     }
 
     View view() { return root; }
@@ -259,10 +263,10 @@ final class PdfPreview {
     /** Explicitly activates the preview after a user tap on "Preview PDF". */
     void open() {
         if (disposed || active || failed) return;
-        if (coordinator != null) coordinator.activate(this);
+        coordinator.activate(this);
         ValidatedDocument validated = validatePreview(previewPayload);
         if (!validated.valid()) {
-            if (coordinator != null) coordinator.deactivate(this);
+            coordinator.deactivate(this);
             showUnavailable(validated.error, false);
             return;
         }
@@ -277,7 +281,7 @@ final class PdfPreview {
         renderPage(0);
     }
 
-    /** Closes an active preview and releases all native PDF resources and temp files. */
+    /** Closes the viewer. In-flight renders release their resources when they return. */
     void close() {
         if (disposed) return;
         releaseSession(false);
@@ -305,7 +309,6 @@ final class PdfPreview {
         disposed = true;
         previewPayload = null;
         releaseSession(true);
-        executor.shutdownNow();
     }
 
     private void renderPage(int pageIndex) {
@@ -334,7 +337,7 @@ final class PdfPreview {
             pdfBytes = null;
             pageCount = 0;
             currentPage = 0;
-            if (coordinator != null) coordinator.deactivate(this);
+            coordinator.deactivate(this);
             releaseNativeResourcesIfIdle();
             showUnavailable("PDF preview timed out.", true);
         };
@@ -342,16 +345,17 @@ final class PdfPreview {
         main.postDelayed(timeout, timeoutMs);
 
         try {
-            pendingFuture = executor.submit(() -> {
+            pendingRender = new FutureTask<>(() -> {
                 PageResult result = loadAndRender(source, pageIndex, token);
                 main.post(() -> applyRenderResult(token, result));
-            });
+            }, null);
+            coordinator.submit(pendingRender);
         } catch (RuntimeException e) {
             generation++;
             active = false;
             cancelPendingRender();
             pdfBytes = null;
-            if (coordinator != null) coordinator.deactivate(this);
+            coordinator.deactivate(this);
             releaseNativeResourcesIfIdle();
             showUnavailable("PDF preview is unavailable.", false);
         }
@@ -363,42 +367,9 @@ final class PdfPreview {
             ioBusy = true;
         }
         try {
-            if (renderer == null) {
-                File staged = stageTempFile(source);
-                ParcelFileDescriptor pfd = null;
-                PdfRenderer opened = null;
-                try {
-                    pfd = ParcelFileDescriptor.open(staged, ParcelFileDescriptor.MODE_READ_ONLY);
-                    opened = new PdfRenderer(pfd);
-                    int total = opened.getPageCount();
-                    if (total < 1) {
-                        closeQuietly(opened, pfd, staged);
-                        return new PageResult(0, pageIndex, null, "This PDF has no pages to preview.");
-                    }
-                    if (total > MAX_PAGES) {
-                        closeQuietly(opened, pfd, staged);
-                        return new PageResult(0, pageIndex, null, "This PDF exceeds the 1,000-page preview limit.");
-                    }
-                    synchronized (ioLock) {
-                        if (disposed || token != generation) {
-                            closeQuietly(opened, pfd, staged);
-                            return new PageResult(0, pageIndex, null, null);
-                        }
-                        tempFile = staged;
-                        descriptor = pfd;
-                        renderer = opened;
-                    }
-                } catch (SecurityException e) {
-                    closeQuietly(opened, pfd, staged);
-                    return new PageResult(0, pageIndex, null, "Encrypted PDFs cannot be previewed.");
-                } catch (IOException | RuntimeException e) {
-                    closeQuietly(opened, pfd, staged);
-                    return new PageResult(0, pageIndex, null, "This PDF cannot be previewed.");
-                }
-            }
-
-            PdfRenderer activeRenderer = renderer;
-            if (activeRenderer == null || disposed || token != generation) {
+            if (document == null) document = openDocument(source);
+            PdfRenderer activeRenderer = document.renderer;
+            if (disposed || token != generation) {
                 return new PageResult(0, pageIndex, null, null);
             }
             int total = activeRenderer.getPageCount();
@@ -411,41 +382,58 @@ final class PdfPreview {
                 return new PageResult(total, pageIndex, null, null);
             }
 
-            PdfRenderer.Page page = activeRenderer.openPage(pageIndex);
+            Bitmap bitmap = null;
+            boolean delivered = false;
             try {
-                int[] dims = renderDimensions(page.getWidth(), page.getHeight(), renderScale, MAX_RENDER_EDGE);
-                if (dims == null) {
-                    return new PageResult(total, pageIndex, null, "This PDF page exceeds preview size limits.");
-                }
-                Bitmap bitmap = Bitmap.createBitmap(dims[0], dims[1], Bitmap.Config.ARGB_8888);
-                boolean delivered = false;
-                try {
+                try (PdfRenderer.Page page = activeRenderer.openPage(pageIndex)) {
+                    int[] dims = renderDimensions(page.getWidth(), page.getHeight(), renderScale, MAX_RENDER_EDGE);
+                    if (dims == null) {
+                        return new PageResult(total, pageIndex, null, "This PDF page exceeds preview size limits.");
+                    }
+                    bitmap = Bitmap.createBitmap(dims[0], dims[1], Bitmap.Config.ARGB_8888);
                     bitmap.eraseColor(Color.WHITE);
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                    if (disposed || token != generation || Thread.currentThread().isInterrupted()) {
-                        return new PageResult(total, pageIndex, null, null);
-                    }
-                    delivered = true;
-                    return new PageResult(total, pageIndex, bitmap, null);
-                } finally {
-                    if (!delivered) bitmap.recycle();
                 }
+                if (disposed || token != generation || Thread.currentThread().isInterrupted()) {
+                    return new PageResult(total, pageIndex, null, null);
+                }
+                PageResult result = new PageResult(total, pageIndex, bitmap, null);
+                delivered = true;
+                return result;
             } finally {
-                page.close();
+                if (!delivered && bitmap != null) bitmap.recycle();
             }
         } catch (SecurityException e) {
             return new PageResult(0, pageIndex, null, "Encrypted PDFs cannot be previewed.");
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             return new PageResult(0, pageIndex, null, "This PDF cannot be previewed.");
         } finally {
-            boolean shouldRelease;
+            NativePdf retired = null;
             synchronized (ioLock) {
+                if (disposed || token != generation) {
+                    retired = document;
+                    document = null;
+                }
                 ioBusy = false;
-                shouldRelease = disposed || token != generation;
             }
-            if (shouldRelease) {
-                releaseNativeResources();
-            }
+            if (retired != null) retired.close();
+        }
+    }
+
+    private NativePdf openDocument(byte[] source) throws IOException {
+        File staged = PdfCache.stage(cacheDir, "pdf-preview-", source);
+        ParcelFileDescriptor descriptor = null;
+        PdfRenderer renderer = null;
+        boolean opened = false;
+        try {
+            descriptor = ParcelFileDescriptor.open(staged, ParcelFileDescriptor.MODE_READ_ONLY);
+            renderer = new PdfRenderer(descriptor);
+            descriptor = null; // The renderer owns the descriptor after construction.
+            NativePdf result = new NativePdf(renderer, staged);
+            opened = true;
+            return result;
+        } finally {
+            if (!opened) closeQuietly(renderer, descriptor, staged);
         }
     }
 
@@ -463,7 +451,7 @@ final class PdfPreview {
             pdfBytes = null;
             pageCount = 0;
             currentPage = 0;
-            if (coordinator != null) coordinator.deactivate(this);
+            coordinator.deactivate(this);
             releaseNativeResourcesIfIdle();
             showUnavailable(result.error == null ? "This PDF cannot be previewed." : result.error, false);
             return;
@@ -516,7 +504,7 @@ final class PdfPreview {
         pdfBytes = null;
         pageCount = 0;
         currentPage = 0;
-        if (coordinator != null) coordinator.deactivate(this);
+        coordinator.deactivate(this);
         pageView.setVisibility(View.GONE);
         controlsRow.setVisibility(View.GONE);
         if (permanent) {
@@ -537,9 +525,9 @@ final class PdfPreview {
             main.removeCallbacks(timeoutTask);
             timeoutTask = null;
         }
-        if (pendingFuture != null) {
-            pendingFuture.cancel(true);
-            pendingFuture = null;
+        if (pendingRender != null) {
+            coordinator.cancel(pendingRender);
+            pendingRender = null;
         }
     }
 
@@ -552,39 +540,25 @@ final class PdfPreview {
     }
 
     private void releaseNativeResourcesIfIdle() {
-        boolean releaseNow;
+        NativePdf retired;
         synchronized (ioLock) {
-            releaseNow = !ioBusy;
+            if (ioBusy) return;
+            retired = document;
+            document = null;
         }
-        if (releaseNow) {
-            releaseNativeResources();
-        }
+        if (retired != null) retired.close();
     }
 
-    private void releaseNativeResources() {
-        synchronized (ioLock) {
-            PdfRenderer activeRenderer = renderer;
-            ParcelFileDescriptor activeDescriptor = descriptor;
-            File activeFile = tempFile;
-            renderer = null;
-            descriptor = null;
-            tempFile = null;
-            closeQuietly(activeRenderer, activeDescriptor, activeFile);
-        }
-    }
+    private static final class NativePdf {
+        final PdfRenderer renderer;
+        final File file;
 
-    private File stageTempFile(byte[] source) throws IOException {
-        if (cacheDir == null) throw new IOException("No cache directory");
-        File staged = File.createTempFile("pdf-preview-", ".pdf", cacheDir);
-        boolean ok = false;
-        try (FileOutputStream output = new FileOutputStream(staged)) {
-            output.write(source);
-            output.flush();
-            ok = true;
-            return staged;
-        } finally {
-            if (!ok) staged.delete();
+        NativePdf(PdfRenderer renderer, File file) {
+            this.renderer = renderer;
+            this.file = file;
         }
+
+        void close() { closeQuietly(renderer, null, file); }
     }
 
     private static void closeQuietly(PdfRenderer renderer, ParcelFileDescriptor descriptor, File tempFile) {
@@ -595,7 +569,7 @@ final class PdfPreview {
             try { descriptor.close(); } catch (IOException | RuntimeException ignored) {}
         }
         if (tempFile != null) {
-            tempFile.delete();
+            PdfCache.release(tempFile);
         }
     }
 

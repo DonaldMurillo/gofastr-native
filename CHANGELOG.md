@@ -16,12 +16,12 @@ This repository holds two Go modules, tagged separately:
   and system PDF printing (`print/v1`, operation `pdf`). PDF previews require
   explicit user activation (**Preview PDF**), keep at most one preview open per
   activity at a time, enforce the shared Go bounds (1 MiB, `%PDF-`, `/Encrypt`
-  refusal, 1–1,000 pages, 16,384 pt source edge, 2,048 px render edge, 10 s
-  timeout), and release `PdfRenderer`, file descriptors, bitmaps, and temporary
-  files on close, navigation, pause, stop, or disposal. System PDF printing
+  refusal, 1–1,000 pages, 16,384 pt source edge, 2,048 px render edge), and use
+  a 10-second UI deadline. Each activity waits for a retired native render to
+  release its resources before starting the next preview. System PDF printing
   requires an explicit foreground screen action, validates the 1 MiB and 64-page
-  limits before presenting Android's `PrintManager`, stages a private temporary
-  file only for `PrintDocumentAdapter`, and settles once. See
+  limits before presenting Android's `PrintManager`, and handles spooler retries
+  with worker writes from a private cache file. See
   [Android PDF previews and printing](docs/android.md#pdf-previews-and-printing)
   and [file services](docs/files-services.md#pdf-previews-on-android).
 - Native Android screens can request a [store review handoff](docs/store-review.md)

@@ -35,6 +35,14 @@ public class AndroidPdfPrintFixture {
     public static void main(String[] args) throws Exception {
         File cacheDir = Files.createTempDirectory("gofastr-pdf-test-").toFile();
         try {
+            switch (args[0]) {
+                case "print-retry": testPrintRetry(cacheDir); return;
+                case "print-destination": testPrintDestination(cacheDir); return;
+                case "shared-cache": testSharedCache(cacheDir); return;
+                case "retired-preview": testRetiredPreview(cacheDir); return;
+                case "existing": break;
+                default: throw new IllegalArgumentException(args[0]);
+            }
             testPreviewExplicitActivationSingleActiveAndNavigation(cacheDir);
             testPreviewRefusalsAndEncryption(cacheDir);
             testPreviewTimeoutAndRetry(cacheDir);
@@ -383,7 +391,7 @@ public class AndroidPdfPrintFixture {
         require(host.launches == 1 && host.lastPageCount == PdfPrint.MAX_PAGES, "64-page PDF must be accepted");
         require(PdfRenderer.activeRenderers == 0 && ParcelFileDescriptor.openCount == 0, "inspector closed PdfRenderer and descriptor");
         host.lastHandle.submitted = true;
-        host.lastCallbacks.onFinish();
+        host.lastCallbacks.onFinish(null);
         main.drain();
         require(ok64.size() == 1 && "completed".equals(ok64.get(0).optString("status")), "64-page print completed");
         require(countPdfFiles(cacheDir) == 0, "temp file cleaned up after 64-page print");
@@ -510,13 +518,13 @@ public class AndroidPdfPrintFixture {
         require(concurrent.size() == 1 && "failed".equals(concurrent.get(0).optString("status")) && host.launches == 1,
             "concurrent print request must fail immediately");
 
-        require(host.lastCallbacks.onLayout(false), "onLayout should succeed");
+        require(host.lastCallbacks.isActive(), "onLayout should succeed");
         ByteArrayOutputStream written = new ByteArrayOutputStream();
         require(host.lastCallbacks.onWrite(written, () -> false) == PdfPrint.WriteResult.COMPLETED, "onWrite should succeed");
         require(Arrays.equals(valid, written.toByteArray()), "written PDF bytes must match");
         host.lastHandle.submitted = true;
-        host.lastCallbacks.onFinish();
-        host.lastCallbacks.onFinish(); // duplicate finish must not double-settle
+        host.lastCallbacks.onFinish(null);
+        host.lastCallbacks.onFinish(null); // duplicate finish must not double-settle
         main.drain();
         require(out.size() == 1 && "completed".equals(out.get(0).optString("status")), "expected single completed settlement: " + out);
         require(countPdfFiles(cacheDir) == 0, "completed print must delete temp file");
@@ -525,11 +533,11 @@ public class AndroidPdfPrintFixture {
         out.clear();
         print.start(req, true, owner, out::add);
         main.drain();
-        require(host.lastCallbacks.onLayout(false), "layout");
+        require(host.lastCallbacks.isActive(), "layout");
         written.reset();
         require(host.lastCallbacks.onWrite(written, () -> false) == PdfPrint.WriteResult.COMPLETED, "preview write");
         host.lastHandle.cancelled = true;
-        host.lastCallbacks.onFinish();
+        host.lastCallbacks.onFinish(null);
         main.drain();
         require(out.size() == 1 && "cancelled".equals(out.get(0).optString("status")), "user dismiss must settle cancelled");
         require(countPdfFiles(cacheDir) == 0, "cancelled print must delete temp file");
@@ -538,13 +546,13 @@ public class AndroidPdfPrintFixture {
         out.clear();
         print.start(req, true, owner, out::add);
         main.drain();
-        require(host.lastCallbacks.onLayout(false), "layout");
+        require(host.lastCallbacks.isActive(), "layout");
         OutputStream broken = new OutputStream() {
             @Override public void write(int b) throws IOException { throw new IOException("disk full"); }
             @Override public void write(byte[] b, int off, int len) throws IOException { throw new IOException("disk full"); }
         };
         require(host.lastCallbacks.onWrite(broken, () -> false) == PdfPrint.WriteResult.FAILED, "write failure");
-        host.lastCallbacks.onFinish();
+        host.lastCallbacks.onFinish(PdfPrint.WriteResult.FAILED);
         main.drain();
         require(out.size() == 1 && "failed".equals(out.get(0).optString("status")), "write error must settle failed");
         require(countPdfFiles(cacheDir) == 0, "failed write must delete temp file");
@@ -560,7 +568,7 @@ public class AndroidPdfPrintFixture {
         print.ownerLost(owner);
         require(out.size() == 1 && "cancelled".equals(out.get(0).optString("status")), "owner loss settles cancelled");
         require(activeHandle.cancelCalled && countPdfFiles(cacheDir) == 0, "owner loss cancels handle and deletes temp file");
-        activeCallbacks.onFinish(); // late callback ignored
+        activeCallbacks.onFinish(null); // late callback ignored
         main.drain();
         require(out.size() == 1, "single settlement after owner loss");
 
@@ -573,7 +581,7 @@ public class AndroidPdfPrintFixture {
         print.pause();
         print.dispose();
         require(disposeHandle.cancelCalled && countPdfFiles(cacheDir) == 0, "dispose cancels handle and deletes temp file");
-        disposeCallbacks.onFinish();
+        disposeCallbacks.onFinish(null);
         main.drain();
         require(out.isEmpty(), "dispose suppresses late settlements");
     }
@@ -604,7 +612,9 @@ public class AndroidPdfPrintFixture {
         try (ParcelFileDescriptor dest = ParcelFileDescriptor.open(outPdf, ParcelFileDescriptor.MODE_READ_WRITE)) {
             PrintDocumentAdapter.WriteResultCallback writeCb = new PrintDocumentAdapter.WriteResultCallback();
             manager.lastAdapter.onWrite(new PageRange[]{PageRange.ALL_PAGES}, dest, new CancellationSignal(), writeCb);
-            require(writeCb.finished && !writeCb.cancelled && writeCb.failed == null, "onWriteFinished called");
+            drainUntil(main, () -> writeCb.calls > 0);
+            require(writeCb.calls == 1 && writeCb.finished && !writeCb.cancelled && writeCb.failed == null && dest.closed,
+                "onWriteFinished called after destination closes");
         }
         require(Arrays.equals(valid, Files.readAllBytes(outPdf.toPath())), "PrintDocumentAdapter wrote exact PDF bytes");
         outPdf.delete();
@@ -623,6 +633,198 @@ public class AndroidPdfPrintFixture {
         JSONObject file = JSON.object("id", "att-1", "name", fileName, "mediaType", fileMime, "size", fileSize);
         JSONObject pdf = JSON.object("name", pdfName, "mediaType", pdfMime, "data", Base64.getEncoder().encodeToString(data));
         return JSON.object("file", file, "pdf", pdf);
+    }
+
+    private static final byte[] PDF = "%PDF-1.4\n%%EOF\n".getBytes(StandardCharsets.US_ASCII);
+
+    private static void testPrintRetry(File cacheDir) throws Exception {
+        try (AdapterFixture f = new AdapterFixture(cacheDir)) {
+            CancellationSignal cancelled = new CancellationSignal();
+            cancelled.canceled = true;
+            require(f.layout(cancelled).cancelled, "cancelled layout must report cancellation");
+            require(f.layout(new CancellationSignal()).finished, "layout retry must succeed");
+            File output = new File(cacheDir, "destination");
+            try (ParcelFileDescriptor dest = ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_WRITE)) {
+                require(f.write(dest, cancelled).cancelled, "cancelled write must report cancellation");
+            }
+            require(f.layout(new CancellationSignal()).finished, "layout after cancelled write must succeed");
+            try (ParcelFileDescriptor dest = ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_WRITE)) {
+                require(f.write(dest, new CancellationSignal()).finished, "write retry must succeed");
+            }
+            require(Arrays.equals(PDF, Files.readAllBytes(output.toPath())), "retry must write the full PDF");
+            f.manager.lastJob.queued = true;
+            f.finish("completed");
+        }
+        try (AdapterFixture f = new AdapterFixture(cacheDir);
+                ParcelFileDescriptor dest = ParcelFileDescriptor.open(new File(cacheDir, "destination"),
+                    ParcelFileDescriptor.MODE_READ_WRITE)) {
+            dest.failWrite = true;
+            require(f.write(dest, new CancellationSignal()).failed != null, "first write must fail");
+            require(f.layout(new CancellationSignal()).finished, "new layout must replace the failed pass");
+            f.finish("cancelled");
+        }
+    }
+
+    private static void testPrintDestination(File cacheDir) throws Exception {
+        File output = new File(cacheDir, "destination");
+        try (AdapterFixture f = new AdapterFixture(cacheDir);
+                ParcelFileDescriptor dest = ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_WRITE)) {
+            dest.entered = new CountDownLatch(1);
+            dest.proceed = new CountDownLatch(1);
+            CancellationSignal signal = new CancellationSignal();
+            PrintDocumentAdapter.WriteResultCallback callback = new PrintDocumentAdapter.WriteResultCallback();
+            CountDownLatch returned = new CountDownLatch(1);
+            Thread caller = new Thread(() -> {
+                f.adapter.onWrite(new PageRange[]{PageRange.ALL_PAGES}, dest, signal, callback);
+                returned.countDown();
+            });
+            caller.start();
+            try {
+                require(dest.entered.await(3, TimeUnit.SECONDS), "destination was not reached");
+                require(returned.await(1, TimeUnit.SECONDS), "onWrite blocked its caller on the destination");
+                require(callback.calls == 0 && !dest.closed, "pending write must still own its destination");
+                signal.canceled = true;
+                f.print.ownerLost(f.owner);
+                require(f.outcomes.size() == 1 && "cancelled".equals(f.outcomes.get(0).optString("status")),
+                    "owner loss must settle while destination is blocked");
+            } finally {
+                dest.proceed.countDown();
+                caller.join(5_000);
+            }
+            drainUntil(f.main, () -> callback.calls > 0);
+            require(callback.calls == 1 && callback.cancelled && dest.closed, "cancelled write must close and report once");
+            f.finish("cancelled");
+        }
+        for (boolean failClose : new boolean[]{false, true}) {
+            try (AdapterFixture f = new AdapterFixture(cacheDir);
+                    ParcelFileDescriptor dest = ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_WRITE)) {
+                dest.failClose = failClose;
+                dest.failWrite = !failClose;
+                PrintDocumentAdapter.WriteResultCallback callback = new PrintDocumentAdapter.WriteResultCallback() {
+                    @Override public void onWriteFailed(CharSequence error) {
+                        require(dest.closed, "close destination before reporting failure");
+                        super.onWriteFailed(error);
+                    }
+                    @Override public void onWriteFinished(PageRange[] pages) {
+                        throw new AssertionError("write with failing destination reported success");
+                    }
+                };
+                f.adapter.onWrite(new PageRange[]{PageRange.ALL_PAGES}, dest, new CancellationSignal(), callback);
+                drainUntil(f.main, () -> callback.calls > 0);
+                require(callback.calls == 1 && callback.failed != null, "write or close failure must report once");
+                f.finish("failed");
+            }
+        }
+    }
+
+    private static void testSharedCache(File cacheDir) throws Exception {
+        try (AdapterFixture f = new AdapterFixture(cacheDir)) {
+            PdfPreview preview = new PdfPreview(f.activity,
+                previewPayload("live.pdf", "application/pdf", PDF.length, "live.pdf", "application/pdf", PDF));
+            preview.open();
+            drainUntil(f.main, () -> preview.pageView().getVisibility() == View.VISIBLE);
+            try {
+                File stalePreview = File.createTempFile("pdf-preview-", ".pdf", cacheDir);
+                File stalePrint = File.createTempFile("print-", ".pdf", cacheDir);
+                new GofastrActivity(new Context(new PrintManager()), new Handler(), new File(cacheDir, "."));
+                require(!stalePreview.exists() && !stalePrint.exists(), "startup should remove abandoned files");
+                require(countPdfFiles(cacheDir) == 2, "startup must preserve the live preview and print files");
+                File output = new File(cacheDir, "destination");
+                try (ParcelFileDescriptor dest = ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_WRITE)) {
+                    require(f.write(dest, new CancellationSignal()).finished, "activity A must still be able to write");
+                }
+                require(Arrays.equals(PDF, Files.readAllBytes(output.toPath())), "activity A's staged PDF must survive");
+                f.manager.lastJob.queued = true;
+                f.finish("completed");
+            } finally {
+                preview.dispose();
+            }
+            require(countPdfFiles(cacheDir) == 0, "owners should remove their files on release");
+        }
+    }
+
+    private static void testRetiredPreview(File cacheDir) throws Exception {
+        PdfRenderer.reset();
+        PdfRenderer.ignoreRenderInterrupt = true;
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        PdfRenderer.onRenderStart = entered;
+        PdfRenderer.renderGate = release;
+        Handler main = new Handler();
+        GofastrActivity activity = new GofastrActivity(new Context(null), main, cacheDir);
+        JSONObject payload = previewPayload("slow.pdf", "application/pdf", PDF.length, "slow.pdf", "application/pdf", PDF);
+        PdfPreview first = new PdfPreview(activity, payload);
+        PdfPreview next = new PdfPreview(activity, payload);
+        try {
+            first.open();
+            require(entered.await(3, TimeUnit.SECONDS), "first render did not start");
+            main.runDelayedNow();
+            require(!first.isOpen() && first.statusView().getText().contains("timed out"), "UI deadline should retire the first preview");
+            next.open();
+            require(next.isOpen(), "next preview should open while the worker drains");
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+            while (PdfRenderer.createdCount == 1 && System.nanoTime() < deadline) Thread.sleep(5);
+            require(PdfRenderer.createdCount == 1 && PdfRenderer.openPages == 1 && countPdfFiles(cacheDir) == 1,
+                "second renderer started before the retired page returned");
+            PdfPreview.cleanTempFiles(cacheDir);
+            require(countPdfFiles(cacheDir) == 1, "retired native render still owns its file");
+            next.close();
+            next.open();
+            release.countDown();
+            drainUntil(main, () -> next.pageView().getVisibility() == View.VISIBLE);
+            require(PdfRenderer.createdCount == 2 && PdfRenderer.activeRenderers == 1 && countPdfFiles(cacheDir) == 1,
+                "second preview should start after the first renderer and staged file are released");
+            require(first.pageView().bitmap == null, "retired render must not publish a bitmap");
+        } finally {
+            release.countDown();
+            first.dispose();
+            next.dispose();
+        }
+        waitUntil(() -> PdfRenderer.activeRenderers == 0 && countPdfFiles(cacheDir) == 0);
+    }
+
+    private static final class AdapterFixture implements AutoCloseable {
+        final Handler main = new Handler();
+        final PrintManager manager = new PrintManager();
+        final GofastrActivity activity;
+        final PdfPrint print;
+        final PrintDocumentAdapter adapter;
+        final Object owner = new Object();
+        final List<JSONObject> outcomes = new ArrayList<>();
+
+        AdapterFixture(File cacheDir) throws Exception {
+            activity = new GofastrActivity(new Context(manager), main, cacheDir);
+            print = new PdfPrint(activity);
+            print.resume();
+            print.start(printPayload("document.pdf", "application/pdf", PDF), true, owner, outcomes::add);
+            drainUntil(main, () -> manager.lastAdapter != null);
+            adapter = manager.lastAdapter;
+        }
+
+        PrintDocumentAdapter.LayoutResultCallback layout(CancellationSignal signal) {
+            PrintDocumentAdapter.LayoutResultCallback callback = new PrintDocumentAdapter.LayoutResultCallback();
+            adapter.onLayout(null, null, signal, callback, null);
+            return callback;
+        }
+
+        PrintDocumentAdapter.WriteResultCallback write(ParcelFileDescriptor dest, CancellationSignal signal) throws Exception {
+            PrintDocumentAdapter.WriteResultCallback callback = new PrintDocumentAdapter.WriteResultCallback();
+            adapter.onWrite(new PageRange[]{PageRange.ALL_PAGES}, dest, signal, callback);
+            drainUntil(main, () -> callback.calls > 0);
+            require(callback.calls == 1, "each write must report once");
+            return callback;
+        }
+
+        void finish(String status) throws Exception {
+            adapter.onFinish();
+            drainUntil(main, () -> !outcomes.isEmpty());
+            require(outcomes.size() == 1 && status.equals(outcomes.get(0).optString("status")), "expected " + status + ", got " + outcomes);
+        }
+
+        @Override public void close() {
+            print.dispose();
+            activity.workers.shutdown();
+        }
     }
 
     private static JSONObject printPayload(String name, String mime, byte[] data) {

@@ -184,24 +184,26 @@ cleanly during connection setup.
 
 When a screen includes `FilePreview.PDF`, the native media view renders a
 **Preview PDF** button rather than decoding or opening the PDF automatically.
-Tapping **Preview PDF** activates the viewer on a background worker using
-Android's `android.graphics.pdf.PdfRenderer`. At most one PDF preview stays open
-per activity at a time; opening a second preview immediately closes the first
-and releases its `PdfRenderer`, `ParcelFileDescriptor`, temporary cache file,
-and page bitmap.
+Tapping **Preview PDF** activates the viewer. Each activity has one preview
+worker that uses Android's `android.graphics.pdf.PdfRenderer`. Opening a
+second preview immediately closes the first viewer. The second render starts
+after the worker finishes the previous render and releases its native
+resources.
 
 - Bounds match the shared Go policy: up to 1 MiB source bytes, `%PDF-` header
   and matching `application/pdf` attachment metadata, encrypted `/Encrypt`
   documents refused, up to 1,000 pages, source page dimensions up to 16,384
   points per edge, rasterized `ARGB_8888` page bitmaps capped at 2,048 pixels
-  per edge on a white background, and a 10-second per-page render timeout.
+  per edge on a white background. Each page has a 10-second UI deadline,
+  including time waiting for the worker. Native rendering can continue past
+  the deadline.
 - **Previous page**, **Next page**, and **Close preview** controls step one
   page at a time with polite live-region status updates (`Page X of Y`) and
   TalkBack content descriptions.
-- Closing the preview, navigating away, detaching the view, pausing/stopping
-  the activity, locking a protected screen, or disposing the frame immediately
-  cancels pending work, recycles bitmaps, closes `PdfRenderer` and
-  `ParcelFileDescriptor`, and deletes the private temporary file.
+- Closing the preview, navigating away, detaching the view, pausing or stopping
+  the activity, locking a protected screen, or disposing the frame discards
+  queued work and recycles the displayed bitmap. An in-flight render closes
+  its `PdfRenderer` and descriptor and deletes its cache file when it returns.
 
 ### System PDF printing (`print/v1`, operation `pdf`)
 
@@ -215,21 +217,23 @@ records on admission).
   header, absence of `/Encrypt`, 1 MiB byte ceiling, and 1–64 page count
   (matching the shared Go `PrintPageLimit`) via `PdfRenderer` with a 10-second
   staging timeout before opening `PrintManager`.
-- Bytes are staged to an app-private temporary file in `cacheDir` only for the
-  duration of the `PrintDocumentAdapter` and streamed in 16 KiB chunks.
-  Completion (`onFinish`), user cancellation, write failure, Back, protected
-  screen lock, owner loss, staging pause, or activity disposal cancels the
-  handle, settles the service ID at most once, and deletes the temporary file.
-  No PDF bytes or OS paths appear in logs or user-facing errors.
+- A worker streams each spooler write from an app-private cache file in 16 KiB
+  chunks. It closes the destination before reporting the write result. The
+  spooler can retry layout and writing on the same adapter. When the adapter
+  finishes, the service settles once using the job state and latest pass.
+- Back, protected-screen lock, owner loss, staging pause, and activity disposal
+  retire the task. The cache file is released after its last reader finishes.
+  Activity startup removes abandoned PDF cache files and preserves files
+  owned by another activity or worker. Logs and errors omit PDF bytes and paths.
 
 Go tests and CI-runnable JDK fixtures exercise capability negotiation, legacy
 hello downgrade, shared policy constant alignment, explicit activation,
-single-active coordination, validation/bounds refusals, timeouts, and print
-adapter lifecycle. Local SDK compilation
-(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, skipped when no
-Android SDK is installed) verifies compilation against the Android SDK and
-generated Go bindings. Android emulator runs, physical-device `PdfRenderer`
-and system print spooler UI, and TalkBack checks are **NOT RUN**.
+validation and bounds, timed-out renders that outlive the viewer, overlapping
+activities, spooler retries, and blocked or failing destinations.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` verifies compilation
+against the Android SDK and generated Go bindings when the SDK is installed.
+Android emulator runs, physical-device `PdfRenderer`, system print spooler UI,
+and TalkBack checks are **NOT RUN**.
 
 ## Document scanning
 
