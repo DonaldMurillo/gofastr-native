@@ -351,10 +351,34 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 	})
 }
 
-func TestAppEventsAudioPauseWithoutBackgrounding(t *testing.T) {
+func TestAppEventsAudioPauseWhileScreenOpens(t *testing.T) {
+	synctest.Test(t, testAppEventsAudioPauseWhileScreenOpens)
+}
+
+func testAppEventsAudioPauseWhileScreenOpens(t *testing.T) {
 	events := new(AppEvents)
 	defer events.Close()
-	runtime := eventRuntime(t, events, nil)
+	entered, subscribe := make(chan struct{}), make(chan struct{})
+	var pausedRoutes <-chan audio.Route
+	var pausedInterruptions <-chan audio.Interruption
+	app, err := New("/", Route{Path: "/", Screen: func(ctx context.Context, _ Request) (Screen, error) {
+		close(entered)
+		select {
+		case <-subscribe:
+		case <-ctx.Done():
+			return Screen{}, ctx.Err()
+		}
+		pausedRoutes, _ = events.SubscribeAudioRoute()
+		pausedInterruptions, _ = events.SubscribeAudioInterruptions()
+		return Screen{Title: "Home", Text: "Audio"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{Events: events})
+	if err != nil {
+		t.Fatal(err)
+	}
 	hello := audioEventHello(t, runtime, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
 	send := func(command Command, wantCode string) Reply {
 		t.Helper()
@@ -395,14 +419,24 @@ func TestAppEventsAudioPauseWithoutBackgrounding(t *testing.T) {
 	routeGen, interruptionGen := watches(true)
 	publish(routeGen, interruptionGen, "")
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opened := make(chan Reply, 1)
+	go func() {
+		opened <- runtime.Handle(ctx, Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/"})
+	}()
+	<-entered
+	// A blocked screen handler must leave Go free to process the Android pause.
 	send(Command{Kind: "audio-visibility", Lifecycle: Background}, "")
 	watches(false)
 	noEvent(t, lifecycle)
 	noEvent(t, routes)
 	noEvent(t, interruptions)
 	publish(routeGen, interruptionGen, "stale")
-	pausedRoutes, _ := events.SubscribeAudioRoute()
-	pausedInterruptions, _ := events.SubscribeAudioInterruptions()
+	close(subscribe)
+	if reply := <-opened; reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
 	noEvent(t, pausedRoutes)
 	noEvent(t, pausedInterruptions)
 	watches(false)

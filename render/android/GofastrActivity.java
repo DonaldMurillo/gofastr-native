@@ -64,6 +64,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
+    // Lifecycle and audio visibility must reach Go while a screen handler is blocked.
+    private final ExecutorService eventControl = Executors.newSingleThreadExecutor();
     // Network, battery, thermal status and locale each hold an independent long poll.
     private final ExecutorService eventWaits = Executors.newFixedThreadPool(4);
     private final ExecutorService audioWaits = Executors.newFixedThreadPool(2);
@@ -214,7 +216,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                         hasAccelerometer ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_ACCELEROMETER, sample) : null,
                                         hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null)
                                 : null;
-                        events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
+                        events = new AppEventRelay(connection, this::command, main::post, eventControl, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
                                 canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null,
                                 canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null,
@@ -413,11 +415,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
-        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown();
+        snapshots.shutdown(); workers.shutdown(); watches.shutdown();
+        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
                 if (eventSource) {
+                    eventControl.awaitTermination(15,TimeUnit.SECONDS);
                     try { command(JSON.object("kind", "events-close", "connection", connection)); }
                     catch (Exception e) { Log.w("gofastr-native", "Could not close app event source", e); }
                 }
