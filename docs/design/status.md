@@ -248,11 +248,13 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
-`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
-for what the window did not draw yet, and drew a `sheet` screen in place
-of the window's screen; step 3 removed the notices and opens sheets in
-their own window (see below).
+announcements, sheets, presentations, live updates, sectioned lists
+(`sectioned-list/v1`), and list reordering (`list-reorder/v1`), downgrading
+the latter two cleanly if an older Go runtime rejects them during `hello`.
+Alerts and the leave prompt use `GtkAlertDialog`. Steps 1 and 2 showed a
+dimmed notice above the screen for what the window did not draw yet, and drew
+a `sheet` screen in place of the window's screen; step 3 removed the notices
+and opens sheets in their own window (see below).
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
@@ -684,11 +686,16 @@ master-detail in a wide window.
 
 ### Sectioned lists
 
-Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
-list-view groups. Windows GPU exposes read-only heading nodes and scrolls
-the keyed row controls with their headers. Both keep selection and focus on
-the same row when sections reorder. Win32 offers row actions in a context
-menu. Windows GPU offers them next to the row. See the
+Win32, Windows GPU, and Linux GTK 4 advertise `sectioned-list/v1`. Win32 uses
+native list-view groups. Windows GPU exposes read-only heading nodes and
+scrolls the keyed row controls with their headers. Linux GTK 4 interleaves
+non-activatable, non-selectable, non-focusable section headings (`heading`
+CSS class and heading accessible role) into `GtkListView`, omits empty
+sections, maps visual positions back to real row indices for activation,
+multi-select, search, filters, and Load More, and exposes per-row action
+menus (`Actions for <title>`). All three keep selection and focus aligned
+with row identity when sections reorder. Win32 offers row actions in a
+context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
 [sectioned list contract](component-contracts.md#sectioned-lists) and the
 Gallery's **Sectioned list**.
 
@@ -697,14 +704,20 @@ navigation and row menus. Portable GPU tests check heading roles, row actions,
 keyboard boundaries, and selection and focus after a reorder. Windows GPU
 reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
-Controller tests cover pending opens, duplicate destinations, modal guards,
-and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opened the Gallery demo under Win32 and Windows
-GPU and refused it under the other seven profiles. The WebView Gallery
-confirmed the refusal in both phone shapes.
+Portable Linux GTK 4 tests cover section grouping, empty-section omission,
+flat-list fallback, non-activatable/non-selectable header guards, multi-select
+and Load More index mapping across sections, row-action dispatch and modal/busy
+gating against Gallery `/lists/sections`, and `CGO_ENABLED=0` Linux `amd64`
+and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
+cover pending opens, duplicate destinations, modal guards, legacy `hello`
+downgrade, and an unsaved detail that stays open when a row action moves its
+row. The all-profile inspection opened the Gallery demo under Win32, Windows
+GPU, and Linux GTK 4 and refused it under the other six profiles. The WebView
+Gallery confirmed the refusal in both phone shapes.
 
-Interactive Gallery runs, end-to-end UI Automation, and screen readers are
-**NOT RUN** for sectioned lists.
+Interactive Gallery runs, end-to-end UI Automation, live Linux GTK 4 desktop
+runs on Wayland or X11, Orca, and other screen readers are **NOT RUN** for
+sectioned lists.
 
 ### Live updates
 
@@ -1301,22 +1314,32 @@ and screen-reader speech are **NOT RUN**.
 
 ### List reordering
 
-Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
-list sends adjacent moves through a registered Go action. It keeps the
-moved row selected by ID and restores focus to that row. An open detail
-keeps its draft. While an action or presentation runs, a leave question
-is open, a sheet covers the list or the screen is blocked, the list offers
-no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+Win32, Windows GPU, and Linux GTK 4 advertise `list-reorder/v1`. An opted-in
+ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
+registered Go action. It keeps the moved row selected by ID and restores
+focus to that row without stealing focus from search or filter inputs. An
+open detail keeps its draft. While an action or presentation runs, a leave
+question is open, a sheet covers the list or the screen is blocked, the list
+offers no moves and refuses them. Linux GTK 4 renders per-row accessible Move
+up and Move down buttons (`Move <title> up` / `Move <title> down`), disables
+invalid boundary and disabled-row moves, and cleanly downgrades `hello` when
+connecting to an older Go runtime that does not recognize `list-reorder/v1`.
+See the Gallery's **Lists → Reorder a list**.
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
-and the move announcement, and verified that the original detail session
-kept its edits. Win32 tests checked button text, disabled state, Enter
-activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
-checked the button and row semantics, and verified stable row identity
-and focus return after a move. Manual keyboard and pointer
-checks, external UI Automation clients and screen-reader speech are
-**NOT RUN**.
+and the move announcement, legacy `hello` downgrade, and verified that the
+original detail session kept its edits. Win32 tests checked button text,
+disabled state, Enter activation and row focus. Portable GPU window tests
+drove keyboard and accessibility actions, checked the button and row
+semantics, and verified stable row identity and focus return after a move.
+Portable Linux GTK 4 tests verified per-row `moveBefore`/`moveAfter` targets,
+boundary and disabled-row gating, busy/modal gating, dispatch through
+`nativeframe.Controller` against Gallery `/lists/reorder`, focus target
+tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
+Manual keyboard and pointer checks, external UI Automation clients, live
+Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
+are **NOT RUN**.
 
 ### Live updates
 

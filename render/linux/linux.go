@@ -35,13 +35,15 @@ const RendererName = "gtk"
 // are modal windows and presentations modal dialogs. The controller
 // watches a live list's data and reads it again when it changes.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
-	nativeui.CapabilityLive:         nativeui.SupportAvailable,
+	nativeui.CapabilityNavigation:    nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:        nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:        nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement:  nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation:  nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:        nativeui.SupportAvailable,
+	nativeui.CapabilityLive:          nativeui.SupportAvailable,
+	nativeui.CapabilitySectionedList: nativeui.SupportAvailable,
+	nativeui.CapabilityListReorder:   nativeui.SupportAvailable,
 }}
 
 // Icons map nativeui icons to symbolic icon names from the freedesktop
@@ -62,8 +64,10 @@ var Icons = map[nativeui.Icon]string{
 
 // Icon names the window uses for its own buttons.
 const (
-	IconBack = "go-previous-symbolic"
-	IconMore = "view-more-symbolic"
+	IconBack     = "go-previous-symbolic"
+	IconMore     = "view-more-symbolic"
+	IconMoveUp   = "go-up-symbolic"
+	IconMoveDown = "go-down-symbolic"
 )
 
 // DataDir is the app's private data directory, $XDG_DATA_HOME/<id>, or

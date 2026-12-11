@@ -294,23 +294,60 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
 		c.services.advertise(hello)
-		c.renderer.Capabilities = hello.Capabilities
 	}
-	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
-		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-			failed(message)
-			return
+	c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+	var send func()
+	send = func() {
+		c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
+			if cap, ok := legacyRejectedCapability(reply, err, hello.Capabilities); ok {
+				next := *hello
+				next.Capabilities = maps.Clone(hello.Capabilities)
+				delete(next.Capabilities, cap)
+				if next.Operations != nil {
+					next.Operations = maps.Clone(hello.Operations)
+					delete(next.Operations, cap)
+					if len(next.Operations) == 0 {
+						next.Operations = nil
+					}
+				}
+				hello = &next
+				send()
+				return
+			}
+			if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
+				failed(message)
+				return
+			}
+			c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+			c.connection = reply.Connection
+			c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
+				reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
+			c.open(root, nil, func(s *session) {
+				c.started = true
+				c.stack = []*session{s}
+				c.finish("")
+				ready()
+			}, func(message string) { failed("The first screen could not be shown: " + message) })
+		})
+	}
+	send()
+}
+
+// legacyRejectedCapability reports whether a legacy Go runtime rejected an
+// additive desktop list capability during hello negotiation.
+func legacyRejectedCapability(reply nativeui.Reply, err error, capabilities map[nativeui.Capability]nativeui.Support) (nativeui.Capability, bool) {
+	if err != nil || reply.Error == nil {
+		return "", false
+	}
+	for _, capability := range []nativeui.Capability{
+		nativeui.CapabilitySectionedList,
+		nativeui.CapabilityListReorder,
+	} {
+		if _, ok := capabilities[capability]; ok && reply.Error.Message == fmt.Sprintf("nativeui: invalid capability %q", capability) {
+			return capability, true
 		}
-		c.connection = reply.Connection
-		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
-			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
-		c.open(root, nil, func(s *session) {
-			c.started = true
-			c.stack = []*session{s}
-			c.finish("")
-			ready()
-		}, func(message string) { failed("The first screen could not be shown: " + message) })
-	})
+	}
+	return "", false
 }
 
 func (c *Controller) startFailed(message string) {
@@ -477,6 +514,16 @@ func (c *Controller) pane(level, selected int) PaneView {
 			if c.reorderList(level) == s {
 				list.MoveUp = s.moveTarget(level, -1)
 				list.MoveDown = s.moveTarget(level, 1)
+				for _, row := range s.screen.List.Rows {
+					up := s.moveTargetFor(level, row.ID, -1)
+					down := s.moveTargetFor(level, row.ID, 1)
+					if up != nil || down != nil {
+						if list.RowMoves == nil {
+							list.RowMoves = make(map[string]RowMoveTargets)
+						}
+						list.RowMoves[row.ID] = RowMoveTargets{Up: up, Down: down}
+					}
+				}
 			}
 		}
 		// The query being typed shows instead of the opened one.

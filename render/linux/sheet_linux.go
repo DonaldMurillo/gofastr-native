@@ -108,9 +108,12 @@ func (w *window) openSheet() bool {
 	gActionMapAddAction(group, ws.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
+	rowAction := gSimpleActionNew("row-action", stringType)
 	gVariantTypeFree(stringType)
 	connect(run, "activate", onAction, actionSheetRun)
 	gActionMapAddAction(group, run)
+	connect(rowAction, "activate", onAction, actionSheetRowAction)
+	gActionMapAddAction(group, rowAction)
 	gtkWidgetInsertActionGroup(win, "win", group)
 	gObjectUnref(group)
 
