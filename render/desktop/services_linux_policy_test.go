@@ -7,6 +7,8 @@ import (
 	"errors"
 	"image"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +57,6 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 			wantWritePath: "/usr/bin/wl-copy",
 			wantWriteArgs: []string{"--type", "text/plain;charset=utf-8"},
 			wantOpenPath:  "/usr/bin/xdg-open",
-			wantOpenArgs:  []string{"--"},
 		},
 		{
 			name:         "wayland read-only advertises only read",
@@ -80,7 +81,6 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 			wantWritePath: "/usr/bin/xclip",
 			wantWriteArgs: []string{"-selection", "clipboard", "-in"},
 			wantOpenPath:  "/usr/bin/xdg-open",
-			wantOpenArgs:  []string{"--"},
 		},
 		{
 			name:          "x11 ignores wl-clipboard and prefers xclip over xsel",
@@ -91,7 +91,6 @@ func TestDiscoverLinuxServiceTools(t *testing.T) {
 			wantWritePath: "/usr/bin/xclip",
 			wantWriteArgs: []string{"-selection", "clipboard", "-in"},
 			wantOpenPath:  "/usr/bin/xdg-open",
-			wantOpenArgs:  []string{"--"},
 		},
 		{
 			name:          "x11 uses xsel when xclip is absent",
@@ -270,6 +269,7 @@ func TestLinuxServiceEnvSanitization(t *testing.T) {
 		"PATH":                     "/usr/bin:/bin",
 		"HOME":                     "/home/example",
 		"DISPLAY":                  ":0",
+		"XAUTHORITY":               "/run/user/1000/Xauthority",
 		"WAYLAND_DISPLAY":          "wayland-0",
 		"XDG_RUNTIME_DIR":          "/run/user/1000",
 		"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
@@ -284,6 +284,7 @@ func TestLinuxServiceEnvSanitization(t *testing.T) {
 		"PATH=/usr/bin:/bin",
 		"HOME=/home/example",
 		"DISPLAY=:0",
+		"XAUTHORITY=/run/user/1000/Xauthority",
 		"WAYLAND_DISPLAY=wayland-0",
 		"XDG_RUNTIME_DIR=/run/user/1000",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
@@ -623,8 +624,8 @@ func TestLinuxClipboardWriteAndOpenURLPolicy(t *testing.T) {
 		if got.Status != nativeui.EffectCompleted || got.Message != msgLinuxOpenURLCompleted {
 			t.Fatalf("unexpected open-url outcome: %+v", got)
 		}
-		if captured.path != "/usr/bin/xdg-open" || !slices.Equal(captured.args, []string{"--", validURL}) {
-			t.Fatalf("open-url did not enforce -- separator: path=%q args=%v", captured.path, captured.args)
+		if captured.path != "/usr/bin/xdg-open" || !slices.Equal(captured.args, []string{validURL}) {
+			t.Fatalf("open-url did not pass the URL as a single argument: path=%q args=%v", captured.path, captured.args)
 		}
 		for _, entry := range captured.env {
 			if strings.HasPrefix(entry, "LANG=") || strings.HasPrefix(entry, "SECRET=") {
@@ -924,8 +925,8 @@ func TestLinuxServicesScreenRoundTrip(t *testing.T) {
 			case "/usr/bin/wl-paste":
 				return linuxCommandResult{stdout: []byte(clipboardText)}, nil
 			case "/usr/bin/xdg-open":
-				if len(req.args) == 2 && req.args[0] == "--" {
-					openedURLs = append(openedURLs, req.args[1])
+				if len(req.args) == 1 {
+					openedURLs = append(openedURLs, req.args[0])
 				}
 				return linuxCommandResult{}, nil
 			default:
@@ -996,5 +997,56 @@ func TestLinuxCommandHelperProcess(t *testing.T) {
 	case "overflow":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("A"), sharing.MaxTextBytes+128))
 		os.Exit(0)
+	}
+}
+
+func TestExecLinuxCommandDeadlineWithInheritedStdout(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("shell helper unavailable")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = execLinuxCommand(ctx, linuxCommandRequest{
+		path: sh, args: []string{"-c", "sleep 4 & printf 'partial'"},
+		env: []string{"PATH=" + os.Getenv("PATH")}, maxStdout: 1024,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Fatalf("inherited stdout did not stop at the deadline: %v after %v", err, time.Since(start))
+	}
+}
+
+func TestLinuxOpenURLWithInstalledXDGParser(t *testing.T) {
+	xdgOpen, err := exec.LookPath("xdg-open")
+	if err != nil {
+		t.Skip("xdg-open unavailable")
+	}
+	browser := filepath.Join(t.TempDir(), "browser")
+	const url = "https://example.org/path?one=1&two=2"
+	if err := os.WriteFile(browser, []byte("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = '"+url+"' ]\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	outcomes := make(chan nativeui.ServiceResult, 1)
+	services := newLinuxDesktopServices(ctx, func(fn func()) { fn() }, nil, linuxServiceHost{
+		getenv:     fakeLinuxGetenv(map[string]string{"DISPLAY": ":0"}),
+		lookPath:   func(string) (string, error) { return xdgOpen, nil },
+		foreground: func() bool { return true },
+		run: func(ctx context.Context, req linuxCommandRequest) (linuxCommandResult, error) {
+			// Exercise the installed parser without launching a real browser.
+			req.env = []string{"HOME=" + filepath.Dir(browser), "BROWSER=" + browser, "PATH=" + os.Getenv("PATH")}
+			return execLinuxCommand(ctx, req)
+		},
+	})
+	services.OpenURLAsync(ctx, url, func(outcome nativeui.ServiceResult) { outcomes <- outcome })
+	select {
+	case outcome := <-outcomes:
+		if outcome.Status != nativeui.EffectCompleted {
+			t.Fatalf("xdg-open did not hand off the URL: %+v", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }
