@@ -70,6 +70,11 @@ independent one-shot or periodic Go handlers. Declare their names with
 - The media library owns its compiled factory. Keyed images and attachment cards
   update without replacing editors. Local audio has play/pause/seek controls and
   releases playback on backgrounding, navigation, or component removal.
+- [PDF previews and printing](#pdf-previews-and-printing) advertise
+  `pdf-preview/v1` for explicitly activated, bounded single-page PDF previews
+  backed by `PdfRenderer`, and `print/v1` (`pdf`) when `PrintManager` is
+  available for explicit foreground PDF printing. No build flag or storage
+  permission is required.
 - [Device and battery information](deviceinfo.md) exposes model, manufacturer, OS/API,
   locale, app version, battery percentage, charging source/state and power-save
   mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery
@@ -166,6 +171,65 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## PDF previews and printing
+
+Native Android advertises `pdf-preview/v1` (`available`) and `print/v1`
+(`available` with operation `pdf` when Android's `PrintManager` is available;
+otherwise `unavailable`). Older Go runtimes that reject `pdf-preview/v1`,
+`print/v1`, `lifecycle/v1`, or the `operations` handshake field downgrade
+cleanly during connection setup.
+
+### Bounded PDF attachment previews (`pdf-preview/v1`)
+
+When a screen includes `FilePreview.PDF`, the native media view renders a
+**Preview PDF** button rather than decoding or opening the PDF automatically.
+Tapping **Preview PDF** activates the viewer on a background worker using
+Android's `android.graphics.pdf.PdfRenderer`. At most one PDF preview stays open
+per activity at a time; opening a second preview immediately closes the first
+and releases its `PdfRenderer`, `ParcelFileDescriptor`, temporary cache file,
+and page bitmap.
+
+- Bounds match the shared Go policy: up to 1 MiB source bytes, `%PDF-` header
+  and matching `application/pdf` attachment metadata, encrypted `/Encrypt`
+  documents refused, up to 1,000 pages, source page dimensions up to 16,384
+  points per edge, rasterized `ARGB_8888` page bitmaps capped at 2,048 pixels
+  per edge on a white background, and a 10-second per-page render timeout.
+- **Previous page**, **Next page**, and **Close preview** controls step one
+  page at a time with polite live-region status updates (`Page X of Y`) and
+  TalkBack content descriptions.
+- Closing the preview, navigating away, detaching the view, pausing/stopping
+  the activity, locking a protected screen, or disposing the frame immediately
+  cancels pending work, recycles bitmaps, closes `PdfRenderer` and
+  `ParcelFileDescriptor`, and deletes the private temporary file.
+
+### System PDF printing (`print/v1`, operation `pdf`)
+
+Check `contract.OperationSupport(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)`
+for `nativeui.SupportAvailable` before offering a print action. Printing
+requires an explicit, non-committing foreground screen action (continuations
+and file drops are rejected, and Go strips raw PDF bytes from session action
+records on admission).
+
+- `PdfPrint` validates the leaf filename, `application/pdf` media type, `%PDF-`
+  header, absence of `/Encrypt`, 1 MiB byte ceiling, and 1–64 page count
+  (matching the shared Go `PrintPageLimit`) via `PdfRenderer` with a 10-second
+  staging timeout before opening `PrintManager`.
+- Bytes are staged to an app-private temporary file in `cacheDir` only for the
+  duration of the `PrintDocumentAdapter` and streamed in 16 KiB chunks.
+  Completion (`onFinish`), user cancellation, write failure, Back, protected
+  screen lock, owner loss, staging pause, or activity disposal cancels the
+  handle, settles the service ID at most once, and deletes the temporary file.
+  No PDF bytes or OS paths appear in logs or user-facing errors.
+
+Go tests and CI-runnable JDK fixtures exercise capability negotiation, legacy
+hello downgrade, shared policy constant alignment, explicit activation,
+single-active coordination, validation/bounds refusals, timeouts, and print
+adapter lifecycle. Local SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, skipped when no
+Android SDK is installed) verifies compilation against the Android SDK and
+generated Go bindings. Android emulator runs, physical-device `PdfRenderer`
+and system print spooler UI, and TalkBack checks are **NOT RUN**.
 
 ## Document scanning
 
@@ -755,7 +819,7 @@ ARM64 libraries compile and pass ELF alignment checks; this does not prove an
 ARM64 device launch. Android 7-13 and Android 15-16 runtime acceptance, physical
 camera/microphone, cloud document providers, notification delivery/reboot/taps,
 TalkBack, hardware IME/composition, and recipient delivery require separate device
-testing. Native Android does not implement PDF/Office rendering or cloud sync.
+testing. Native Android does not implement Office rendering or cloud sync.
 The WebView keeps its existing disclosed browser fallbacks. Its Android shell
 opens system file choosers and offers [foreground network, device and battery
 snapshots](webview-hosting.md#android-native-snapshots).

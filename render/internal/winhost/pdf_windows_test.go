@@ -23,7 +23,7 @@ func TestWindowsPDFDecoder(t *testing.T) {
 		if err != nil || count != 2 {
 			t.Fatalf("page %d of %d: %v", index, count, err)
 		}
-		if size := bitmap.Bounds().Size(); size.X < 1 || size.X > pdfPageEdge || size.X != 2*size.Y {
+		if size := bitmap.Bounds().Size(); size.X < 1 || size.X > PDFMaxPixelEdge || size.X != 2*size.Y {
 			t.Fatalf("page %d dimensions = %v", index, size)
 		}
 		size := bitmap.Bounds().Size()

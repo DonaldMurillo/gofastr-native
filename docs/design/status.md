@@ -3449,3 +3449,43 @@ the WebView services. Manifest and SDK compilation checks
 cover the Android WebView shell with generated Go bindings. Emulator acceptance,
 notification delivery, restart and tap behavior on Android, physical device
 and accessibility acceptance are **NOT RUN**.
+
+## Android PDF attachment previews and system PDF printing
+
+Native Android advertises `pdf-preview/v1` (`available`) and `print/v1`
+(`available` with operation `pdf` when `PrintManager` is available; otherwise
+`unavailable`), with legacy `connect()` handshake downgrade when an older Go
+runtime rejects `pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`.
+
+- Bounded PDF attachment previews (`PdfPreview.java`) require explicit user
+  activation via **Preview PDF** (no automatic decode or `PdfRenderer` open on
+  screen render or view attach) and coordinate at most one active preview per
+  activity (`PdfPreview.Coordinator`). Opening a second preview closes the
+  first. Bounds match the shared Go policy (1 MiB source limit, `%PDF-` header,
+  `/Encrypt` refusal, 1–1,000 pages, 16,384 pt max source edge, 2,048 px max
+  rendered edge, 10-second render timeout). **Previous page**, **Next page**,
+  and **Close preview** provide bounded page navigation and TalkBack
+  descriptions. Close, navigation, detach, activity pause/stop, protected-screen
+  lock, and disposal close `PdfRenderer` and `ParcelFileDescriptor`, recycle
+  bitmaps, and delete the private temporary file.
+- System PDF printing (`PdfPrint.java`) requires an explicit, non-committing
+  foreground screen action (`admittedAction && foreground` on Android, and Go
+  `runtime_services.go` rejects `print/v1` from continuations and file drops
+  while stripping raw PDF bytes from `session.actions` on admission). Before
+  opening `PrintManager`, `PdfPrint` validates the 1 MiB limit, `%PDF-` header,
+  `/Encrypt` refusal, and 1–64 page limit (matching Go's `PrintPageLimit`) via
+  `PdfRenderer` under a 10-second staging timeout, stages a private temporary
+  file only for the lifetime of `PrintDocumentAdapter`, settles once, and cleans
+  up on `onFinish`, cancel, write error, Back, protected-screen lock, owner
+  loss, staging pause, or disposal without logging PDF bytes or OS paths.
+
+CI-runnable Go and JDK tests cover Go negotiation/admission/continuation/file-drop
+rejection and byte stripping (`nativeui`), shared Go/Java constant parity
+(`render/android`), `inspect` profile matching, host wiring, legacy hello
+downgrade, and full `PdfPreview` / `PdfPrint` behavioral fixtures without
+requiring an Android SDK. Local compilation against the Android SDK and
+generated Go bindings (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`,
+skipped in CI when no Android SDK is installed) passed. Android emulator runs,
+physical-device `PdfRenderer` and system print spooler UI, and TalkBack checks
+are **NOT RUN**. See [Android PDF previews and printing](../android.md#pdf-previews-and-printing)
+and [file previews and printing](../files-services.md#pdf-previews-on-android).
