@@ -1,0 +1,10 @@
+{
+  "name": "gofastr.wallet/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.wallet/v1"],
+  "android": {
+    "factory": "GofastrWallet",
+    "sources": ["GofastrWallet.java", "WalletPolicy.java"]
+  }
+}

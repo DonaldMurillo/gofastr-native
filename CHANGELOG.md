@@ -12,6 +12,17 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Added the `extension/wallet` (`gofastr.wallet/v1`) compiled service extension
+  for bounded Apple Pay and Google Pay payment flows (`can-pay` no-UI readiness
+  and `pay` foreground payment sheet) with integer minor-unit currency bounds,
+  strict ISO country/currency validation, explicit `test`/`production`
+  environment selection, typed cancellation and completion, fixed
+  non-sensitive errors, and redaction helpers, plus a zero-dependency native
+  Android Google Pay adapter (`GofastrWallet.java` and `WalletPolicy.java`)
+  with an injectable `GofastrWallet.installProvider(...)` seam. Completing a
+  wallet sheet returns a payment token for backend/PSP authorization and
+  capture rather than settling funds. See
+  [wallet payments](docs/wallet-payments.md).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
