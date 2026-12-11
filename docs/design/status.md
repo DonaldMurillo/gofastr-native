@@ -1478,8 +1478,10 @@ responder, capped at 8 open secondary windows. Re-invoking the same route
 restores and focuses the existing secondary window. Closing a secondary window
 prompts only that window's unsaved edits, sends `disconnect` for its
 connection, and leaves other windows untouched. Closing the primary window or
-quitting prompts dirty secondary windows before checking the primary window
-and stopping the app; Keep Editing cancels the close.
+quitting checks dirty secondary windows before the primary window and checks
+all windows again after each leave decision. New edits need a leave decision.
+Keep Editing or a busy window cancels the close and leaves every window and
+connection open.
 
 Image clipboard, drag and drop, application-defined menus and key equivalents,
 and a menu-bar item remain under
@@ -1634,7 +1636,10 @@ and draft recovery, bounded window-cap enforcement and slot release on
 `windowWillClose`, primary-window close sequencing and `shouldTerminate()`
 behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
 and busy secondary windows, `disconnect` cleanup across all connections, and
-weak-reference deallocation without retain cycles.
+weak-reference deallocation without retain cycles. The Apple silicon fixtures
+also check that cancellation after an earlier Discard leaves all runtime
+connections and sessions open, and that primary-window close handles new edits
+and work started while the primary leave prompt is open.
 NOT RUN for secondary windows: interactive multi-window macOS UI runs,
 interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
 Intel Mac runtime checks.

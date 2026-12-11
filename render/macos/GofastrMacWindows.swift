@@ -37,6 +37,12 @@ struct MacWindowHooks {
     var maxSecondaryWindows: Int = MacWindowCoordinator.defaultMaxSecondaryWindows
 }
 
+/// A leave decision applies to one form revision within the current close attempt.
+struct MacCloseApproval {
+    let session: MacSession
+    let revision: Int
+}
+
 /// Coordinates secondary windows owned by a primary GofastrMacRenderer.
 /// Each secondary window runs its own independent nativeui connection,
 /// navigation stack, draft editing state, sheets, and dialog ownership.
@@ -132,43 +138,38 @@ final class MacWindowCoordinator {
         }
     }
 
-    /// Prompts and closes every open secondary window (each through its own
-    /// unsaved-draft guard) before checking the primary window's edits.
-    /// Cancelling on any window stops the close and leaves remaining windows open.
+    /// Collects leave decisions before closing any window. A cancellation
+    /// leaves all windows and their runtime connections open.
     func requestPrimaryClose(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
-        guard let primary, !closingAll, !primary.blocksAppClose, !hasBusyOrBlockedSecondary else {
-            return cancelled()
-        }
+        guard !closingAll else { return cancelled() }
         closingAll = true
-        closeNextSecondary(proceed: proceed, cancelled: cancelled)
-    }
-
-    private func closeNextSecondary(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
-        guard let primary else {
-            closingAll = false
-            return cancelled()
-        }
-        guard let entry = secondaries.last(where: { $0.renderer.hasUnsavedEdits }) else {
-            primary.checkLeaveBeforeClose(proceed: { [weak self] in
-                guard let self else { return }
-                self.closeAllSecondariesImmediately()
-                self.closingAll = false
-                proceed()
-            }, cancelled: { [weak self] in
-                self?.closingAll = false
-                cancelled()
-            })
-            return
-        }
-        let renderer = entry.renderer
-        renderer.activateWindow()
-        renderer.checkLeaveBeforeClose(proceed: { [weak self] in
-            renderer.closeAfterLeaveApproved()
-            self?.closeNextSecondary(proceed: proceed, cancelled: cancelled)
-        }, cancelled: { [weak self] in
+        approveNextClose([], proceed: proceed, cancelled: { [weak self] in
             self?.closingAll = false
             cancelled()
         })
+    }
+
+    private func approveNextClose(_ approvals: [MacCloseApproval],
+                                  proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        guard let primary else { return cancelled() }
+        let renderers = secondaries.reversed().map(\.renderer) + [primary]
+        guard renderers.allSatisfy({ !$0.blocksAppClose }) else { return cancelled() }
+
+        // A leave sheet is document-modal. Recheck every window after each
+        // decision because another window can be edited or start an action.
+        for renderer in renderers {
+            guard let session = renderer.unapprovedCloseSession(approvals) else { continue }
+            if renderer.role == .secondary { renderer.activateWindow() }
+            renderer.checkLeaveBeforeClose(session: session, proceed: { [weak self] in
+                let approval = MacCloseApproval(session: session, revision: session.revision)
+                self?.approveNextClose(approvals + [approval], proceed: proceed, cancelled: cancelled)
+            }, cancelled: cancelled)
+            return
+        }
+
+        closeAllSecondariesImmediately()
+        closingAll = false
+        proceed()
     }
 
     func secondaryDidClose(_ renderer: GofastrMacRenderer) {
