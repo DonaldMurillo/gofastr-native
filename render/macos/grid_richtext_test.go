@@ -202,6 +202,23 @@ func buildGridCollectionFixtures(t *testing.T) map[string]string {
 	}
 	save := func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }
 	actions := map[string]nativeui.Handle{"save": save, "pin": save, "archive": save}
+	ordinaryList := func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		screen := nativeui.Screen{
+			Title: "Choices",
+			List: &nativeui.List{
+				Rows:      []nativeui.Row{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta"}},
+				Selection: &nativeui.Selection{Key: "selected", Selected: []string{"a", "b"}},
+			},
+			Actions: []nativeui.Action{{ID: "submit", Label: "Submit choices", Primary: true}},
+		}
+		if request.Route == "/deeper" {
+			screen.Actions = []nativeui.Action{
+				{ID: "inspect", Label: "Inspect rows", Primary: true},
+				{ID: "show-sheet", Label: "Show choices sheet", Icon: "info"},
+			}
+		}
+		return screen, nil
+	}
 	app, err := nativeui.New("/collection",
 		nativeui.Route{Path: "/collection", Screen: render, Actions: actions},
 		nativeui.Route{Path: "/invalid", Screen: render, Actions: actions},
@@ -210,12 +227,8 @@ func buildGridCollectionFixtures(t *testing.T) map[string]string {
 				{ID: "deeper", Label: "Open deeper", Primary: true},
 			}}, nil
 		}, Actions: map[string]nativeui.Handle{"deeper": save}},
-		nativeui.Route{Path: "/deeper", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			return nativeui.Screen{Title: "Detail rows", List: &nativeui.List{
-				Rows:      []nativeui.Row{{ID: "a", Title: "Alpha", Destination: "/child"}, {ID: "b", Title: "Beta", Destination: "/child"}},
-				Selection: &nativeui.Selection{Key: "selected", Selected: []string{"a", "b"}},
-			}, Actions: []nativeui.Action{{ID: "inspect", Label: "Inspect rows", Primary: true}}}, nil
-		}, Actions: map[string]nativeui.Handle{"inspect": save}},
+		nativeui.Route{Path: "/deeper", Screen: ordinaryList, Actions: map[string]nativeui.Handle{"inspect": save, "show-sheet": save}},
+		nativeui.Route{Path: "/sheet", Screen: ordinaryList, Actions: map[string]nativeui.Handle{"submit": save}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -267,14 +280,17 @@ func buildGridCollectionFixtures(t *testing.T) map[string]string {
 		{"empty", "/collection", map[string]string{"q": "none"}},
 		{"child", "/child", nil},
 		{"deeper", "/deeper", nil},
+		{"sheet", "/sheet", nil},
 	} {
 		wire, reply := open(tc.route, tc.values)
 		if reply.Error != nil || reply.Screen == nil || reply.Instance == "" {
 			t.Fatalf("open %s: %s", tc.name, wire)
 		}
 		fixtures[tc.name] = wire
-		if tc.name == "deeper" && reply.Screen.Values["selected"] != `["a","b"]` {
-			t.Fatalf("ordinary detail fixture should retain Go selection: %v", reply.Screen.Values)
+		if tc.name == "deeper" || tc.name == "sheet" {
+			if got := reply.Screen.Values["selected"]; got != `["a","b"]` {
+				t.Fatalf("%s preselected IDs: got %q, want both IDs", tc.name, got)
+			}
 		}
 		if tc.name == "empty" {
 			if !strings.Contains(wire, `"rows":[]`) {
@@ -775,36 +791,55 @@ func checkRejectedGridActions(_ fixtures: [String: String]) throws {
     expect(menu.items.map(\.title) == ["Open"], "grid menu offers destination activation only")
 }
 
-func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
-    let log = FileWireLog()
-    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/collection" }, command: { wire in
+func collectionBackend(_ fixtures: [String: String], log: FileWireLog) -> GofastrMacBackend {
+    GofastrMacBackend(start: { _ in }, stop: {}, root: { "/collection" }, command: { wire in
         let input = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
         log.record(input)
         switch input["kind"] as? String {
         case "hello":
             return #"{"version":1,"connection":"collection"}"#
         case "open":
-            if input["route"] as? String == "/child" { return fixtures["child"]! }
-            if input["route"] as? String == "/deeper" { return fixtures["deeper"]! }
+            switch input["route"] as? String {
+            case "/child": return fixtures["child"]!
+            case "/deeper": return fixtures["deeper"]!
+            case "/sheet": return fixtures["sheet"]!
+            default: break
+            }
             let values = (input["values"] as? [String: String]) ?? [:]
             if values["stock"] == "true" { return fixtures["filter"]! }
             if values["q"] == "  fruit  " { return fixtures["search"]! }
             if values["page"] == "more" { return fixtures["page"]! }
             return fixtures["initial"]!
         case "complete":
-            if let action = log.matching("action").last,
-               action["requestId"] as? String == input["requestId"] as? String,
-               action["action"] as? String == "deeper" {
+            let requestID = input["requestId"] as? String
+            let action = log.matching("action").last { $0["requestId"] as? String == requestID }
+            switch action?["action"] as? String {
+            case "deeper":
                 return #"{"version":1,"response":{"version":1,"navigation":{"kind":"push","route":"/deeper"}}}"#
+            case "show-sheet":
+                return #"{"version":1,"response":{"version":1,"navigation":{"kind":"sheet","route":"/sheet"}}}"#
+            case "submit":
+                return #"{"version":1,"response":{"version":1,"navigation":{"kind":"dismiss"}}}"#
+            default:
+                return #"{"version":1,"response":{"version":1}}"#
             }
-            return #"{"version":1,"response":{"version":1}}"#
         case "action":
             return #"{"version":1,"response":{"version":1}}"#
         default:
             return #"{"version":1}"#
         }
     })
-    let renderer = GofastrMacRenderer(backend: backend)
+}
+
+func clickCollectionToolbarAction(_ label: String, in host: NSWindow) {
+    awaitUI("toolbar action " + label) { host.toolbar?.items.contains { $0.label == label } == true }
+    let item = host.toolbar!.items.first { $0.label == label }!
+    expect(NSApp.sendAction(item.action!, to: item.target, from: item), "click " + label)
+}
+
+func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
+    let log = FileWireLog()
+    let renderer = GofastrMacRenderer(backend: collectionBackend(fixtures, log: log))
     renderer.start(directory: dir.path, title: "Collection")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer { host.orderOut(nil); renderer.stop() }
@@ -824,14 +859,8 @@ func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
     awaitUI("equivalent search resets the page") { grid.tiles.count == 2 }
     expect(grid.selectedIDs == ["b"], "equivalent rendered query preserves selection")
 
-    func clickAction(_ label: String) {
-        awaitUI("toolbar action " + label) { host.toolbar?.items.contains { $0.label == label } == true }
-        let item = host.toolbar!.items.first { $0.label == label }!
-        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "click " + label)
-    }
-    clickAction("Open deeper")
-    awaitUI("ordinary detail list opens") { log.matching("open").contains { $0["route"] as? String == "/deeper" } }
-    clickAction("Inspect rows")
+    clickCollectionToolbarAction("Open deeper", in: host)
+    clickCollectionToolbarAction("Inspect rows", in: host)
     awaitUI("ordinary detail list submits action") { log.matching("action").contains { $0["action"] as? String == "inspect" } }
     let inspectValues = log.matching("action").first { $0["action"] as? String == "inspect" }?["values"] as? [String: String]
     expect(inspectValues?["selected"] == #"["a","b"]"#, "ordinary detail action retains both Go-selected rows")
@@ -844,6 +873,7 @@ func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
     awaitUI("changed search opens") { pane.screen?.values?["q"] == "fruit" }
     expect(grid.tile(id: "b") != nil && grid.selectedIDs.isEmpty, "changed search clears overlapping selection with detail still open")
     expect(grid.focusedTileID == "a", "changed search starts focus in the new results")
+    expect(grid.toggleSelection(tileID: "b"), "select the overlapping tile in the new query")
 
     let filter = host.toolbar!.items.compactMap { $0 as? NSMenuToolbarItem }.first { $0.label == "Filter" }!
     let choice = filter.menu.items.first { ($0.representedObject as? [String]) == ["stock", "true"] }!
@@ -852,12 +882,39 @@ func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
     expect(grid.tile(id: "b") != nil && grid.selectedIDs.isEmpty, "changed filter clears overlapping selection")
     renderer.goBack(nil)
     awaitUI("Back restores the first detail") { host.toolbar?.items.contains { $0.label == "Open deeper" } == true }
-    expect(grid.selectedIDs.isEmpty, "Back leaves the new query's selection empty")
+    expect(grid.selectedIDs.isEmpty && grid.focusedTileID == "a", "Back leaves the new query's selection and focus intact")
     let save = host.toolbar!.items.first { $0.label == "Save selection" }!
     expect(NSApp.sendAction(save.action!, to: save.target, from: save), "submit screen action after filtering")
     awaitUI("screen action submits filtered collection") { log.matching("action").contains { $0["action"] as? String == "save" } }
     let submitted = log.matching("action").first { $0["action"] as? String == "save" }?["values"] as? [String: String]
     expect(submitted?["selected"] == "[]" && submitted?["q"] == "fruit" && submitted?["stock"] == "true",
         "screen action gets the new canonical query and empty selection")
+}
+
+func checkOrdinarySheetSelection(_ fixtures: [String: String], in dir: URL) {
+    let log = FileWireLog()
+    let renderer = GofastrMacRenderer(backend: collectionBackend(fixtures, log: log))
+    renderer.start(directory: dir.path, title: "Sheet Selection")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer {
+        if let sheet = host.attachedSheet { host.endSheet(sheet) }
+        host.orderOut(nil)
+        renderer.stop()
+    }
+    let split = host.contentViewController as! NSSplitViewController
+    let pane = split.splitViewItems[1].viewController as! MacPaneController
+    let grid = pane.gridView
+    awaitUI("collection opens before the sheet") { grid.tile(id: "b") != nil }
+    expect(grid.activateTile(id: "b"), "open the tile detail")
+    clickCollectionToolbarAction("Open deeper", in: host)
+    clickCollectionToolbarAction("Show choices sheet", in: host)
+    awaitUI("ordinary list sheet mounts") { host.attachedSheet != nil }
+
+    let sheet = host.attachedSheet!.contentViewController as! MacSheetController
+    let submit = mediaViews(NSButton.self, in: sheet.view).first { $0.title == "Submit choices" }!
+    submit.performClick(nil)
+    awaitUI("ordinary list sheet closes after submission") { host.attachedSheet == nil }
+    let submitted = log.matching("action").first { $0["action"] as? String == "submit" }?["values"] as? [String: String]
+    expect(submitted?["selected"] == #"["a","b"]"#, "ordinary sheet action retains both Go-selected rows")
 }
 `

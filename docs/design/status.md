@@ -1411,11 +1411,13 @@ after typing stops; the field keeps its text and focus while the list
 reloads. Select and switch filters are sections of a Filter menu in the
 toolbar, with the current choice checked; other filter kinds are not
 offered. A search or filter change starts from the first page, and Load
-More under the list reads the next one. A list that takes a selection
-allows several rows (Cmd-click, Shift-click) up to its maximum: one row
-opens beside the list, several are counted in the detail column, and the
-list's actions get the selected row IDs. The selection is kept by ID
-across reloads. A `sheet` navigation opens a window sheet with its own
+More under the list reads the next one. A content table that takes a
+selection allows several rows (Cmd-click, Shift-click) up to its maximum:
+one row opens beside the list, several are counted in the detail column,
+and the list's actions get the selected row IDs. The selection is kept by
+ID across reloads. Ordinary detail and sheet lists highlight one row for
+navigation, and their actions carry the full selection supplied by Go.
+A `sheet` navigation opens a window sheet with its own
 stack, Back, and buttons at the bottom: the primary action is the default
 button, a form gets Cancel and a screen without actions Close, and Escape
 cancels (asking first when a form has unsaved changes). Pop goes back in
@@ -1476,10 +1478,11 @@ multiple windows, and a menu-bar item remain under
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
-sheet. A search or filter change keeps the selected rows that are still
-listed (iOS clears the selection). An option list is not scrolled, so a
-presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Legacy share effects and `protection` remain unavailable.
+sheet. A search or filter change in an ordinary content table keeps the
+selected rows that are still listed (iOS clears the selection). An option
+list is not scrolled, so a presentation with many options grows tall, and
+a chosen radio button cannot be cleared. Legacy share effects and
+`protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1630,7 +1633,9 @@ Checked on Apple silicon macOS in `TestRendererCompilesAndDecides`,
 `TestAppKitGridCollectionRuntime`. The fixtures cover Go-marshaled Gallery
 grid and rich-text screens, empty grid rows encoded as an empty array and
 as null, canonical search and filter changes with overlapping IDs, paging,
-push and Back, and runtime rejection of grid swipe actions.
+push and Back, and runtime rejection of grid swipe actions. The action
+payload checks cover a grid query change followed by Back in the detail
+stack and ordinary detail and sheet lists with two Go-preselected IDs.
 NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
 Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
 

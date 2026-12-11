@@ -87,7 +87,7 @@ selected item beside the list rather than pushed over it.
 | Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
 | `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
-| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. With `List.Grid` (`grid/v1`), up to 128 equal-width tiles lay out in row-major order, clamping columns to the pane width on resize, with single/multi selection, arrow-key and Home/End focus movement, Return/click activation, and stable-ID focus preservation. |
+| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A content table allows several rows up to its selection maximum and submits their IDs. Ordinary detail and sheet lists highlight one row for navigation and submit the selection supplied by Go. With `List.Grid` (`grid/v1`), up to 128 equal-width tiles lay out in row-major order, clamping columns to the pane width on resize, with single/multi selection, arrow-key and Home/End focus movement, Return/click activation, and stable-ID focus preservation. |
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
 | `Text`, `RichText` | Read-only `NSTextView`. `Screen.RichText` (`rich-text/v1`) renders literal UTF-8 spans with bold system font runs, automatic link detection disabled, unchanged re-bind skipping, and clamped selection preserved across in-place refreshes. |
@@ -296,7 +296,9 @@ Space toggles the focused tile and **Open** activates its destination.
 Resizing or reading the same collection again keeps focus and selection on
 the same IDs while those tiles remain available. On AppKit, a changed search
 or filter starts with the new query’s selection and focus. Loading another
-page keeps both by ID, and Back restores them from the retained grid.
+page keeps both by ID. Back restores selection and focus when it returns to a
+retained grid. Back within a tile's details leaves the content grid's current
+selection and focus alone.
 
 UI Automation sees each tile as a separate button, or a check box when the
 list has a selection, named by its title and detail text. Neither renderer
