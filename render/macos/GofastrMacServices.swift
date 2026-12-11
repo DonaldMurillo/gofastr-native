@@ -64,7 +64,6 @@ struct MacServiceOutcome {
 struct MacDesktopServices {
     private static let clipboardTextLimit = 64 << 10
     private static let clipboardImageLimit = 1 << 20
-    private static let clipboardTIFFLimit = 32 << 20
     private static let clipboardImageMaxDimension = 2048
     private static let clipboardPNGMediaType = "image/png"
     private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
@@ -134,33 +133,20 @@ struct MacDesktopServices {
     private func readClipboardImage() -> MacServiceOutcome {
         let board = pasteboard()
         let types = board.types ?? []
-        if types.contains(.png) {
-            guard let data = board.data(forType: .png) else {
-                return MacServiceOutcome(status: .failed, message: "Could not read the clipboard image.")
-            }
-            guard let png = Self.parsePNG(data, allowTrailing: true) else {
-                return MacServiceOutcome(status: .failed, message: "The clipboard image is invalid or exceeds the PNG limits.")
-            }
-            return MacServiceOutcome(
-                status: .completed,
-                message: "Read a PNG image from the clipboard.",
-                clipboardImage: .init(mediaType: Self.clipboardPNGMediaType, data: png)
-            )
+        guard types.contains(.png) else {
+            return MacServiceOutcome(status: .unsupported, message: "The clipboard contains no supported image.")
         }
-        if types.contains(.tiff) {
-            guard let data = board.data(forType: .tiff) else {
-                return MacServiceOutcome(status: .failed, message: "Could not read the clipboard image.")
-            }
-            guard let png = Self.convertTIFFToPNG(data) else {
-                return MacServiceOutcome(status: .failed, message: "The clipboard image is invalid or exceeds the PNG limits.")
-            }
-            return MacServiceOutcome(
-                status: .completed,
-                message: "Read a PNG image from the clipboard.",
-                clipboardImage: .init(mediaType: Self.clipboardPNGMediaType, data: png)
-            )
+        guard let data = board.data(forType: .png) else {
+            return MacServiceOutcome(status: .failed, message: "Could not read the clipboard image.")
         }
-        return MacServiceOutcome(status: .unsupported, message: "The clipboard contains no supported image.")
+        guard let png = Self.parsePNG(data, allowTrailing: true) else {
+            return MacServiceOutcome(status: .failed, message: "The clipboard image is invalid or exceeds the PNG limits.")
+        }
+        return MacServiceOutcome(
+            status: .completed,
+            message: "Read a PNG image from the clipboard.",
+            clipboardImage: .init(mediaType: Self.clipboardPNGMediaType, data: png)
+        )
     }
 
     private func writeClipboardImage(_ image: MacServiceRequest.ClipboardImage) -> MacServiceOutcome {
@@ -257,29 +243,6 @@ struct MacDesktopServices {
               let provider = decoded.dataProvider,
               let pixels = provider.data, CFDataGetLength(pixels) > 0 else { return nil }
         return exact
-    }
-
-    private static func convertTIFFToPNG(_ data: Data) -> Data? {
-        guard !data.isEmpty, data.count <= clipboardTIFFLimit,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetType(source) == UTType.tiff.identifier as CFString,
-              CGImageSourceGetCount(source) >= 1,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...clipboardImageMaxDimension).contains(width),
-              (1...clipboardImageMaxDimension).contains(height),
-              let decoded = CGImageSourceCreateImageAtIndex(source, 0, [
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary),
-              decoded.width == width, decoded.height == height else { return nil }
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
-            return nil
-        }
-        CGImageDestinationAddImage(destination, decoded, nil)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return parsePNG(output as Data, allowTrailing: false)
     }
 
     // device/links validates the admitted URL. Check the Foundation target

@@ -423,9 +423,9 @@ func checkClipboardImageServices() throws {
     let hugePNG = encodeTestImage(makeTestBitmap(width: 700, height: 700, noisy: true), type: .png)
     expect(hugePNG.count > (1 << 20), "noisy 700x700 PNG fixture exceeds 1 MiB (\(hugePNG.count) bytes)")
     let sampleTIFF = encodeTestImage(makeTestBitmap(width: 4, height: 5), type: .tiff)
-    let wideTIFF = encodeTestImage(makeTestBitmap(width: 2049, height: 1), type: .tiff)
+    let sampleJPEG = encodeTestImage(makeTestBitmap(width: 4, height: 5), type: .jpeg)
 
-    // Empty, text-only, and non-image clipboards return unsupported without payload.
+    // Empty, text-only, and non-PNG clipboards return unsupported without payload.
     board.clearContents()
     let emptyRead = try readImage()
     expect(emptyRead.status == .unsupported && emptyRead.wire["clipboard"] == nil, "empty clipboard returns unsupported for read-image")
@@ -436,6 +436,14 @@ func checkClipboardImageServices() throws {
     expect(board.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("dev.gofastr.binary")), "seed non-image custom UTI")
     let customRead = try readImage()
     expect(customRead.status == .unsupported && customRead.wire["clipboard"] == nil, "non-image UTI returns unsupported for read-image")
+    board.clearContents()
+    expect(board.setData(sampleJPEG, forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier)), "seed JPEG only")
+    let jpegRead = try readImage()
+    expect(jpegRead.status == .unsupported && jpegRead.wire["clipboard"] == nil, "JPEG-only clipboard returns unsupported for read-image")
+    board.clearContents()
+    expect(board.setString("file:///example.png", forType: .fileURL), "seed file URL only")
+    let fileURLRead = try readImage()
+    expect(fileURLRead.status == .unsupported && fileURLRead.wire["clipboard"] == nil, "file URL clipboard returns unsupported for read-image")
 
     // Exact PNG round trip (write-image -> read-image) and max dimension boundary.
     let writeOK = try writeImage(samplePNG.base64EncodedString())
@@ -458,32 +466,22 @@ func checkClipboardImageServices() throws {
     expect(board.setData(paddedPNG, forType: .png), "seed padded PNG")
     expect(try readImage().clipboardImage?.data == samplePNG, "read-image trims trailing padding after IEND")
 
-    // When both PNG and TIFF are present, PNG takes precedence without re-encoding.
+    // When both PNG and TIFF are present, PNG is read directly without decoding TIFF.
     board.clearContents()
     expect(board.setData(samplePNG, forType: .png) && board.setData(sampleTIFF, forType: .tiff), "seed both PNG and TIFF")
-    expect(try readImage().clipboardImage?.data == samplePNG, "PNG takes precedence over TIFF")
+    expect(try readImage().clipboardImage?.data == samplePNG, "PNG is read directly when TIFF is also present")
 
-    // TIFF-only pasteboard item converts to bounded PNG.
+    // TIFF-only pasteboard items (valid or corrupt) return unsupported and are never decoded.
     board.clearContents()
     expect(board.setData(sampleTIFF, forType: .tiff), "seed TIFF only")
     let tiffRead = try readImage()
-    expect(tiffRead.status == .completed && tiffRead.clipboardImage?.mediaType == "image/png", "TIFF converts to PNG")
-    let tiffPNG = tiffRead.clipboardImage!.data
-    let tiffSource = CGImageSourceCreateWithData(tiffPNG as CFData, nil)!
-    let tiffProps = CGImageSourceCopyPropertiesAtIndex(tiffSource, 0, nil) as! [CFString: Any]
-    expect(CGImageSourceGetType(tiffSource) == UTType.png.identifier as CFString &&
-           tiffProps[kCGImagePropertyPixelWidth] as? Int == 4 &&
-           tiffProps[kCGImagePropertyPixelHeight] as? Int == 5,
-           "converted TIFF PNG preserves exact 4x5 dimensions")
-
-    // Oversized or corrupt TIFF is rejected cleanly.
+    expect(tiffRead.status == .unsupported && tiffRead.wire["clipboard"] == nil,
+           "TIFF-only pasteboard returns unsupported without decoding TIFF")
     board.clearContents()
-    expect(board.setData(wideTIFF, forType: .tiff), "seed oversized TIFF")
-    let wideTIFFRead = try readImage()
-    expect(wideTIFFRead.status == .failed && wideTIFFRead.wire["clipboard"] == nil, "oversized TIFF fails without payload")
-    board.clearContents()
-    expect(board.setData(Data("not a tiff".utf8), forType: .tiff), "seed corrupt TIFF")
-    expect(try readImage().status == .failed, "corrupt TIFF fails")
+    expect(board.setData(Data("not a tiff".utf8), forType: .tiff), "seed corrupt TIFF only")
+    let corruptTIFFRead = try readImage()
+    expect(corruptTIFFRead.status == .unsupported && corruptTIFFRead.wire["clipboard"] == nil,
+           "corrupt TIFF-only pasteboard returns unsupported without decoding TIFF")
 
     // Oversized, corrupt, truncated, or non-PNG data under public.png fails cleanly on read-image.
     var badCRCPNG = samplePNG

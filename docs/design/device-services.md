@@ -167,16 +167,18 @@ message. Writing an image replaces the clipboard contents.
 
 On Windows, both operations use the registered Windows format `PNG`, also used by
 [Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
-On macOS AppKit, writes validate the PNG before clearing `NSPasteboard` and
-publish `public.png`; reads prefer `public.png` (trimming trailing bytes after
-`IEND`) and convert a bounded `public.tiff` pasteboard item to PNG when no
-`public.png` item is present.
+On macOS AppKit, both operations are PNG-only (`public.png`): writes validate
+the PNG before clearing `NSPasteboard`, and reads accept only `public.png`
+(trimming trailing bytes after `IEND` and returning the PNG bytes including
+ancillary chunks, matching Windows).
 The encoded PNG can be at most 1 MiB, and each side can be at most 2048 pixels.
 The host decodes the PNG to verify its content before transfer. On Windows, a
 read copies at most 1 MiB from native memory and excludes bytes after the PNG
 end so Windows allocation padding stays local, and a clipboard with only
-bitmap, DIB, file or text formats returns `unsupported`. On AppKit, an empty,
-text-only, or non-image pasteboard returns `unsupported`.
+bitmap, DIB, file or text formats returns `unsupported`. On AppKit,
+`NSPasteboard.data(forType: .png)` loads the pasteboard item before checking
+the 1 MiB bound, and a pasteboard holding only TIFF, JPEG, file URLs, text, or
+no items returns `unsupported`.
 
 The action runs on the originating window's thread while its window or
 sheet is in the foreground. A background window returns `denied`, and
@@ -228,11 +230,12 @@ For PNG images, check `contract.OperationSupport` for
 validate PNG signature, chunk CRCs, pixel dimensions (up to 2048 pixels per
 side), byte ceiling (1 MiB), trailing-byte absence, and full image decode before
 calling `clearContents()` on `NSPasteboard`, so invalid writes never alter the
-existing pasteboard. Image reads prefer `public.png` (returning exact PNG bytes
-up to `IEND`) and convert a bounded `public.tiff` pasteboard item to PNG when
-no `public.png` item is present. Empty, text-only, or non-image pasteboards
-return `EffectUnsupported` without a payload; corrupt or oversized images
-return `EffectFailed`; non-foreground windows return `EffectDenied`.
+existing pasteboard. Image reads are PNG-only (`public.png`, returning exact
+PNG bytes up to `IEND`, including ancillary chunks); `NSPasteboard.data(forType: .png)`
+loads the pasteboard item before checking the 1 MiB bound. Empty, text-only,
+TIFF-only, JPEG-only, file-URL, or other non-PNG pasteboards return
+`EffectUnsupported` without a payload; corrupt or oversized PNGs return
+`EffectFailed`; non-foreground windows return `EffectDenied`.
 
 For an external URL, return `OpenURL: &links.Open{URL: "https://example.org/help"}`.
 Check `contract.OperationSupport(nativeui.CapabilityOpenURL, links.OpenOperation)`
