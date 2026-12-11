@@ -33,11 +33,16 @@ voice-note recording (`--microphone-usage`, `record`) backward compatible.
 Apps subscribe through `nativeui.AppEvents.SubscribeAudioRoute` and
 `SubscribeAudioInterruptions` and discover each operation independently via
 `Contract.OperationSupport`. `AudioObserver` reports only coarse output
-categories without Bluetooth MAC addresses or user-assigned device names,
-registers `AudioDeviceCallback` and requests audio focus (`AudioFocusRequest`
-on API 26+, legacy focus listener on API 24-25) only while subscribed and
-resumed, and immediately unregisters callbacks and abandons focus on
-unsubscribe, `onPause`, `onStop`, `onDestroy`, or disconnect. See
+categories without Bluetooth MAC addresses or user-assigned device names, and
+`observe-route` registers `AudioDeviceCallback` passively without requesting
+audio focus. Because Android delivers focus-change callbacks only to a focus
+holder, `observe-interruptions` requests permanent media audio focus
+(`AUDIOFOCUS_GAIN` via `AudioFocusRequest` on API 26+ or legacy
+`requestAudioFocus` on API 24-25) while subscribed and resumed, which sends
+`AUDIOFOCUS_LOSS` and stops other apps' playback; apps should hold an
+interruption subscription only while actively playing audio. Unsubscribe,
+`onPause`, `onStop`, `onDestroy`, or disconnect immediately unregisters device
+callbacks and abandons audio focus. See
 [audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
 
 Go checks cover `device/audio` route and interruption validation, independent
@@ -46,10 +51,33 @@ rejection, voice-note recording compatibility, and unsubscribe/background/close
 teardown. Controlled JVM fixture checks cover `AudioObserver` discovery, route
 add/remove deduplication, focus loss/transient/duck/gain transitions, API 24
 legacy focus fallback, cleanup on pause/stop/destroy/unsubscribe/host loss, and
-`GofastrActivity.connect` legacy-hello downgrade. The renderer compiled against
-the Android SDK and generated Go bindings, and inspect profiles match renderer
-declarations. Physical Android headset, Bluetooth, and call-interruption tests,
-Android emulator runs, and TalkBack checks are **NOT RUN**.
+`GofastrActivity.connect` legacy-hello downgrade. The renderer compiled locally
+against the Android SDK and generated Go bindings (CI skips the Android SDK
+compile), and inspect profiles match renderer declarations. Physical Android
+headset, Bluetooth, and call-interruption tests, Android emulator runs, and
+TalkBack checks are **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2207,6 +2235,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

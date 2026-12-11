@@ -23,8 +23,11 @@ const (
 	// ObserveRoute identifies foreground audio route observation under audio/v1.
 	// Subscribe through nativeui.AppEvents.
 	ObserveRoute = "observe-route"
-	// ObserveInterruptions identifies foreground audio focus interruption
-	// observation under audio/v1. Subscribe through nativeui.AppEvents.
+	// ObserveInterruptions identifies foreground media audio focus request and
+	// interruption reporting under audio/v1. On Android this acquires
+	// AUDIOFOCUS_GAIN while subscribed in the foreground (stopping other apps'
+	// media playback); subscribe through nativeui.AppEvents only during active
+	// playback.
 	ObserveInterruptions = "observe-interruptions"
 
 	// MaxRouteOutputs bounds the number of distinct output categories in one Route.

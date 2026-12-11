@@ -97,6 +97,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -567,7 +571,8 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
 
 ## Composers and dialer
 
@@ -734,19 +739,31 @@ to subscribe:
   `hdmi`, `other`) along with `BluetoothActive` and `HasExternalOutput` flags.
   Hardware addresses, device IDs, and user-assigned Bluetooth device names are
   never read or reported. A slow reader receives the newest pending snapshot.
-- `interruptions, cancel := events.SubscribeAudioInterruptions()` delivers
-  typed `audio.Interruption` focus transitions (`began`, `ended`, `duck`,
-  `unduck`) with bounded reasons (`loss`, `transient`, `duck`, `regained`,
-  `unknown`) and `ShouldResume` set only on `ended` after a transient focus
-  loss clears cleanly.
+- `interruptions, cancel := events.SubscribeAudioInterruptions()` requests
+  media audio focus and reports typed `audio.Interruption` focus transitions
+  (`began`, `ended`, `duck`, `unduck`) with bounded reasons (`loss`,
+  `transient`, `duck`, `regained`, `unknown`) and `ShouldResume` set only on
+  `ended` after a transient focus loss clears cleanly.
+
+> **Important (audio focus side effect):** Android delivers
+> `OnAudioFocusChangeListener` callbacks only to an app that holds audio focus.
+> While a `SubscribeAudioInterruptions` subscription is active and the activity
+> is resumed, Android requests permanent media audio focus (`AUDIOFOCUS_GAIN`
+> with `USAGE_MEDIA` / `CONTENT_TYPE_MUSIC` on API 26+, or legacy
+> `STREAM_MUSIC` `AUDIOFOCUS_GAIN` on API 24-25), and requests it again on each
+> resume. That sends permanent `AUDIOFOCUS_LOSS` to other apps and stops any
+> music or podcast currently playing in the background. Hold an interruption
+> subscription **only while your app is actively playing or preparing to play
+> audio**, and call `cancel()` as soon as playback stops. By contrast,
+> `SubscribeAudioRoute()` (`observe-route`) is purely passive and never
+> requests audio focus.
 
 Registration is strictly foreground-only: Android registers
 `AudioDeviceCallback` only while at least one Go route subscriber exists and
-the activity is resumed, and requests `AudioFocusRequest` (API 26+) or legacy
-`requestAudioFocus` (API 24-25) only while at least one Go interruption
-subscriber exists and the activity is resumed. Unsubscribe, `onPause`,
-`onStop`, `onDestroy`, or host disconnect immediately unregisters the device
-callback and abandons audio focus so the app never holds focus in the
+the activity is resumed, and requests media audio focus only while at least one
+Go interruption subscriber exists and the activity is resumed. Unsubscribe,
+`onPause`, `onStop`, `onDestroy`, or host disconnect immediately unregisters the
+device callback and abandons audio focus so the app never holds focus in the
 background.
 
 ## Release builds
