@@ -117,6 +117,7 @@ public final class HealthConnectPolicyTest {
         coordinator.perform(
             HealthConnectPolicy.Request.status(Collections.singletonList(
                 new HealthConnectPolicy.Scope("steps", "read"))),
+            true,
             outcomes::add,
             () -> teardowns[0]++
         );
@@ -169,16 +170,22 @@ public final class HealthConnectPolicyTest {
         );
 
         List<HealthConnectPolicy.Outcome> statusOut = new ArrayList<>();
-        coordinator.perform(HealthConnectPolicy.Request.status(scopes), statusOut::add, null);
+        coordinator.perform(HealthConnectPolicy.Request.status(scopes), false, statusOut::add, null);
         check(provider.permissionRequests == 0, "status must never prompt");
         check(statusOut.size() == 1 && "completed".equals(statusOut.get(0).status), "status completed");
         check("granted".equals(statusOut.get(0).permissions.get(0).state), "steps/read granted");
         check("denied".equals(statusOut.get(0).permissions.get(1).state), "heart-rate/read denied");
         check("unavailable".equals(statusOut.get(0).permissions.get(2).state), "sleep/write unavailable");
 
+        List<HealthConnectPolicy.Outcome> staleAuth = new ArrayList<>();
+        coordinator.perform(HealthConnectPolicy.Request.authorize(scopes), false, staleAuth::add, null);
+        check(staleAuth.size() == 1 && "cancelled".equals(staleAuth.get(0).status),
+            "authorize without a current foreground action must settle as cancelled");
+        check(provider.permissionRequests == 0, "a stale or non-action request must never prompt");
+
         // Authorize must request ONLY the missing declared permission (heart-rate/read).
         List<HealthConnectPolicy.Outcome> authOut = new ArrayList<>();
-        coordinator.perform(HealthConnectPolicy.Request.authorize(scopes), authOut::add, null);
+        coordinator.perform(HealthConnectPolicy.Request.authorize(scopes), true, authOut::add, null);
         check(provider.permissionRequests == 1, "authorize must request missing permissions");
         check(provider.lastRequestedPermissions.length == 1
             && HealthConnectPolicy.PERM_READ_HEART_RATE.equals(provider.lastRequestedPermissions[0]),
@@ -204,6 +211,7 @@ public final class HealthConnectPolicyTest {
         coordinator.perform(
             HealthConnectPolicy.Request.authorize(Collections.singletonList(
                 new HealthConnectPolicy.Scope("steps", "read"))),
+            true,
             alreadyGranted::add,
             null
         );
@@ -219,6 +227,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> deniedRead = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.read("steps", "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z", 64),
+            true,
             deniedRead::add,
             null
         );
@@ -230,6 +239,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> readOut = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.read("steps", "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z", 64),
+            true,
             readOut::add,
             null
         );
@@ -260,6 +270,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> revoked = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.read("steps", "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z", 5),
+            true,
             revoked::add,
             null
         );
@@ -269,6 +280,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> deniedWrite = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.write("weight", "2026-04-01T08:00:00Z", "2026-04-01T08:00:00Z", 72.5, "kg"),
+            true,
             deniedWrite::add,
             null
         );
@@ -279,6 +291,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> writeOut = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.write("weight", "2026-04-01T08:00:00Z", "2026-04-01T08:00:00Z", 72.5, "kg"),
+            true,
             writeOut::add,
             null
         );
@@ -293,6 +306,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> secErr = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.write("weight", "2026-04-01T08:00:00Z", "2026-04-01T08:00:00Z", 72.5, "kg"),
+            true,
             secErr::add,
             null
         );
@@ -310,6 +324,7 @@ public final class HealthConnectPolicyTest {
         int[] teardowns = {0};
         coordinator.perform(
             HealthConnectPolicy.Request.read("steps", "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z", 10),
+            true,
             pausedRead::add,
             () -> teardowns[0]++
         );
@@ -323,6 +338,7 @@ public final class HealthConnectPolicyTest {
         coordinator.perform(
             HealthConnectPolicy.Request.authorize(Collections.singletonList(
                 new HealthConnectPolicy.Scope("weight", "read"))),
+            true,
             lostAuth::add,
             () -> teardowns[0]++
         );
@@ -335,6 +351,7 @@ public final class HealthConnectPolicyTest {
         List<HealthConnectPolicy.Outcome> disposedRead = new ArrayList<>();
         coordinator.perform(
             HealthConnectPolicy.Request.read("steps", "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z", 10),
+            true,
             disposedRead::add,
             () -> teardowns[0]++
         );
@@ -346,6 +363,7 @@ public final class HealthConnectPolicyTest {
         coordinator.perform(
             HealthConnectPolicy.Request.status(Collections.singletonList(
                 new HealthConnectPolicy.Scope("steps", "read"))),
+            true,
             afterDispose::add,
             () -> teardowns[0]++
         );
@@ -353,7 +371,80 @@ public final class HealthConnectPolicyTest {
         check(teardowns[0] == 4, "teardown ran for every settled task");
     }
 
+    private static void testSubmittedWriteSurvivesPause() {
+        FakeProvider provider = new FakeProvider();
+        provider.granted.add(HealthConnectPolicy.PERM_WRITE_WEIGHT);
+        HealthConnectPolicy.Coordinator coordinator = new HealthConnectPolicy.Coordinator(provider);
+        List<HealthConnectPolicy.Outcome> outcomes = new ArrayList<>();
+        int[] teardowns = {0};
+        coordinator.perform(
+            HealthConnectPolicy.Request.write("weight", "2026-04-01T08:00:00Z", "2026-04-01T09:00:00+01:00", 72.5, "kg"),
+            true,
+            outcomes::add, () -> teardowns[0]++);
+        check(provider.writeCalls == 1, "write must reach the provider");
+        check(provider.lastWriteSpec.startTime.equals(provider.lastWriteSpec.endTime)
+            && provider.lastWriteSpec.value == 72.5, "weight must reach the provider as a point in time");
+        coordinator.onPause();
+        check(outcomes.isEmpty() && teardowns[0] == 0, "submitted write must stay pending across pause");
+        coordinator.onOwnerLost();
+        check(outcomes.isEmpty(), "owner loss must not fabricate a cancellation for a submitted write");
+        provider.pendingWriteSuccess.accept("inserted");
+        provider.pendingWriteError.accept(HealthConnectPolicy.ProviderError.FAILED);
+        check(outcomes.size() == 1 && teardowns[0] == 1, "write must settle and clean up once");
+        check(outcomes.get(0).written && "inserted".equals(outcomes.get(0).recordId),
+            "successful insert must settle as written after pause");
+    }
+
+    private static void testHeartRateSampleWindow() {
+        Instant start = Instant.parse("2026-04-01T08:00:00Z");
+        Instant end = start.plusSeconds(3600);
+        HealthConnectPolicy.ReadQuery query = HealthConnectPolicy.validateRead("heart-rate",
+            start.toString(), end.toString(), 2);
+        // The samples belong to an interval that extends past the end of the query.
+        List<HealthConnectPolicy.Record> samples = Arrays.asList(
+            heartRateSample("before", start.minusSeconds(1)),
+            heartRateSample("after", end.plusSeconds(1)),
+            heartRateSample("start", start),
+            heartRateSample("end", end),
+            heartRateSample("inside", end.minusNanos(1)));
+        List<HealthConnectPolicy.Record> records = HealthConnectPolicy.normalizeRecords(query, samples);
+        check(records.size() == 2 && "start".equals(records.get(0).id) && "inside".equals(records.get(1).id),
+            "only samples in the half-open query may consume the record limit");
+    }
+
+    private static HealthConnectPolicy.Record heartRateSample(String id, Instant time) {
+        return new HealthConnectPolicy.Record(id, "heart-rate", time, time, 72.0, "bpm");
+    }
+
+    private static void testWeightWriteMapping() {
+        expectIllegal(() -> HealthConnectPolicy.Request.write(
+            "weight", "2026-04-01T08:00:00Z", "2026-04-01T08:01:00Z", 72.5, "kg"), "weight interval");
+    }
+
+    private static void testHeartRateWriteMapping() {
+        expectIllegal(() -> HealthConnectPolicy.Request.write(
+            "heart-rate", "2026-04-01T08:00:00Z", "2026-04-01T08:01:00Z", 72.5, "bpm"), "fractional bpm");
+        FakeProvider provider = new FakeProvider();
+        provider.granted.add(HealthConnectPolicy.PERM_WRITE_HEART_RATE);
+        HealthConnectPolicy.Coordinator coordinator = new HealthConnectPolicy.Coordinator(provider);
+        HealthConnectPolicy.Request request = HealthConnectPolicy.Request.write(
+            "heart-rate", "2026-04-01T08:00:00Z", "2026-04-01T08:01:00Z", 73, "bpm");
+        coordinator.perform(request, true, outcome -> {}, null);
+        check(provider.writeCalls == 1 && provider.lastWriteSpec.value == 73
+            && provider.lastWriteSpec.endTime.equals(Instant.parse("2026-04-01T08:01:00Z")),
+            "whole bpm and interval must reach the provider intact");
+    }
+
     public static void main(String[] args) {
+        if (args.length == 1) {
+            switch (args[0]) {
+                case "write-pause": testSubmittedWriteSurvivesPause(); return;
+                case "sample-window": testHeartRateSampleWindow(); return;
+                case "weight-write": testWeightWriteMapping(); return;
+                case "heart-rate-write": testHeartRateWriteMapping(); return;
+                default: throw new IllegalArgumentException(args[0]);
+            }
+        }
         testCapabilityDiscoveryAndApiGuard();
         testScopePermissionMappingAndValidation();
         testStatusAndAuthorize();

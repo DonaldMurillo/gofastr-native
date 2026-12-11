@@ -70,6 +70,11 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
 
     @Override
     public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
+        perform(host, request, false, result);
+    }
+
+    @Override
+    public void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Consumer<JSONObject> result) {
         if (host == null || host.activity() == null) {
             deliver(host, result, errorOutcome(HealthConnectPolicy.STATUS_FAILED, "Health host is unavailable."));
             return;
@@ -113,11 +118,10 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
                 @Override public void onActivitySaveInstanceState(Activity a, Bundle outState) {}
                 @Override public void onActivityDestroyed(Activity a) {
                     if (a != activity) return;
-                    if (a.isChangingConfigurations() && coordinator.isAwaitingPermission()) {
-                        unregister.run();
-                        return;
+                    if (!a.isChangingConfigurations() || !coordinator.isAwaitingPermission()) {
+                        coordinator.onOwnerLost();
                     }
-                    coordinator.onOwnerLost();
+                    unregister.run();
                 }
             };
             application.registerActivityLifecycleCallbacks(holder[0]);
@@ -125,6 +129,7 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
 
         coordinator.perform(
             parsed,
+            admittedAction,
             outcome -> deliver(host, result, encodeOutcome(outcome)),
             unregister
         );
@@ -333,7 +338,7 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
                 onError.accept(HealthConnectPolicy.ProviderError.UNSUPPORTED);
                 return;
             }
-            Api34.writeRecord(activity, host::execute, spec, onSuccess, onError);
+            Api34.writeRecord(activity, activity.getMainExecutor(), spec, onSuccess, onError);
         }
 
         private static Set<String> loadDeclaredPermissions(Context context) {
@@ -427,25 +432,7 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
                                 if (response != null && response.getRecords() != null) {
                                     for (HeartRateRecord r : response.getRecords()) {
                                         if (out.size() >= query.maxRecords) break;
-                                        String baseId = recordId(r);
-                                        List<HeartRateRecord.HeartRateSample> samples = r.getSamples();
-                                        if (samples == null) continue;
-                                        for (int i = 0; i < samples.size() && out.size() < query.maxRecords; i++) {
-                                            HeartRateRecord.HeartRateSample sample = samples.get(i);
-                                            if (sample == null || sample.getTime() == null) continue;
-                                            String sampleId = samples.size() == 1 || baseId.isEmpty()
-                                                ? baseId
-                                                : baseId + "." + i;
-                                            Instant when = sample.getTime();
-                                            out.add(new HealthConnectPolicy.Record(
-                                                sampleId,
-                                                HealthConnectPolicy.TYPE_HEART_RATE,
-                                                when,
-                                                when,
-                                                (double) sample.getBeatsPerMinute(),
-                                                HealthConnectPolicy.UNIT_BPM
-                                            ));
-                                        }
+                                        appendHeartRateSamples(r, query, out);
                                     }
                                 }
                                 onSuccess.accept(out);
@@ -532,6 +519,34 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
             }
         }
 
+        private static void appendHeartRateSamples(HeartRateRecord record, HealthConnectPolicy.ReadQuery query,
+                                                   List<HealthConnectPolicy.Record> out) {
+            List<HeartRateRecord.HeartRateSample> samples = record.getSamples();
+            if (samples == null) return;
+            String baseId = recordId(record);
+            for (int i = 0; i < samples.size() && out.size() < query.maxRecords; i++) {
+                HeartRateRecord.HeartRateSample sample = samples.get(i);
+                if (sample == null) continue;
+                Instant when = sample.getTime();
+                if (!query.containsSample(when)) continue;
+                String sampleId = samples.size() == 1 || baseId.isEmpty() ? baseId : baseId + "." + i;
+                out.add(new HealthConnectPolicy.Record(sampleId, HealthConnectPolicy.TYPE_HEART_RATE,
+                    when, when, sample.getBeatsPerMinute(), HealthConnectPolicy.UNIT_BPM));
+            }
+        }
+
+        private static HeartRateRecord heartRateRecord(Metadata metadata, HealthConnectPolicy.WriteSpec spec) {
+            HeartRateRecord.HeartRateSample sample = new HeartRateRecord.HeartRateSample(
+                (long) spec.value, spec.startTime);
+            return new HeartRateRecord.Builder(
+                metadata, spec.startTime, spec.endTime, Collections.singletonList(sample)).build();
+        }
+
+        private static WeightRecord weightRecord(Metadata metadata, HealthConnectPolicy.WriteSpec spec) {
+            return new WeightRecord.Builder(
+                metadata, spec.startTime, Mass.fromGrams(spec.value * 1000.0)).build();
+        }
+
         static void writeRecord(
             Context context,
             Executor executor,
@@ -555,19 +570,11 @@ public final class GofastrHealth implements Extensions.ServiceFactory {
                             metadata, spec.startTime, spec.endTime, Math.round(spec.value)
                         ).build();
                         break;
-                    case HealthConnectPolicy.TYPE_HEART_RATE: {
-                        HeartRateRecord.HeartRateSample sample = new HeartRateRecord.HeartRateSample(
-                            Math.round(spec.value), spec.startTime
-                        );
-                        record = new HeartRateRecord.Builder(
-                            metadata, spec.startTime, spec.endTime, Collections.singletonList(sample)
-                        ).build();
+                    case HealthConnectPolicy.TYPE_HEART_RATE:
+                        record = heartRateRecord(metadata, spec);
                         break;
-                    }
                     case HealthConnectPolicy.TYPE_WEIGHT:
-                        record = new WeightRecord.Builder(
-                            metadata, spec.startTime, Mass.fromGrams(spec.value * 1000.0)
-                        ).build();
+                        record = weightRecord(metadata, spec);
                         break;
                     case HealthConnectPolicy.TYPE_SLEEP:
                         record = new SleepSessionRecord.Builder(

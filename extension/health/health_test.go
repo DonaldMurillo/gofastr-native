@@ -193,6 +193,8 @@ func TestRequestValidationRejectsInvalidInputs(t *testing.T) {
 		{"write steps equal timestamps", health.Request{Operation: health.Write, Record: &health.Record{Type: health.Steps, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T08:00:00Z", Value: 50, Unit: health.UnitCount}}},
 		{"write steps over bound", health.Request{Operation: health.Write, Record: &health.Record{Type: health.Steps, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T09:00:00Z", Value: 1_000_001, Unit: health.UnitCount}}},
 		{"write heart-rate over bound", health.Request{Operation: health.Write, Record: &health.Record{Type: health.HeartRate, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T08:00:00Z", Value: 301, Unit: health.UnitBPM}}},
+		{"write fractional heart-rate", health.Request{Operation: health.Write, Record: &health.Record{Type: health.HeartRate, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T08:00:00Z", Value: 72.5, Unit: health.UnitBPM}}},
+		{"write weight interval", health.Request{Operation: health.Write, Record: &health.Record{Type: health.Weight, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T08:01:00Z", Value: 72.5, Unit: health.UnitKilograms}}},
 		{"write weight over bound", health.Request{Operation: health.Write, Record: &health.Record{Type: health.Weight, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T08:00:00Z", Value: 1001, Unit: health.UnitKilograms}}},
 		{"write sleep duration mismatch", health.Request{Operation: health.Write, Record: &health.Record{Type: health.Sleep, StartTime: "2026-04-01T00:00:00Z", EndTime: "2026-04-01T01:00:00Z", Value: 480, Unit: health.UnitMinutes}}},
 		{"write unit mismatch", health.Request{Operation: health.Write, Record: &health.Record{Type: health.Weight, StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T08:00:00Z", Value: 70, Unit: health.UnitBPM}}},
@@ -217,6 +219,34 @@ func TestRequestValidationRejectsInvalidInputs(t *testing.T) {
 		if err := registry.ValidateService(extension.ServiceOperation{Name: health.Name, Payload: raw}); err == nil {
 			t.Fatalf("invalid raw payload accepted: %s", raw)
 		}
+	}
+}
+
+func TestHeartRateReadWindow(t *testing.T) {
+	req := health.Request{
+		Operation: health.Read, Type: health.HeartRate, MaxRecords: 1,
+		StartTime: "2026-04-01T08:00:00Z", EndTime: "2026-04-01T09:00:00Z",
+	}
+	for _, tc := range []struct {
+		stamp string
+		valid bool
+	}{
+		{"2026-04-01T07:59:59Z", false},
+		{"2026-04-01T09:00:00Z", false},
+		{"2026-04-01T09:00:01Z", false},
+		{"2026-04-01T10:00:00+02:00", true},
+		{"2026-04-01T08:59:59.999999999Z", true},
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"operation":"read","records":[{"id":"sample","type":"heart-rate","startTime":%q,"endTime":%q,"value":72,"unit":"bpm"}]}`, tc.stamp, tc.stamp)
+			if _, err := health.DecodeResultFor(req, raw); (err == nil) != tc.valid {
+				t.Errorf("DecodeResultFor error = %v, valid sample = %t", err, tc.valid)
+			}
+		})
+	}
+	raw := `{"operation":"read","records":[{"id":"interval","type":"heart-rate","startTime":"2026-04-01T08:59:00Z","endTime":"2026-04-01T09:01:00Z","value":72,"unit":"bpm"}]}`
+	if _, err := health.DecodeResultFor(req, raw); err == nil {
+		t.Error("accepted the interval that contains the samples")
 	}
 }
 

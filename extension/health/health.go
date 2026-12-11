@@ -325,9 +325,16 @@ func DecodeResultFor(req Request, raw string) (Result, error) {
 		if len(res.Records) > req.MaxRecords {
 			return Result{}, fmt.Errorf("health: returned %d records, exceeding requested maxRecords %d", len(res.Records), req.MaxRecords)
 		}
+		windowStart, windowEnd, _ := parseWindow(req.StartTime, req.EndTime, true)
 		for i, rec := range res.Records {
 			if rec.Type != req.Type {
 				return Result{}, fmt.Errorf("health: record %d type %q does not match requested type %q", i, rec.Type, req.Type)
+			}
+			if req.Type == HeartRate {
+				start, end, _ := parseWindow(rec.StartTime, rec.EndTime, false)
+				if !start.Equal(end) || start.Before(windowStart) || !start.Before(windowEnd) {
+					return Result{}, fmt.Errorf("health: record %d must be a heart-rate sample within the requested window", i)
+				}
 			}
 		}
 	case Write:
@@ -467,13 +474,16 @@ func validateRecord(rec Record, forWrite bool) error {
 			return errors.New("health: steps value exceeds bound")
 		}
 	case HeartRate:
-		if forWrite && rec.Value < 1 {
-			return errors.New("health: heart-rate write value must be at least 1 bpm")
+		if forWrite && (rec.Value < 1 || math.Trunc(rec.Value) != rec.Value) {
+			return errors.New("health: heart-rate write value must be a whole number of bpm of at least 1")
 		}
 		if rec.Value > MaxHeartRateBPM {
 			return errors.New("health: heart-rate value exceeds bound")
 		}
 	case Weight:
+		if forWrite && !start.Equal(end) {
+			return errors.New("health: weight write requires equal start and end times")
+		}
 		if forWrite && rec.Value <= 0 {
 			return errors.New("health: weight write value must be positive")
 		}

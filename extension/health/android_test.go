@@ -34,6 +34,54 @@ func TestAndroidHealthConnectPolicyJVM(t *testing.T) {
 		t.Fatalf("run HealthConnectPolicyTest: %v\n%s", err, output)
 	}
 	t.Logf("%s", strings.TrimSpace(string(output)))
+	for _, name := range []string{"write-pause", "sample-window", "weight-write", "heart-rate-write"} {
+		t.Run(name, func(t *testing.T) {
+			run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest", name)
+			if output, err := run.CombinedOutput(); err != nil {
+				t.Fatalf("run HealthConnectPolicyTest: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	source, err := os.ReadFile("GofastrHealth.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first = "private static void appendHeartRateSamples("
+	_, methods, found := strings.Cut(string(source), first)
+	if !found {
+		t.Fatal("Health Connect sample conversion method missing")
+	}
+	methods, _, found = strings.Cut(methods, "static void writeRecord(")
+	if !found {
+		t.Fatal("Health Connect record conversion method boundary missing")
+	}
+	fixture, err := os.ReadFile(filepath.Join("testdata", "HealthConnectRecordMappingsTest.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "HealthConnectRecordMappingsTest.java")
+	program := strings.Replace(string(fixture), "/* record conversion methods */", first+methods, 1)
+	if err := os.WriteFile(path, []byte(program), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", dir, "HealthConnectPolicy.java", path).CombinedOutput(); err != nil {
+		t.Fatalf("compile Health Connect record mappings: %v\n%s", err, output)
+	}
+	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest").CombinedOutput(); err != nil {
+		t.Fatalf("run Health Connect record mappings: %v\n%s", err, output)
+	}
 }
 
 func TestAndroidHealthConnectCompilesAgainstSDK(t *testing.T) {
