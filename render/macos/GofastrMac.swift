@@ -40,6 +40,7 @@ struct MacReply: Decodable {
     let version: Int
     let connection: String?
     let contract: MacContract?
+    let recoverableCloseDiscard: Bool?
     let instance: String?
     let revision: Int?
     let screen: MacScreen?
@@ -588,6 +589,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var tabs: [MacTab] = []
     private var connection = ""
     private(set) var secondaryWindowsEnabled = false
+    private var recoverableCloseDiscard = false
     private var started = false
     private var contentSession: MacSession?
     private var detailStack: [MacSession] = []
@@ -725,6 +727,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             case .success(let reply) where reply.error == nil:
                 let negotiated = advertisedSecondary && (reply.contract?.capabilities["secondary-windows/v1"] ?? "available") == "available"
                 self.connection = reply.connection ?? ""
+                self.recoverableCloseDiscard = reply.recoverableCloseDiscard == true
                 self.secondaryWindowsEnabled = negotiated
                 guard negotiated, !self.connection.isEmpty else {
                     return ready(.failure(MacFailure(message: "Secondary windows are unavailable in this app.")))
@@ -885,6 +888,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             switch result {
             case .success(let reply) where reply.error == nil:
                 self.connection = reply.connection ?? ""
+                self.recoverableCloseDiscard = reply.recoverableCloseDiscard == true
                 self.secondaryWindowsEnabled = advertisedSecondary &&
                     (reply.contract?.capabilities["secondary-windows/v1"] ?? "available") == "available"
                 self.open(root, failed: { self.content.placeholder($0) }) {
@@ -2330,7 +2334,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     func discardForClose(_ session: MacSession) throws {
-        let reply = try? closeCommand("leave", for: session, choice: "discard-on-close")
+        let choice = recoverableCloseDiscard ? "discard-on-close" : "discard"
+        let reply = try? closeCommand("leave", for: session, choice: choice)
         if let error = reply?.error { throw error }
         guard let editor = reply?.editor, editor.canLeave, !editor.pending, !editor.unknown else {
             throw MacFailure(message: "The draft could not be discarded. Try again.")

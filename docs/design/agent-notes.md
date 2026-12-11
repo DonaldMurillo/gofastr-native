@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit discard with older runtimes
+- Scope: AppKit close and quit protocol compatibility.
+- Trigger: a dirty primary window stays open when an older runtime treats `discard-on-close` as a plain leave check.
+- Approach: use the runtime's explicit `recoverableCloseDiscard` hello reply flag to choose between `discard-on-close` and `discard`.
+- Evidence: `TestRendererCompilesAndDecides` checks primary close and quit with both legacy hello variants.
+- Next time: test older runtimes that accept the renderer capabilities as well as runtimes that require a downgrade.
+- Status: active.
+
 ## 2026-12-11 - AppKit draft recovery after a quit error
 - Scope: AppKit multi-window close and local drafts.
 - Trigger: an earlier discard succeeds and a later draft clear fails during quit.

@@ -33,74 +33,126 @@ func checkSecondaryWindowRouteValidation() {
     }
 }
 
-func checkSecondaryWindowsLegacyDowngrade(in dir: URL) throws {
+func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bool, quit: Bool) throws {
     let lock = NSLock()
     var hellos: [[String: String]] = []
-    var kinds: [String] = []
+    var choices: [String] = []
+    var disconnects = 0
     var stops = 0
+    let screen: [String: Any] = [
+        "route": "/",
+        "title": "Legacy Root",
+        "form": [
+            "fields": [["key": "note", "label": "Note", "kind": "text", "value": ""]],
+            "draft": ["key": "legacy-draft", "discard": "Discard Changes"],
+        ],
+    ]
     let backend = GofastrMacBackend(
         start: { _ in },
         stop: { lock.lock(); stops += 1; lock.unlock() },
         root: { "/" },
         command: { raw in
             let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
-            let kind = input["kind"] as! String
-            lock.lock()
-            kinds.append(kind)
-            lock.unlock()
             func reply(_ fields: [String: Any]) throws -> String {
                 String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
             }
-            switch kind {
+            lock.lock()
+            defer { lock.unlock() }
+            switch input["kind"] as! String {
             case "hello":
                 let hello = input["hello"] as! [String: Any]
                 let caps = hello["capabilities"] as! [String: String]
-                lock.lock()
                 hellos.append(caps)
-                lock.unlock()
+                if acceptsSecondaryWindows {
+                    return try reply([
+                        "connection": "legacy-conn",
+                        "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                    ])
+                }
                 if caps["secondary-windows/v1"] != nil {
                     return try reply(["error": ["code": "protocol", "message": "nativeui: invalid capability \"secondary-windows/v1\""]])
                 }
                 return try reply(["connection": "legacy-conn"])
             case "open":
-                return try reply(["instance": "root-1", "screen": ["route": "/", "title": "Legacy Root", "text": "Ready"]])
+                return try reply(["instance": "root-1", "screen": screen])
+            case "checkpoint", "leave":
+                let choice = input["choice"] as? String ?? ""
+                if input["kind"] as? String == "leave" { choices.append(choice) }
+                // An older runtime treats an unrecognized choice like a leave check.
+                let values = choice == "discard" ? ["note": ""] : input["values"] as? [String: String] ?? [:]
+                let dirty = values["note"]?.isEmpty == false
+                let editor: [String: Any] = [
+                    "baseline": ["note": ""], "values": values, "dirty": dirty, "pending": false,
+                    "unknown": false, "restored": false, "draftStored": dirty, "canLeave": !dirty,
+                ]
+                return try reply(["revision": input["revision"] ?? 0, "editor": editor])
+            case "disconnect":
+                disconnects += 1
+                return try reply([:])
             default:
                 return try reply([:])
             }
         }
     )
+    var promptedOn: NSWindow?
     var terminated = false
+    var terminateReplies: [Bool] = []
     var hooks = MacWindowHooks()
+    hooks.askLeave = { owner, _, hasDraft, done in
+        expect(hasDraft, "legacy editor prompts with a draft option")
+        promptedOn = owner
+        done("discard")
+    }
     hooks.terminate = { terminated = true }
+    hooks.replyTerminate = { terminateReplies.append($0) }
     let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
     renderer.start(directory: dir.path, title: "Legacy")
-    awaitUI("legacy downgrade opens root") { renderer.isStarted }
+    awaitUI("legacy hello opens root") { renderer.isStarted }
+    let window = renderer.hostWindow!
+    defer { window.orderOut(nil) }
+
     lock.lock()
     let seenHellos = hellos
     lock.unlock()
-    expect(seenHellos.count == 2, "legacy runtime triggers exactly one hello downgrade")
+    expect(seenHellos.count == (acceptsSecondaryWindows ? 1 : 2), "only a rejected hello triggers a downgrade")
     expect(seenHellos[0]["secondary-windows/v1"] == "available", "initial hello advertises secondary-windows/v1")
-    expect(seenHellos[1]["secondary-windows/v1"] == nil && seenHellos[1]["files/v1"] == "available",
-           "downgraded hello drops only secondary-windows/v1")
-    expect(!renderer.secondaryWindowsEnabled, "downgraded renderer disables secondary windows")
+    expect(renderer.secondaryWindowsEnabled == acceptsSecondaryWindows, "renderer honors secondary window negotiation")
 
-    var openError: Error?
-    var openSettled = false
-    renderer.openSecondaryWindow(route: "/draft") { result in
-        if case .failure(let error) = result { openError = error }
-        openSettled = true
+    if !acceptsSecondaryWindows {
+        expect(seenHellos[1] == seenHellos[0].filter { $0.key != "secondary-windows/v1" },
+               "downgraded hello drops only secondary-windows/v1")
+        var openRefused = false
+        renderer.openSecondaryWindow(route: "/draft") { result in
+            if case .failure = result { openRefused = true }
+        }
+        awaitUI("secondary open refuses after downgrade") { openRefused }
+        expect(renderer.secondaryWindowRenderers.isEmpty, "downgraded renderer refuses secondary windows")
     }
-    awaitUI("secondary open refuses after downgrade") { openSettled }
-    expect(openError != nil && renderer.secondaryWindowRenderers.isEmpty, "downgraded renderer refuses secondary windows")
 
-    renderer.hostWindow?.orderOut(nil)
+    let field = mediaViews(NSTextField.self, in: window.contentView!).first { $0.identifier?.rawValue == "note" }!
+    field.stringValue = "unsaved text"
+    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+    expect(renderer.hasUnsavedEdits, "legacy primary editor is dirty before close or quit")
+
+    if quit {
+        expect(renderer.shouldTerminate() == .terminateLater, "dirty legacy primary prompts on quit")
+        awaitUI("legacy quit decision settles") { !terminateReplies.isEmpty }
+        expect(terminateReplies == [true], "Discard Changes allows legacy primary quit")
+    } else {
+        expect(!renderer.windowShouldClose(window), "dirty legacy primary prompts on close")
+        awaitUI("legacy close decision settles") { renderer.coordinator?.isClosingAll == false }
+        expect(renderer.isClosingOrClosed && terminated, "Discard Changes closes the legacy primary window")
+    }
+    expect(promptedOn === window, "Discard Changes is prompted on the legacy primary window")
     renderer.stop()
     lock.lock()
-    let seenKinds = kinds
+    let seenChoices = choices
+    let disconnectCount = disconnects
     let stopCount = stops
     lock.unlock()
-    expect(!seenKinds.contains("disconnect"), "legacy runtime never receives disconnect")
-    expect(stopCount == 1 && !terminated, "stop ran once cleanly")
+    expect(seenChoices == ["", "discard"], "legacy close or quit uses the original discard choice once")
+    expect(disconnectCount == (acceptsSecondaryWindows ? 1 : 0), "disconnect follows secondary window negotiation")
+    expect(stopCount == 1, "legacy backend stops once")
 }
 
 func checkSecondaryWindowsLifecycle(in dir: URL) throws {
@@ -197,6 +249,7 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
                 return try reply([
                     "connection": id,
                     "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                    "recoverableCloseDiscard": true,
                 ])
             case "open":
                 let route = input["route"] as! String
@@ -643,6 +696,7 @@ func checkSecondaryWindowsIndependentToolbars(in dir: URL) throws {
                 return try reply([
                     "connection": id,
                     "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                    "recoverableCloseDiscard": true,
                 ])
             case "open":
                 let route = input["route"] as! String
@@ -834,6 +888,7 @@ func checkSecondaryWindowsShouldTerminate(in dir: URL) throws {
                 return try reply([
                     "connection": id,
                     "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                    "recoverableCloseDiscard": true,
                 ])
             case "open":
                 let route = input["route"] as! String
@@ -1045,6 +1100,9 @@ func TestAppKitSecondaryWindowsNativeUIContract(t *testing.T) {
 		})
 		if reply.Error != nil || reply.Connection == "" {
 			t.Fatalf("hello(secondary=%t): %+v", withSecondary, reply)
+		}
+		if !reply.RecoverableCloseDiscard {
+			t.Fatalf("hello(secondary=%t) did not advertise recoverable close discard", withSecondary)
 		}
 		return reply.Connection
 	}
