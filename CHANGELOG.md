@@ -18,9 +18,9 @@ This repository holds two Go modules, tagged separately:
   `NSWindow` sessions (up to 8 open secondary windows, focusing and reusing an
   existing window for the same route). Each secondary window owns its own
   `nativeui` connection, navigation stack, draft editing state, sheets, file
-  panels, busy state, and unsaved-edit leave prompts; closing the primary
-  window prompts dirty secondary windows first before checking the primary
-  window and stopping the app. See
+  panels, busy state, and unsaved-edit leave prompts. Closing the primary
+  window or quitting checks all windows before closing any. A cancellation
+  leaves every window and connection open. See
   [secondary windows on AppKit](docs/design/desktop-renderers.md#secondary-windows-on-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

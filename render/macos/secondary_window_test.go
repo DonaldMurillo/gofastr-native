@@ -112,8 +112,8 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
     var leaveLog: [(connection: String, choice: String)] = []
     var starts = 0
     var stops = 0
-    let releasePrimaryAction = DispatchSemaphore(value: 0)
-    let primaryActionEntered = DispatchSemaphore(value: 0)
+    let releaseSlowAction = DispatchSemaphore(value: 0)
+    let slowActionEntered = DispatchSemaphore(value: 0)
 
     let rootScreen: [String: Any] = [
         "route": "/",
@@ -135,6 +135,7 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
         "title": "Secondary Draft",
         "actions": [
             ["id": "show-sheet", "label": "Show Sheet", "primary": true],
+            ["id": "slow", "label": "Slow Action", "icon": "refresh"],
             ["id": "export", "label": "Save As", "icon": "file"],
         ],
         "form": [
@@ -240,8 +241,8 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
                 actionsByRequest[req] = (action, conn)
                 lock.unlock()
                 if action == "slow" {
-                    primaryActionEntered.signal()
-                    expect(releasePrimaryAction.wait(timeout: .now() + 5) == .success, "primary slow action released")
+                    slowActionEntered.signal()
+                    expect(releaseSlowAction.wait(timeout: .now() + 5) == .success, "slow action released")
                 }
                 return try reply(["response": ["version": 1]])
             case "complete":
@@ -279,6 +280,8 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
     var promptLog: [(window: NSWindow, prompt: MacLeavePrompt, hasDraft: Bool)] = []
     var nextPromptAnswers: [String] = []
     var errorLog: [(window: NSWindow?, message: String)] = []
+    var holdPromptOn: NSWindow?
+    var pendingPrompt: ((String) -> Void)?
     var terminated = false
 
     func makePanel() -> MacFilePanel {
@@ -292,6 +295,18 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
     hooks.makeFilePanel = makePanel
     hooks.askLeave = { owner, prompt, hasDraft, done in
         promptLog.append((owner, prompt, hasDraft))
+        if owner === holdPromptOn {
+            holdPromptOn = nil
+            let alert = NSAlert()
+            alert.messageText = prompt.title
+            var answer = ""
+            alert.beginSheetModal(for: owner) { _ in done(answer) }
+            pendingPrompt = { choice in
+                answer = choice
+                owner.endSheet(alert.window)
+            }
+            return
+        }
         let answer = nextPromptAnswers.isEmpty ? "" : nextPromptAnswers.removeFirst()
         done(answer)
     }
@@ -357,7 +372,7 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
 
         // 3. Independent busy state, sheets, and file panel ownership.
         click("Slow Action", in: primaryWindow)
-        expect(primaryActionEntered.wait(timeout: .now() + 5) == .success, "primary entered slow action")
+        expect(slowActionEntered.wait(timeout: .now() + 5) == .success, "primary entered slow action")
         expect(primary.isBusy && !secondary.isBusy, "primary busy state does not block secondary window")
 
         // While primary is busy, secondary opens its own sheet and dismisses it!
@@ -374,7 +389,7 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
         expect(panelOwners[0] === secondaryWindow, "secondary file panel attaches to secondary window")
 
         // Release primary's slow action and verify primary file panel attaches to primaryWindow.
-        releasePrimaryAction.signal()
+        releaseSlowAction.signal()
         awaitUI("primary slow action finishes") { !primary.isBusy }
         click("Save As", in: primaryWindow)
         awaitUI("primary file panel runs") { panelOwners.count == 2 }
@@ -469,29 +484,83 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
     let draft2 = primary.secondaryWindowRenderers[0]
     let draft2Window = draft2.hostWindow!
     let draft2Field = textField(id: "draft-text", in: draft2Window.contentView!)!
-    editText(draft2Field, to: "second draft edit")
+    let primaryField = textField(id: "main-note", in: primaryWindow.contentView!)!
+    lock.lock()
+    let disconnectsBeforeClose = disconnects
+    lock.unlock()
 
-    // 6. Closing primary checks dirty secondary first, then dirty primary.
+    func answerHeldPrompt(_ choice: String) {
+        let answer = pendingPrompt!
+        pendingPrompt = nil
+        answer(choice)
+    }
+
+    // The primary leave sheet is document-modal. The secondary can still take edits.
     promptLog.removeAll()
+    holdPromptOn = primaryWindow
+    expect(!draft2.hasUnsavedEdits && primary.hasUnsavedEdits, "primary is dirty and secondary starts clean")
+    expect(!primary.windowShouldClose(primaryWindow), "primary close waits for approval")
+    awaitUI("primary leave sheet is attached") { pendingPrompt != nil && primaryWindow.attachedSheet != nil }
+    expect(promptLog.count == 1 && promptLog[0].window === primaryWindow, "primary prompts first while secondary is clean")
+    editText(draft2Field, to: "edited while the primary prompt is open")
     nextPromptAnswers = [""]
-    expect(!primary.windowShouldClose(primaryWindow), "primary waits for secondary dirty prompt")
-    awaitUI("primary close aborted by secondary Keep Editing") { promptLog.count == 1 && !draft2.isBusy }
-    expect(promptLog[0].window === draft2Window, "secondary prompted first")
-    expect(primary.secondaryWindowRenderers.count == 1 && !terminated && stops == 0,
-           "secondary Keep Editing cancels primary close")
+    answerHeldPrompt("discard")
+    awaitUI("primary close settles after the late edit") { primary.coordinator?.isClosingAll == false }
+    expect(promptLog.count == 2 && promptLog[1].window === draft2Window,
+           "edits made during the primary prompt require a secondary leave decision")
+    expect(!terminated && !primary.isClosingOrClosed && !draft2.isClosingOrClosed &&
+           draft2.hasUnsavedEdits && draft2Field.stringValue == "edited while the primary prompt is open",
+           "Keep Editing preserves the late edit and both windows")
 
+    // Edits after an earlier approval also need a new decision.
+    editText(primaryField, to: "primary edit before revision check")
+    promptLog.removeAll()
+    nextPromptAnswers = ["keep", ""]
+    holdPromptOn = primaryWindow
+    expect(!primary.windowShouldClose(primaryWindow), "primary close waits after Keep Draft")
+    awaitUI("primary prompt follows the secondary draft approval") { pendingPrompt != nil }
+    expect(promptLog.count == 2 && promptLog[0].window === draft2Window && promptLog[1].window === primaryWindow,
+           "secondary approved its original revision before the primary prompt")
+    editText(draft2Field, to: "new edits after Keep Draft")
+    answerHeldPrompt("discard")
+    awaitUI("primary close settles after the revised draft prompt") { primary.coordinator?.isClosingAll == false }
+    expect(promptLog.count == 3 && promptLog[2].window === draft2Window &&
+           !terminated && !draft2.isClosingOrClosed && draft2Field.stringValue == "new edits after Keep Draft",
+           "the prior approval does not cover the newer draft revision")
+
+    // A secondary can start an action while the primary prompt is up.
+    editText(primaryField, to: "primary edit before busy check")
+    promptLog.removeAll()
+    nextPromptAnswers = ["keep"]
+    holdPromptOn = primaryWindow
+    expect(!primary.windowShouldClose(primaryWindow), "primary close waits while windows can still start actions")
+    awaitUI("primary prompt is pending before the secondary action") { pendingPrompt != nil }
+    click("Slow Action", in: draft2Window)
+    expect(slowActionEntered.wait(timeout: .now() + 5) == .success && draft2.isBusy,
+           "secondary started an action while awaiting primary approval")
+    answerHeldPrompt("discard")
+    awaitUI("primary close settles while secondary is busy") { primary.coordinator?.isClosingAll == false }
+    expect(!terminated && !primary.isClosingOrClosed && !draft2.isClosingOrClosed && draft2.isBusy,
+           "a newly busy secondary cancels the close without interrupting its action")
+    releaseSlowAction.signal()
+    awaitUI("secondary action finishes after cancelled close") { !draft2.isBusy }
+
+    // Approving one window cannot close it before a later window decides.
+    editText(primaryField, to: "new primary edit")
     promptLog.removeAll()
     nextPromptAnswers = ["discard", ""]
     expect(!primary.windowShouldClose(primaryWindow), "primary prompts secondary then itself")
-    awaitUI("secondary discarded, primary cancelled") {
-        promptLog.count == 2 && primary.secondaryWindowRenderers.isEmpty && !primary.isBusy
-    }
-    expect(promptLog[0].window === draft2Window && promptLog[1].window === primaryWindow,
+    awaitUI("secondary approved, primary cancelled") { primary.coordinator?.isClosingAll == false }
+    expect(promptLog.count == 2 && promptLog[0].window === draft2Window && promptLog[1].window === primaryWindow,
            "prompts ran on secondary first, then primary")
-    expect(!terminated && stops == 0 && primary.hasUnsavedEdits,
-           "primary Keep Editing keeps primary window and edits open")
+    expect(!terminated && stops == 0 && primary.hasUnsavedEdits && !draft2.isClosingOrClosed,
+           "primary Keep Editing keeps both windows open")
+    lock.lock()
+    expect(disconnects == disconnectsBeforeClose && activeConns.count == 2,
+           "cancelled primary closes preserve both runtime connections")
+    lock.unlock()
 
-    // Finally discard primary edits -> primary closes, disconnects, and calls terminate.
+    // Finally discard primary edits -> both windows close, disconnect, and terminate.
     promptLog.removeAll()
     nextPromptAnswers = ["discard"]
     expect(!primary.windowShouldClose(primaryWindow), "primary asks before discarding its own edits")
@@ -1132,6 +1201,7 @@ func inspect() -> (connections: Int, sessions: Int) {
 var promptLog: [(window: NSWindow, hasDraft: Bool)] = []
 var promptAnswers: [String] = []
 var terminated = false
+var terminateReplies: [Bool] = []
 
 var hooks = MacWindowHooks()
 hooks.askLeave = { owner, _, hasDraft, done in
@@ -1141,6 +1211,7 @@ hooks.askLeave = { owner, _, hasDraft, done in
 }
 hooks.presentError = { _, _ in }
 hooks.terminate = { terminated = true }
+hooks.replyTerminate = { terminateReplies.append($0) }
 
 let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-mac-rt-\(UUID().uuidString)")
 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -1209,6 +1280,32 @@ expect(!primary.windowShouldClose(primaryWindow), "primary prompts dirty seconda
 awaitUI("secondary cancelled primary close") { promptLog.count == 1 && !reopened.isBusy }
 expect(promptLog[0].window === reopenedWindow && !terminated && primary.secondaryWindowRenderers.count == 1,
        "secondary Keep Editing keeps both windows open")
+
+// Quit with two dirty secondaries. Discard in the newest window, then Keep Editing in the older one.
+primary.openSecondaryWindow(route: "/gallery/document")
+awaitUI("document window opens") { primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers.allSatisfy(\.isStarted) }
+let document = primary.secondaryWindowRenderers[1]
+let documentWindow = document.hostWindow!
+let documentBody = findViews(MacTextView.self, in: documentWindow.contentView!).first { $0.identifier?.rawValue == "doc-body" }!
+documentBody.string = "document edit"
+documentBody.didChangeText()
+expect(reopened.hasUnsavedEdits && document.hasUnsavedEdits, "both secondary windows are dirty")
+
+promptLog.removeAll()
+promptAnswers = ["discard", ""]
+let beforeCancelledQuit = inspect()
+expect(primary.shouldTerminate() == .terminateLater, "quit waits for both secondary leave decisions")
+awaitUI("quit cancellation reply arrives") { terminateReplies.count == 1 }
+expect(terminateReplies == [false] && promptLog.count == 2 &&
+       promptLog[0].window === documentWindow && promptLog[1].window === reopenedWindow,
+       "the second secondary cancels after the first approved")
+expect(!primary.isClosingOrClosed && !document.isClosingOrClosed && !reopened.isClosingOrClosed &&
+       primary.secondaryWindowRenderers.count == 2 &&
+       documentBody.string == "document edit" && reopenedField.string == "a draft in the second window",
+       "a later quit cancellation keeps every window and its live text open")
+let afterCancelledQuit = inspect()
+expect(beforeCancelledQuit.connections == 3 && afterCancelledQuit == beforeCancelledQuit,
+       "a later quit cancellation keeps every runtime connection and session open")
 
 promptLog.removeAll()
 promptAnswers = ["discard"]

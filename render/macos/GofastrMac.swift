@@ -1448,8 +1448,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }, cancelled: cancelled)
     }
 
-    private var anyDirty: Bool {
-        sheetStack.contains { $0.dirty } || detailStack.last?.dirty == true || contentSession?.dirty == true
+    private var closeSessions: [MacSession] {
+        Array(sheetStack.reversed()) + [detailStack.last, contentSession].compactMap { $0 }
+    }
+
+    private var anyDirty: Bool { closeSessions.contains { $0.dirty } }
+
+    func unapprovedCloseSession(_ approvals: [MacCloseApproval]) -> MacSession? {
+        closeSessions.first { session in
+            session.dirty && !approvals.contains { $0.session === session && $0.revision == session.revision }
+        }
     }
 
     /// The window an alert attaches to: the sheet when one is up.
@@ -1492,8 +1500,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func confirmLeave(_ session: MacSession, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         let words = MacLeavePrompt(session.screen.form?.draft)
         let hasDraft = session.screen.form?.draft != nil
+        let revision = session.revision
         let finish: (String) -> Void = { choice in
-            if choice.isEmpty { return cancelled() }
+            guard !choice.isEmpty, !self.busy else { return cancelled() }
+            guard session.revision == revision else {
+                self.notify(session, macTypedWhileLeaving)
+                return cancelled()
+            }
             self.choose(session, choice, proceed: proceed, cancelled: cancelled)
         }
         if let askLeave = hooks.askLeave {
@@ -2288,7 +2301,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     // MARK: Window
 
-    func checkLeaveBeforeClose(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+    func checkLeaveBeforeClose(session: MacSession? = nil,
+                               proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         guard !blocksAppClose else {
             cancelled()
             return
@@ -2298,13 +2312,19 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             return
         }
         checkingClose = true
-        leaveAll({
+        let approved = {
             self.checkingClose = false
             proceed()
-        }, cancelled: {
+        }
+        let rejected = {
             self.checkingClose = false
             cancelled()
-        })
+        }
+        if let session {
+            leave(session, approved, cancelled: rejected)
+        } else {
+            leaveAll(approved, cancelled: rejected)
+        }
     }
 
     func closeAfterLeaveApproved() {
@@ -2406,9 +2426,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         if closing { return true }
-        guard !blocksAppClose else { return false }
+        guard !blocksAppClose, coordinator?.isClosingAll != true else { return false }
         if role == .primary, let coordinator = ownedCoordinator {
-            guard !coordinator.hasBusyOrBlockedSecondary, !coordinator.isClosingAll else { return false }
+            guard !coordinator.hasBusyOrBlockedSecondary else { return false }
             guard !coordinator.secondaries.isEmpty || anyDirty else { return true }
             coordinator.requestPrimaryClose(proceed: {
                 self.closeAfterLeaveApproved()

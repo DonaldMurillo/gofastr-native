@@ -155,10 +155,13 @@ Closing a secondary window with unsaved edits prompts only that window's leave
 dialog (`Keep Draft`, `Keep Editing`, or `Discard Changes`), sends
 `disconnect` for its connection on close, and leaves the primary window and
 other secondary windows running. Closing the primary window (or quitting the
-app) walks open secondary windows through their unsaved-edit leave prompts
-first before checking the primary window and stopping Go; choosing Keep Editing
-on any window cancels the close. The Go menu's Back shortcut (`Cmd-[`) targets
-whichever window is currently key.
+app) checks dirty secondary windows before checking the primary window. Each
+leave decision applies to the form revision it approved. After each decision,
+AppKit checks every window for new edits or work in progress because a leave
+sheet only blocks input in its own window. Keep Editing or a busy window
+cancels the close and leaves all windows and connections open. Closing and
+disconnecting begin once all windows are ready. The Go menu's Back shortcut
+(`Cmd-[`) targets whichever window is currently key.
 
 ## Windows: Win32 controls
 
