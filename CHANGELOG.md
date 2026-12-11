@@ -18,8 +18,10 @@ This repository holds two Go modules, tagged separately:
   `USBPolicy.java`). Discovery matches 1 to 8 unique filters without requesting
   permission, assigns opaque process-scoped `usb-` device and `usbs-` session
   IDs without exposing raw USB serial numbers or device paths, caps open
-  sessions at 4 and transfers at 4096 bytes / 5000 ms, and cleans up interfaces,
-  connections, and receivers on close, detach, pause, stop, and disposal. See
+  sessions at 4 and transfers at 4096 bytes / 5000 ms. Opening requires a
+  current foreground action and uses a protected, request-specific permission
+  callback. Pause closes established sessions and defers newly granted opens
+  until the requesting Activity resumes. See
   [USB and serial accessories](docs/usb-accessories.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

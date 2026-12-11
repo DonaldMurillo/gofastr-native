@@ -59,6 +59,16 @@ public final class Extensions {
         /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
         default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+        /**
+         * Dispatches a generic extension service request. The renderer sets
+         * admittedAction for a current foreground screen action. Override to
+         * require that authorization for operations that prompt or take control
+         * of a device.
+         */
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }

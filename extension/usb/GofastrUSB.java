@@ -26,6 +26,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -49,11 +50,9 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
     )));
 
     private Activity boundActivity;
-    private ExtensionHost boundHost;
     private AndroidTransport transport;
     private USBPolicy policy;
     private Application.ActivityLifecycleCallbacks lifecycle;
-    private int nextPermissionRequestCode = 0x5200;
 
     public GofastrUSB() {}
 
@@ -67,6 +66,11 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
     }
 
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
+        perform(host, request, false, result);
+    }
+
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                                  Consumer<JSONObject> result) throws Exception {
         if (!isHostAvailable(host)) {
             result.accept(statusOutcome("unsupported", "USB host mode is unavailable on this device."));
             return;
@@ -76,6 +80,10 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
             parsed = parseRequest(request);
         } catch (IllegalArgumentException | JSONException error) {
             result.accept(statusOutcome("failed", "The USB request is invalid."));
+            return;
+        }
+        if (USBPolicy.OP_OPEN.equals(parsed.operation) && !admittedAction) {
+            result.accept(statusOutcome("cancelled", "Use the USB open action again."));
             return;
         }
         bindHost(host);
@@ -95,29 +103,32 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
 
     private void bindHost(ExtensionHost host) {
         Activity activity = host.activity();
-        if (boundActivity == activity && policy != null) {
-            boundHost = host;
-            return;
-        }
+        if (boundActivity == activity && policy != null) return;
         disposeBound();
         UsbManager manager = (UsbManager) activity.getSystemService(Context.USB_SERVICE);
+        AndroidTransport ownerTransport = new AndroidTransport(activity, host, manager);
+        USBPolicy owner = new USBPolicy(ownerTransport);
         boundActivity = activity;
-        boundHost = host;
-        transport = new AndroidTransport(activity, host, manager);
-        policy = new USBPolicy(transport);
+        transport = ownerTransport;
+        policy = owner;
         lifecycle = new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityPaused(Activity current) {
-                if (current == boundActivity && policy != null) policy.onPause();
+                if (owns(current)) owner.onPause();
             }
             @Override public void onActivityStopped(Activity current) {
-                if (current == boundActivity && policy != null) policy.onStop();
+                if (owns(current)) owner.onStop();
             }
             @Override public void onActivityDestroyed(Activity current) {
-                if (current == boundActivity) disposeBound();
+                if (owns(current)) disposeBound();
+            }
+            @Override public void onActivityResumed(Activity current) {
+                if (owns(current)) owner.onResume();
+            }
+            private boolean owns(Activity current) {
+                return current == activity && transport == ownerTransport;
             }
             @Override public void onActivityCreated(Activity current, Bundle state) {}
             @Override public void onActivityStarted(Activity current) {}
-            @Override public void onActivityResumed(Activity current) {}
             @Override public void onActivitySaveInstanceState(Activity current, Bundle state) {}
         };
         Application app = activity.getApplication();
@@ -132,7 +143,6 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
         USBPolicy activePolicy = policy;
         AndroidTransport activeTransport = transport;
         boundActivity = null;
-        boundHost = null;
         lifecycle = null;
         policy = null;
         transport = null;
@@ -156,6 +166,7 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
         private final UsbManager manager;
         private BroadcastReceiver detachReceiver;
         private BroadcastReceiver permissionReceiver;
+        private PendingIntent permissionCallback;
 
         AndroidTransport(Activity activity, ExtensionHost host, UsbManager manager) {
             this.activity = activity;
@@ -207,63 +218,87 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
                 return;
             }
             cancelPermissionRequest();
-            String action = activity.getPackageName() + PERMISSION_ACTION_SUFFIX;
+            String pkg = activity.getPackageName();
+            String permission = pkg + PERMISSION_ACTION_SUFFIX;
+            String action = permission + "." + UUID.randomUUID();
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
-                    if (intent == null || !action.equals(intent.getAction())) return;
+                    if (permissionReceiver != this || transport != AndroidTransport.this
+                            || intent == null || !action.equals(intent.getAction())) return;
                     UsbDevice target = extractUsbDevice(intent);
-                    if (target != null && !systemKey.equals(target.getDeviceName())) return;
-                    unregisterPermissionReceiver(this);
-                    UsbDevice current = findDevice(systemKey);
-                    boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        && current != null
-                        && manager.hasPermission(current);
+                    if (target == null || !target.equals(device)) return;
+                    cancelPermissionRequest();
+                    boolean granted = false;
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                        try {
+                            UsbDevice current = findDevice(systemKey);
+                            granted = device.equals(current) && manager.hasPermission(current);
+                        } catch (RuntimeException ignored) {
+                            // A grant must still be verifiable through the USB manager.
+                        }
+                    }
                     callback.accept(granted);
                 }
             };
-            registerNotExported(activity, receiver, new IntentFilter(action));
-            permissionReceiver = receiver;
 
-            Intent permissionIntent = new Intent(action);
-            permissionIntent.setPackage(activity.getPackageName());
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            Intent permissionIntent = new Intent(action).setPackage(pkg);
+            int flags = PendingIntent.FLAG_ONE_SHOT;
             if (Build.VERSION.SDK_INT >= 31) {
                 flags |= PendingIntent.FLAG_MUTABLE;
             }
-            int requestCode = nextPermissionRequestCode++;
-            if (nextPermissionRequestCode > 0x7FFF) {
-                nextPermissionRequestCode = 0x5200;
-            }
-            PendingIntent pending = PendingIntent.getBroadcast(activity, requestCode, permissionIntent, flags);
+            permissionCallback = PendingIntent.getBroadcast(activity, 0, permissionIntent, flags);
+            permissionReceiver = receiver;
             try {
-                manager.requestPermission(device, pending);
+                IntentFilter filter = new IntentFilter(action);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                } else {
+                    if (activity.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                        throw new SecurityException("USB permission callback requires a signature permission");
+                    }
+                    activity.registerReceiver(receiver, filter, permission, null);
+                }
+                manager.requestPermission(device, permissionCallback);
             } catch (RuntimeException error) {
-                unregisterPermissionReceiver(receiver);
+                cancelPermissionRequest();
                 throw error;
             }
         }
 
         @Override public void cancelPermissionRequest() {
-            unregisterPermissionReceiver(permissionReceiver);
+            BroadcastReceiver receiver = permissionReceiver;
+            PendingIntent pending = permissionCallback;
+            permissionReceiver = null;
+            permissionCallback = null;
+            if (pending != null) pending.cancel();
+            unregisterReceiver(receiver);
         }
 
         @Override public void setDetachMonitoring(boolean active) {
             if (active) {
                 if (detachReceiver != null) return;
+                USBPolicy owner = policy;
                 BroadcastReceiver receiver = new BroadcastReceiver() {
                     @Override public void onReceive(Context context, Intent intent) {
-                        if (intent == null || !UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) return;
+                        if (detachReceiver != this || intent == null
+                                || !UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) return;
                         UsbDevice detached = extractUsbDevice(intent);
-                        if (detached != null && policy != null) {
+                        if (detached != null) {
                             String key = detached.getDeviceName();
                             host.post(() -> {
-                                if (policy != null) policy.onDeviceDetached(key);
+                                if (transport == AndroidTransport.this) owner.onDeviceDetached(key);
                             });
                         }
                     }
                 };
+                IntentFilter filter = new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                } else {
+                    // Android protects the system detach broadcast from third-party senders.
+                    activity.registerReceiver(receiver, filter);
+                }
                 detachReceiver = receiver;
-                registerNotExported(activity, receiver, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
             } else {
                 unregisterDetachReceiver();
             }
@@ -300,11 +335,14 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
             if (connection == null) {
                 throw new IOException("Unable to open USB device connection");
             }
-            if (!connection.claimInterface(usbInterface, true)) {
-                connection.close();
-                throw new IOException("Unable to claim USB interface");
+            boolean claimed = false;
+            try {
+                claimed = connection.claimInterface(usbInterface, true);
+                if (!claimed) throw new IOException("Unable to claim USB interface");
+                return new AndroidConnectionHandle(connection, usbInterface, bulkIn, bulkOut, info);
+            } finally {
+                if (!claimed) connection.close();
             }
-            return new AndroidConnectionHandle(connection, usbInterface, bulkIn, bulkOut, info);
         }
 
         @Override public void runBackground(Runnable work) {
@@ -324,7 +362,7 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
         }
 
         void cleanupReceivers() {
-            unregisterPermissionReceiver(permissionReceiver);
+            cancelPermissionRequest();
             unregisterDetachReceiver();
         }
 
@@ -333,11 +371,8 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
             return devices == null ? null : devices.get(systemKey);
         }
 
-        private void unregisterPermissionReceiver(BroadcastReceiver receiver) {
+        private void unregisterReceiver(BroadcastReceiver receiver) {
             if (receiver == null) return;
-            if (permissionReceiver == receiver) {
-                permissionReceiver = null;
-            }
             try {
                 activity.unregisterReceiver(receiver);
             } catch (IllegalArgumentException ignored) {
@@ -347,13 +382,8 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
 
         private void unregisterDetachReceiver() {
             BroadcastReceiver receiver = detachReceiver;
-            if (receiver == null) return;
             detachReceiver = null;
-            try {
-                activity.unregisterReceiver(receiver);
-            } catch (IllegalArgumentException ignored) {
-                // Already unregistered.
-            }
+            unregisterReceiver(receiver);
         }
     }
 
@@ -407,20 +437,13 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
         }
     }
 
-    private static void registerNotExported(Context context, BroadcastReceiver receiver, IntentFilter filter) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            context.registerReceiver(receiver, filter);
-        }
-    }
-
     @SuppressWarnings("deprecation")
     private static UsbDevice extractUsbDevice(Intent intent) {
         if (Build.VERSION.SDK_INT >= 33) {
             return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
         }
-        return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+        Object device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+        return device instanceof UsbDevice ? (UsbDevice) device : null;
     }
 
     private static USBPolicy.Request parseRequest(JSONObject json) throws JSONException {

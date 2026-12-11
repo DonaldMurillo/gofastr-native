@@ -14,9 +14,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import javax.crypto.spec.SecretKeySpec;
 
-/** Controlled JVM harness exercising unmodified USBPolicy.java against fake USB devices. */
+/** Exercises USB policy with controlled USB devices and worker scheduling. */
 public final class USBPolicyTest {
     public static void main(String[] args) {
+        if (args.length > 0) {
+            switch (args[0]) {
+                case "pauseClosesSessions": testPauseClosesSessionsDuringPermission(); return;
+                case "grantWaitsForResume": testGrantWaitsForResume(); return;
+                case "cancelledWorker": testCancelledWorkerSkipsDevice(); return;
+                default: throw new AssertionError(args[0]);
+            }
+        }
         testUnavailable();
         testDiscoveryFiltersSanitizationAndOpaqueIDs();
         testOpenWriteReadCloseLifecycle();
@@ -72,7 +80,9 @@ public final class USBPolicyTest {
         boolean detachMonitoring;
         int detachToggleCount;
         boolean deferBackground;
+        boolean deferMain;
         final List<Runnable> pendingBackground = new ArrayList<>();
+        final List<Runnable> pendingMain = new ArrayList<>();
         Consumer<Boolean> pendingPermissionCallback;
         Runnable scheduledTimeout;
         long lastTimeoutDelay;
@@ -92,6 +102,10 @@ public final class USBPolicyTest {
                 Runnable r = pendingBackground.remove(0);
                 r.run();
             }
+        }
+
+        void runAllMain() {
+            while (!pendingMain.isEmpty()) pendingMain.remove(0).run();
         }
 
         @Override public boolean isAvailable() { return available; }
@@ -139,7 +153,8 @@ public final class USBPolicyTest {
         }
 
         @Override public void runMain(Runnable work) {
-            work.run();
+            if (deferMain) pendingMain.add(work);
+            else work.run();
         }
 
         @Override public void scheduleTimeout(Runnable work, long delayMillis) {
@@ -252,6 +267,8 @@ public final class USBPolicyTest {
         Consumer<Boolean> permCb = transport.pendingPermissionCallback;
         transport.pendingPermissionCallback = null;
         permCb.accept(true);
+        check(openOutcomes.isEmpty() && transport.openedConnections.isEmpty(), "grant must wait for resume");
+        policy.onResume();
 
         check(openOutcomes.size() == 1 && "completed".equals(openOutcomes.get(0).status), "open did not complete");
         String sessionID = openOutcomes.get(0).sessionID;
@@ -401,24 +418,27 @@ public final class USBPolicyTest {
         check(policy.openSessionCount() == 0, "onPause must close open sessions");
         check(conn1.closeCalls.get() == 1, "onPause must close connection handle");
         check(!transport.detachMonitoring, "onPause must disable detach monitoring");
+        policy.onResume();
 
-        // Start a deferred openConnection, then call onStop() before background open finishes.
+        // Let the worker open a handle, then stop before the result is delivered.
         FakeConnection conn2 = new FakeConnection(64, 64);
         transport.nextConnections.put("/dev/bus/usb/005/001", conn2);
-        transport.deferBackground = true;
+        transport.deferMain = true;
         List<USBPolicy.Outcome> openOutcomes = new ArrayList<>();
         policy.perform(USBPolicy.Request.open(deviceID, 0, 1000), openOutcomes::add);
+        check(transport.openedConnections.contains(conn2) && openOutcomes.isEmpty(), "expected an undelivered handle");
         policy.onStop();
         check(openOutcomes.size() == 1 && "cancelled".equals(openOutcomes.get(0).status), "onStop must cancel in-flight open");
 
-        // Now background openConnection completes late -> handle must be closed immediately, no double callback!
-        transport.runAllBackground();
+        // A late result must close the handle and leave the open settled.
+        transport.runAllMain();
         check(conn2.closeCalls.get() == 1, "late openConnection handle leaked instead of closing");
         check(openOutcomes.size() == 1, "late openConnection double-settled");
         check(policy.openSessionCount() == 0, "late openConnection must not add session");
 
         // Dispose cancels pending permission and rejects future requests.
-        transport.deferBackground = false;
+        transport.deferMain = false;
+        policy.onResume();
         transport.permissions.remove("/dev/bus/usb/005/001");
         List<USBPolicy.Outcome> permOpen = new ArrayList<>();
         policy.perform(USBPolicy.Request.open(deviceID, 0, 1000), permOpen::add);
@@ -468,6 +488,64 @@ public final class USBPolicyTest {
         expectThrows(() -> USBPolicy.Request.read("usbs-0123456789abcdef0123456789abcdef", 4097, 1000));
         expectThrows(() -> USBPolicy.Request.read("usbs-0123456789abcdef0123456789abcdef", 16, 5001));
         expectThrows(() -> USBPolicy.Request.close("usb-0123456789abcdef0123456789abcdef"));
+    }
+
+    private static void testPauseClosesSessionsDuringPermission() {
+        FakeTransport transport = new FakeTransport();
+        transport.attach("ready", 1, 1, 0, 1, true, "Ready");
+        transport.attach("waiting", 1, 2, 0, 1, false, "Waiting");
+        USBPolicy policy = new USBPolicy(transport);
+        List<USBPolicy.DeviceSummary> devices = performOnce(policy, USBPolicy.Request.discover(
+            Collections.singletonList(new USBPolicy.Filter(1, 0, 0))
+        )).devices;
+        String session = performOnce(policy, USBPolicy.Request.open(devices.get(0).id, 0, 1000)).sessionID;
+        transport.deferBackground = true;
+        List<USBPolicy.Outcome> read = new ArrayList<>();
+        policy.perform(USBPolicy.Request.read(session, 1, 1000), read::add);
+        List<USBPolicy.Outcome> open = new ArrayList<>();
+        policy.perform(USBPolicy.Request.open(devices.get(1).id, 0, 1000), open::add);
+        policy.onPause();
+        check(policy.openSessionCount() == 0 && transport.openedConnections.get(0).closeCalls.get() == 1,
+            "pause kept an established session open during a permission prompt");
+        check(read.size() == 1 && "cancelled".equals(read.get(0).status), "pause did not settle the transfer");
+        check(open.isEmpty() && transport.pendingPermissionCallback != null && transport.detachMonitoring,
+            "pause cancelled the pending permission request");
+        transport.runAllBackground();
+        check(read.size() == 1, "worker resettled a cancelled transfer");
+    }
+
+    private static void testGrantWaitsForResume() {
+        FakeTransport transport = new FakeTransport();
+        transport.attach("waiting", 1, 1, 0, 1, false, "Waiting");
+        USBPolicy policy = new USBPolicy(transport);
+        String id = performOnce(policy, USBPolicy.Request.discover(
+            Collections.singletonList(new USBPolicy.Filter(1, 0, 0))
+        )).devices.get(0).id;
+        List<USBPolicy.Outcome> open = new ArrayList<>();
+        policy.perform(USBPolicy.Request.open(id, 0, 1000), open::add);
+        policy.onPause();
+        transport.permissions.add("waiting");
+        transport.pendingPermissionCallback.accept(true);
+        check(open.isEmpty() && transport.openedConnections.isEmpty(), "grant opened the device while paused");
+        policy.onStop();
+        check(open.size() == 1 && "cancelled".equals(open.get(0).status), "stop did not settle the deferred open");
+        check(transport.openedConnections.isEmpty(), "stopped policy opened the device");
+    }
+
+    private static void testCancelledWorkerSkipsDevice() {
+        FakeTransport transport = new FakeTransport();
+        transport.attach("ready", 1, 1, 0, 1, true, "Ready");
+        USBPolicy policy = new USBPolicy(transport);
+        String id = performOnce(policy, USBPolicy.Request.discover(
+            Collections.singletonList(new USBPolicy.Filter(1, 0, 0))
+        )).devices.get(0).id;
+        transport.deferBackground = true;
+        List<USBPolicy.Outcome> open = new ArrayList<>();
+        policy.perform(USBPolicy.Request.open(id, 0, 1000), open::add);
+        policy.onPause();
+        transport.runAllBackground();
+        check(transport.openedConnections.isEmpty(), "cancelled worker touched the USB device");
+        check(open.size() == 1 && "cancelled".equals(open.get(0).status), "open did not settle once on pause");
     }
 
     private static void expectThrows(Runnable r) {

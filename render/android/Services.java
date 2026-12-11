@@ -302,7 +302,7 @@ public final class Services {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
                 if(!(factory instanceof Extensions.ServiceFactory) || !"available".equals(factory.capabilities(host).get(name))){finish(outcome("unsupported","This service is not compiled into this app."));return;}
-                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),taskCallback(value->{
+                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),admittedAction && foreground,taskCallback(value->{
                     String status=value==null?"failed":value.optString("status","failed");JSONObject settled=JSON.object("status",status);
                     String message=plainMessage(value==null?"":value.optString("message",""));if(!message.isEmpty())GofastrActivity.put(settled,"message",message);
                     JSONObject result=value==null?null:value.optJSONObject("result");
