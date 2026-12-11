@@ -193,7 +193,7 @@ func checkFileWiring(in dir: URL) throws {
         }
         answer = callback
     }
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     func toolbarAction(_ label: String) -> NSToolbarItem? {
@@ -293,7 +293,7 @@ func checkFileTransferBlocksNavigation(in dir: URL) {
     })
     var answer: MacFilePanel.Selection?
     let panel = MacFilePanel { _, _, callback in answer = callback }
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Transfer fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer {

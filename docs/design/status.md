@@ -1447,8 +1447,20 @@ its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
 Quick Look and playback remain unavailable. Image clipboard,
 drag and drop, application-defined menus and key equivalents,
-multiple windows, and a menu-bar item remain under
+and multiple windows remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
+
+AppKit registers a native menu-bar item (`NSStatusItem`) named for the app
+with **Show**, the active front pane's Go screen actions (`NotificationAreaMenu`
+when declared, otherwise `Screen.Actions` with primary actions first, honoring
+`disabled` and capped at 32 entries), and **Close**. Screen actions disable and
+refuse dispatch while busy or while a sheet or modal alert owns the window,
+re-validate screen route, pane identity and eligibility before activation and
+dispatch, and read live form control values before dispatch so unsaved edits
+are preserved. **Show** restores miniaturized or hidden windows and focuses the
+active sheet or modal window. **Close** routes through the window's normal
+close flow so unsaved-draft leave prompts are honored, and the status item is
+removed on window close, stop and teardown.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
@@ -1585,6 +1597,20 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+The menu-bar status item executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK using an injected `MacStatusBarHost` so automated
+runs do not touch the live macOS menu bar. It checked title, tooltip and
+accessibility-label setup, blank/control-character rejection, clean removal on
+stop, window close and `deinit`, menu synchronization across navigation and
+screen replacement, `NotificationAreaMenu` and `Screen.Actions` projection
+(primary ordering, `disabled`, invalid labels and the 32-entry cap), window
+restore and active-sheet focus, live form-control draft preservation on
+dispatch, busy, sheet and modal-alert gating, stale-click rejection across
+route changes and transient busy states while a menu is open, and **Close**
+routing through main-window and sheet unsaved-draft leave prompts.
+NOT RUN for the menu-bar item: interactive macOS menu-bar UI runs against the
+live system status bar, VoiceOver checks, and Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

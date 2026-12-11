@@ -319,6 +319,29 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
     }
 
+    /// Reads the live values currently held by each form control, including
+    /// any active field editor text that has not yet ended editing.
+    func currentValues() -> [String: String] {
+        var values: [String: String] = [:]
+        for field in spec.fields {
+            switch controls[field.key] {
+            case let input as NSTextField:
+                values[field.key] = input.currentEditor()?.string ?? input.stringValue
+            case let view as NSTextView:
+                values[field.key] = view.string
+            case let control as NSSwitch:
+                values[field.key] = control.state == .on ? "true" : "false"
+            case let popup as NSPopUpButton:
+                values[field.key] = (popup.selectedItem?.representedObject as? String) ?? ""
+            case let date as MacDateField:
+                values[field.key] = date.value
+            default:
+                break
+            }
+        }
+        return values
+    }
+
     /// Shows values Go settled on. A control being typed in keeps its text.
     func setValues(_ values: [String: String]) {
         let editing = window?.firstResponder

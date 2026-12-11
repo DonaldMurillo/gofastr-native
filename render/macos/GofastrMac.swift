@@ -167,6 +167,7 @@ struct MacScreen: Decodable {
     let tabs: [MacTab]?
     let activeTab: String?
     let values: [String: String]?
+    let notificationAreaMenu: [MacMenuEntry]?
     var filePreview: MacFilePreview?
     var images: [MacImagePreview]?
     var attachments: [MacAttachment]?
@@ -189,11 +190,12 @@ struct MacTab: Decodable, Equatable {
     let icon: String?
 }
 
-struct MacAction: Decodable {
+struct MacAction: Decodable, Equatable {
     let id: String
     let label: String
     let icon: String?
     let primary: Bool?
+    let disabled: Bool?
 }
 
 struct MacList: Decodable {
@@ -563,7 +565,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let filePanel: MacFilePanel
     private let services: MacDesktopServices
     private let share: MacShare
+    private let statusItem: MacStatusItemController
     private let isForeground: (NSWindow) -> Bool
+    private let terminate: () -> Void
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
     private var window: NSWindow!
     private let split = NSSplitViewController()
@@ -583,7 +587,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
     private var sheet: MacSheetController? { sheets.last?.controller }
     private var sheetWindow: NSWindow? { sheets.last?.window }
-    private var mediaOpening = false
+    private var mediaOpening = false {
+        didSet { syncStatusItem() }
+    }
     private var previewActive: Bool { mediaOpening || sheets.last?.origin != nil }
     /// The count shown in the detail column while several rows are selected.
     private var selectionShown = 0
@@ -593,12 +599,18 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// runs, after the finished one's own follow-up has started.
     private var busy = false {
         didSet {
+            syncStatusItem()
             if oldValue && !busy { DispatchQueue.main.async { self.runWaiting() } }
         }
     }
-    private var waiting: (() -> Void)?
-    private var closing = false
+    private var waiting: (() -> Void)? {
+        didSet { syncStatusItem() }
+    }
+    private var closing = false {
+        didSet { syncStatusItem() }
+    }
     private var windowClosed = false
+    private var modalAlertCount = 0
     private var dataDirectory = ""
     private var retiredSheets: [MacSession] = []
     private var serviceRetry: (session: MacSession, settle: () -> Void)?
@@ -608,13 +620,30 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
-         share: MacShare = MacShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
+         share: MacShare = MacShare(), statusBarHost: MacStatusBarHost = MacSystemStatusBarHost(),
+         isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow },
+         terminate: @escaping () -> Void = { NSApp.terminate(nil) }) {
         self.backend = backend
         self.filePanel = filePanel
         self.services = services
         self.share = share
+        self.statusItem = MacStatusItemController(host: statusBarHost)
         self.isForeground = isForeground
+        self.terminate = terminate
         super.init()
+        statusItem.currentState = { [weak self] in self?.statusItemState() ?? .unavailable }
+        statusItem.onShow = { [weak self] in self?.showWindowFromStatusItem() }
+        statusItem.onAction = { [weak self] token in self?.performStatusItemAction(token) }
+        statusItem.onClose = { [weak self] in self?.closeWindowFromStatusItem() }
+    }
+
+    deinit {
+        let controller = statusItem
+        if Thread.isMainThread {
+            controller.uninstall()
+        } else {
+            DispatchQueue.main.async { controller.uninstall() }
+        }
     }
 
     /// Opens the window and starts the backend with its data in directory.
@@ -668,6 +697,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         detail.placeholder("No Selection")
         installGoMenu()
         window.makeKeyAndOrderFront(nil)
+        statusItem.install(appName: title)
 
         busy = true
         queue.async { [backend] in
@@ -688,7 +718,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
-        if Thread.isMainThread { cancelWindowShare() }
+        if Thread.isMainThread {
+            cancelWindowShare()
+            statusItem.uninstall()
+        } else {
+            DispatchQueue.main.sync {
+                self.cancelWindowShare()
+                self.statusItem.uninstall()
+            }
+        }
         queue.sync { try? backend.stop() }
     }
 
@@ -804,7 +842,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Runs the request kept while busy, once nothing else is running.
     private func runWaiting() {
         guard !busy else { return }
-        if windowClosed { NSApp.terminate(nil); return }
+        if windowClosed {
+            statusItem.uninstall()
+            terminate()
+            return
+        }
         for session in retiredSheets { close(session) }
         retiredSheets.removeAll()
         guard let next = waiting else { return }
@@ -851,6 +893,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             showSelectionCount()
         }
         refreshToolbar()
+        syncStatusItem()
     }
 
     /// While several rows are selected the detail column counts them.
@@ -883,6 +926,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             content.select(route: first.screen.route)
         }
         refreshToolbar()
+        syncStatusItem()
     }
 
     private func openTab(_ tab: MacTab) {
@@ -1041,6 +1085,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
         sheets.append(MacSheetLayer(controller: controller, window: sheetWindow, session: session, origin: origin))
         showSheet()
+        syncStatusItem()
         owner.beginSheet(sheetWindow) { [weak self, weak owner, weak sheetWindow] _ in
             if let sheetWindow { self?.sheetEnded(sheetWindow) }
             guard let owner, self?.alertWindow === owner, owner.attachedSheet == nil else { return }
@@ -1053,6 +1098,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         sheet.pane.show(top)
         sheet.configure(top, canGoBack: sheetStack.count > 1, isPreview: sheets.last?.origin != nil)
         sheetWindow?.title = top.screen.title
+        syncStatusItem()
     }
 
     private func pushSheet(_ row: MacRow) {
@@ -1091,6 +1137,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         for session in layer.stack { close(session) }
         layer.window.sheetParent?.endSheet(layer.window)
         if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
+        syncStatusItem()
     }
 
     private func sheetEnded(_ window: NSWindow) {
@@ -1107,6 +1154,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             serviceRetry = nil
             busy = false
         }
+        syncStatusItem()
         runWaiting()
     }
 
@@ -1304,7 +1352,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         choices.append("")
         alert.addButton(withTitle: words.discard).hasDestructiveAction = true
         choices.append("discard")
+        modalAlertCount += 1
+        syncStatusItem()
         alert.beginSheetModal(for: alertWindow) { answer in
+            self.modalAlertCount = max(0, self.modalAlertCount - 1)
+            self.syncStatusItem()
+            DispatchQueue.main.async { self.syncStatusItem() }
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index] : ""
             if choice.isEmpty { return cancelled() }
@@ -1394,6 +1447,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     session.changed = session.values != editor.values
                     self.pane(session)?.showStatus(session)
                 }
+                self.syncStatusItem()
                 self.command(["kind": "close", "instance": previous]) { _ in }
                 next()
             }
@@ -1488,7 +1542,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             if let editor = reply.editor { session.editor = editor }
             if let error = reply.error { return self.report(error, in: session, column: column) }
             guard let response = reply.response else { return }
-            if let saved = response.saved { session.screen.route = saved.route }
+            if let saved = response.saved {
+                session.screen.route = saved.route
+                self.syncStatusItem()
+            }
             if let editor = reply.editor, session.isForm {
                 session.changed = false
                 // A clean editor shows the values Go saved, which may be
@@ -1700,7 +1757,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             stack.frame.size = stack.fittingSize
             alert.accessoryView = stack
         }
+        modalAlertCount += 1
+        syncStatusItem()
         alert.beginSheetModal(for: alertWindow) { answer in
+            self.modalAlertCount = max(0, self.modalAlertCount - 1)
+            self.syncStatusItem()
+            DispatchQueue.main.async { self.syncStatusItem() }
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index].id : ""
             let selected = boxes.filter { $0.button.state == .on }.map(\.id)
@@ -1826,7 +1888,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 refreshMedia(session)
             } else if let screen = response.screen {
                 session.screen = screen
-                if target == .content { showContent(session) } else if detailStack.last === session { detail.show(session) }
+                if target == .content {
+                    showContent(session)
+                } else if detailStack.last === session {
+                    detail.show(session)
+                    refreshToolbar()
+                    syncStatusItem()
+                }
             }
             if target == .detail { reloadContent() }
         }
@@ -1858,7 +1926,17 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Finish"
         alert.informativeText = error.localizedDescription
-        if window != nil, alertWindow.attachedSheet == nil { alert.beginSheetModal(for: alertWindow) } else { alert.runModal() }
+        if window != nil, alertWindow.attachedSheet == nil {
+            modalAlertCount += 1
+            syncStatusItem()
+            alert.beginSheetModal(for: alertWindow) { _ in
+                self.modalAlertCount = max(0, self.modalAlertCount - 1)
+                self.syncStatusItem()
+                DispatchQueue.main.async { self.syncStatusItem() }
+            }
+        } else {
+            alert.runModal()
+        }
     }
 
     // MARK: Toolbar
@@ -2068,13 +2146,114 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers() }
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [] }
 
+    // MARK: Status Item
+
+    private var hasModalPresentation: Bool {
+        guard let window else { return false }
+        let owner = sheetWindow ?? window
+        return modalAlertCount > 0 || owner.attachedSheet != nil || NSApp.modalWindow != nil
+    }
+
+    private var canCloseWindow: Bool {
+        window != nil && !windowClosed && !closing && !busy && !previewActive && !hasModalPresentation
+    }
+
+    private var canDispatchStatusItemActions: Bool {
+        window != nil && !windowClosed && !closing && !busy && waiting == nil &&
+            sheets.isEmpty && !previewActive && !hasModalPresentation
+    }
+
+    private func activeStatusItemTarget() -> (column: MacColumn, session: MacSession)? {
+        if let top = detailStack.last { return (.detail, top) }
+        if let list = contentSession { return (.content, list) }
+        return nil
+    }
+
+    private func statusItemState() -> MacStatusItemState {
+        let available = window != nil && !windowClosed && !closing
+        let target = activeStatusItemTarget()
+        let pane = target.map {
+            MacStatusItemPane(column: $0.column, instance: $0.session.instance, route: $0.session.screen.route)
+        }
+        let actions = target.map { macStatusItemActions(for: $0.session.screen) } ?? []
+        return MacStatusItemState(
+            windowAvailable: available,
+            canDispatchScreenActions: canDispatchStatusItemActions && pane != nil,
+            canClose: canCloseWindow,
+            activePane: pane,
+            actions: actions
+        )
+    }
+
+    private func syncStatusItem() {
+        statusItem.sync()
+    }
+
+    private func syncLiveFormValues(in column: MacColumn) {
+        guard let session = session(column), session.isForm,
+              let live = pane(session)?.currentFormValues() else { return }
+        var updated = false
+        for (key, value) in live where session.values[key] != value {
+            session.values[key] = value
+            updated = true
+        }
+        if updated {
+            session.revision += 1
+            session.changed = true
+            session.checkpoint?.cancel()
+            session.checkpoint = nil
+            pane(session)?.showStatus(session)
+        }
+    }
+
+    private func activateWindowForStatusItem() {
+        guard let window, !windowClosed else { return }
+        let target = NSApp.modalWindow ?? alertWindow.attachedSheet ?? sheetWindow ?? window
+        macActivateStatusWindow(main: window, front: target, host: statusItem.host)
+    }
+
+    private func showWindowFromStatusItem() {
+        guard window != nil, !windowClosed, !closing else { return }
+        activateWindowForStatusItem()
+    }
+
+    private func performStatusItemAction(_ token: MacStatusItemActionToken) {
+        guard statusItem.isActionStillEligible(token), let window, !windowClosed else { return }
+        // Read live form control values before restoring or activating so
+        // unsaved edits in active controls are never lost.
+        syncLiveFormValues(in: token.pane.column)
+        guard statusItem.isActionStillEligible(token) else { return }
+        activateWindowForStatusItem()
+        guard !windowClosed, !window.isMiniaturized, window.isVisible,
+              statusItem.isActionStillEligible(token) else { return }
+        perform(token.actionID, extra: [:], from: token.pane.column)
+    }
+
+    private func closeWindowFromStatusItem() {
+        guard let window, !windowClosed, !closing else { return }
+        syncLiveFormValues(in: .sheet)
+        syncLiveFormValues(in: .detail)
+        syncLiveFormValues(in: .content)
+        activateWindowForStatusItem()
+        guard canCloseWindow else { return }
+        if sheets.isEmpty {
+            window.performClose(nil)
+        } else if windowShouldClose(window) {
+            closing = true
+            while !sheets.isEmpty { endSheet() }
+            setDetail([])
+            window.close()
+        }
+    }
+
     // MARK: Window
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !busy, !previewActive else { return false }
+        guard !busy, !previewActive, modalAlertCount == 0, alertWindow.attachedSheet == nil else { return false }
         guard !closing, anyDirty else { return true }
         leaveAll {
             self.closing = true
+            while !self.sheets.isEmpty { self.endSheet() }
             self.setDetail([])
             self.window.close()
         }
@@ -2084,17 +2263,22 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     public func windowWillClose(_ notification: Notification) {
         windowClosed = true
         waiting = nil
+        statusItem.uninstall()
         filePanel.ownerLost(window)
         cancelWindowShare()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
         }
-        if !busy { NSApp.terminate(nil) }
+        if !busy { terminate() }
     }
 
     public func windowDidMiniaturize(_ notification: Notification) {
         cancelWindowShare()
+    }
+
+    public func windowDidEndSheet(_ notification: Notification) {
+        syncStatusItem()
     }
 
     private func cancelWindowShare() {
