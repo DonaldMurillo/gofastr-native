@@ -266,11 +266,14 @@
       revision: state.revision, values: currentValues(state, kind === 'action'), ...extra }, options);
   };
 
+  const markUncertain = (root, state) => {
+    state.uncertain = true;
+    components.remaskSecureFields(root, true);
+  };
+
   const observe = (root, state, reply) => {
-    if (reply.error?.code === 'unknown' || reply.editor?.unknown) {
-      state.uncertain = true;
-      components.remaskSecureFields(root, true);
-    } else if (reply.response) state.uncertain = false;
+    if (reply.error?.code === 'unknown' || reply.editor?.unknown) markUncertain(root, state);
+    else if (reply.response) state.uncertain = false;
     if (reply.editor && reply.revision === state.revision) {
       state.editor = reply.editor;
       root.dataset.gfwEditor = JSON.stringify(reply.editor);
@@ -310,6 +313,14 @@
     }
   };
 
+  const screenContentKind = screen => {
+    if (screen?.form) return 'editor';
+    if (screen?.list) return 'list';
+    if (screen?.filePreview) return 'file-preview';
+    if (screen?.text) return 'text';
+    return 'read-only';
+  };
+
   const start = async (root, state) => {
     const hello = await connect(root);
     const reply = await command(root, state, 'open', { route: state.config.route });
@@ -325,8 +336,11 @@
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
-    if (reply.screen && Object.hasOwn(reply.screen, 'progress')) showProgress(root, state, reply.screen.progress || null);
-    if (reply.screen && Object.hasOwn(reply.screen, 'richText')) showRichText(root, state, reply.screen.richText || null);
+    if (reply.screen) {
+      showProgress(root, state, reply.screen.progress || null);
+      showRichText(root, state, reply.screen.richText || null);
+    }
+    state.contentKind = screenContentKind(reply.screen);
     state.hasEditor = !!reply.screen?.form;
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
@@ -442,7 +456,12 @@
           if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
         };
         if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
-        if (reply.error || !reply.screen?.list || reply.screen.form) { discard(); throw new Error(reply.error?.message || 'The collection could not be read.'); }
+        if (reply.error || !reply.screen) { discard(); throw new Error(reply.error?.message || 'The collection could not be read.'); }
+        if (screenContentKind(reply.screen) !== 'list') {
+          discard();
+          navigate(root, state, destination, { replace: true, force: true });
+          return state.dataVersion;
+        }
         const commit = () => {
           if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
           const screen = reply.screen;
@@ -466,13 +485,14 @@
           state.actionRow = '';
           collectionValues(state, screen);
           state.queryPending = '';
-          root.dataset.gfwConfig = JSON.stringify(state.config);
-          state.source = root.dataset.gfwConfig;
           syncSelection(state);
           showImages(root, state, screen.images || []);
           showAttachments(root, state, screen.attachments || []);
           showComponents(root, state, screen.components || []);
-          if (Object.hasOwn(screen, 'progress')) showProgress(root, state, screen.progress || null);
+          showProgress(root, state, screen.progress || null);
+          showRichText(root, state, screen.richText || null);
+          root.dataset.gfwConfig = JSON.stringify(state.config);
+          state.source = root.dataset.gfwConfig;
           if (options.route) {
             runtime?._pushURL?.(screen.route, { replace: options.replace !== false });
             const query = root.querySelector('[data-gfw-search]');
@@ -596,12 +616,17 @@
       if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
     };
     if (!current(state) || !root.isConnected || reply.error || !reply.screen) { discard(); return; }
+    if (screenContentKind(reply.screen) !== state.contentKind) {
+      discard();
+      navigate(root, state, state.config.route, { replace: true, force: true });
+      return;
+    }
     const oldInstance = state.instance;
     state.instance = reply.instance;
     root.dataset.gfwInstance = reply.instance;
     state.revision = reply.revision || 0;
-    if (Object.hasOwn(reply.screen, 'progress')) showProgress(root, state, reply.screen.progress || null);
-    if (Object.hasOwn(reply.screen, 'richText')) showRichText(root, state, reply.screen.richText || null);
+    showProgress(root, state, reply.screen.progress || null);
+    showRichText(root, state, reply.screen.richText || null);
     showImages(root, state, reply.screen.images || []);
     showAttachments(root, state, reply.screen.attachments || []);
     showComponents(root, state, reply.screen.components || []);
@@ -1334,12 +1359,16 @@
 
   const readCompletion = async (root, state, requestId) => {
     state.completionCheckpoint ||= holdCheckpoints(state);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const reply = await command(root, state, 'complete', { requestId });
-      if (!root.isConnected || !current(state) || !(reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error))) return reply;
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const reply = await command(root, state, 'complete', { requestId });
+        if (!root.isConnected || !current(state) || !(reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error))) return reply;
+      }
+      throw new Error('The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.');
+    } catch (error) {
+      markUncertain(root, state);
+      throw error;
     }
-    state.uncertain = true;
-    throw new Error('The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.');
   };
 
   const completeResponse = async (root, state, kind, requestId, extra) => {
@@ -1349,13 +1378,11 @@
       submitted = await command(root, state, kind, { requestId, ...extra });
       writeReply = true;
     } catch (_) {
-      try { submitted = await readCompletion(root, state, requestId); }
-      catch (error) { state.uncertain = true; throw error; }
+      submitted = await readCompletion(root, state, requestId);
     }
     if (submitted.error && !submitted.response) return { ...submitted, writeRejected: writeReply };
     if (kind === 'action' && (!submitted.error || submitted.error.code === 'unknown')) components.remaskSecureFields(root, true);
-    try { return await readCompletion(root, state, requestId); }
-    catch (error) { state.uncertain = true; throw error; }
+    return readCompletion(root, state, requestId);
   };
 
   const refocusOpener = (root, state, opener) => {
@@ -1554,7 +1581,7 @@
         pendingAnnouncement = '';
       } else navigate(root, state, state.config.route, { replace: true, force: true });
     } else if (!result.presentation && !result.files && !result.service) {
-      if (state.hasEditor && state.config.progress) {
+      if (state.hasEditor) {
         try {
           const refreshed = await command(root, state, 'render-media');
           if (current(state) && root.isConnected && !refreshed.error && refreshed.screen) {
