@@ -22,6 +22,11 @@ This repository holds two Go modules, tagged separately:
   See [sectioned lists](docs/design/component-contracts.md#sectioned-lists),
   [list reordering](docs/design/component-contracts.md#list-reordering), and
   [native Android](docs/android.md#renderer-and-services).
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
