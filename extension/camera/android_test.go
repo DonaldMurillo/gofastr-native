@@ -71,6 +71,7 @@ func TestAndroidCameraAdapter(t *testing.T) {
 	for _, scenario := range []string{
 		"pending-success", "pending-error", "stale-success", "stale-device-error", "stale-session-error",
 		"stale-controls", "missing-front", "missing-back", "exact-back", "focus-lock", "fixed-focus",
+		"focus-start-failed", "focus-start-aborted", "focus-start-rejected", "stale-focus-mode", "stale-focus-open",
 		"crop-focus", "zoom-ratio-focus",
 	} {
 		t.Run(scenario, func(t *testing.T) {

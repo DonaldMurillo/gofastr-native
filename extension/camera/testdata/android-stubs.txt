@@ -331,9 +331,15 @@ import java.util.ArrayList;
 import java.util.List;
 public class CameraCaptureSession {
     public boolean closed;
+    public boolean rejectFocusStart;
     public CaptureRequest repeating;
     public final List<CaptureRequest> captures = new ArrayList<>();
     private CaptureCallback repeatingCallback;
+    private int repeatingSequence;
+    private CaptureRequest focusStart;
+    private CaptureCallback focusStartCallback;
+    private int focusStartSequence;
+    private int nextSequence;
     private long frame;
     public abstract static class StateCallback {
         public abstract void onConfigured(CameraCaptureSession session);
@@ -342,27 +348,63 @@ public class CameraCaptureSession {
     public abstract static class CaptureCallback {
         public void onCaptureStarted(CameraCaptureSession session, CaptureRequest request, long timestamp, long frame) {}
         public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {}
+        public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {}
+        public void onCaptureSequenceAborted(CameraCaptureSession session, int sequenceId) {}
     }
     public int capture(CaptureRequest request, CaptureCallback callback, Handler handler) throws CameraAccessException {
         if (closed) throw new IllegalStateException("Session was closed");
+        boolean startsFocus = Integer.valueOf(CaptureRequest.CONTROL_AF_TRIGGER_START)
+                .equals(request.get(CaptureRequest.CONTROL_AF_TRIGGER));
+        if (startsFocus && rejectFocusStart) throw new IllegalArgumentException("AF START rejected");
         captures.add(request);
-        if (callback != null) callback.onCaptureStarted(this, request, 0, ++frame);
-        return captures.size();
+        int sequence = ++nextSequence;
+        if (startsFocus) {
+            focusStart = request;
+            focusStartCallback = callback;
+            focusStartSequence = sequence;
+        }
+        return sequence;
     }
     public int setRepeatingRequest(CaptureRequest request, CaptureCallback callback, Handler handler)
             throws CameraAccessException {
         if (closed) throw new IllegalStateException("Session was closed");
         repeating = request;
         repeatingCallback = callback;
-        return 1;
+        return repeatingSequence = ++nextSequence;
     }
     public void focusResult(int af) {
+        if (focusStartCallback != null) {
+            focusStartCallback.onCaptureStarted(this, focusStart, 0, ++frame);
+            focusStartCallback.onCaptureCompleted(this, focusStart,
+                    new TotalCaptureResult(frame, CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN));
+            focusStartCallback = null;
+        }
         if (repeatingCallback != null)
             repeatingCallback.onCaptureCompleted(this, repeating, new TotalCaptureResult(++frame, af));
+    }
+    public void failFocusStart() {
+        focusStartCallback.onCaptureStarted(this, focusStart, 0, ++frame);
+        focusStartCallback.onCaptureFailed(this, focusStart, new CaptureFailure());
+        focusStartCallback = null;
+    }
+    public void abortFocusStart() {
+        focusStartCallback.onCaptureSequenceAborted(this, focusStartSequence);
+        focusStartCallback = null;
+    }
+    public void failRepeating() {
+        repeatingCallback.onCaptureFailed(this, repeating, new CaptureFailure());
+    }
+    public Runnable repeatingAbort() {
+        CaptureCallback callback = repeatingCallback;
+        int sequence = repeatingSequence;
+        return () -> callback.onCaptureSequenceAborted(this, sequence);
     }
     public void stopRepeating() throws CameraAccessException {}
     public void close() { closed = true; }
 }
+--- android/hardware/camera2/CaptureFailure.java
+package android.hardware.camera2;
+public class CaptureFailure {}
 --- android/hardware/camera2/CaptureRequest.java
 package android.hardware.camera2;
 import android.graphics.Rect;
@@ -399,7 +441,8 @@ package android.hardware.camera2;
 public class CaptureResult {
     public static final class Key<T> {}
     public static final Key<Integer> CONTROL_AF_STATE = new Key<>();
-    public static final int CONTROL_AF_STATE_FOCUSED_LOCKED = 4, CONTROL_AF_STATE_NOT_FOCUSED_LOCKED = 5;
+    public static final int CONTROL_AF_STATE_INACTIVE = 0, CONTROL_AF_STATE_ACTIVE_SCAN = 3,
+            CONTROL_AF_STATE_FOCUSED_LOCKED = 4, CONTROL_AF_STATE_NOT_FOCUSED_LOCKED = 5;
 }
 --- android/hardware/camera2/TotalCaptureResult.java
 package android.hardware.camera2;

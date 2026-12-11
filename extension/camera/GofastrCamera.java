@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
@@ -638,63 +639,91 @@ public final class GofastrCamera implements Extensions.ComponentFactory {
 
             private void applyControlsOnBackground(CameraRun run, CameraControlState.AppliedState applied,
                     boolean triggerAf, long focusVersion) {
+                String focusMode = applied.oneShotFocus() ? applied.focusMode : null;
+                boolean focusChanged = !Objects.equals(focusMode, run.activeFocusMode);
+                boolean start = focusMode != null && (focusChanged || ("point".equals(focusMode) && triggerAf));
+                FocusLockCallback focusLock = start && "locked".equals(focusMode)
+                        ? new FocusLockCallback(run, focusVersion) : null;
+                if (focusChanged || start) run.focusLockCallback = focusLock;
                 try {
                     CaptureRequest.Builder request = buildRequest(run.device, run.surface, applied);
-                    String focusMode = applied.oneShotFocus() ? applied.focusMode : null;
-                    boolean focusChanged = !Objects.equals(focusMode, run.activeFocusMode);
-                    boolean start = focusMode != null && (focusChanged || ("point".equals(focusMode) && triggerAf));
                     if (run.activeFocusRequest != null && (focusChanged || start)) {
-                        run.focusLockCallback = null;
                         run.activeFocusRequest.set(CaptureRequest.CONTROL_AF_TRIGGER,
                                 CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
                         run.session.capture(run.activeFocusRequest.build(), null, handler);
                         run.activeFocusRequest = null;
-                        run.activeFocusMode = null;
                     }
-                    if (start && "locked".equals(focusMode)) {
-                        run.focusLockCallback = watchFocusLock(run, focusVersion);
-                    }
+                    if (focusChanged || start) run.activeFocusMode = null;
                     request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
                     run.session.setRepeatingRequest(request.build(), run.focusLockCallback, handler);
                     if (start) {
                         request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
-                        run.session.capture(request.build(), run.focusLockCallback, handler);
+                        int sequenceId = run.session.capture(request.build(), focusLock, handler);
+                        if (focusLock != null) focusLock.startSequenceId = sequenceId;
                         run.activeFocusMode = focusMode;
                         run.activeFocusRequest = request;
                     }
-                } catch (CameraAccessException | IllegalStateException | IllegalArgumentException ignored) {}
+                } catch (CameraAccessException | IllegalStateException | IllegalArgumentException error) {
+                    if (focusLock != null) {
+                        // A control update in the same focus mode must not retry the failed lock.
+                        run.activeFocusMode = focusMode;
+                        focusLock.report(false);
+                    }
+                }
             }
 
-            private CameraCaptureSession.CaptureCallback watchFocusLock(CameraRun run, long focusVersion) {
-                return new CameraCaptureSession.CaptureCallback() {
-                    private boolean reported;
-                    private long startFrame = Long.MAX_VALUE;
+            private final class FocusLockCallback extends CameraCaptureSession.CaptureCallback {
+                private final CameraRun run;
+                private final long focusVersion;
+                private boolean reported;
+                private long startFrame = Long.MAX_VALUE;
+                private Integer startSequenceId;
 
-                    @Override
-                    public void onCaptureStarted(CameraCaptureSession session, CaptureRequest request,
-                            long timestamp, long frameNumber) {
-                        if (Integer.valueOf(CaptureRequest.CONTROL_AF_TRIGGER_START)
-                                .equals(request.get(CaptureRequest.CONTROL_AF_TRIGGER))) {
-                            startFrame = frameNumber;
+                FocusLockCallback(CameraRun run, long focusVersion) {
+                    this.run = run;
+                    this.focusVersion = focusVersion;
+                }
+
+                @Override
+                public void onCaptureStarted(CameraCaptureSession session, CaptureRequest request,
+                        long timestamp, long frameNumber) {
+                    if (isFocusStart(request)) startFrame = frameNumber;
+                }
+
+                @Override
+                public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
+                        TotalCaptureResult result) {
+                    if (reported || result.getFrameNumber() < startFrame) return;
+                    Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+                    if (af == null || (af != CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                            && af != CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) return;
+                    report(af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
+                }
+
+                @Override
+                public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {
+                    if (isFocusStart(request)) report(false);
+                }
+
+                @Override
+                public void onCaptureSequenceAborted(CameraCaptureSession session, int sequenceId) {
+                    if (startSequenceId != null && startSequenceId == sequenceId) report(false);
+                }
+
+                private boolean isFocusStart(CaptureRequest request) {
+                    return Integer.valueOf(CaptureRequest.CONTROL_AF_TRIGGER_START)
+                            .equals(request.get(CaptureRequest.CONTROL_AF_TRIGGER));
+                }
+
+                private void report(boolean focused) {
+                    if (reported || currentRun != run || run.focusLockCallback != this) return;
+                    reported = true;
+                    host.post(() -> {
+                        if (currentRun == run && run.focusLockVersion == focusVersion && run.focusLockCallback == this) {
+                            state.onFocusLockResult(focused);
                         }
-                    }
-
-                    @Override
-                    public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
-                            TotalCaptureResult result) {
-                        if (reported || result.getFrameNumber() < startFrame || currentRun != run
-                                || run.focusLockCallback != this) return;
-                        Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
-                        if (af == null || (af != CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
-                                && af != CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) return;
-                        reported = true;
-                        host.post(() -> {
-                            if (currentRun == run && run.focusLockVersion == focusVersion && run.focusLockCallback == this) {
-                                state.onFocusLockResult(af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
-                            }
-                        });
-                    }
-                };
+                    });
+                }
             }
 
             private void close(CameraRun run) {
