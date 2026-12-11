@@ -243,98 +243,7 @@ func checkGalleryDecodingAndControls(fixturesPath: String) throws {
     numPane.showErrors([:])
     expect(offsetField!.accessibilityHelp() == "Number from -10.5 to 10.5.", "clearing validation error restores range help")
 
-    // 3. Secure text field control: masked default, reveal/hide toggle preserving text & caret,
-    //    disabled/readOnly, re-masking on window resign & leave, no accessibility leakage.
-    let secureExtJSON = #"{"version":1,"instance":"sec-ext","screen":{"route":"/sec","title":"Secure","form":{"fields":[{"key":"secret","label":"Passphrase","placeholder":"Enter passphrase","kind":"secure-text","value":"","required":true},{"key":"locked","label":"Locked","kind":"secure-text","value":"","disabled":true},{"key":"readonly","label":"Read only","kind":"secure-text","value":"","readOnly":true},{"key":"note","label":"Note","kind":"text","value":"Initial"}]}}}"#
-    let secureExtReply = try decodeReply(secureExtJSON)
-    let secureHostWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
-                                    styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    let secPane = MacPaneController(column: .detail)
-    secureHostWindow.contentViewController = secPane
-    secPane.view.frame = NSRect(x: 0, y: 0, width: 540, height: 420)
-    var secEdits: [(String, String)] = []
-    secPane.onFieldChange = { secEdits.append(($0, $1)) }
-    let secSession = MacSession(instance: "sec-ext", screen: secureExtReply.screen!, editor: nil)
-    // Verify macInitialValues never seeds secure-text keys even from a forged editor payload.
-    let forgedEditor = try JSONDecoder().decode(MacEditor.self, from: Data(#"{"baseline":{"note":"Initial"},"values":{"secret":"leaked-draft","note":"Restored note"},"dirty":true,"pending":false,"unknown":false,"restored":true,"draftStored":true,"canLeave":false}"#.utf8))
-    let forgedInitial = macInitialValues(secureExtReply.screen!.form!, editor: forgedEditor)
-    expect(forgedInitial["secret"] == nil && forgedInitial["note"] == "Restored note", "macInitialValues excludes secure-text from drafts")
-    secPane.show(secSession)
-
-    let secretCtrl = secPane.formView?.control(for: "secret") as? MacSecureTextField
-    let lockedCtrl = secPane.formView?.control(for: "locked") as? MacSecureTextField
-    let roCtrl = secPane.formView?.control(for: "readonly") as? MacSecureTextField
-    expect(secretCtrl != nil && lockedCtrl != nil && roCtrl != nil, "secure text controls mounted")
-    expect(!secretCtrl!.isRevealed && !secretCtrl!.maskedField.isHidden && secretCtrl!.plainField.isHidden, "secure text is masked by default")
-    expect(secretCtrl!.revealButton.accessibilityLabel() == "Show Passphrase" && secretCtrl!.revealButton.toolTip == "Show Passphrase", "show button label")
-    expect(!lockedCtrl!.maskedField.isEnabled && lockedCtrl!.revealButton.isHidden, "disabled secure field is non-interactive")
-    expect(roCtrl!.maskedField.isEnabled && !roCtrl!.maskedField.isEditable && roCtrl!.maskedField.isSelectable && roCtrl!.revealButton.isHidden, "read-only secure field takes focus without editing")
-    lockedCtrl!.setRevealed(true)
-    roCtrl!.setRevealed(true)
-    expect(!lockedCtrl!.isRevealed && !roCtrl!.isRevealed, "disabled and read-only secure fields refuse reveal")
-
-    // Focus, type, disable smart substitutions, toggle Show/Hide preserving text and selection.
-    let secretCanary = "s3cr3t-canary-99"
-    expect(secureHostWindow.makeFirstResponder(secretCtrl!.maskedField), "focus masked secure field")
-    secretCtrl!.maskedField.stringValue = secretCanary
-    secretCtrl!.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: secretCtrl!.maskedField))
-    if let editor = secretCtrl!.maskedField.currentEditor() as? NSTextView {
-        secretCtrl!.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: secretCtrl!.maskedField))
-        expect(!editor.isAutomaticQuoteSubstitutionEnabled && !editor.isAutomaticDashSubstitutionEnabled && !editor.isContinuousSpellCheckingEnabled, "smart quotes/dashes/spelling disabled on secure field")
-        editor.setSelectedRange(NSRange(location: 3, length: 6))
-    }
-    expect(secEdits.last?.0 == "secret" && secEdits.last?.1 == secretCanary, "secure text edit propagated")
-
-    // Check no secret leakage in accessibility properties while masked.
-    func assertNoSecretLeak(_ label: String) {
-        let texts = [
-            secretCtrl!.maskedField.accessibilityLabel(),
-            secretCtrl!.maskedField.accessibilityHelp(),
-            secretCtrl!.plainField.accessibilityLabel(),
-            secretCtrl!.plainField.accessibilityHelp(),
-            secretCtrl!.revealButton.accessibilityLabel(),
-            secretCtrl!.revealButton.toolTip,
-            secretCtrl!.accessibilityValue() as? String,
-        ].compactMap { $0 }
-        for text in texts {
-            expect(!text.contains(secretCanary), "secret leaked into accessibility (" + label + "): " + text)
-        }
-    }
-    assertNoSecretLeak("masked")
-    secPane.showErrors(["secret": "Type the passphrase again."])
-    expect(secretCtrl!.maskedField.accessibilityHelp() == "Type the passphrase again.", "secure validation help set")
-    assertNoSecretLeak("validation-error")
-
-    // Toggle reveal -> plain field shown, masked cleared, selection preserved.
-    let editsBeforeToggle = secEdits.count
-    secretCtrl!.toggleReveal(nil)
-    expect(secretCtrl!.isRevealed && secretCtrl!.maskedField.isHidden && !secretCtrl!.plainField.isHidden, "reveal switches to plain field")
-    expect(secretCtrl!.plainField.stringValue == secretCanary && secretCtrl!.maskedField.stringValue.isEmpty, "reveal preserves text and wipes masked buffer")
-    expect(secretCtrl!.revealButton.accessibilityLabel() == "Hide Passphrase", "hide button label")
-    expect(secEdits.count == editsBeforeToggle, "toggle reveal does not emit spurious edit")
-    if let editor = secretCtrl!.plainField.currentEditor() as? NSTextView {
-        expect(editor.selectedRange() == NSRange(location: 3, length: 6), "reveal preserves selection range")
-    }
-    assertNoSecretLeak("revealed")
-
-    // Re-mask on window resign key.
-    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: secureHostWindow)
-    expect(!secretCtrl!.isRevealed && secretCtrl!.plainField.isHidden && secretCtrl!.plainField.stringValue.isEmpty && secretCtrl!.maskedField.stringValue == secretCanary, "window resign key re-masks and wipes plain buffer")
-
-    // Re-mask on app resign active.
-    secretCtrl!.setRevealed(true)
-    expect(secretCtrl!.isRevealed, "re-revealed before app resign")
-    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
-    expect(!secretCtrl!.isRevealed && secretCtrl!.plainField.stringValue.isEmpty && secretCtrl!.maskedField.stringValue == secretCanary, "app resign active re-masks")
-
-    // Re-mask and clear on screen leave.
-    secretCtrl!.setRevealed(true)
-    expect(secretCtrl!.isRevealed, "re-revealed before leave")
-    secPane.placeholder("Left")
-    expect(!secretCtrl!.isRevealed && secretCtrl!.textValue.isEmpty && secretCtrl!.maskedField.stringValue.isEmpty && secretCtrl!.plainField.stringValue.isEmpty, "leaving screen re-masks and clears secure input")
-    secureHostWindow.close()
-
-    // 4. Slider: min/max/step snapping, clamping, disabled/busy gating, live sync.
+    // 3. Slider: min/max/step snapping, clamping, disabled/busy gating, live sync.
     let gainRange = MacSliderRange(min: -12, max: 12, step: 3)
     expect(macSnapSliderValue(-12.0, range: gainRange) == -12, "snap min")
     expect(macSnapSliderValue(-999.0, range: gainRange) == -12, "clamp below min")
@@ -434,6 +343,174 @@ func checkGalleryDecodingAndControls(fixturesPath: String) throws {
     standaloneWindow.close()
 }
 
+func formControlViews(_ view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap(formControlViews)
+}
+
+func secureFormInput(_ form: MacFormView, key: String) -> NSSecureTextField {
+    let control = form.control(for: key)!
+    return formControlViews(control).compactMap { $0 as? NSSecureTextField }.first!
+}
+
+func editFormInput(_ field: NSTextField, to value: String, in window: NSWindow) {
+    expect(window.makeFirstResponder(field), "focus form field for editing")
+    let editor = field.currentEditor() as! NSTextView
+    editor.string = value
+    editor.didChangeText()
+    expect(field.stringValue.utf8.elementsEqual(value.utf8), "field contains the edited UTF-8 bytes")
+}
+
+func checkSecureFieldEditor() throws {
+    let app = NSApplication.shared
+    let fixture = #"{"version":1,"instance":"secure","screen":{"route":"/secure","title":"Secure","form":{"fields":[{"key":"secret","label":"Passphrase","kind":"secure-text","value":""},{"key":"locked","label":"Locked","kind":"secure-text","value":"","disabled":true},{"key":"readonly","label":"Read only","kind":"secure-text","value":"","readOnly":true},{"key":"note","label":"Note","kind":"text","value":"Initial"}]}}}"#
+    let screen = try decodeReply(fixture).screen!
+    let session = MacSession(instance: "secure", screen: screen, editor: nil)
+    let forgedEditor = try JSONDecoder().decode(MacEditor.self, from: Data(#"{"baseline":{"note":"Initial"},"values":{"secret":"leaked-draft","note":"Restored note"},"dirty":true,"pending":false,"unknown":false,"restored":true,"draftStored":true,"canLeave":false}"#.utf8))
+    let recovered = macInitialValues(screen.form!, editor: forgedEditor)
+    expect(recovered["secret"] == nil && recovered["note"] == "Restored note", "only ordinary text is recovered from a draft")
+
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let pane = MacPaneController(column: .detail)
+    window.contentViewController = pane
+    pane.onFieldChange = { session.setSecureValue($0, $1) }
+    pane.show(session)
+    pane.view.layoutSubtreeIfNeeded()
+
+    let control = pane.formView!.control(for: "secret")!
+    let locked = secureFormInput(pane.formView!, key: "locked")
+    let readOnly = secureFormInput(pane.formView!, key: "readonly")
+    expect(!locked.isEnabled && !locked.isEditable && !locked.isSelectable, "disabled secure field is non-interactive")
+    expect(readOnly.isEnabled && !readOnly.isEditable && readOnly.isSelectable, "read-only secure field can take focus without editing")
+
+    let masked = secureFormInput(pane.formView!, key: "secret")
+    let secret = "sample-passphrase-99"
+    masked.stringValue = secret
+    expect(window.makeFirstResponder(masked), "focus the secure input")
+    let maskedEditor = masked.currentEditor() as! NSTextView
+    maskedEditor.selectAll(nil)
+    maskedEditor.didChangeText()
+    expect(session.snapshotSecureValues().first?.value == secret, "the AppKit editor forwards secure edits")
+    expect(!maskedEditor.isAutomaticQuoteSubstitutionEnabled &&
+           !maskedEditor.isAutomaticDashSubstitutionEnabled &&
+           !maskedEditor.isContinuousSpellCheckingEnabled, "secure editor disables smart quotes, dashes and spelling")
+
+    // Exercise any visible reveal control and inspect the input that is actually active.
+    let buttons = formControlViews(control).compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+    for button in buttons { app.sendAction(button.action!, to: button.target, from: button) }
+    let active = formControlViews(control).compactMap { $0 as? NSTextField }.first { !$0.isHiddenOrHasHiddenAncestor }!
+    expect(window.makeFirstResponder(active), "focus the visible input")
+    let editor = active.currentEditor() as! NSTextView
+    editor.selectAll(nil)
+    pane.showErrors(["secret": "Type the passphrase again."])
+    expect(active.accessibilityLabel() == "Passphrase", "secure input accessibility label")
+    expect(active.accessibilityHelp() == "Type the passphrase again.", "secure input accessibility validation help")
+    let accessibilityText = [active.accessibilityValue(), editor.accessibilityValue(), editor.accessibilitySelectedText()]
+    let leaksSecret = accessibilityText.compactMap { $0 as? String }.contains { $0.contains(secret) }
+    let copy = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+    let cut = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "")
+    let enablesCopy = editor.validateMenuItem(copy)
+    let enablesCut = editor.validateMenuItem(cut)
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let exportsSelection = editor.writeSelection(to: pasteboard, types: [.string])
+    let failures = [
+        leaksSecret ? "accessibility exposes the active password" : nil,
+        enablesCopy ? "active field editor enables Copy" : nil,
+        enablesCut ? "active field editor enables Cut" : nil,
+        exportsSelection || pasteboard.string(forType: .string) != nil ? "active field editor exports its selection" : nil,
+        !(active is NSSecureTextField) || !buttons.isEmpty ? "form offers a plaintext input" : nil,
+    ].compactMap { $0 }
+    expect(failures.isEmpty, failures.joined(separator: ", "))
+
+    let note = pane.formView!.control(for: "note") as! NSTextField
+    expect(window.makeFirstResponder(note) && active.currentEditor() == nil, "focus moves to an ordinary field in the same window")
+    expect(!(active.accessibilityValue() as? String ?? "").contains(secret), "secure input stays masked after blur")
+    pane.placeholder("Left")
+    expect(active.stringValue.isEmpty, "leaving the screen clears the secure control")
+    window.orderOut(nil)
+}
+
+func checkSecureNavigation() throws {
+    _ = NSApplication.shared
+    let log = FileWireLog()
+    let releaseAction = DispatchSemaphore(value: 0)
+    let releaseDestination = DispatchSemaphore(value: 0)
+    let root = #"{"version":1,"instance":"root","screen":{"route":"/","title":"Root","actions":[{"id":"open-form","label":"Open Form","primary":true}],"text":"Open the form."}}"#
+    let form = #"{"version":1,"instance":"form","screen":{"route":"/form","title":"Form","actions":[{"id":"submit","label":"Submit","primary":true}],"form":{"fields":[{"key":"secret","label":"Passphrase","kind":"secure-text","value":""},{"key":"note","label":"Note","kind":"text","value":""}]}}}"#
+    let destination = #"{"version":1,"instance":"next","screen":{"route":"/next","title":"Next","text":"Pushed screen."}}"#
+    let renderer = GofastrMacRenderer(backend: GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        log.record(input)
+        switch (input["kind"] as? String, input["route"] as? String, input["instance"] as? String) {
+        case ("hello", _, _): return #"{"version":1,"connection":"secure-navigation"}"#
+        case ("open", "/", _): return root
+        case ("open", "/form", _), ("render-media", _, "form"): return form
+        case ("open", "/next", _):
+            if releaseDestination.wait(timeout: .now() + 5) == .timedOut { throw CocoaError(.coderReadCorrupt) }
+            return destination
+        case ("action", _, "form"):
+            if log.matching("action").filter({ $0["instance"] as? String == "form" }).count == 1,
+               releaseAction.wait(timeout: .now() + 5) == .timedOut {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            return #"{"version":1,"response":{"version":1}}"#
+        case ("complete", _, "root"):
+            return #"{"version":1,"response":{"version":1,"navigation":{"kind":"push","route":"/form"}}}"#
+        case ("complete", _, "form"):
+            let submissions = log.matching("action").filter { $0["instance"] as? String == "form" }
+            if submissions.count == 1 {
+                return #"{"version":1,"response":{"version":1,"navigation":{"kind":"push","route":"/next"}}}"#
+            }
+            return #"{"version":1,"response":{"version":1}}"#
+        default: return #"{"version":1}"#
+        }
+    }))
+    renderer.start(directory: FileManager.default.temporaryDirectory.path, title: "Secure Navigation")
+    let window = NSApp.windows.first { $0.delegate === renderer }!
+    defer { window.orderOut(nil); renderer.stop() }
+    let detail = Mirror(reflecting: renderer).children.first { $0.label == "detail" }!.value as! MacPaneController
+    func toolbarItem(_ id: String) -> NSToolbarItem? {
+        window.toolbar!.items.first { $0.itemIdentifier.rawValue == id }
+    }
+    func click(_ item: NSToolbarItem) {
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "send toolbar action")
+    }
+
+    awaitUI("root opened") { toolbarItem("gofastr.content.open-form") != nil }
+    click(toolbarItem("gofastr.content.open-form")!)
+    awaitUI("secure form opened") { toolbarItem("gofastr.detail.submit") != nil }
+    let original = detail.formView!
+    let secret = secureFormInput(original, key: "secret")
+    editFormInput(original.control(for: "note") as! NSTextField, to: "ordinary draft", in: window)
+    editFormInput(secret, to: "caf\u{e9}", in: window)
+    editFormInput(secret, to: "cafe\u{301}", in: window)
+    click(toolbarItem("gofastr.detail.submit")!)
+    awaitUI("first secure action reached backend") { log.matching("action").count == 2 }
+    editFormInput(secret, to: "newer unsent edit", in: window)
+    releaseAction.signal()
+
+    awaitUI("accepted action opened the destination") { log.matching("open").contains { $0["route"] as? String == "/next" } }
+    expect(secret.stringValue == "newer unsent edit", "accepting a submission leaves the newer edit in the mounted field")
+    releaseDestination.signal()
+    awaitUI("the destination unmounted the form") { detail.formView == nil }
+    expect(secret.stringValue.isEmpty, "removed secure control is empty")
+    renderer.goBack(nil)
+    awaitUI("Back remounted the original form") { detail.formView != nil && toolbarItem("gofastr.detail.submit") != nil }
+    let restored = detail.formView!
+    expect(restored !== original, "Back uses new form controls")
+    let restoredSecret = secureFormInput(restored, key: "secret")
+    expect(restoredSecret.stringValue.isEmpty, "Back shows a blank secure field")
+    expect((restored.control(for: "note") as! NSTextField).stringValue == "ordinary draft", "Back restores the ordinary edit")
+    click(toolbarItem("gofastr.detail.submit")!)
+    awaitUI("second secure action settled") { log.matching("complete").count == 3 }
+    let completions = log.matching("complete").filter { $0["instance"] as? String == "form" }
+    expect(completions.allSatisfy { ($0["values"] as? [String: String])?["secret"] == nil },
+           "completion payloads omit secure input")
+    let actions = log.matching("action").filter { $0["instance"] as? String == "form" }
+    print(String(decoding: try JSONSerialization.data(withJSONObject: actions), as: UTF8.self))
+}
+
 func checkFormControlsRendererWiring(in dir: URL, fixturesPath: String) throws {
     let fixtures = try loadFormFixtures(at: fixturesPath)
     let log = FileWireLog()
@@ -512,15 +589,12 @@ func checkFormControlsRendererWiring(in dir: URL, fixturesPath: String) throws {
            "AppKit hello advertises number-field, secure-text-field, slider and progress")
 
     let contentPane = Mirror(reflecting: renderer).children.first { $0.label == "content" }!.value as! MacPaneController
-    let sampleCtrl = contentPane.formView?.control(for: "sample") as? MacSecureTextField
-    let noteCtrl = contentPane.formView?.control(for: "note") as? NSTextField
-    expect(sampleCtrl != nil && noteCtrl != nil, "renderer mounted gallery secure-text form")
+    let sampleCtrl = secureFormInput(contentPane.formView!, key: "sample")
+    let noteCtrl = contentPane.formView!.control(for: "note") as! NSTextField
 
     // Edit both secure field and ordinary note field.
-    sampleCtrl!.maskedField.stringValue = "wrong secret"
-    sampleCtrl!.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: sampleCtrl!.maskedField))
-    noteCtrl!.stringValue = "ordinary draft"
-    contentPane.formView!.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: noteCtrl!))
+    editFormInput(sampleCtrl, to: "wrong secret", in: window)
+    editFormInput(noteCtrl, to: "ordinary draft", in: window)
 
     // Wait for checkpoint (250ms debounce) and verify secure text NEVER enters checkpoints!
     awaitUI("checkpoint sent for ordinary field") { !log.matching("checkpoint").isEmpty }
@@ -535,13 +609,11 @@ func checkFormControlsRendererWiring(in dir: URL, fixturesPath: String) throws {
     let submitItem = window.toolbar!.items.first { $0.itemIdentifier.rawValue == "gofastr.content.submit" }!
     _ = (submitItem.target as AnyObject).perform(submitItem.action!, with: submitItem)
     awaitUI("rejected submit completed") { actionCount == 1 && (Mirror(reflecting: renderer).children.first { $0.label == "busy" }!.value as! Bool) == false }
-    expect(sampleCtrl!.textValue == "wrong secret", "validation error keeps secure input for correction")
-    expect(sampleCtrl!.maskedField.accessibilityHelp() == "Type blue kite.", "validation error shown on secure field")
+    expect(sampleCtrl.stringValue == "wrong secret", "validation error keeps secure input for correction")
+    expect(sampleCtrl.accessibilityHelp() == "Type blue kite.", "validation error shown on secure field")
 
-    // Fix secret to "blue kite" and submit -> action receives it, complete omits it, control clears & re-masks!
-    sampleCtrl!.setRevealed(true)
-    sampleCtrl!.plainField.stringValue = "blue kite"
-    sampleCtrl!.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: sampleCtrl!.plainField))
+    // A successful submit sends the corrected secret and clears the input.
+    editFormInput(sampleCtrl, to: "blue kite", in: window)
     _ = (submitItem.target as AnyObject).perform(submitItem.action!, with: submitItem)
     awaitUI("accepted submit settled") { !log.matching("complete").isEmpty && (Mirror(reflecting: renderer).children.first { $0.label == "busy" }!.value as! Bool) == false }
 
@@ -552,7 +624,7 @@ func checkFormControlsRendererWiring(in dir: URL, fixturesPath: String) throws {
         let values = comp["values"] as? [String: String] ?? [:]
         expect(values["sample"] == nil, "complete command never carries secure text")
     }
-    expect(sampleCtrl!.textValue.isEmpty && !sampleCtrl!.isRevealed && sampleCtrl!.plainField.stringValue.isEmpty, "accepted action clears and re-masks secure field")
+    expect(sampleCtrl.stringValue.isEmpty, "accepted action clears the secure field")
 
     // Drive number field submission and validation through GofastrMacRenderer.
     let numberLog = FileWireLog()

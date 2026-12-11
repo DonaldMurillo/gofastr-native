@@ -348,7 +348,6 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         guard let field = firstField else { return }
         let target: NSView
         switch field {
-        case let secure as MacSecureTextField: target = secure.activeTextField
         case let slider as MacSliderField: target = slider.slider
         default: target = field
         }
@@ -395,15 +394,7 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         let targetKeys = keys ?? Array(controls.keys)
         for key in targetKeys {
             if let secure = controls[key] as? MacSecureTextField {
-                secure.clearSecret()
-            }
-        }
-    }
-
-    func remaskSecureFields() {
-        for control in controls.values {
-            if let secure = control as? MacSecureTextField {
-                secure.remask()
+                secure.stringValue = ""
             }
         }
     }
@@ -421,8 +412,6 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             switch controls[key] {
             case let number as MacNumberField:
                 number.setValidationError(text.isEmpty ? nil : text)
-            case let secure as MacSecureTextField:
-                secure.setValidationError(text.isEmpty ? nil : text)
             case let slider as MacSliderField:
                 slider.setValidationError(text.isEmpty ? nil : text)
             default:

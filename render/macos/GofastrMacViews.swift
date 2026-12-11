@@ -90,7 +90,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     private var rows: [MacRow] = []
     private var selectedIDs: [String] = []
-    private var instance: String?
     private var selecting = false
     private let heading = NSTextField(labelWithString: "")
     private let prompt = NSTextField(wrappingLabelWithString: "")
@@ -108,6 +107,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     private let message = NSTextField(wrappingLabelWithString: "")
     private let formSlot = NSView()
     private var form: MacFormView?
+    /// The mounted form can be removed while its session stays on the navigation stack.
+    private weak var formSession: MacSession?
     private var stack: NSStackView!
 
     init(column: MacColumn) {
@@ -214,7 +215,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func placeholder(_ text: String) {
         loadViewIfNeeded()
         screen = nil
-        instance = nil
         clearNote()
         rows = []
         table.reloadData()
@@ -231,8 +231,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadViewIfNeeded()
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
-        let sameForm = instance == session.instance && form != nil
-        instance = session.instance
         showMedia(session)
         stack.isHidden = false
         if !noteRoutes.contains(screen.route) { clearNote() }
@@ -288,7 +286,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         if let spec = screen.form {
             // The same editor keeps its controls, so typing, the caret and
             // undo survive a refresh.
-            if !sameForm {
+            if formSession !== session {
                 removeForm()
                 let view = MacFormView(form: spec, values: session.values)
                 view.onChange = { [weak self] key, value in self?.onFieldChange?(key, value) }
@@ -302,6 +300,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
                     view.bottomAnchor.constraint(equalTo: formSlot.bottomAnchor),
                 ])
                 form = view
+                formSession = session
                 view.focusFirstField()
             }
             formSlot.isHidden = false
@@ -339,6 +338,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         form?.clearSecureFields()
         form?.removeFromSuperview()
         form = nil
+        formSession?.clearAllSecureValues()
+        formSession = nil
         formSlot.isHidden = true
     }
 
@@ -398,7 +399,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         form?.setBusy(busy)
     }
     func clearSecureFields(keys: [String]? = nil) { form?.clearSecureFields(keys: keys) }
-    func remaskSecureFields() { form?.remaskSecureFields() }
     var formView: MacFormView? { form }
 
     // MARK: Table

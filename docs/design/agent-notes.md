@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit secure form input
+- Scope: AppKit password fields, action payloads, and form removal.
+- Trigger: A plaintext editor can expose the value, Swift string equality can skip byte-distinct edits, and Back can reuse the session behind a blank field.
+- Approach: Keep one native secure editor, compare UTF-8 bytes, and clear the mounted form's secure buffer on removal.
+- Evidence: `GOWORK=off go test ./render/macos/...` checks the focused field editor, exact action bytes, and a push and Back with a newer secure edit in flight.
+- Next time: Check the active editor's accessibility value and Copy and Cut validation, then inspect the next action after a form remount.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

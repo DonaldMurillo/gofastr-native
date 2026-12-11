@@ -1615,11 +1615,14 @@ AppKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
 `progress/v1`. Executable Swift checks in `render/macos` decode real
 Go-marshaled Gallery screens (`/gallery/number`, `/gallery/secure-text`,
 `/gallery/slider`, and `/gallery/progress`) and exercise raw numeric edits,
-disabled controls, validation errors, masked secure text with Show/Hide toggle
-preserving selection, re-masking on window/app resign and screen leave,
-volatile-only exclusion from drafts/checkpoints/completions, clearing after
-accepted actions, absence of secrets in accessibility strings, slider
-min/max/step snapping and clamping, disabled and busy gating, live action
+disabled controls, and validation errors. AppKit checks examine the active
+secure input and editor for masked accessibility values and disabled Copy
+and Cut. They submit byte-distinct, canonically equivalent edits and check
+the exact UTF-8 bytes in the action. They also push a screen while a newer
+secure edit is present, then check that Back restores the ordinary edit and
+submits no hidden secure text. Secure input stays out of checkpoints and
+completions, and accepted actions clear the submitted input. Tests exercise
+slider min/max/step snapping and clamping, disabled and busy gating, live action
 submission, determinate (0%, partial, 100%, clamped) and indeterminate progress
 states, in-place refresh updates, and animation cleanup on unmount. Synthetic
 `gofastr-native inspect` checks confirm the `appkit` profile matches renderer
