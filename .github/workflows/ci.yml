@@ -93,5 +93,5 @@ jobs:
       - name: go test
         run: go test -count=1 ./render/desktop/... ./render/macos/...
 
-      - name: UIKit push inbox Swift checks
-        run: go test -v -count=1 ./render/ios -run '^TestPushInboxSwiftCallbacks$'
+      - name: UIKit Swift checks
+        run: go test -v -count=1 ./render/ios -run '^(TestPushInboxSwiftCallbacks|TestFileStreamsSwiftContracts|TestFileStreamsUIKitSimulatorCompile)$'
