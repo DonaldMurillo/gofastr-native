@@ -20,6 +20,11 @@ This repository holds two Go modules, tagged separately:
   checkpoints; sliders map bounded steps onto native `SeekBar` controls; and
   screen progress displays horizontal determinate or indeterminate `ProgressBar`
   indicators. See [form and status controls](docs/android.md#form-and-status-controls).
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
