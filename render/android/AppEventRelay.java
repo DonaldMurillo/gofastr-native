@@ -9,12 +9,18 @@ import org.json.JSONObject;
 /** Activity-owned event delivery. State changes and observer registration run on main. */
 final class AppEventRelay {
     interface Call { JSONObject send(JSONObject request) throws Exception; }
+    interface GeofenceRelay {
+        void start();
+        void foreground(boolean resumed);
+        void stop();
+    }
 
     private final String connection;
     private final Call call;
     private final Executor main, control, waits;
     private final Observation network, battery, thermal, locale;
     private final MotionEventRelay motion;
+    private final GeofenceRelay geofences;
     private boolean closed, visible, ready, motionVisible;
     private volatile long epoch;
 
@@ -23,6 +29,15 @@ final class AppEventRelay {
                   Function<Consumer<JSONObject>, Runnable> observeBattery,
                   Function<Consumer<JSONObject>, Runnable> observeThermal,
                   Function<Consumer<JSONObject>, Runnable> observeLocale, MotionEventRelay motion) {
+        this(connection, call, main, control, waits, observeNetwork, observeBattery, observeThermal, observeLocale, motion, null);
+    }
+
+    AppEventRelay(String connection, Call call, Executor main, Executor control, Executor waits,
+                  Function<Consumer<JSONObject>, Runnable> observeNetwork,
+                  Function<Consumer<JSONObject>, Runnable> observeBattery,
+                  Function<Consumer<JSONObject>, Runnable> observeThermal,
+                  Function<Consumer<JSONObject>, Runnable> observeLocale, MotionEventRelay motion,
+                  GeofenceRelay geofences) {
         this.connection = connection;
         this.call = call;
         this.main = main;
@@ -33,6 +48,7 @@ final class AppEventRelay {
         thermal = new Observation("thermal", observeThermal);
         locale = new Observation("locale", observeLocale);
         this.motion = motion;
+        this.geofences = geofences;
     }
 
     void motionVisibility(boolean visible) {
@@ -53,6 +69,7 @@ final class AppEventRelay {
         thermal.reset();
         locale.reset();
         if (motion != null) motion.stop();
+        if (geofences != null) geofences.stop();
         control.execute(() -> {
             JSONObject reply = send(JSON.object("kind", "lifecycle", "connection", connection,
                     "lifecycle", visible ? "foreground" : "background"));
@@ -65,6 +82,7 @@ final class AppEventRelay {
                     thermal.poll();
                     locale.poll();
                     if (motion != null && motionVisible) motion.foreground();
+                    if (geofences != null) geofences.start();
                 });
             }
         });
@@ -164,5 +182,6 @@ final class AppEventRelay {
         thermal.reset();
         locale.reset();
         if (motion != null) motion.stop();
+        if (geofences != null) geofences.stop();
     }
 }

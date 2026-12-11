@@ -159,6 +159,22 @@ capture, location and camera direction, with live WHIP streaming.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
 
+## Geofences
+
+Build with `--renderer native --location --location-usage "<purpose>"
+--android-geofences` to enable bounded circular geofences under `location/v1`
+(`register-geofence`, `remove-geofence`, `list-geofences`, and
+`observe-geofences`). Default builds omit `GeofenceReceiver` and location
+permissions; opt-in builds use Android's `LocationManager.addProximityAlert`
+and `removeProximityAlert` with a non-exported `GeofenceReceiver` and no Play
+Services dependency or `ACCESS_BACKGROUND_LOCATION` permission.
+
+Check `Contract.OperationSupport` before showing geofence actions, require
+fine location permission (`location.Authorize`) before registering regions,
+and subscribe to entry/exit transitions via
+`nativeui.AppEvents.SubscribeGeofences`. See
+[Geofences](location.md#geofences).
+
 ## App settings
 
 Offer an **Open app settings** action when `nativeui.RendererContract(ctx)`

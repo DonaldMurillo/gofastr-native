@@ -1,9 +1,10 @@
-// Package location defines foreground-only, bounded location operations.
+// Package location defines bounded location and geofence operations.
 package location
 
 import (
 	"errors"
 	"math"
+	"regexp"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
@@ -11,10 +12,17 @@ import (
 type Operation string
 
 const (
-	Status    Operation = "status"
-	Authorize Operation = "authorize"
-	Current   Operation = "current"
-	Track     Operation = "track"
+	Status           Operation = "status"
+	Authorize        Operation = "authorize"
+	Current          Operation = "current"
+	Track            Operation = "track"
+	RegisterGeofence Operation = "register-geofence"
+	RemoveGeofence   Operation = "remove-geofence"
+	ListGeofences    Operation = "list-geofences"
+	// ObserveGeofences identifies geofence transition subscription support in
+	// renderer contracts. Subscribe through nativeui.AppEvents; it is not a
+	// one-shot Request operation.
+	ObserveGeofences Operation = "observe-geofences"
 )
 
 type Accuracy string
@@ -35,7 +43,79 @@ const (
 	Always        Permission = "always"
 )
 
-const DefaultTimeoutMillis = 15000
+const (
+	DefaultTimeoutMillis    = 15000
+	MaxGeofences            = 20
+	MinGeofenceRadiusMeters = 50.0
+	MaxGeofenceRadiusMeters = 50000.0
+	MinGeofenceExpiration   = int64(60 * 1000)
+	MaxGeofenceExpiration   = int64(7 * 24 * 3600 * 1000)
+)
+
+type GeofenceTransition string
+
+const (
+	GeofenceEnter GeofenceTransition = "enter"
+	GeofenceExit  GeofenceTransition = "exit"
+)
+
+var geofenceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidGeofenceID reports whether id is a valid bounded geofence identifier.
+func ValidGeofenceID(id string) bool {
+	return geofenceIDPattern.MatchString(id)
+}
+
+// Geofence describes a bounded circular region monitored by the host.
+type Geofence struct {
+	ID               string  `json:"id"`
+	Latitude         float64 `json:"latitude"`
+	Longitude        float64 `json:"longitude"`
+	RadiusMeters     float64 `json:"radiusMeters"`
+	ExpirationMillis int64   `json:"expirationMillis,omitempty"`
+	NotifyOnEntry    bool    `json:"notifyOnEntry"`
+	NotifyOnExit     bool    `json:"notifyOnExit"`
+}
+
+func (geofence Geofence) Validate() error {
+	if !ValidGeofenceID(geofence.ID) {
+		return errors.New("location: invalid geofence identifier")
+	}
+	if !finite(geofence.Latitude) || geofence.Latitude < -90 || geofence.Latitude > 90 ||
+		!finite(geofence.Longitude) || geofence.Longitude < -180 || geofence.Longitude > 180 {
+		return errors.New("location: invalid geofence coordinates")
+	}
+	if !finite(geofence.RadiusMeters) || geofence.RadiusMeters < MinGeofenceRadiusMeters || geofence.RadiusMeters > MaxGeofenceRadiusMeters {
+		return errors.New("location: invalid geofence radius")
+	}
+	if geofence.ExpirationMillis != 0 && (geofence.ExpirationMillis < MinGeofenceExpiration || geofence.ExpirationMillis > MaxGeofenceExpiration) {
+		return errors.New("location: invalid geofence expiration")
+	}
+	if !geofence.NotifyOnEntry && !geofence.NotifyOnExit {
+		return errors.New("location: geofence must notify on entry or exit")
+	}
+	return nil
+}
+
+// GeofenceEvent reports a validated entry or exit transition for one geofence.
+type GeofenceEvent struct {
+	GeofenceID      string             `json:"geofenceId"`
+	Transition      GeofenceTransition `json:"transition"`
+	TimestampMillis int64              `json:"timestampMillis"`
+}
+
+func (event GeofenceEvent) Validate() error {
+	if !ValidGeofenceID(event.GeofenceID) {
+		return errors.New("location: invalid geofence event identifier")
+	}
+	if event.Transition != GeofenceEnter && event.Transition != GeofenceExit {
+		return errors.New("location: invalid geofence transition")
+	}
+	if event.TimestampMillis <= 0 {
+		return errors.New("location: invalid geofence event timestamp")
+	}
+	return nil
+}
 
 type Request struct {
 	Operation            Operation `json:"operation"`
@@ -45,6 +125,17 @@ type Request struct {
 	DurationMillis       int       `json:"durationMillis,omitempty"`
 	DistanceFilterMeters float64   `json:"distanceFilterMeters,omitempty"`
 	Reason               string    `json:"reason,omitempty"`
+	Geofence             *Geofence `json:"geofence,omitempty"`
+	GeofenceID           string    `json:"geofenceId,omitempty"`
+}
+
+// IsGeofence reports whether request targets one of the one-shot geofence operations.
+func (request Request) IsGeofence() bool {
+	switch request.Operation {
+	case RegisterGeofence, RemoveGeofence, ListGeofences:
+		return true
+	}
+	return false
 }
 
 type Result struct {
@@ -52,6 +143,7 @@ type Result struct {
 	ServicesEnabled bool       `json:"servicesEnabled"`
 	Precise         bool       `json:"precise"`
 	Fixes           []Fix      `json:"fixes,omitempty"`
+	Geofences       []Geofence `json:"geofences,omitempty"`
 }
 
 // Fix uses -1 for unknown vertical accuracy, speed, or course. Altitude is
@@ -73,13 +165,40 @@ func (request Request) Validate() error {
 	}
 	switch request.Operation {
 	case Status, Authorize:
+		if request.Geofence != nil || request.GeofenceID != "" {
+			return errors.New("location: unexpected geofence arguments")
+		}
 		if request.Accuracy != "" || request.TimeoutMillis != 0 || request.MaxSamples != 0 || request.DurationMillis != 0 || request.DistanceFilterMeters != 0 || request.Operation == Status && request.Reason != "" {
 			return errors.New("location: unexpected permission operation arguments")
 		}
 		return nil
 	case Current, Track:
+		if request.Geofence != nil || request.GeofenceID != "" {
+			return errors.New("location: unexpected geofence arguments")
+		}
 		if request.Accuracy != "" && request.Accuracy != Best && request.Accuracy != Balanced && request.Accuracy != Coarse {
 			return errors.New("location: invalid accuracy")
+		}
+	case RegisterGeofence, RemoveGeofence, ListGeofences:
+		if request.Accuracy != "" || request.TimeoutMillis != 0 || request.MaxSamples != 0 || request.DurationMillis != 0 || request.DistanceFilterMeters != 0 || request.Reason != "" {
+			return errors.New("location: unexpected non-geofence arguments")
+		}
+		switch request.Operation {
+		case RegisterGeofence:
+			if request.Geofence == nil || request.GeofenceID != "" {
+				return errors.New("location: register-geofence requires geofence")
+			}
+			return request.Geofence.Validate()
+		case RemoveGeofence:
+			if request.Geofence != nil || !ValidGeofenceID(request.GeofenceID) {
+				return errors.New("location: remove-geofence requires valid geofenceId")
+			}
+			return nil
+		case ListGeofences:
+			if request.Geofence != nil || request.GeofenceID != "" {
+				return errors.New("location: list-geofences accepts no arguments")
+			}
+			return nil
 		}
 	default:
 		return errors.New("location: unknown operation")
@@ -111,10 +230,13 @@ func (request Request) Accept(result Result) error {
 	}
 	switch request.Operation {
 	case Status, Authorize:
-		if len(result.Fixes) != 0 {
-			return errors.New("location: permission result contains fixes")
+		if len(result.Fixes) != 0 || len(result.Geofences) != 0 {
+			return errors.New("location: permission result contains fixes or geofences")
 		}
 	case Current, Track:
+		if len(result.Geofences) != 0 {
+			return errors.New("location: position result contains geofences")
+		}
 		limit := request.MaxSamples
 		if request.Operation == Current {
 			limit = 1
@@ -122,6 +244,40 @@ func (request Request) Accept(result Result) error {
 		if !result.ServicesEnabled || result.Permission != WhenInUse && result.Permission != Always || len(result.Fixes) < 1 || len(result.Fixes) > limit {
 			return errors.New("location: invalid position result")
 		}
+	case RegisterGeofence:
+		if len(result.Fixes) != 0 {
+			return errors.New("location: geofence result contains fixes")
+		}
+		if !result.ServicesEnabled || !result.Precise || (result.Permission != WhenInUse && result.Permission != Always) {
+			return errors.New("location: geofence registration requires precise enabled location")
+		}
+		if len(result.Geofences) != 1 || result.Geofences[0] != *request.Geofence {
+			return errors.New("location: register-geofence result does not match requested geofence")
+		}
+		return nil
+	case RemoveGeofence:
+		if len(result.Fixes) != 0 || len(result.Geofences) != 0 {
+			return errors.New("location: remove-geofence result contains fixes or geofences")
+		}
+		return nil
+	case ListGeofences:
+		if len(result.Fixes) != 0 {
+			return errors.New("location: geofence list contains fixes")
+		}
+		if len(result.Geofences) > MaxGeofences {
+			return errors.New("location: too many geofences")
+		}
+		seen := make(map[string]bool, len(result.Geofences))
+		for _, geofence := range result.Geofences {
+			if err := geofence.Validate(); err != nil {
+				return err
+			}
+			if seen[geofence.ID] {
+				return errors.New("location: duplicate geofence identifier")
+			}
+			seen[geofence.ID] = true
+		}
+		return nil
 	}
 	for _, fix := range result.Fixes {
 		for _, value := range []float64{fix.Latitude, fix.Longitude, fix.HorizontalAccuracyMeters, fix.AltitudeMeters, fix.VerticalAccuracyMeters, fix.SpeedMetersPerSecond, fix.CourseDegrees} {

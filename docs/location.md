@@ -162,10 +162,41 @@ them in route URLs, telemetry, logs, or shared storage by default. The demo
 does not save or upload them. Apps consuming results own their retention,
 consent and disclosure policy.
 
-This API provides bounded foreground collection, not an ongoing subscription.
-It has no background location, geofencing, heading, significant-change
-monitoring, always-permission request, or automatic retries. Authorization,
-availability and fix accuracy can change between requests.
+This API provides bounded foreground location fixes and, on opt-in native
+Android builds (`--android-geofences`), bounded proximity geofences. It has no
+background location tracking, heading, significant-change monitoring,
+always-permission request, or automatic retries. Authorization, availability,
+and fix accuracy can change between requests.
+
+## Geofences
+
+Native Android builds can opt into bounded circular geofences with
+`--location --location-usage "<purpose>" --android-geofences` (`--renderer
+native`). Default builds do not declare `GeofenceReceiver` or location
+permissions, and `--android-geofences` never declares
+`ACCESS_BACKGROUND_LOCATION` or adds a Play Services dependency.
+
+Check `Contract.OperationSupport(nativeui.CapabilityLocation, ...)` for
+`location.RegisterGeofence` (`register-geofence`), `location.RemoveGeofence`
+(`remove-geofence`), `location.ListGeofences` (`list-geofences`), and
+`location.ObserveGeofences` (`observe-geofences`). Discovery checks opt-in
+configuration and `LocationManager` presence without prompting or opening
+providers.
+
+- `location.Geofence` enforces `ID` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`),
+  finite coordinates (`Latitude` in `[-90, 90]`, `Longitude` in `[-180, 180]`),
+  `RadiusMeters` in `[50, 50000]`, optional `ExpirationMillis` (`0` or 1 minute
+  through 7 days), at least one of `NotifyOnEntry` / `NotifyOnExit`, and a
+  ceiling of `location.MaxGeofences` (20) active regions.
+- Geofence service requests require an explicit, non-committing screen action
+  (`Commit: false`) and refuse continuations (`invalid_request`). Registration
+  requires `ACCESS_FINE_LOCATION` and settles as `denied` without silently
+  prompting when absent.
+- Subscribe to validated `location.GeofenceEvent` transitions (`enter` / `exit`)
+  with `nativeui.AppEvents.SubscribeGeofences`. Transitions received by the
+  non-exported `GeofenceReceiver` while the app is closed are buffered in
+  private app storage (bounded to 64 events) and drained once the app relaunches
+  and subscribes.
 
 ## Checks and acceptance
 
