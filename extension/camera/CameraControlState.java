@@ -1,6 +1,7 @@
 package dev.gofastr.nativeui;
 
 import java.lang.ref.WeakReference;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -96,10 +97,9 @@ final class CameraControlState {
         final boolean supportsZoomRatio;
         final boolean flashAvailable;
         final int maxAfRegions;
-        final int sensorWidth;
-        final int sensorHeight;
-        final int sensorOrientation;
-        final boolean frontFacing;
+        final CropRect sensor;
+        final boolean autoFocus;
+        final boolean continuousFocus;
         final int minAeComp;
         final int maxAeComp;
         final float aeStepEV;
@@ -111,10 +111,9 @@ final class CameraControlState {
                 boolean supportsZoomRatio,
                 boolean flashAvailable,
                 int maxAfRegions,
-                int sensorWidth,
-                int sensorHeight,
-                int sensorOrientation,
-                boolean frontFacing,
+                CropRect sensor,
+                boolean autoFocus,
+                boolean continuousFocus,
                 int minAeComp,
                 int maxAeComp,
                 float aeStepEV,
@@ -127,10 +126,9 @@ final class CameraControlState {
             this.supportsZoomRatio = supportsZoomRatio;
             this.flashAvailable = flashAvailable;
             this.maxAfRegions = Math.max(0, maxAfRegions);
-            this.sensorWidth = Math.max(0, sensorWidth);
-            this.sensorHeight = Math.max(0, sensorHeight);
-            this.sensorOrientation = ((sensorOrientation % 360) + 360) % 360;
-            this.frontFacing = frontFacing;
+            this.sensor = sensor;
+            this.autoFocus = autoFocus;
+            this.continuousFocus = continuousFocus;
             if (maxAeComp >= minAeComp) {
                 this.minAeComp = minAeComp;
                 this.maxAeComp = maxAeComp;
@@ -143,11 +141,11 @@ final class CameraControlState {
         }
 
         static Capabilities unavailable() {
-            return new Capabilities(MIN_ZOOM, MIN_ZOOM, false, false, 0, 0, 0, 90, false, 0, 0, 0f, false);
+            return new Capabilities(MIN_ZOOM, MIN_ZOOM, false, false, 0, null, false, false, 0, 0, 0f, false);
         }
 
         boolean supportsAfRegions() {
-            return maxAfRegions > 0 && sensorWidth > 0 && sensorHeight > 0;
+            return autoFocus && maxAfRegions > 0 && sensor != null && sensor.width() > 0 && sensor.height() > 0;
         }
 
         boolean supportsExposureCompensation() {
@@ -207,6 +205,17 @@ final class CameraControlState {
         int height() { return bottom - top; }
     }
 
+    static final class PreviewGeometry {
+        final int width, height;
+        final float[] transform;
+
+        PreviewGeometry(int width, int height, float[] transform) {
+            this.width = width;
+            this.height = height;
+            this.transform = transform.clone();
+        }
+    }
+
     static final class AppliedState {
         final String lens;
         final float zoom;
@@ -218,8 +227,11 @@ final class CameraControlState {
         final String requestedTorch;
         final String effectiveTorch;
         final String focusMode;
+        final boolean autoFocus;
+        final boolean continuousFocus;
         final boolean afRegionSupported;
         final MeteringArea focusRegion;
+        final Boolean focusLockResult;
         final String exposureMode;
         final boolean exposureLockSupported;
         final boolean exposureLocked;
@@ -238,8 +250,11 @@ final class CameraControlState {
                 String requestedTorch,
                 String effectiveTorch,
                 String focusMode,
+                boolean autoFocus,
+                boolean continuousFocus,
                 boolean afRegionSupported,
                 MeteringArea focusRegion,
+                Boolean focusLockResult,
                 String exposureMode,
                 boolean exposureLockSupported,
                 boolean exposureLocked,
@@ -256,8 +271,11 @@ final class CameraControlState {
             this.requestedTorch = requestedTorch;
             this.effectiveTorch = effectiveTorch;
             this.focusMode = focusMode;
+            this.autoFocus = autoFocus;
+            this.continuousFocus = continuousFocus;
             this.afRegionSupported = afRegionSupported;
             this.focusRegion = focusRegion;
+            this.focusLockResult = focusLockResult;
             this.exposureMode = exposureMode;
             this.exposureLockSupported = exposureLockSupported;
             this.exposureLocked = exposureLocked;
@@ -278,11 +296,18 @@ final class CameraControlState {
         }
 
         String focusText() {
+            if ("locked".equals(focusMode) && autoFocus) {
+                if (focusLockResult == null) return "Locking focus";
+                return focusLockResult ? "Focus locked" : "Focus lock failed";
+            }
             if ("point".equals(focusMode)) {
                 return focusRegion != null ? "Focus point" : "Focus auto";
             }
-            if ("locked".equals(focusMode)) return "Focus locked";
-            return "Focus auto";
+            return autoFocus || continuousFocus ? "Focus auto" : "Fixed focus";
+        }
+
+        boolean oneShotFocus() {
+            return autoFocus && ("locked".equals(focusMode) || focusRegion != null);
         }
 
         String exposureText() {
@@ -328,6 +353,8 @@ final class CameraControlState {
 
     private Config config;
     private Capabilities capabilities = Capabilities.unavailable();
+    private PreviewGeometry previewGeometry;
+    private Boolean focusLockResult;
     private float requestedZoom = MIN_ZOOM;
     private String requestedTorch = "off";
     private String requestedFocusMode = "continuous-auto";
@@ -369,58 +396,39 @@ final class CameraControlState {
         return clampFinite(bounded, low, high, low);
     }
 
-    static CropRect computeCropRegion(int sensorWidth, int sensorHeight, float zoom) {
-        if (sensorWidth <= 0 || sensorHeight <= 0) return null;
+    static CropRect computeCropRegion(CropRect sensor, float zoom) {
+        if (sensor == null || sensor.width() <= 0 || sensor.height() <= 0) return null;
         float safeZoom = clampFinite(zoom, MIN_ZOOM, MAX_ZOOM, MIN_ZOOM);
-        int cropW = Math.max(1, Math.min(sensorWidth, Math.round(sensorWidth / safeZoom)));
-        int cropH = Math.max(1, Math.min(sensorHeight, Math.round(sensorHeight / safeZoom)));
-        int left = Math.max(0, (sensorWidth - cropW) / 2);
-        int top = Math.max(0, (sensorHeight - cropH) / 2);
-        int right = Math.min(sensorWidth, left + cropW);
-        int bottom = Math.min(sensorHeight, top + cropH);
-        if (right <= left || bottom <= top) return null;
-        return new CropRect(left, top, right, bottom);
+        int width = Math.max(1, Math.round(sensor.width() / safeZoom));
+        int height = Math.max(1, Math.round(sensor.height() / safeZoom));
+        int left = sensor.left + (sensor.width() - width) / 2;
+        int top = sensor.top + (sensor.height() - height) / 2;
+        return new CropRect(left, top, left + width, top + height);
     }
 
-    static MeteringArea computeMeteringArea(float normalizedX, float normalizedY, Capabilities caps) {
-        if (caps == null || !caps.supportsAfRegions()) return null;
-        if (!Float.isFinite(normalizedX) || !Float.isFinite(normalizedY)) return null;
-        float nx = clampFinite(normalizedX, 0f, 1f, 0.5f);
-        float ny = clampFinite(normalizedY, 0f, 1f, 0.5f);
-        if (caps.frontFacing) {
-            nx = 1.0f - nx;
-        }
-        float sx;
-        float sy;
-        switch (caps.sensorOrientation) {
-            case 90:
-                sx = ny;
-                sy = 1.0f - nx;
-                break;
-            case 180:
-                sx = 1.0f - nx;
-                sy = 1.0f - ny;
-                break;
-            case 270:
-                sx = 1.0f - ny;
-                sy = nx;
-                break;
-            default:
-                sx = nx;
-                sy = ny;
-                break;
-        }
-        int cx = Math.round(sx * caps.sensorWidth);
-        int cy = Math.round(sy * caps.sensorHeight);
-        int side = Math.max(MIN_METERING_SIDE, Math.round(Math.min(caps.sensorWidth, caps.sensorHeight) * METERING_FRACTION));
-        side = Math.min(side, Math.min(caps.sensorWidth, caps.sensorHeight));
-        int half = side / 2;
-        int left = Math.max(0, Math.min(caps.sensorWidth - side, cx - half));
-        int top = Math.max(0, Math.min(caps.sensorHeight - side, cy - half));
-        int right = Math.min(caps.sensorWidth, left + side);
-        int bottom = Math.min(caps.sensorHeight, top + side);
-        if (right <= left || bottom <= top) return null;
-        return new MeteringArea(left, top, right, bottom, METERING_WEIGHT_MAX);
+    static MeteringArea computeMeteringArea(float x, float y, CropRect crop, PreviewGeometry preview) {
+        if (crop == null || preview == null || !Float.isFinite(x) || !Float.isFinite(y)) return null;
+
+        // TextureView fills its bounds. The producer matrix maps bottom-origin texture coordinates
+        // into the sensor-oriented buffer and includes the camera's rotation and mirroring.
+        float textureY = 1f - clampFinite(y, 0f, 1f, 0.5f);
+        float textureX = clampFinite(x, 0f, 1f, 0.5f);
+        float[] m = preview.transform;
+        float sx = clampFinite(m[0] * textureX + m[4] * textureY + m[12], 0f, 1f, 0.5f);
+        float sy = clampFinite(m[1] * textureX + m[5] * textureY + m[13], 0f, 1f, 0.5f);
+
+        // Camera2 center-crops the sensor crop again to match the output stream's aspect ratio.
+        float aspect = (float) preview.width / preview.height;
+        int width = Math.max(1, Math.min(crop.width(), Math.round(crop.height() * aspect)));
+        int height = Math.max(1, Math.min(crop.height(), Math.round(crop.width() / aspect)));
+        int streamLeft = crop.left + (crop.width() - width) / 2;
+        int streamTop = crop.top + (crop.height() - height) / 2;
+
+        int side = Math.min(width, height);
+        side = Math.min(side, Math.max(MIN_METERING_SIDE, Math.round(side * METERING_FRACTION)));
+        int left = streamLeft + Math.max(0, Math.min(width - side, Math.round(sx * width) - side / 2));
+        int top = streamTop + Math.max(0, Math.min(height - side, Math.round(sy * height) - side / 2));
+        return new MeteringArea(left, top, left + side, top + side, METERING_WEIGHT_MAX);
     }
 
     static int computeExposureIndex(float requestedEV, Capabilities caps) {
@@ -440,17 +448,19 @@ final class CameraControlState {
             float focusY,
             String requestedExposureMode,
             float requestedExposureEV,
-            Capabilities caps) {
+            Capabilities caps,
+            PreviewGeometry preview,
+            Boolean focusLockResult) {
         Capabilities effectiveCaps = caps == null ? Capabilities.unavailable() : caps;
         float clampedZoom = clampZoom(requestedZoom, effectiveCaps);
         CropRect crop = effectiveCaps.supportsZoomRatio
                 ? null
-                : computeCropRegion(effectiveCaps.sensorWidth, effectiveCaps.sensorHeight, Math.max(MIN_ZOOM, clampedZoom));
+                : computeCropRegion(effectiveCaps.sensor, clampedZoom);
         boolean torchAvailable = effectiveCaps.flashAvailable;
         String effectiveTorch = torchAvailable ? requestedTorch : "off";
         boolean afRegionSupported = effectiveCaps.supportsAfRegions();
         MeteringArea focusRegion = ("point".equals(requestedFocusMode) && hasFocusPoint && afRegionSupported)
-                ? computeMeteringArea(focusX, focusY, effectiveCaps)
+                ? computeMeteringArea(focusX, focusY, crop == null ? effectiveCaps.sensor : crop, preview)
                 : null;
         boolean aeCompSupported = effectiveCaps.supportsExposureCompensation();
         int aeIndex = computeExposureIndex(requestedExposureEV, effectiveCaps);
@@ -468,8 +478,11 @@ final class CameraControlState {
                 requestedTorch,
                 effectiveTorch,
                 requestedFocusMode,
+                effectiveCaps.autoFocus,
+                effectiveCaps.continuousFocus,
                 afRegionSupported,
                 focusRegion,
+                focusLockResult,
                 requestedExposureMode,
                 aeLockSupported,
                 aeLocked,
@@ -490,12 +503,18 @@ final class CameraControlState {
                 focusY,
                 requestedExposureMode,
                 requestedExposureEV,
-                capabilities);
+                capabilities,
+                previewGeometry,
+                focusLockResult);
     }
 
     void update(Config next, Consumer<String> nextEmit) {
         if (disposed || next == null) return;
         boolean lensChanged = config != null && !config.lens.equals(next.lens);
+        boolean focusChanged = !requestedFocusMode.equals(next.focusMode)
+                || hasFocusPoint != next.hasFocusPoint || focusX != next.focusX || focusY != next.focusY;
+        boolean zoomChanged = requestedZoom != next.zoom;
+        if (focusChanged) focusLockResult = null;
         config = next;
         emit = nextEmit;
         actionGeneration++;
@@ -515,7 +534,8 @@ final class CameraControlState {
         }
         if (active && attached) {
             if (cameraOpen && next.lens.equals(openLens)) {
-                hardware.applyControls(currentState(), "point".equals(requestedFocusMode) && hasFocusPoint);
+                AppliedState applied = currentState();
+                hardware.applyControls(applied, applied.focusRegion != null && (focusChanged || zoomChanged));
             } else {
                 syncCamera();
             }
@@ -580,20 +600,32 @@ final class CameraControlState {
     }
 
     void onCameraOpened(String lens, Capabilities caps) {
-        if (disposed || !active || !attached || config == null || !config.lens.equals(lens)) {
-            hardware.turnOffTorchAndClose();
-            cameraOpen = false;
-            cameraOpening = false;
-            openLens = "";
-            return;
-        }
+        if (disposed || !active || !attached || !cameraOpening || !openLens.equals(lens)) return;
         capabilities = caps == null ? Capabilities.unavailable() : caps;
         cameraOpen = true;
         cameraOpening = false;
         openLens = lens;
         errorMessage = "";
         AppliedState applied = currentState();
-        hardware.applyControls(applied, "point".equals(requestedFocusMode) && hasFocusPoint);
+        hardware.applyControls(applied, applied.focusRegion != null);
+        renderView();
+    }
+
+    void onPreviewFrame(int width, int height, float[] transform) {
+        float determinant = transform[0] * transform[5] - transform[1] * transform[4];
+        if (!cameraOpen || width <= 0 || height <= 0 || !Float.isFinite(determinant) || determinant == 0f
+                || (previewGeometry != null && previewGeometry.width == width
+                && previewGeometry.height == height && Arrays.equals(previewGeometry.transform, transform))) return;
+        previewGeometry = new PreviewGeometry(width, height, transform);
+        if ("point".equals(requestedFocusMode) && hasFocusPoint) {
+            hardware.applyControls(currentState(), true);
+            renderView();
+        }
+    }
+
+    void onFocusLockResult(boolean focused) {
+        if (!cameraOpen || !"locked".equals(requestedFocusMode)) return;
+        focusLockResult = focused;
         renderView();
     }
 
@@ -611,7 +643,8 @@ final class CameraControlState {
         float target = clampFinite(before.zoom + delta, MIN_ZOOM, MAX_ZOOM, before.zoom);
         requestedZoom = clampZoom(target, capabilities);
         if (cameraOpen) {
-            hardware.applyControls(currentState(), false);
+            AppliedState applied = currentState();
+            hardware.applyControls(applied, applied.focusRegion != null && requestedZoom != before.zoom);
         }
         renderView();
     }
@@ -634,11 +667,13 @@ final class CameraControlState {
         if (!canInteract() || !config.allowFocus) return;
         if (!Float.isFinite(normalizedX) || !Float.isFinite(normalizedY)) return;
         requestedFocusMode = "point";
+        focusLockResult = null;
         hasFocusPoint = true;
         focusX = clampFinite(normalizedX, 0f, 1f, 0.5f);
         focusY = clampFinite(normalizedY, 0f, 1f, 0.5f);
         if (cameraOpen) {
-            hardware.applyControls(currentState(), capabilities.supportsAfRegions());
+            AppliedState applied = currentState();
+            hardware.applyControls(applied, applied.focusRegion != null);
         }
         renderView();
     }
@@ -718,6 +753,8 @@ final class CameraControlState {
         cameraOpening = false;
         openLens = "";
         capabilities = Capabilities.unavailable();
+        previewGeometry = null;
+        focusLockResult = null;
     }
 
     private void renderView() {
