@@ -265,38 +265,41 @@ test('secure text field masks by default, toggles accessibly, remasks on hide/le
   fixture.secure.value = 'still secret';
   fixture.document.dispatchEvent({ type: 'input', target: fixture.secure });
   assert.equal(fixture.secure.getAttribute('type'), 'text');
-  const unknownFixture = await connected(async command => {
-    if (command.kind === 'action') return { error: { code: 'unknown', message: 'The save outcome is unknown.' }, editor: { unknown: true } };
-    return {};
-  }, {
-    config: { routes: [{ path: '/items', actions: ['submit'] }] },
-    openScreen: { form: { fields: [] } },
-    beforeRuntime(f) {
-      f.form.replaceChildren();
-      const s = f.document.createElement('input');
-      s.setAttribute('type', 'password');
-      s.setAttribute('data-gfw-field', 'sample');
-      s.setAttribute('data-gfw-secure', 'true');
-      s.value = s.defaultValue = '';
-      const t = f.document.createElement('button');
-      t.setAttribute('type', 'button');
-      t.setAttribute('data-gfw-secure-toggle', 'sample');
-      t.setAttribute('data-gfw-secure-label', 'Sample');
-      t.setAttribute('aria-pressed', 'false');
-      t.textContent = 'Show';
-      f.form.append(s, t);
-      f.s = s; f.t = t; f.opener.value = 'submit';
-    },
-  });
-  unknownFixture.t.click();
-  unknownFixture.s.value = 'transient secret';
-  unknownFixture.document.dispatchEvent({ type: 'input', target: unknownFixture.s });
-  unknownFixture.document.dispatchEvent({ type: 'submit', target: unknownFixture.form, submitter: unknownFixture.opener });
-  await flush();
-  assert.equal(unknownFixture.s.value, '');
-  assert.equal(unknownFixture.s.getAttribute('type'), 'password');
-  assert.equal(unknownFixture.t.getAttribute('aria-pressed'), 'false');
-  unknownFixture.depart();
+  for (const lostReplies of [false, true]) {
+    const unknownFixture = await connected(async command => {
+      if (lostReplies && ['action', 'complete'].includes(command.kind)) throw new Error('Connection lost.');
+      if (command.kind === 'action') return { error: { code: 'unknown', message: 'The save outcome is unknown.' }, editor: { unknown: true } };
+      return {};
+    }, {
+      config: { routes: [{ path: '/items', actions: ['submit'] }] },
+      openScreen: { form: { fields: [] } },
+      beforeRuntime(f) {
+        f.form.replaceChildren();
+        const s = f.document.createElement('input');
+        s.setAttribute('type', 'password');
+        s.setAttribute('data-gfw-field', 'sample');
+        s.setAttribute('data-gfw-secure', 'true');
+        s.value = s.defaultValue = '';
+        const t = f.document.createElement('button');
+        t.setAttribute('type', 'button');
+        t.setAttribute('data-gfw-secure-toggle', 'sample');
+        t.setAttribute('data-gfw-secure-label', 'Sample');
+        t.setAttribute('aria-pressed', 'false');
+        t.textContent = 'Show';
+        f.form.append(s, t);
+        f.s = s; f.t = t; f.opener.value = 'submit';
+      },
+    });
+    unknownFixture.t.click();
+    unknownFixture.s.value = 'transient secret';
+    unknownFixture.document.dispatchEvent({ type: 'input', target: unknownFixture.s });
+    unknownFixture.document.dispatchEvent({ type: 'submit', target: unknownFixture.form, submitter: unknownFixture.opener });
+    await flush();
+    assert.equal(unknownFixture.s.value, '');
+    assert.equal(unknownFixture.s.getAttribute('type'), 'password');
+    assert.equal(unknownFixture.t.getAttribute('aria-pressed'), 'false');
+    unknownFixture.depart();
+  }
 
   // Retiring / navigating away clears and re-masks the secure field.
   fixture.depart();
@@ -551,4 +554,64 @@ test('rich text renders literal text nodes and coalesced bold runs safely, skips
   assert.equal(notice.textContent, 'Saturday\nNoon to 6 p.m.');
   assert.equal(notice.querySelectorAll('strong').length, 1);
   live.depart();
+});
+
+test('full snapshots hide omitted progress and rich text, and a new content kind navigates before binding', async () => {
+  const progress = { label: 'Copying', value: 1, max: 2 };
+  const richText = [{ text: 'Starting' }];
+  let step = 0;
+  const fixture = await connected(async command => {
+    if (command.kind === 'action') { step++; return { response: {} }; }
+    if (command.kind === 'complete') return { response: {} };
+    if (command.kind === 'open') {
+      const screen = step === 1 ? { richText } : step === 2 ? { progress } : { form: { fields: [] } };
+      return { instance: 'fresh-' + step, screen: { route: '/items', ...screen } };
+    }
+    return {};
+  }, {
+    config: { routes: [{ path: '/items', actions: ['advance'] }], progress, richText },
+    openScreen: { route: '/items', progress, richText },
+    beforeRuntime(f) { f.form.replaceChildren(); f.opener.value = 'advance'; },
+  });
+  const click = async () => {
+    fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
+    await flush();
+  };
+  const progressSection = fixture.root.querySelector('[data-gfw-progress]');
+  const richSection = fixture.root.querySelector('[data-gfw-rich-text]');
+  await click();
+  assert.equal(progressSection.hidden, true);
+  assert.equal(richSection.hidden, false);
+  await click();
+  assert.equal(progressSection.hidden, false);
+  assert.equal(richSection.hidden, true);
+  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-2');
+  await click();
+  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-2');
+  assert.equal(fixture.navigations.at(-1)?.[0], '/items');
+  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-3'));
+  fixture.depart();
+});
+
+test('new progress appears on an open editor without replacing its controls', async () => {
+  const fixture = await connected(async command => {
+    if (command.kind === 'action' || command.kind === 'complete') return { response: {} };
+    if (command.kind === 'render-media') return { screen: { progress: { label: 'Copying', value: 1, max: 2 } } };
+    return {};
+  }, {
+    openScreen: { form: { fields: [] } },
+    config: { routes: [{ path: '/items', actions: ['advance'] }] },
+    beforeRuntime(f) { f.opener.value = 'advance'; },
+  });
+  const field = fixture.form.querySelector('[data-gfw-field]');
+  field.value = 'Unsaved draft';
+  const instance = fixture.root.dataset.gfwInstance;
+  assert.equal(fixture.root.querySelector('[data-gfw-progress]'), null);
+  fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
+  await flush();
+  assert.equal(fixture.root.querySelector('[data-gfw-progress-status]').textContent, '1 of 2 (50%)');
+  assert.equal(fixture.form.querySelector('[data-gfw-field]'), field);
+  assert.equal(field.value, 'Unsaved draft');
+  assert.equal(fixture.root.dataset.gfwInstance, instance);
+  fixture.depart();
 });
