@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -585,5 +586,71 @@ func TestShareDropsAnswerWhenRuntimeHolderCloses(t *testing.T) {
 	c.Action(0, "copy")
 	if len(f.Calls) != 1 || f.Calls[0].Outcome.Status != nativeui.EffectCompleted {
 		t.Fatal("the closed share holder blocked a new foreground action")
+	}
+}
+
+func TestAsyncClipboardAndOpenURLCancelOnShutdown(t *testing.T) {
+	f := framefixture.NewServices(t)
+	var hello *nativeui.Hello
+	app := App{
+		Name:  "Editor",
+		ID:    "dev.example.editor",
+		Start: f.Start,
+		Stop:  f.Stop,
+		Root:  f.Root,
+		Command: func(payload string) (string, error) {
+			var command nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &command); err != nil {
+				t.Fatal(err)
+			}
+			if command.Kind == "hello" {
+				hello = command.Hello
+			}
+			return f.Command(payload)
+		},
+	}
+	var readCtx context.Context
+	var readAnswer func(nativeui.ServiceResult)
+	surface := &serviceSurface{services: DesktopServices{
+		ReadClipboardAsync: func(ctx context.Context, answer func(nativeui.ServiceResult)) {
+			readCtx, readAnswer = ctx, answer
+		},
+		WriteClipboardAsync: func(_ context.Context, text string, answer func(nativeui.ServiceResult)) {
+			msg := "Copied to the clipboard."
+			if text == "" {
+				msg = "Clipboard cleared."
+			}
+			answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: msg})
+		},
+		OpenURLAsync: func(_ context.Context, _ string, answer func(nativeui.ServiceResult)) {
+			answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."})
+		},
+	}}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	if hello == nil ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) {
+		t.Fatalf("unexpected async service hello: %+v", hello)
+	}
+	c.Action(0, "copy")
+	c.Edit(0, "url", "https://example.org/docs")
+	c.Action(0, "open")
+	if len(f.Calls) != 2 {
+		t.Fatalf("expected copy and open to settle, got %d calls", len(f.Calls))
+	}
+	c.Action(0, "read")
+	if readCtx == nil || readAnswer == nil || readCtx.Err() != nil {
+		t.Fatal("async read did not start with a live context")
+	}
+	if err := c.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(readCtx.Err(), context.Canceled) {
+		t.Fatalf("Controller.Shutdown did not cancel async service context: %v", readCtx.Err())
+	}
+	readAnswer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "late"}})
+	if len(f.Calls) != 2 {
+		t.Fatalf("late async callback after Shutdown ran continuation: %+v", f.Calls)
 	}
 }

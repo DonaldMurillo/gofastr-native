@@ -386,6 +386,20 @@ Platform pieces, against what macOS and Windows have:
   `wl-copy` and `wl-paste` in a Wayland session, else `xclip` or `xsel`.
   Ebitengine has no clipboard API. Without one of those tools copy and
   paste do nothing.
+- Typed device services for `clipboard/v1` (`read`, `write`) and
+  `open-url/v1` (`open`) run asynchronously through those same resolved
+  host tools (`wl-paste`/`wl-copy` when `WAYLAND_DISPLAY` is set, else
+  `xclip` or `xsel` when `DISPLAY` is set; `xdg-open -- <url>` when a
+  display session is present). Each operation is advertised only when its
+  backing tool resolves without prompting; headless sessions or missing
+  tools leave the capability unavailable. Operations require an explicit
+  screen action (never a continuation or file-drop reply), a foreground
+  window at start (and again right before delivering clipboard reads),
+  a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`,
+  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`),
+  strict 64 KiB UTF-8 NUL-free clipboard bounds, validated HTTP(S) URLs
+  up to 2048 bytes, bounded command timeouts, and cancellation plus worker
+  join on window close or controller shutdown.
 - No occlusion watch. X11 sends an Expose event when a covered part of
   the window shows again, and that event wakes Ebitengine's wait for
   events, which presents a frame. macOS needs the watch because
