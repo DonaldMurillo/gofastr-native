@@ -32,6 +32,8 @@ type sheetWindow struct {
 func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
+			w.clearSecureFields(ws.pane)
+			w.stopProgressPulse(ws.pane)
 			w.sheet = nil
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)
@@ -84,6 +86,8 @@ func (w *window) openSheet() bool {
 	gtkAccessibleUpdateFlag(win, accessibleModal, 1, -1)
 	gtkWindowSetDefaultSize(win, 560, 560)
 	connect(win, "close-request", onDialogClose, closeSheet)
+	connect(win, "hide", onWindowHide, 0)
+	connect(win, "notify::is-active", onWindowActive, 0)
 
 	ws := &sheetWindow{win: win}
 	header := gtkHeaderBarNew()

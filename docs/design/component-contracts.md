@@ -12,7 +12,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
+  strict `number-field/v1` requirement. Win32, Windows GPU, and Linux GTK 4
+  advertise it.
   Negotiated renderers without that capability refuse these screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
@@ -207,6 +208,10 @@ unavailable, and a read-only field can take focus. Both refuse edits.
 
 Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
 mask committed text, allow keyboard paste and block copy, cut and reveal.
+Linux GTK 4 masks committed text with `GtkEntry` (`GTK_INPUT_PURPOSE_PASSWORD`
+and private input hints) and provides an accessible Show/Hide toggle button
+that starts masked, re-masks on navigation, window hide/deactivation, action
+submission, and reset, and clears the entry buffer on leave or close.
 Windows GPU takes direct keyboard characters without opening an input-method
 composition session. Other renderers refuse the form. The accessibility
 element identifies the input as a password field and omits its value.
@@ -239,14 +244,14 @@ validation. A malformed action or checkpoint leaves the last accepted draft
 values in place. If a saved draft's slider value falls outside a changed
 range or step, opening the draft uses the field's current default.
 
-Win32 and Windows GPU both display the current value. Left and Down subtract
-one step. Right and Up add one step. Home and End select Min and Max. Win32's
-Page Down and Page Up also move one step. Dragging snaps to the nearest step.
-UI Automation exposes the slider's name, bounds, value, and small change in
-the same units as the form. Disabled sliders expose their current value as
-read-only. Only the two Windows renderers advertise `slider/v1`. The legacy
-WebView page and action endpoint return an unavailable response for a slider
-screen.
+Win32, Windows GPU, and Linux GTK 4 display the current value. Left and Down
+subtract one step. Right and Up add one step. Home and End select Min and Max.
+Win32's Page Down and Page Up also move one step. Dragging snaps to the nearest
+step. UI Automation exposes the slider's name, bounds, value, and small change
+in the same units as the form. Disabled sliders expose their current value as
+read-only. Win32, Windows GPU, and Linux GTK 4 advertise `slider/v1`. The
+legacy WebView page and action endpoint return an unavailable response for a
+slider screen.
 
 ## Collection values and pure behavior
 

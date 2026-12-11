@@ -294,13 +294,57 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
 		c.services.advertise(hello)
-		c.renderer.Capabilities = hello.Capabilities
+		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 	}
-	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
+	c.sendHello(hello, root, failed, ready)
+}
+
+// legacyDowngradableCapabilities are additive control capabilities that an
+// older Go runtime may reject during hello negotiation.
+var legacyDowngradableCapabilities = []nativeui.Capability{
+	nativeui.CapabilityNumberField,
+	nativeui.CapabilitySecureTextField,
+	nativeui.CapabilitySlider,
+	nativeui.CapabilityProgress,
+}
+
+func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
+	if reply.Error == nil || reply.Error.Code != "protocol" {
+		return false
+	}
+	for _, capability := range legacyDowngradableCapabilities {
+		if _, advertised := hello.Capabilities[capability]; !advertised {
+			continue
+		}
+		if reply.Error.Message == fmt.Sprintf("nativeui: invalid capability %q", capability) {
+			delete(hello.Capabilities, capability)
+			delete(hello.Operations, capability)
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(string), ready func()) {
+	attempt := *hello
+	attempt.Capabilities = maps.Clone(hello.Capabilities)
+	if len(hello.Operations) > 0 {
+		attempt.Operations = maps.Clone(hello.Operations)
+		for capability, operations := range hello.Operations {
+			attempt.Operations[capability] = slices.Clone(operations)
+		}
+	}
+	c.command(nativeui.Command{Kind: "hello", Hello: &attempt}, func(reply nativeui.Reply, err error) {
+		if err == nil && omitLegacyCapability(hello, reply) {
+			c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+			c.sendHello(hello, root, failed, ready)
+			return
+		}
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
 			failed(message)
 			return
 		}
+		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 		c.connection = reply.Connection
 		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
 			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -75,10 +76,11 @@ type content struct {
 	// then moves the keyboard focus to it. A list read again for a new
 	// query or after an action has a new Key with the same Level and
 	// Route, and the window updates it in place (see requeries).
-	Key    string
-	Level  int
-	Route  string
-	Prompt string
+	Key      string
+	Level    int
+	Route    string
+	Prompt   string
+	Progress *progressView
 	// List is set when the screen has a list; Rows may still be empty,
 	// and then Empty is shown in its place.
 	List   bool
@@ -132,7 +134,8 @@ type form struct {
 type field struct {
 	Key   string
 	Label string
-	// Kind is text, multiline, toggle, select, date or time.
+	// Kind is text, multiline, toggle, select, date, time, number,
+	// secure-text or slider.
 	Kind        string
 	Placeholder string
 	Value       string
@@ -140,6 +143,9 @@ type field struct {
 	Options     []option
 	Required    bool
 	Disabled    bool
+	ReadOnly    bool
+	Number      *nativeui.NumberRange
+	Slider      *sliderSpec
 	// Title is a document's title field, drawn in a larger font.
 	Title bool
 	// Full fields span the form without a visible label: a document's
@@ -212,7 +218,7 @@ func mapActions(pane nativeframe.PaneView) (buttons, menu []button) {
 
 // mapContent maps one screen's content.
 func mapContent(pane nativeframe.PaneView) content {
-	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Text: pane.Text}
+	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Progress: mapProgress(pane.Progress), Text: pane.Text}
 	if list := pane.List; list != nil {
 		c.List, c.Header, c.Footer, c.Empty = true, list.Header, list.Footer, list.Empty
 		for _, r := range list.Rows {
@@ -252,8 +258,16 @@ func mapForm(f nativeframe.FormView) *form {
 			label = spec.Key
 		}
 		mapped := field{Key: spec.Key, Label: label, Kind: spec.Kind, Placeholder: spec.Placeholder, Value: spec.Value, Error: spec.Error,
-			Required: spec.Required, Disabled: spec.Disabled, Title: spec.Title, Detail: spec.Detail,
+			Required: spec.Required, Disabled: spec.Disabled, ReadOnly: spec.ReadOnly, Title: spec.Title, Detail: spec.Detail,
 			Full: f.Document && !spec.Detail && (spec.Title || spec.Kind == "multiline")}
+		if spec.Kind == "number" && spec.Number != nil {
+			bounds := *spec.Number
+			mapped.Number = &bounds
+		}
+		if spec.Kind == "slider" {
+			slider := sliderSpecFromRange(spec.Slider)
+			mapped.Slider = &slider
+		}
 		for _, o := range spec.Options {
 			mapped.Options = append(mapped.Options, option{Value: o.Value, Label: o.Label, Disabled: o.Disabled})
 		}
@@ -269,6 +283,9 @@ func mapForm(f nativeframe.FormView) *form {
 // updates it in place otherwise.
 func (c content) shape() content {
 	c.Key = ""
+	if c.Progress != nil {
+		c.Progress = &progressView{}
+	}
 	c.Header, c.Footer, c.Empty, c.Rows, c.Chosen = "", "", "", nil, nil
 	c.More, c.Loading = "", false
 	if c.Search != nil {
@@ -416,7 +433,7 @@ func (f *form) focusField() string {
 		if fl.Disabled {
 			continue
 		}
-		if (fl.Kind == "text" || fl.Kind == "multiline") && fl.Value == "" {
+		if !fl.ReadOnly && (fl.Kind == "text" || fl.Kind == "multiline" || fl.Kind == "number" || fl.Kind == nativeui.FieldSecureText) && fl.Value == "" {
 			return fl.Key
 		}
 		if fl.Kind == "multiline" && body == "" {
