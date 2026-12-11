@@ -336,15 +336,19 @@ func (w *gpuWindow) drawTable(p gpuPainter, item placedNode, focused bool) {
 			w.drawListRow(p, table, row, line)
 			continue
 		}
+		ink := textColor
+		if item.node.table != nil && item.node.table.Rows[row].Disabled {
+			ink = muted
+		}
 		for column := range table.Columns {
-			cell := cellRect(line, table.Columns, column)
+			cell := item.cellBox(line, column)
 			if cell.Dx() > 0 {
-				p.label(cell, table.Cell(row, column), w.paintTheme.mono, textColor, 9)
+				p.label(cell, table.Cell(row, column), w.paintTheme.mono, ink, 9)
 			}
 		}
 	}
 	if focused {
-		p.fill(image.Rect(header.Min.X, header.Min.Y, header.Max.X, header.Min.Y+1), accent)
+		p.fill(image.Rect(box.Min.X, box.Min.Y, box.Max.X, box.Min.Y+1), accent)
 	}
 	p.fill(scrollThumb(item), border)
 }
@@ -376,6 +380,20 @@ func (w *gpuWindow) drawListRow(p gpuPainter, table Table, row int, line image.R
 	mid := line.Min.Y + line.Dy()/2 + 1
 	p.label(image.Rect(content.Min.X, line.Min.Y+4, content.Max.X, mid), title, w.paintTheme.body, textColor, inset)
 	p.label(image.Rect(content.Min.X, mid, content.Max.X, line.Max.Y-4), subtitle, w.paintTheme.small, muted, inset)
+}
+
+func (p placedNode) cellBox(line image.Rectangle, column int) image.Rectangle {
+	t := p.node.value.(Table)
+	if p.node.table == nil {
+		return cellRect(line, t.Columns, column)
+	}
+	// Divide width the same way as the flexible header controls.
+	x, remaining := line.Min.X, line.Dx()
+	for i := 0; i < column; i++ {
+		share := remaining / (len(t.Columns) - i)
+		x, remaining = x+share, remaining-share
+	}
+	return image.Rect(x, line.Min.Y, x+remaining/(len(t.Columns)-column), line.Max.Y)
 }
 
 func cellRect(line image.Rectangle, columns []Column, column int) image.Rectangle {
