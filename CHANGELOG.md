@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Added the opt-in `extension/transfers` (`gofastr.transfers/v1`) compiled
+  service extension with a zero-dependency native Android adapter
+  (`GofastrTransfers.java`, `TransferPolicy.java`) for bounded, resumable
+  background file downloads and uploads (`enqueue`, `status`, `pause`,
+  `resume`, `cancel`, `cleanup`), durable checkpoints, SHA-256 verification
+  before atomic promotion, `206 Partial Content` resume vs `200 OK` reset,
+  `MaxBytes` enforcement (up to 64 MiB), metered-network gating, and orphaned
+  `.part` crash-recovery cleanup. See
+  [resumable transfers](docs/resumable-transfers.md).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
