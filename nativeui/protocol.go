@@ -281,10 +281,11 @@ type EffectReceipt struct {
 
 // knownRenderer names the compiled renderers that speak this protocol:
 // UIKit on iOS, Android, the WebView host, AppKit on macOS, Win32 on
-// Windows, GTK on Linux and the GPU desktop window (render/desktop).
+// Windows, GTK on Linux, the GPU desktop window (render/desktop) and the
+// terminal renderer (render/tui).
 func knownRenderer(renderer string) bool {
 	switch renderer {
-	case "uikit", "android", "webview", "appkit", "win32", "gtk", "gpu":
+	case "uikit", "android", "webview", "appkit", "win32", "gtk", "gpu", "tui":
 		return true
 	}
 	return false

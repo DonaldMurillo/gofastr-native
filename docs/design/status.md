@@ -25,6 +25,32 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Terminal `nativeui` renderer (`render/tui`)
+
+`render/tui` renders Go-authored `nativeui` screens in a terminal on top of
+`render/nativeframe` and the `tui` module's retained view tree and widgets. It
+speaks the versioned `nativeui` JSON command contract (`hello`, `open`,
+`action`, `complete`, `checkpoint`, `leave`, `close`, `respond`,
+`service-result`, `disconnect`) with renderer `"tui"`, advertises explicit
+capabilities (`navigation/v1`, `editor/v1`, `drafts/v1`, `sheets/v1`,
+`announcement/v1`, `presentation/v1`, `live/v1`, `table/v1`,
+`sectioned-list/v1`, `number-field/v1`, `secure-text-field/v1`, `slider/v1`,
+`progress/v1`, `rich-text/v1`), downgrades cleanly on legacy `hello` peers, and
+advertises `clipboard/v1` (`write`/`read`) only when host clipboard callbacks
+or bounded OSC 52 writes are configured while refusing background/unfocused
+clipboard operations. See [Terminal renderer](../tui-renderer.md).
+
+Headless terminal-buffer tests in `render/tui` verified protocol negotiation,
+capability advertisement, legacy downgrade, clean `disconnect`, busy gating,
+focus cycling, disabled-row refusal, masked secure-text input, destructive and
+multi-select presentations, clipboard/OSC 52 callbacks and background refusal,
+unsupported service settlement, wide/narrow resize relayout, and end-to-end
+multi-route flows on the real Notes and Gallery apps (list navigation, search,
+paging, form validation, save, dirty-draft leave prompts, draft recovery across
+reopen, sheets, tabs, tables and sectioned lists). Interactive real-TTY runs
+(Windows Terminal, macOS Terminal.app, Linux terminal emulators) and
+screen-reader checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
