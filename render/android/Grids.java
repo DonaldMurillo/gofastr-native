@@ -6,7 +6,6 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -19,8 +18,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 
 /** Responsive native Android tile grid for shared Go collections (grid/v1). */
 final class Grids {
@@ -34,7 +31,6 @@ final class Grids {
 
     static final String TILE_TAG_PREFIX = "native.grid.tile.";
     static final String SELECT_TAG_PREFIX = "native.grid.select.";
-    static final String ACTIONS_TAG_PREFIX = "native.grid.actions.";
 
     private Grids() {}
 
@@ -48,8 +44,6 @@ final class Grids {
         void onSelectionChanged();
         void status(String message);
         void navigate(String destination);
-        void performRowAction(String rowId, String actionId);
-        void showActionMenu(View anchor, List<JSONObject> actions, BooleanSupplier enabled, Consumer<JSONObject> onSelect);
         void identify(View view, String id);
         void styleHeader(TextView view);
         void styleFooter(TextView view);
@@ -62,7 +56,6 @@ final class Grids {
         void styleMetadata(TextView view, boolean disabled);
         void styleCheckBox(CheckBox box);
         void styleIcon(TextView view, String iconName, boolean disabled);
-        Button createActionButton(String label, String viewId, View.OnClickListener listener);
     }
 
     /** Retains focus identity and layout state for one grid across refreshes and reflows. */
@@ -204,7 +197,6 @@ final class Grids {
         if (tag == null) return "";
         if (tag.startsWith(TILE_TAG_PREFIX)) return tag.substring(TILE_TAG_PREFIX.length());
         if (tag.startsWith(SELECT_TAG_PREFIX)) return tag.substring(SELECT_TAG_PREFIX.length());
-        if (tag.startsWith(ACTIONS_TAG_PREFIX)) return tag.substring(ACTIONS_TAG_PREFIX.length());
         return "";
     }
 
@@ -435,7 +427,6 @@ final class Grids {
         String destination = item.optString("destination");
         boolean disabled = item.optBoolean("disabled");
         boolean isSelected = !disabled && selectable && selected.contains(id);
-        List<JSONObject> rowActions = collectRowActions(item);
 
         LinearLayout card = new LinearLayout(host.context());
         card.setOrientation(LinearLayout.VERTICAL);
@@ -450,7 +441,7 @@ final class Grids {
         card.setContentDescription(tileContentDescription(title, subtitle, metadata, selectable, isSelected, disabled));
 
         CheckBox checkBox = null;
-        boolean hasTopRow = selectable || !iconName.isEmpty() || !metadata.isEmpty() || !rowActions.isEmpty();
+        boolean hasTopRow = selectable || !iconName.isEmpty() || !metadata.isEmpty();
         if (hasTopRow) {
             LinearLayout topRow = new LinearLayout(host.context());
             topRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -502,33 +493,6 @@ final class Grids {
                 badge.setEllipsize(TextUtils.TruncateAt.END);
                 host.styleMetadata(badge, disabled);
                 topRow.addView(badge, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            }
-
-            if (!rowActions.isEmpty()) {
-                String actionsTag = ACTIONS_TAG_PREFIX + id;
-                Button actionsButton = host.createActionButton("Actions for " + title, actionsTag, v -> {
-                    if (disabled || !host.interactionsAllowed()) return;
-                    host.showActionMenu(v, rowActions,
-                            () -> !disabled && host.interactionsAllowed(),
-                            chosen -> {
-                                if (!disabled && host.interactionsAllowed()) {
-                                    host.performRowAction(id, chosen.optString("id"));
-                                }
-                            });
-                });
-                actionsButton.setEnabled(!disabled);
-                actionsButton.setFocusable(!disabled);
-                if (!disabled) {
-                    state.focusTargets.put(actionsTag, actionsButton);
-                    actionsButton.setOnFocusChangeListener((v, hasFocus) -> {
-                        if (hasFocus) {
-                            state.focusedTileId = id;
-                            state.focusedControlTag = actionsTag;
-                        }
-                    });
-                }
-                topRow.addView(actionsButton, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
 
@@ -625,21 +589,5 @@ final class Grids {
             }
         }
         host.onSelectionChanged();
-    }
-
-    private static List<JSONObject> collectRowActions(JSONObject item) {
-        List<JSONObject> actions = new ArrayList<>();
-        appendActions(actions, item.optJSONArray("actions"));
-        appendActions(actions, item.optJSONArray("leadingActions"));
-        appendActions(actions, item.optJSONArray("trailingActions"));
-        return actions;
-    }
-
-    private static void appendActions(List<JSONObject> out, JSONArray array) {
-        if (array == null) return;
-        for (int i = 0; i < array.length(); i++) {
-            JSONObject action = array.optJSONObject(i);
-            if (action != null && !action.optString("id").isEmpty()) out.add(action);
-        }
     }
 }

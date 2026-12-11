@@ -61,6 +61,7 @@ class GridLegacyHelloChecks {
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
     static class Grids { static final String CAPABILITY = "grid/v1"; }
+    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
@@ -218,6 +219,23 @@ func TestAndroidGridRendererBehavior(t *testing.T) {
 			Rows:      []nativeui.Row{},
 		},
 	})
+	defaultMaxSpec := nativeui.Screen{
+		Route: "/grid",
+		Title: "Default Maximum",
+		List: &nativeui.List{
+			Grid:      &nativeui.GridLayout{Columns: 2},
+			Selection: &nativeui.Selection{Key: "selected"}, // Maximum == 0 (unset; omitted in JSON, defaults to 200)
+			Rows: []nativeui.Row{
+				{ID: "x", Title: "X-ray", Destination: "/item/x"},
+				{ID: "y", Title: "Yankee", Destination: "/item/y"},
+				{ID: "z", Title: "Zulu", Destination: "/item/z"},
+			},
+		},
+	}
+	// Validate the spec through nativeui.App.Render, then marshal the Go Screen struct
+	// with Selection.Maximum == 0 (omitted in wire JSON) to exercise Grids.effectiveSelectionMaximum.
+	_ = renderNativeGridScreen(t, defaultMaxSpec)
+	defaultMaxScreen := defaultMaxSpec
 	// Construct a 130-item JSON payload (2 beyond nativeui's 128 limit) to verify renderer-side bounding too.
 	cappedRows := make([]map[string]any, 130)
 	for i := range cappedRows {
@@ -261,6 +279,7 @@ func TestAndroidGridRendererBehavior(t *testing.T) {
 		writeJSON("pruned.json", prunedScreen),
 		writeJSON("empty.json", emptyScreen),
 		writeJSON("capped.json", cappedBytes),
+		writeJSON("default_max.json", defaultMaxScreen),
 	}
 
 	// Compile unmodified render/android/Grids.java and JSON.java against Android view stubs + fixture.
@@ -295,6 +314,292 @@ func TestAndroidGridRendererBehavior(t *testing.T) {
 	runArgs := append([]string{"-cp", dir, "dev.gofastr.nativeui.AndroidGridFixture"}, jsonArgs...)
 	if output, err := exec.Command(java, runArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("Android grid fixture failed: %v\n%s", err, output)
+	}
+}
+
+func TestAndroidGridActivityGating(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity := string(raw)
+	interactionsAllowed := androidJavaSection(t, activity, "    private boolean interactionsAllowed(Frame f)", "    private void action(")
+	selectButtonStmt := androidJavaSection(t, activity, `                if(list.has("selection"))tools.addView(button("Select"`, `                if(list.optBoolean("refreshable"))`)
+	gridUpdateBranch := androidJavaSection(t, activity, `            if(list!=null && list.optJSONObject("grid")!=null) {`, `            } else {`)
+
+	pagedGridScreen := renderNativeGridScreen(t, nativeui.Screen{
+		Title: "Paged Grid",
+		List: &nativeui.List{
+			Grid:      &nativeui.GridLayout{Columns: 2},
+			Selection: &nativeui.Selection{Key: "selected", Maximum: 2},
+			Paging:    &nativeui.Paging{Key: "cursor", Next: "page-2", Label: "Load more"},
+			Rows: []nativeui.Row{
+				{ID: "p1", Title: "Page One", Destination: "/item/p1"},
+				{ID: "p2", Title: "Page Two", Destination: "/item/p2"},
+			},
+		},
+	})
+	screenBytes, err := json.Marshal(pagedGridScreen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	screenPath := filepath.Join(dir, "paged_grid.json")
+	if err := os.WriteFile(screenPath, screenBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sources := map[string]string{}
+	for _, name := range []string{"Grids.java", "JSON.java"} {
+		data, err := renderandroid.Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = string(data)
+	}
+	for name, src := range androidGridViewStubs {
+		sources[name] = src
+	}
+	sources["GridActivityGatingChecks.java"] = `package dev.gofastr.nativeui;
+
+import android.content.Context;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import org.json.JSONObject;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+
+public final class GridActivityGatingChecks {
+    static final class ServicesStub {
+        boolean isBusy;
+        boolean busy() { return isBusy; }
+    }
+
+    final Context ctx = new Context();
+    final ServicesStub services = new ServicesStub();
+    boolean destroyed;
+    boolean navigationPending;
+    Object presentation;
+    Frame current;
+    final List<String> navigated = new ArrayList<>();
+    int refreshCalls;
+
+    void navigate(String route) { navigated.add(route); }
+    void refresh(Frame f) { refreshCalls++; }
+    Button button(String label, String viewId, View.OnClickListener listener) {
+        Button b = new Button(ctx);
+        b.setText(label);
+        b.setTag(viewId);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+` + interactionsAllowed + `
+
+    final class Frame {
+        JSONObject screen;
+        Map<String, String> values = new LinkedHashMap<>();
+        long revision;
+        boolean busy, settling, uncertain, selectionMode, retired;
+        final LinearLayout tools = new LinearLayout(ctx);
+        final LinearLayout rows = new LinearLayout(ctx);
+        final Grids.State gridState = new Grids.State();
+        int updateCalls;
+
+        private Grids.Host gridHost() {
+            return new Grids.Host() {
+                @Override public Context context() { return ctx; }
+                @Override public int dp(int value) { return value * 2; }
+                @Override public float density() { return 2f; }
+                @Override public int availableWidthPx() { return 1200; }
+                @Override public boolean interactionsAllowed() { return GridActivityGatingChecks.this.interactionsAllowed(Frame.this); }
+                @Override public void post(Runnable work) { work.run(); }
+                @Override public void onSelectionChanged() { revision++; }
+                @Override public void status(String message) {}
+                @Override public void navigate(String destination) { GridActivityGatingChecks.this.navigate(destination); }
+                @Override public void identify(View view, String id) { view.setTag(id); }
+                @Override public void styleHeader(TextView view) {}
+                @Override public void styleFooter(TextView view) {}
+                @Override public void styleEmptyContainer(LinearLayout container) {}
+                @Override public void styleEmptyTitle(TextView view) {}
+                @Override public void styleEmptyHint(TextView view) {}
+                @Override public void styleTile(LinearLayout tile, boolean selected, boolean disabled) {}
+                @Override public void styleTitle(TextView view, boolean disabled) {}
+                @Override public void styleSubtitle(TextView view, boolean disabled) {}
+                @Override public void styleMetadata(TextView view, boolean disabled) {}
+                @Override public void styleCheckBox(CheckBox box) {}
+                @Override public void styleIcon(TextView view, String iconName, boolean disabled) {}
+            };
+        }
+
+        void buildTools() {
+            JSONObject list = screen.optJSONObject("list");
+` + selectButtonStmt + `
+        }
+
+        void update() {
+            updateCalls++;
+            JSONObject list = screen.optJSONObject("list");
+` + gridUpdateBranch + `
+            }
+        }
+    }
+
+    private static View findByTag(View root, String tag) {
+        if (tag.equals(root.getTag())) return root;
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = findByTag(g.getChildAt(i), tag);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private void assertBlocked(Frame f, String reason) {
+        check(!interactionsAllowed(f), reason + ": interactionsAllowed must be false");
+
+        Button selectBtn = (Button) findByTag(f.tools, "native.select");
+        Button pagingBtn = (Button) findByTag(f.rows, "native.paging");
+        View tileP1 = findByTag(f.rows, "native.grid.tile.p1");
+        CheckBox checkP1 = (CheckBox) findByTag(f.rows, "native.grid.select.p1");
+        check(selectBtn != null && pagingBtn != null && tileP1 != null && checkP1 != null, reason + ": missing controls");
+
+        boolean modeBefore = f.selectionMode;
+        String labelBefore = selectBtn.getText();
+        long revBefore = f.revision;
+        int updatesBefore = f.updateCalls;
+        int refreshesBefore = refreshCalls;
+        int navBefore = navigated.size();
+        String selectedBefore = f.values.get("selected");
+        String cursorBefore = f.values.get("cursor");
+
+        selectBtn.performClick();
+        check(f.selectionMode == modeBefore && labelBefore.equals(selectBtn.getText())
+                && f.revision == revBefore && f.updateCalls == updatesBefore,
+                reason + ": Select button was not blocked");
+
+        pagingBtn.performClick();
+        check(Objects.equals(f.values.get("cursor"), cursorBefore)
+                && f.revision == revBefore && refreshCalls == refreshesBefore,
+                reason + ": paging button was not blocked");
+
+        tileP1.performClick();
+        check(navigated.size() == navBefore && Objects.equals(f.values.get("selected"), selectedBefore)
+                && f.revision == revBefore,
+                reason + ": grid tile tap was not blocked");
+
+        checkP1.performClick();
+        check(!checkP1.isChecked() && Objects.equals(f.values.get("selected"), selectedBefore)
+                && f.revision == revBefore,
+                reason + ": grid checkbox toggle was not blocked");
+    }
+
+    public static void main(String[] args) throws Exception {
+        JSONObject screen = new JSONObject(Files.readString(Path.of(args[0]), StandardCharsets.UTF_8));
+        GridActivityGatingChecks host = new GridActivityGatingChecks();
+        Frame f = host.new Frame();
+        f.screen = screen;
+        f.values = JSON.values(screen.optJSONObject("values"));
+        host.current = f;
+        f.buildTools();
+        f.update();
+
+        // Allowed baseline: interactionsAllowed is true, Select/paging/tile/checkbox all work.
+        check(host.interactionsAllowed(f), "baseline interactionsAllowed must be true");
+        Button selectBtn = (Button) findByTag(f.tools, "native.select");
+        selectBtn.performClick();
+        check(f.selectionMode && "Done".equals(selectBtn.getText()), "Select button must enter selectionMode");
+        findByTag(f.rows, "native.grid.tile.p1").performClick();
+        check("[\"p1\"]".equals(f.values.get("selected")), "selectionMode tile tap must select p1");
+        selectBtn.performClick();
+        check(!f.selectionMode && "Select".equals(selectBtn.getText()) && "[]".equals(f.values.get("selected")),
+                "Done button must exit selectionMode and clear selection");
+
+        findByTag(f.rows, "native.grid.tile.p1").performClick();
+        check(host.navigated.equals(List.of("/item/p1")), "tile tap must navigate when allowed");
+
+        findByTag(f.rows, "native.paging").performClick();
+        check("page-2".equals(f.values.get("cursor")) && host.refreshCalls == 1,
+                "paging button must set cursor and refresh when allowed");
+        f.values.remove("cursor");
+
+        // Exercise every single blocking condition in interactionsAllowed(Frame).
+        host.destroyed = true;
+        host.assertBlocked(f, "destroyed");
+        host.destroyed = false;
+
+        Frame other = host.new Frame();
+        host.current = other;
+        host.assertBlocked(f, "non-current frame");
+        host.current = f;
+
+        f.retired = true;
+        host.assertBlocked(f, "retired");
+        f.retired = false;
+
+        f.busy = true;
+        host.assertBlocked(f, "busy");
+        f.busy = false;
+
+        f.settling = true;
+        host.assertBlocked(f, "settling");
+        f.settling = false;
+
+        f.uncertain = true;
+        host.assertBlocked(f, "uncertain");
+        f.uncertain = false;
+
+        host.navigationPending = true;
+        host.assertBlocked(f, "navigationPending");
+        host.navigationPending = false;
+
+        host.presentation = new Object();
+        host.assertBlocked(f, "modal presentation");
+        host.presentation = null;
+
+        host.services.isBusy = true;
+        host.assertBlocked(f, "services.busy()");
+        host.services.isBusy = false;
+
+        check(host.interactionsAllowed(f), "interactionsAllowed must recover when all flags clear");
+    }
+}
+`
+
+	compileArgs := []string{"--release", "11", "-encoding", "UTF-8", "-d", dir}
+	for name, src := range sources {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		compileArgs = append(compileArgs, path)
+	}
+	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("compile Android grid activity gating checks: %v\n%s", err, output)
+	}
+	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.GridActivityGatingChecks", screenPath).CombinedOutput(); err != nil {
+		t.Fatalf("Android grid activity gating checks failed: %v\n%s", err, output)
 	}
 }
 
@@ -410,7 +715,6 @@ public class View {
     }
 
     public boolean performClick() {
-        if (!enabled) return false;
         if (clickListener != null) {
             clickListener.onClick(this);
             return true;
@@ -546,7 +850,6 @@ public class CheckBox extends Button {
     public boolean isChecked() { return checked; }
     public void setChecked(boolean value) { checked = value; }
     @Override public boolean performClick() {
-        if (!isEnabled()) return false;
         checked = !checked;
         return super.performClick();
     }

@@ -25,6 +25,28 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
@@ -2184,6 +2206,22 @@ UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
 
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
+
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:
 - The tabs, toolbar, search box, filters and the empty list showed.
@@ -3405,20 +3443,24 @@ column calculation caps `List.Grid.Columns` (1–6) to the available width and
 reflows when container width or configuration changes. Single and multi
 selection sync to screen values, prune removed or disabled IDs on refresh, and
 preserve focus and selection by stable tile ID across refreshes and reflows.
-Tile activation, selection, and explicit tile actions refuse disabled tiles and
-are gated while commands, navigation, or modal presentations are active.
-`GofastrActivity.connect` downgrades cleanly when an older Go runtime rejects
-`grid/v1`.
+Tile activation, selection, the grid `Select` toggle, and grid paging refuse
+disabled tiles and are gated while commands, navigation, or modal presentations
+are active. `GofastrActivity.connect` downgrades cleanly when an older Go
+runtime rejects `grid/v1`. Tiles do not expose `CollectionInfo` or
+`CollectionItemInfo`, so TalkBack does not announce row/column counts or tile
+positions.
 
 Controlled JDK fixture tests compile unmodified `render/android/Grids.java`
 against stubbed Android views and round-trip real Go-marshaled `nativeui.Screen`
 JSON including Gallery's `/lists/grid` screen, covering responsive columns,
-row-major ordering, TalkBack descriptions, empty state, selection toggling and
-pruning, focus preservation, tile activation, row action dispatch, busy/modal
-gating, and legacy `hello` downgrade. Native Android compilation against the
-Android SDK and generated Go bindings passed. Android emulator runs,
-physical-device layout and rotation checks, and TalkBack acceptance are
-**NOT RUN**.
+row-major ordering, TalkBack descriptions, empty state, selection toggling
+(including default unset maximum) and pruning, focus preservation, stale reflow
+fencing, tile activation, busy/modal/uncertain/settling gating via extracted
+`GofastrActivity` guards, and legacy `hello` downgrade. Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) runs outside CI
+where an Android SDK is installed. Android emulator runs, physical-device
+layout and rotation checks, keyboard/D-pad traversal, and TalkBack acceptance
+are **NOT RUN**.
 
 ## Android WebView reminders
 
