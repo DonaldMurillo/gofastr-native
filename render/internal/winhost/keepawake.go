@@ -26,11 +26,25 @@ type KeepAwakeGroup struct {
 	mu                sync.Mutex
 	setExecutionState func(uint32) uint32
 	active            int
+	closed            bool
 }
 
 // NewKeepAwakeGroupWith returns a KeepAwakeGroup backed by setExecutionState.
 func NewKeepAwakeGroupWith(setExecutionState func(uint32) uint32) *KeepAwakeGroup {
 	return &KeepAwakeGroup{setExecutionState: setExecutionState}
+}
+
+// Close clears any remaining request after the group's windows close. Call
+// it on the UI thread before it stops dispatching retries. A failed close
+// leaves the request available for another attempt.
+func (g *KeepAwakeGroup) Close() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.active != 0 && g.setExecutionState(keepAwakeFlags(false)) == 0 {
+		return false
+	}
+	g.active, g.closed = 0, true
+	return true
 }
 
 // Bind returns a KeepAwake callback for one window on the group's UI thread.
@@ -47,6 +61,10 @@ func (g *KeepAwakeGroup) Bind(withOwner func(func(uintptr))) func(enabled bool) 
 		withOwner(func(hwnd uintptr) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
+			if g.closed {
+				ok = !enabled
+				return
+			}
 			if enabled {
 				if hwnd == 0 {
 					return

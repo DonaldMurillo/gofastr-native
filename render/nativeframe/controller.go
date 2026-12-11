@@ -190,12 +190,15 @@ type Controller struct {
 	fileDrop       bool
 	servicePending bool
 	ocr            *textRecognition
-	keepAwakeOwner *session
 	services       DesktopServices
 	status         string
 	started        bool
 	failed         string
 	wide           bool
+
+	keepAwakeOwner       *session
+	cancelKeepAwakeRetry func() // a screen left while the host request was still active
+
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()

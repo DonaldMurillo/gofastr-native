@@ -197,6 +197,28 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 	}
 }
 
+func TestClosedSecondaryWindowDispatchesKeepAwakeRetryOnPrimary(t *testing.T) {
+	main := &window{}
+	app := &appWindows{main: main}
+	secondary := &window{closing: true, appWindows: app}
+	secondary.work.closed = true
+
+	var attempts int
+	stop := secondary.After(time.Millisecond, func() {
+		attempts++
+		t.Cleanup(secondary.After(time.Millisecond, func() { attempts++ }))
+	})
+	t.Cleanup(stop)
+	deadline := time.Now().Add(2 * time.Second)
+	for attempts < 2 && time.Now().Before(deadline) {
+		main.drain()
+		time.Sleep(time.Millisecond)
+	}
+	if attempts != 2 {
+		t.Fatalf("retry callbacks after secondary destruction = %d, want 2", attempts)
+	}
+}
+
 func pumpAppWindows(t *testing.T, main *window) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

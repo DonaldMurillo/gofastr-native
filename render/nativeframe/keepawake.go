@@ -1,19 +1,40 @@
 package nativeframe
 
 import (
+	"time"
+
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
-// ReleaseKeepAwake clears any active keep-awake request owned by the
-// controller's screens. Safe to call repeatedly or when inactive.
+const keepAwakeRetryDelay = 250 * time.Millisecond
+
+// ReleaseKeepAwake drops the screen's ownership and clears the host request.
+// A failed host release stays pending for the timer or the next teardown.
 func (c *Controller) ReleaseKeepAwake() {
-	if c.keepAwakeOwner == nil {
+	if c.keepAwakeOwner == nil && c.cancelKeepAwakeRetry == nil {
 		return
 	}
 	c.keepAwakeOwner = nil
-	if c.services.KeepAwake != nil {
-		c.services.KeepAwake(false)
+	c.releaseKeepAwake()
+}
+
+func (c *Controller) releaseKeepAwake() bool {
+	c.stopKeepAwakeRetry()
+	if c.services.KeepAwake == nil || c.services.KeepAwake(false) {
+		c.keepAwakeOwner = nil
+		return true
+	}
+	if c.keepAwakeOwner == nil {
+		c.cancelKeepAwakeRetry = c.surface.After(keepAwakeRetryDelay, c.ReleaseKeepAwake)
+	}
+	return false
+}
+
+func (c *Controller) stopKeepAwakeRetry() {
+	if c.cancelKeepAwakeRetry != nil {
+		c.cancelKeepAwakeRetry()
+		c.cancelKeepAwakeRetry = nil
 	}
 }
 
@@ -70,16 +91,14 @@ func (c *Controller) performKeepAwake(s *session, request keepawake.Request, ans
 			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not keep the screen awake."})
 			return
 		}
+		c.stopKeepAwakeRetry()
 		c.keepAwakeOwner = s
 		answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Screen will stay awake."})
 		return
 	}
-	if c.keepAwakeOwner == s {
-		if !c.services.KeepAwake(false) {
-			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not release keep-awake."})
-			return
-		}
-		c.keepAwakeOwner = nil
+	if (c.keepAwakeOwner == s || c.cancelKeepAwakeRetry != nil) && !c.releaseKeepAwake() {
+		answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not release keep-awake."})
+		return
 	}
 	answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Screen sleep allowed."})
 }
