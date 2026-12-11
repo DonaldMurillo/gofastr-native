@@ -9,6 +9,8 @@ import android.text.method.HideReturnsTransformationMethod;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -18,6 +20,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import org.json.JSONObject;
 import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -219,6 +222,45 @@ final class FormControls {
 
     /**
      * Password-masked single-line input for secure-text-field/v1.
+     * Keeps accessibility text masked independently of the visual transformation.
+     */
+    private static final class PasswordEditText extends EditText {
+        PasswordEditText(Context context) {
+            super(context);
+        }
+
+        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setPassword(true);
+            info.setInputType(SECURE_MASKED_INPUT_TYPE);
+            if (length() > 0) info.setText(mask(info.getText()));
+        }
+
+        @Override public void onInitializeAccessibilityEvent(AccessibilityEvent event) {
+            super.onInitializeAccessibilityEvent(event);
+            event.setPassword(true);
+            event.setBeforeText(mask(event.getBeforeText()));
+            event.getText().replaceAll(PasswordEditText::mask);
+        }
+
+        @Override public void onPopulateAccessibilityEvent(AccessibilityEvent event) {
+            int firstNewText = event.getText().size();
+            super.onPopulateAccessibilityEvent(event);
+            if (length() > 0) {
+                event.getText().subList(firstNewText, event.getText().size()).replaceAll(PasswordEditText::mask);
+            }
+        }
+
+        // Preserve the UTF-16 offsets used by accessibility selection and text-change events.
+        private static CharSequence mask(CharSequence text) {
+            if (text == null) return null;
+            char[] masked = new char[text.length()];
+            Arrays.fill(masked, '\u2022');
+            return new String(masked);
+        }
+    }
+
+    /**
      * Keeps values out of persisted state, autofill, keyboard learning, and
      * accessibility/error descriptions, and re-masks whenever the screen suspends.
      */
@@ -260,7 +302,7 @@ final class FormControls {
             this.fieldRow.setOrientation(LinearLayout.HORIZONTAL);
             this.fieldRow.setGravity(Gravity.CENTER_VERTICAL);
 
-            this.input = new EditText(context);
+            this.input = new PasswordEditText(context);
             this.input.setSingleLine(true);
             this.input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             this.input.setSaveEnabled(false);
@@ -534,6 +576,7 @@ final class FormControls {
 
             this.seekBar = new SeekBar(context);
             this.seekBar.setMax(spec.stepCount);
+            this.seekBar.setKeyProgressIncrement(1);
             this.seekBar.setEnabled(!disabled);
             stylist.styleSlider(seekBar);
             stylist.identify(seekBar, "native.field." + key);

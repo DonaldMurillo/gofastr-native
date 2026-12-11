@@ -30,10 +30,10 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 Native Android advertises `number-field/v1`, `secure-text-field/v1`,
 `slider/v1`, and `progress/v1` and omits them when downgrading for older Go
 bindings. `render/android/FormControls.java` renders numeric `EditText` fields,
-masked password `EditText` fields with a re-masking show/hide toggle and
-volatile-only submission outside drafts and checkpoints, step-mapped `SeekBar`
-sliders with busy/modal gating, and horizontal determinate or indeterminate
-`ProgressBar` indicators for `Screen.Progress`. See
+password fields with a show/hide toggle and masked accessibility text, and
+`SeekBar` sliders that move one step per arrow key press and block changes
+while busy or behind a modal. Password values stay out of drafts and checkpoints.
+`Screen.Progress` renders as a horizontal determinate `ProgressBar`. See
 [form and status controls](../android.md#form-and-status-controls).
 
 Go tests verify capability profile alignment and Gallery inspection under the
@@ -41,10 +41,10 @@ Go tests verify capability profile alignment and Gallery inspection under the
 `render/android/FormControls.java` and round-trip real Go-marshaled Gallery and
 custom `nativeui.Screen` JSON payloads, covering numeric input-type selection,
 disabled/read-only states, secure masking, toggle reveal and suspend re-masking,
-secret-leakage checks, slider step clamping/snapping and busy/modal gating,
-determinate and indeterminate progress updates, and `GofastrActivity.connect`
-legacy-hello downgrade. The native Android renderer compiles against the
-Android SDK and generated Go bindings.
+masked accessibility nodes and text-change events in both visibility modes,
+slider snapping, keyboard steps and busy/modal gating, determinate progress
+updates, and legacy-hello downgrade in `GofastrActivity.connect`. The native
+Android renderer compiles against the Android SDK and generated Go bindings.
 Android emulator runtime checks, physical-device keyboard/IME/slider
 interaction, and TalkBack accessibility acceptance: **NOT RUN**.
 

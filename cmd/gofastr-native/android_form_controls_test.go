@@ -146,7 +146,7 @@ func TestAndroidFormControlsFixture(t *testing.T) {
 	_ = advanceProgress("step-3")
 	progress4JSON := advanceProgress("step-4")
 
-	// Additional real Go-marshaled screens covering disabled/readOnly secure-text and wide int16 slider bounds.
+	// Additional Go-marshaled screens for disabled/read-only passwords and slider range limits.
 	customApp, err := nativeui.New("/secure",
 		nativeui.Route{
 			Path: "/secure",
@@ -172,6 +172,13 @@ func TestAndroidFormControlsFixture(t *testing.T) {
 							Kind:   "slider",
 							Value:  "-32768",
 							Slider: &nativeui.SliderRange{NumberRange: nativeui.NumberRange{Min: -32768, Max: 32767}, Step: 65535},
+						},
+						{
+							Key:    "keyboard",
+							Label:  "Keyboard range",
+							Kind:   "slider",
+							Value:  "0",
+							Slider: &nativeui.SliderRange{NumberRange: nativeui.NumberRange{Min: -100, Max: 100}, Step: 2},
 						},
 					}},
 				}, nil
@@ -411,6 +418,33 @@ public final class Gravity {
 public final class EditorInfo {
     public static final int IME_FLAG_NO_PERSONALIZED_LEARNING = 0x01000000;
 }`,
+	"AccessibilityNodeInfo.java": `package android.view.accessibility;
+public class AccessibilityNodeInfo {
+    private CharSequence text;
+    private boolean password;
+    private int inputType;
+
+    public CharSequence getText() { return text; }
+    public void setText(CharSequence value) { text = value; }
+    public boolean isPassword() { return password; }
+    public void setPassword(boolean value) { password = value; }
+    public int getInputType() { return inputType; }
+    public void setInputType(int value) { inputType = value; }
+}`,
+	"AccessibilityEvent.java": `package android.view.accessibility;
+import java.util.ArrayList;
+import java.util.List;
+public class AccessibilityEvent {
+    private final List<CharSequence> text = new ArrayList<>();
+    private CharSequence beforeText;
+    private boolean password;
+
+    public List<CharSequence> getText() { return text; }
+    public CharSequence getBeforeText() { return beforeText; }
+    public void setBeforeText(CharSequence value) { beforeText = value; }
+    public boolean isPassword() { return password; }
+    public void setPassword(boolean value) { password = value; }
+}`,
 	"View.java": `package android.view;
 public class View {
     public static final int VISIBLE = 0, GONE = 8;
@@ -500,8 +534,11 @@ import android.content.Context;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.method.KeyListener;
+import android.text.method.PasswordTransformationMethod;
 import android.text.method.TransformationMethod;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayList;
 import java.util.List;
 public class TextView extends View {
@@ -513,6 +550,7 @@ public class TextView extends View {
     public boolean singleLine;
     public boolean cursorVisible = true;
     public TransformationMethod transformationMethod;
+    public AccessibilityEvent lastTextChange;
     public KeyListener keyListener = new KeyListener() {};
     private final List<TextWatcher> watchers = new ArrayList<>();
 
@@ -520,9 +558,38 @@ public class TextView extends View {
     public TextView(Context ctx, Object attrs, int defStyle) {}
     public CharSequence getText() { return text; }
     public void setText(CharSequence value) {
+        String previous = text;
         String next = value == null ? "" : value.toString();
         text = next;
         for (TextWatcher watcher : watchers) watcher.onTextChanged(next, 0, 0, next.length());
+        AccessibilityEvent event = new AccessibilityEvent();
+        event.setBeforeText(previous);
+        onInitializeAccessibilityEvent(event);
+        onPopulateAccessibilityEvent(event);
+        lastTextChange = event;
+    }
+    public AccessibilityNodeInfo createAccessibilityNodeInfo() {
+        AccessibilityNodeInfo info = new AccessibilityNodeInfo();
+        onInitializeAccessibilityNodeInfo(info);
+        return info;
+    }
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+        info.setPassword(isPasswordTransformed());
+        info.setText(displayedText());
+        info.setInputType(inputType);
+    }
+    public void onInitializeAccessibilityEvent(AccessibilityEvent event) {
+        event.setPassword(isPasswordTransformed());
+    }
+    public void onPopulateAccessibilityEvent(AccessibilityEvent event) {
+        if (!displayedText().isEmpty()) event.getText().add(displayedText());
+    }
+    private boolean isPasswordTransformed() {
+        return transformationMethod instanceof PasswordTransformationMethod;
+    }
+    private String displayedText() {
+        if (text.isEmpty()) return hint;
+        return isPasswordTransformed() ? "\u2022".repeat(text.length()) : text;
     }
     public int length() { return text.length(); }
     public void setHint(CharSequence value) { hint = value == null ? "" : value.toString(); }
@@ -578,7 +645,19 @@ public class SeekBar extends ProgressBar {
         void onStopTrackingTouch(SeekBar seekBar);
     }
     private OnSeekBarChangeListener listener;
+    private int keyProgressIncrement;
     public SeekBar(Context ctx) { super(ctx); }
+    @Override public void setMax(int max) {
+        super.setMax(max);
+        if (keyProgressIncrement == 0 || max / keyProgressIncrement > 20) {
+            keyProgressIncrement = Math.max(1, Math.round(max / 20f));
+        }
+    }
+    public void setKeyProgressIncrement(int increment) { keyProgressIncrement = increment; }
+    public void simulateArrowKey(int direction) {
+        int next = getProgress() + direction * keyProgressIncrement;
+        simulateUserProgress(Math.max(0, Math.min(getMax(), next)));
+    }
     public void setOnSeekBarChangeListener(OnSeekBarChangeListener l) { listener = l; }
     @Override public void setProgress(int progress) {
         super.setProgress(progress);
