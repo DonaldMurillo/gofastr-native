@@ -2,6 +2,7 @@ package winhost
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -274,31 +276,25 @@ func TestTransferFolderImportRefusesSymlinksReparseCyclesAndNonRegular(t *testin
 	for _, tc := range []struct {
 		name      string
 		recursive bool
-		setup     func(root string, base folderFS) folderFS
+		setup     func(folderFS) folderFS
 		want      nativeui.EffectStatus
 	}{
 		{
 			name: "root symlink",
-			setup: func(root string, base folderFS) folderFS {
-				base.lstat = func(p string) (os.FileInfo, error) {
-					if p == root {
-						return fakeFileInfo{name: filepath.Base(root), mode: os.ModeSymlink | os.ModeDir}, nil
-					}
-					return os.Lstat(p)
-				}
+			setup: func(base folderFS) folderFS {
+				base.reparse = func(os.FileInfo) bool { return true }
 				return base
 			},
 			want: nativeui.EffectFailed,
 		},
 		{
 			name: "file symlink",
-			setup: func(root string, base folderFS) folderFS {
-				target := filepath.Join(root, "b.txt")
-				base.lstat = func(p string) (os.FileInfo, error) {
-					if p == target {
+			setup: func(base folderFS) folderFS {
+				base.lstat = func(dir *folderDir, name string) (os.FileInfo, error) {
+					if name == "b.txt" {
 						return fakeFileInfo{name: "b.txt", size: 3, mode: os.ModeSymlink}, nil
 					}
-					return os.Lstat(p)
+					return dir.lstat(name)
 				}
 				return base
 			},
@@ -306,10 +302,9 @@ func TestTransferFolderImportRefusesSymlinksReparseCyclesAndNonRegular(t *testin
 		},
 		{
 			name: "directory reparse point in flat mode",
-			setup: func(root string, base folderFS) folderFS {
-				target := filepath.Join(root, "sub")
+			setup: func(base folderFS) folderFS {
 				base.reparse = func(info os.FileInfo) bool {
-					return info.Name() == filepath.Base(target)
+					return info.Name() == "sub"
 				}
 				return base
 			},
@@ -318,10 +313,9 @@ func TestTransferFolderImportRefusesSymlinksReparseCyclesAndNonRegular(t *testin
 		{
 			name:      "directory cycle",
 			recursive: true,
-			setup: func(root string, base folderFS) folderFS {
-				sub := filepath.Join(root, "sub")
+			setup: func(base folderFS) folderFS {
 				base.sameFile = func(a, b os.FileInfo) bool {
-					if a.Name() == filepath.Base(root) && b.Name() == filepath.Base(sub) {
+					if a.IsDir() && b.Name() == "sub" {
 						return true
 					}
 					return os.SameFile(a, b)
@@ -332,13 +326,12 @@ func TestTransferFolderImportRefusesSymlinksReparseCyclesAndNonRegular(t *testin
 		},
 		{
 			name: "non-regular named pipe",
-			setup: func(root string, base folderFS) folderFS {
-				target := filepath.Join(root, "b.txt")
-				base.lstat = func(p string) (os.FileInfo, error) {
-					if p == target {
+			setup: func(base folderFS) folderFS {
+				base.lstat = func(dir *folderDir, name string) (os.FileInfo, error) {
+					if name == "b.txt" {
 						return fakeFileInfo{name: "b.txt", mode: os.ModeNamedPipe}, nil
 					}
-					return os.Lstat(p)
+					return dir.lstat(name)
 				}
 				return base
 			},
@@ -346,13 +339,12 @@ func TestTransferFolderImportRefusesSymlinksReparseCyclesAndNonRegular(t *testin
 		},
 		{
 			name: "permission denied",
-			setup: func(root string, base folderFS) folderFS {
-				target := filepath.Join(root, "b.txt")
-				base.open = func(p string) (*os.File, error) {
-					if p == target {
+			setup: func(base folderFS) folderFS {
+				base.open = func(dir *folderDir, name string) (*os.File, error) {
+					if name == "b.txt" {
 						return nil, os.ErrPermission
 					}
-					return os.Open(p)
+					return dir.openSource(name)
 				}
 				return base
 			},
@@ -372,7 +364,7 @@ func TestTransferFolderImportRefusesSymlinksReparseCyclesAndNonRegular(t *testin
 			transfer := filebridge.ClaimMultiImport(id, p.MaxFiles, p.MaxBytes, p.MaxTotalBytes, p.Accept)
 			defer filebridge.Release(id)
 
-			fs := tc.setup(root, defaultFolderFS())
+			fs := tc.setup(defaultFolderFS())
 			if status := transferFolderImport(id, root, scratch, p, fs); status != tc.want {
 				t.Fatalf("status = %q, want %q", status, tc.want)
 			}
@@ -433,16 +425,15 @@ func TestTransferFolderImportMidCopyRollbackAndCancellation(t *testing.T) {
 		})
 		id := t.Name()
 		fs := defaultFolderFS()
-		bPath := filepath.Join(root, "b.txt")
 		lstatCalls := 0
-		fs.lstat = func(p string) (os.FileInfo, error) {
-			if p == bPath {
+		fs.lstat = func(dir *folderDir, name string) (os.FileInfo, error) {
+			if name == "b.txt" {
 				lstatCalls++
 				if lstatCalls >= 2 {
 					return fakeFileInfo{name: "b.txt", size: 4, mode: os.ModeSymlink}, nil
 				}
 			}
-			return os.Lstat(p)
+			return dir.lstat(name)
 		}
 		transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
 		defer filebridge.Release(id)
@@ -490,29 +481,33 @@ func TestTransferFolderImportMidCopyRollbackAndCancellation(t *testing.T) {
 	})
 
 	t.Run("owner release mid-copy revokes everything", func(t *testing.T) {
-		root, scratch := t.TempDir(), t.TempDir()
-		writeFolderFixture(t, root, map[string][]byte{
-			"a.txt": []byte("1234"),
-			"b.txt": []byte("5678"),
-		})
-		id := t.Name()
-		transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
-			if name == "b.txt" {
-				filebridge.Release(id)
-			}
-			return pick.Accept(name, mediaType)
-		})
-		defer filebridge.Release(id)
+		synctest.Test(t, func(t *testing.T) {
+			root, scratch := t.TempDir(), t.TempDir()
+			writeFolderFixture(t, root, map[string][]byte{
+				"a.txt": []byte("1234"),
+				"b.txt": []byte("5678"),
+			})
+			id := t.Name()
+			transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
+				if name == "b.txt" {
+					filebridge.Release(id)
+				}
+				return pick.Accept(name, mediaType)
+			})
+			defer filebridge.Release(id)
 
-		if status := TransferFolderImport(id, root, scratch, pick); status != nativeui.EffectCancelled {
-			t.Fatalf("owner release status = %q, want cancelled", status)
-		}
-		if transfer.BorrowMultiImport() != nil {
-			t.Fatal("released folder published handles")
-		}
-		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
-			t.Fatalf("earlier snapshot survived owner release: %v, %v", entries, err)
-		}
+			if status := TransferFolderImport(id, root, scratch, pick); status != nativeui.EffectCancelled {
+				t.Fatalf("owner release status = %q, want cancelled", status)
+			}
+			if transfer.BorrowMultiImport() != nil {
+				t.Fatal("released folder published handles")
+			}
+			// Release schedules cleanup when BeginImport still owns the lock.
+			synctest.Wait()
+			if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+				t.Fatalf("earlier snapshot survived owner release: %v, %v", entries, err)
+			}
+		})
 	})
 
 	t.Run("cancelled before scan opens nothing", func(t *testing.T) {
@@ -522,12 +517,142 @@ func TestTransferFolderImportMidCopyRollbackAndCancellation(t *testing.T) {
 		filebridge.Cancel(id)
 		defer filebridge.Release(id)
 		fs := defaultFolderFS()
-		fs.lstat = func(string) (os.FileInfo, error) {
-			t.Fatal("lstat ran after cancellation")
+		fs.openRoot = func(string) (*folderDir, error) {
+			t.Fatal("root opened after cancellation")
 			return nil, errors.New("unexpected")
 		}
 		if status := transferFolderImport(id, root, scratch, pick, fs); status != nativeui.EffectCancelled {
 			t.Fatalf("pre-cancelled status = %q, want cancelled", status)
 		}
 	})
+}
+
+func TestTransferFolderImportRejectsReplacedSource(t *testing.T) {
+	pick := files.FolderPick{Title: "Import", MaxFiles: 4, MaxBytes: 8, MaxTotalBytes: 16, Recursive: true}
+	for _, tc := range []struct {
+		name     string
+		replaced string
+	}{
+		{"directory with same leaf", "sub"},
+		{"directory link", "sub"},
+		{"file with same size", "sub/b.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, outside, scratch := t.TempDir(), t.TempDir(), t.TempDir()
+			writeFolderFixture(t, root, map[string][]byte{"a.txt": []byte("first"), "sub/b.txt": []byte("old")})
+			rel := filepath.FromSlash(tc.replaced)
+			target, replacement := filepath.Join(root, rel), filepath.Join(outside, rel)
+			switch tc.name {
+			case "directory with same leaf":
+				if err := os.Mkdir(replacement, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(filepath.Join(target, "b.txt"), filepath.Join(replacement, "b.txt")); err != nil {
+					t.Fatal(err)
+				}
+			case "directory link":
+				writeFolderFixture(t, outside, map[string][]byte{"linked/b.txt": []byte("new")})
+				if err := os.Symlink(filepath.Join(outside, "linked"), replacement); err != nil {
+					t.Skipf("OS symlinks unavailable: %v", err)
+				}
+			default:
+				writeFolderFixture(t, outside, map[string][]byte{"sub/b.txt": []byte("new")})
+			}
+			id := t.Name()
+			swapped := false
+			transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
+				if name == "a.txt" {
+					// The first snapshot starts after scanning, before the second source opens.
+					if err := os.Rename(target, filepath.Join(outside, "original")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(replacement, target); err != nil {
+						t.Fatal(err)
+					}
+					swapped = true
+				}
+				return pick.Accept(name, mediaType)
+			})
+			defer filebridge.Release(id)
+
+			if status := TransferFolderImport(id, root, scratch, pick); status != nativeui.EffectFailed || !swapped {
+				t.Errorf("replaced source status = %q, swapped = %t, want failed after swap", status, swapped)
+			}
+			if transfer.BorrowMultiImport() != nil || transfer.SettleMultiImport(id) {
+				t.Error("replaced source published handles")
+			}
+			if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+				t.Errorf("replaced source left scratch files: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestScanFolderBoundsDirectoryEnumeration(t *testing.T) {
+	pick := files.FolderPick{Title: "Import", Extensions: []string{".txt"}, MaxFiles: 4, MaxBytes: 8, MaxTotalBytes: 16}
+	for _, tc := range []struct {
+		name      string
+		available int
+		cancel    bool
+		wantRead  int
+		wantVisit int
+		wantErr   error
+	}{
+		{"exact budget", maxFolderEntriesVisited, false, maxFolderEntriesVisited, maxFolderEntriesVisited, nil},
+		{"exhausted", maxFolderEntriesVisited * 2, false, maxFolderEntriesVisited + 1, maxFolderEntriesVisited, errTooManyEntries},
+		{"cancel during read", maxFolderEntriesVisited * 2, true, 2 * folderReadBatchSize, folderReadBatchSize, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := t.Name()
+			filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+			defer filebridge.Release(id)
+			fs := defaultFolderFS()
+			root, err := fs.openRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			rootInfo, err := root.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads, enumerated, visited := 0, 0, 0
+			fs.readDir = func(_ *folderDir, n int) ([]string, error) {
+				if n <= 0 || n > folderReadBatchSize {
+					t.Fatalf("requested %d directory names, want 1 to %d", n, folderReadBatchSize)
+				}
+				if enumerated == tc.available {
+					return nil, io.EOF
+				}
+				reads++
+				if reads > 2 && tc.cancel {
+					t.Fatal("directory read continued after cancellation")
+				}
+				names := slices.Repeat([]string{"ignored.bin"}, min(n, tc.available-enumerated))
+				if reads == 1 {
+					names[0] = "first.txt"
+				}
+				enumerated += len(names)
+				if reads == 2 && tc.cancel {
+					filebridge.Cancel(id)
+				}
+				return names, nil
+			}
+			fs.lstat = func(_ *folderDir, name string) (os.FileInfo, error) {
+				visited++
+				return fakeFileInfo{name: name}, nil
+			}
+
+			entries, err := scanFolder(id, root, rootInfo, pick, fs)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("scan error = %v, want %v", err, tc.wantErr)
+			}
+			if enumerated != tc.wantRead || visited != tc.wantVisit {
+				t.Errorf("names read = %d, entries visited = %d, want %d and %d", enumerated, visited, tc.wantRead, tc.wantVisit)
+			}
+			if tc.wantErr == nil && (len(entries) != 1 || entries[0].relName != "first.txt") {
+				t.Errorf("accepted entries = %v, want first.txt", entries)
+			}
+		})
+	}
 }
