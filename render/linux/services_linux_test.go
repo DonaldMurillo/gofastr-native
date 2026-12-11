@@ -47,23 +47,44 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 	}
 	handlersOnce.Do(makeHandlers)
 	var source uintptr
+	var deliverStream func()
 	oldDisplay, oldClipboard := gtkWidgetGetDisplay, gdkDisplayGetClipboard
 	oldRead, oldFinish, oldTimeout := gdkClipboardReadAsync, gdkClipboardReadFinish, gTimeoutAdd
+	readBytes := gInputStreamReadBytesAsync
 	finishBytes := gInputStreamReadBytesFinish
-	finishedReads := 0
+	cancelRead := gCancellableCancel
+	startedReads, finishedReads := 0, 0
+	var received uintptr
+	cancellations := 0
+	gInputStreamReadBytesAsync = func(stream, count uintptr, priority int32, cancellable, callback, data uintptr) {
+		startedReads++
+		readBytes(stream, count, priority, cancellable, callback, data)
+	}
 	gInputStreamReadBytesFinish = func(stream, result uintptr, failure *uintptr) uintptr {
 		finishedReads++
-		return finishBytes(stream, result, failure)
+		bytes := finishBytes(stream, result, failure)
+		if bytes != 0 {
+			var size uintptr
+			gBytesGetData(bytes, &size)
+			received += size
+		}
+		return bytes
+	}
+	gCancellableCancel = func(cancellable uintptr) {
+		cancellations++
+		cancelRead(cancellable)
 	}
 	defer func() {
 		gtkWidgetGetDisplay, gdkDisplayGetClipboard = oldDisplay, oldClipboard
 		gdkClipboardReadAsync, gdkClipboardReadFinish, gTimeoutAdd = oldRead, oldFinish, oldTimeout
+		gInputStreamReadBytesAsync = readBytes
 		gInputStreamReadBytesFinish = finishBytes
+		gCancellableCancel = cancelRead
 	}()
 	gtkWidgetGetDisplay = func(uintptr) uintptr { return 1 }
 	gdkDisplayGetClipboard = func(uintptr) uintptr { return 1 }
 	gdkClipboardReadAsync = func(clipboard, _ uintptr, _ int32, _, _, id uintptr) {
-		handleClipboardReadCallback(clipboard, source, id)
+		deliverStream = func() { handleClipboardReadCallback(clipboard, source, id) }
 	}
 	gdkClipboardReadFinish = func(_, stream uintptr, _, _ *uintptr) uintptr { return stream }
 	current = &window{win: 1, clipboardReads: make(map[uintptr]*gtkClipboardReadOp),
@@ -71,15 +92,21 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 	defer func() { current = nil }()
 
 	for _, tc := range []struct {
-		name    string
-		text    string
-		stall   bool
-		status  nativeui.EffectStatus
-		message string
+		name        string
+		text        string
+		keepOpen    bool
+		shortenTime bool
+		delayStream bool
+		cancelOwner bool
+		wantBytes   uintptr
+		status      nativeui.EffectStatus
+		message     string
 	}{
-		{name: "at limit", text: strings.Repeat("é", sharing.MaxTextBytes/2), status: nativeui.EffectCompleted},
-		{name: "over limit", text: strings.Repeat("a", sharing.MaxTextBytes+1), status: nativeui.EffectFailed, message: "Clipboard text exceeds 64 KiB."},
-		{name: "stalled", stall: true, status: nativeui.EffectFailed, message: errClipboardReadFailed.Error()},
+		{name: "at limit", text: strings.Repeat("é", sharing.MaxTextBytes/2), wantBytes: sharing.MaxTextBytes, status: nativeui.EffectCompleted},
+		{name: "over limit", text: strings.Repeat("a", sharing.MaxTextBytes+2), keepOpen: true, wantBytes: sharing.MaxTextBytes + 1, status: nativeui.EffectFailed, message: "Clipboard text exceeds 64 KiB."},
+		{name: "stalled", keepOpen: true, shortenTime: true, status: nativeui.EffectFailed, message: errClipboardReadFailed.Error()},
+		{name: "stream arrives after deadline", keepOpen: true, shortenTime: true, delayStream: true, status: nativeui.EffectFailed, message: errClipboardReadFailed.Error()},
+		{name: "owner closed", keepOpen: true, cancelOwner: true, status: nativeui.EffectCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime.LockOSThread()
@@ -90,29 +117,43 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 			}
 			defer reader.Close()
 			defer writer.Close()
-			if !tc.stall {
+			if tc.text != "" {
+				written := make(chan struct{})
+				defer func() {
+					writer.Close()
+					<-written
+				}()
 				go func() {
-					defer writer.Close()
+					defer close(written)
 					_, _ = io.WriteString(writer, tc.text)
+					if !tc.keepOpen {
+						writer.Close()
+					}
 				}()
 			}
 			gTimeoutAdd = func(interval uint32, callback, value uintptr) uint32 {
-				if tc.stall {
+				if interval != uint32(clipboardReadTimeout.Milliseconds()) {
+					t.Fatalf("clipboard deadline = %d ms, want %d ms", interval, clipboardReadTimeout.Milliseconds())
+				}
+				if tc.shortenTime {
 					interval = 25
 				}
 				return timeoutAdd(interval, callback, value)
 			}
 			source = unixInputStream(int32(reader.Fd()), false)
-			finishedReads = 0
-			backend := gtkServiceBackend{w: current}
+			startedReads, finishedReads, received, cancellations = 0, 0, 0, 0
+			manager := newServiceManager(&gtkServiceBackend{w: current})
+			defer manager.shutdown()
 			var outcomes []nativeui.ServiceResult
-			cancel, err := backend.startClipboardRead(1, func(input clipboardReadInput) {
-				outcomes = append(outcomes, clipboardReadOutcome(input))
+			manager.readClipboard(func(outcome nativeui.ServiceResult) {
+				outcomes = append(outcomes, outcome)
 			})
-			if err != nil {
-				t.Fatal(err)
+			if !tc.delayStream {
+				deliverStream()
 			}
-			defer cancel()
+			if tc.cancelOwner {
+				manager.cancelOwner(1)
+			}
 			deadline := time.Now().Add(2 * time.Second)
 			for len(outcomes) == 0 && time.Now().Before(deadline) {
 				if !iterate(0, false) {
@@ -129,19 +170,35 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 			if tc.status == nativeui.EffectCompleted && (got.Clipboard == nil || got.Clipboard.Text != tc.text) {
 				t.Fatal("native clipboard stream changed the text")
 			}
-			if tc.status == nativeui.EffectFailed && got.Clipboard != nil {
-				t.Fatal("failed native clipboard read exposed a partial result")
+			if tc.status != nativeui.EffectCompleted && got.Clipboard != nil {
+				t.Fatal("unsuccessful native clipboard read exposed a partial result")
 			}
-			if len(current.clipboardReads) != 0 || len(current.timers) != 0 {
+			if len(current.clipboardReads) != 0 || len(current.timers) != 0 || len(manager.pending) != 0 {
 				t.Fatal("native clipboard settlement retained the operation or its deadline")
 			}
-			for tc.stall && finishedReads == 0 && time.Now().Before(deadline) {
+			if tc.delayStream {
+				deliverStream()
+				if startedReads != 0 {
+					t.Fatal("reading started after the clipboard deadline")
+				}
+			}
+			for !tc.delayStream && finishedReads == 0 && time.Now().Before(deadline) {
 				if !iterate(0, false) {
 					time.Sleep(time.Millisecond)
 				}
 			}
-			if finishedReads == 0 {
+			if !tc.delayStream && finishedReads == 0 {
 				t.Fatal("native clipboard input stream did not finish")
+			}
+			if received != tc.wantBytes {
+				t.Fatalf("native clipboard read %d bytes, want %d", received, tc.wantBytes)
+			}
+			wantCancellations := 1
+			if tc.status == nativeui.EffectCompleted {
+				wantCancellations = 0
+			}
+			if cancellations != wantCancellations {
+				t.Fatalf("native clipboard cancelled %d times after %s, want %d", cancellations, got.Status, wantCancellations)
 			}
 			if len(outcomes) != 1 {
 				t.Fatal("late native clipboard completion settled twice")

@@ -281,10 +281,9 @@ Portable Go tests in `render/linux` and `render/nativeframe` cover the
 external URL validation, `GtkUriLauncher` and `xdg-open` selection and
 fallback, cancellation on window/sheet close without double settlement,
 and draft preservation across main windows and modal sheets. Native GIO
-stream tests cover the exact byte limit, oversized data, and a stalled
-transfer. A parser test runs the installed `xdg-open` with a stub browser.
-`inspect`
-profile tests verify the synthetic `gtk` profile matches `render/linux`.
+stream tests cover the byte limit, timeout, and owner cancellation. A parser
+test runs the installed `xdg-open` with a stub browser. `inspect` profile tests
+verify the synthetic `gtk` profile matches `render/linux`.
 `go vet` for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`) and
 cross-compiling the `render/linux` test binary (`GOOS=linux GOARCH=amd64
 CGO_ENABLED=0`) passed.
