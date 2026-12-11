@@ -212,6 +212,8 @@ try checkFileShareWiring(in: filesTemp)
 checkSecondaryWindowRouteValidation()
 try checkSecondaryWindowsLegacyDowngrade(in: filesTemp)
 try checkSecondaryWindowsLifecycle(in: filesTemp)
+try checkSecondaryWindowsIndependentToolbars(in: filesTemp)
+try checkSecondaryWindowsShouldTerminate(in: filesTemp)
 print("ok")
 `
 

@@ -1621,18 +1621,23 @@ NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
 
-The secondary-window fixtures on Apple silicon with macOS 27.2.1 and the macOS
-27.2 SDK compiled the real AppKit renderer sources and exercised literal route
-validation, legacy `hello` capability downgrade, independent secondary
-`NSWindow` sessions against both controlled fixtures and a live
-`nativeui.NewRuntime` running Gallery with `behavior.NewFileDraftStore`,
-same-route reuse, independent busy state, sheet and file-panel ownership,
-per-window unsaved-edit leave prompts and draft recovery, bounded window-cap
-enforcement and slot release on `windowWillClose`, primary-window close
-sequencing across dirty secondary and primary windows, `disconnect` cleanup,
-and weak-reference deallocation without retain cycles.
+The secondary-window fixtures compiled the real AppKit renderer sources and ran
+both on Apple silicon with macOS 27.2.1 (macOS 27.2 SDK) and in the `macOS
+desktop` CI job on `macos-26-arm64`. They exercise literal route validation,
+legacy `hello` capability downgrade, independent secondary `NSWindow` sessions
+against both controlled fixtures and a live `nativeui.NewRuntime` running
+Gallery with `behavior.NewFileDraftStore`, same-route reuse, unique per-window
+`NSToolbar` isolation across simultaneous secondary windows and toolbar
+refreshes, independent busy state, sheet and file-panel ownership, attached
+sheet-parent window ownership resolution, per-window unsaved-edit leave prompts
+and draft recovery, bounded window-cap enforcement and slot release on
+`windowWillClose`, primary-window close sequencing and `shouldTerminate()`
+behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
+and busy secondary windows, `disconnect` cleanup across all connections, and
+weak-reference deallocation without retain cycles.
 NOT RUN for secondary windows: interactive multi-window macOS UI runs,
-VoiceOver checks, and Intel Mac runtime checks.
+interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
+Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
