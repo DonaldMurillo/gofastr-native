@@ -1,6 +1,7 @@
 package transfers_test
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -32,6 +33,7 @@ func TestAndroidTransferPolicyJVM(t *testing.T) {
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile TransferPolicy and JVM test: %v\n%s", err, output)
 	}
+	checkAndroid24FileAPIs(t, classes)
 	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.TransferPolicyTest", workRoot)
 	output, err := run.CombinedOutput()
 	if err != nil {
@@ -96,6 +98,7 @@ func TestAndroidGofastrTransfersAdapterJVM(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile unmodified GofastrTransfers + TransferPolicy against JVM stubs: %v\n%s", err, output)
 	}
+	checkAndroid24FileAPIs(t, classes)
 
 	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrTransfersAdapterTest", workRoot)
 	output, err := run.CombinedOutput()
@@ -103,6 +106,29 @@ func TestAndroidGofastrTransfersAdapterJVM(t *testing.T) {
 		t.Fatalf("run GofastrTransfersAdapterTest: %v\n%s", err, output)
 	}
 	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
+func checkAndroid24FileAPIs(t *testing.T, classes string) {
+	t.Helper()
+	pkg := filepath.Join(classes, "dev", "gofastr", "nativeui")
+	entries, err := os.ReadDir(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name != "TransferPolicy.class" && !strings.HasPrefix(name, "TransferPolicy$") &&
+			name != "GofastrTransfers.class" && !strings.HasPrefix(name, "GofastrTransfers$") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(pkg, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("java/nio/file/")) {
+			t.Errorf("%s references API 26 file APIs. The transfer extension supports API 24.", name)
+		}
+	}
 }
 
 func TestAndroidTransfersCompileAgainstSDK(t *testing.T) {
@@ -152,6 +178,7 @@ func TestAndroidTransfersCompileAgainstSDK(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile GofastrTransfers + TransferPolicy against Android SDK: %v\n%s", err, output)
 	}
+	t.Logf("compiled against %s", filepath.Base(filepath.Dir(androidJar)))
 }
 
 func findAndroidJar() string {
@@ -200,6 +227,50 @@ func findAndroidJar() string {
 // Minimal Android SDK + org.json stubs so unmodified GofastrTransfers.java runs
 // directly on any JDK in CI without requiring an Android SDK installation.
 var androidAdapterStubs = map[string]string{
+	"android/system/ErrnoException.java": `package android.system;
+public class ErrnoException extends Exception {
+    public final int errno;
+    public ErrnoException(String functionName, int errno) {
+        super(functionName + ": " + errno);
+        this.errno = errno;
+    }
+}`,
+
+	"android/system/StructStat.java": `package android.system;
+public class StructStat {
+    public final int st_mode;
+    public StructStat(int mode) { st_mode = mode; }
+}`,
+
+	"android/system/OsConstants.java": `package android.system;
+public class OsConstants {
+    public static final int ENOENT = 2;
+    public static boolean S_ISLNK(int mode) { return mode == 0120000; }
+}`,
+
+	"android/system/Os.java": `package android.system;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+public class Os {
+    public static StructStat lstat(String path) throws ErrnoException {
+        Path file = Paths.get(path);
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new ErrnoException("lstat", OsConstants.ENOENT);
+        return new StructStat(Files.isSymbolicLink(file) ? 0120000 : 0);
+    }
+
+    public static void rename(String oldPath, String newPath) throws ErrnoException {
+        try {
+            Files.move(Paths.get(oldPath), Paths.get(newPath), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new ErrnoException("rename", 5);
+        }
+    }
+}`,
+
 	"android/os/Bundle.java": `package android.os;
 public class Bundle {}`,
 

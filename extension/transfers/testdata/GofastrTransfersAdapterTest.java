@@ -30,7 +30,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -178,8 +182,8 @@ public final class GofastrTransfersAdapterTest {
         StubHost host = new StubHost(act);
 
         TransferPolicy.ChunkTransport noop = new TransferPolicy.ChunkTransport() {
-            @Override public TransferPolicy.DownloadResponse openDownload(String u, Map<String, String> h, long r, String i) {
-                return new TransferPolicy.DownloadResponse(200, 4, null, "\"v1\"", null, new ByteArrayInputStream(new byte[4]), null);
+            @Override public TransferPolicy.DownloadResponse openDownload(String u, Map<String, String> h, long r, String i, String key) {
+                return new TransferPolicy.DownloadResponse(200, 4, null, "\"v1\"", null, null, u, new ByteArrayInputStream(new byte[4]), null);
             }
             @Override public TransferPolicy.UploadResponse upload(String u, Map<String, String> h, InputStream b, long o, long t, long m, TransferPolicy.CancellationCheck c) {
                 return new TransferPolicy.UploadResponse(200, t);
@@ -291,9 +295,9 @@ public final class GofastrTransfersAdapterTest {
 
         TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
             @Override
-            public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange) {
+            public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
                 byte[] b = url.getBytes(StandardCharsets.UTF_8);
-                return new TransferPolicy.DownloadResponse(200, b.length, null, "\"v1\"", null, new ByteArrayInputStream(b), null);
+                return new TransferPolicy.DownloadResponse(200, b.length, null, "\"v1\"", null, null, url, new ByteArrayInputStream(b), null);
             }
             @Override public TransferPolicy.UploadResponse upload(String u, Map<String, String> h, InputStream b, long o, long t, long m, TransferPolicy.CancellationCheck c) {
                 throw new AssertionError();
@@ -417,20 +421,27 @@ public final class GofastrTransfersAdapterTest {
 
     private static void testLifecycleNonFinishingRecreationAndFinishingTeardown() throws Exception {
         File dir = tempDir("adapter-lifecycle-");
-        Application app = new Application();
+        CountDownLatch unregistering = new CountDownLatch(1);
+        CountDownLatch allowUnregister = new CountDownLatch(1);
+        Application app = new Application() {
+            @Override public void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks hook) {
+                unregistering.countDown();
+                awaitRelease(allowUnregister);
+                super.unregisterActivityLifecycleCallbacks(hook);
+            }
+        };
         ConnectivityManager cm = new ConnectivityManager(new Network(), new NetworkCapabilities(true, true));
         Activity act1 = new Activity(app, dir, cm);
         Activity act2 = new Activity(app, dir, cm);
         StubHost host1 = new StubHost(act1);
-        StubHost host2 = new StubHost(act2);
-
         CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch connectionClosed = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean blockFirst = new AtomicBoolean(true);
 
         TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
             @Override
-            public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange) {
+            public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
                 if (blockFirst.compareAndSet(true, false)) {
                     InputStream slow = new InputStream() {
                         boolean first = true;
@@ -442,14 +453,14 @@ public final class GofastrTransfersAdapterTest {
                                 return Math.min(len, 256);
                             }
                             started.countDown();
-                            try { release.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+                            awaitRelease(release);
                             throw new IOException("paused on teardown");
                         }
                     };
-                    return new TransferPolicy.DownloadResponse(200, 4096L, null, "\"v1\"", null, slow, release::countDown);
+                    return new TransferPolicy.DownloadResponse(200, 4096L, null, "\"v1\"", null, null, url, slow, connectionClosed::countDown);
                 }
                 byte[] tail = new byte[4096 - 256];
-                return new TransferPolicy.DownloadResponse(206, tail.length, "bytes 256-4095/4096", "\"v1\"", null, new ByteArrayInputStream(tail), null);
+                return new TransferPolicy.DownloadResponse(206, tail.length, "bytes 256-4095/4096", "\"v1\"", null, null, url, new ByteArrayInputStream(tail), null);
             }
             @Override public TransferPolicy.UploadResponse upload(String u, Map<String, String> h, InputStream b, long o, long t, long m, TransferPolicy.CancellationCheck c) {
                 throw new AssertionError();
@@ -458,6 +469,7 @@ public final class GofastrTransfersAdapterTest {
 
         GofastrTransfers factory1 = new GofastrTransfers(transport);
         GofastrTransfers factory2 = new GofastrTransfers(transport);
+        ExecutorService replacementWorker = Executors.newSingleThreadExecutor();
 
         try {
             JSONObject enq = performSync(factory1, host1, new JSONObject()
@@ -480,15 +492,33 @@ public final class GofastrTransfersAdapterTest {
             assertTrue(policyBeforeConfigChange == policyAfterConfigChange, "recreated activity reuses same live TransferPolicy");
 
             // 2. Finishing destroy of last active activity: MUST tear down policy, unregister callback, preserve .part!
+            policyAfterConfigChange.awaitWorkerTimeoutMs = 30L;
             act2.setFinishing(true);
-            app.dispatchActivityDestroyed(act2);
-            assertTrue(policyAfterConfigChange.isDisposed(), "finishing last activity disposes policy");
-            assertEquals(0, app.registeredCallbackCount(), "lifecycle callback unregistered on teardown");
+            Thread finishing = new Thread(() -> app.dispatchActivityDestroyed(act2));
+            finishing.setDaemon(true);
+            finishing.start();
+            assertTrue(unregistering.await(5, TimeUnit.SECONDS), "teardown started while old worker is active");
 
-            // 3. A brand-new activity later creates a fresh policy and cleanly reloads paused checkpoint + resumes to completion!
+            // 3. An activity arriving during teardown must wait for cleanup on this root.
             Activity act3 = new Activity(app, dir, cm);
             StubHost host3 = new StubHost(act3);
             GofastrTransfers factory3 = new GofastrTransfers(transport);
+            CountDownLatch replacing = new CountDownLatch(1);
+            Future<TransferPolicy> replacement = replacementWorker.submit(() -> {
+                replacing.countDown();
+                return factory3.ensurePolicy(act3);
+            });
+            assertTrue(replacing.await(5, TimeUnit.SECONDS), "replacement requested");
+            assertWaiting(replacement, "replacement overlapped finishing teardown");
+            allowUnregister.countDown();
+            assertTrue(connectionClosed.await(5, TimeUnit.SECONDS), "shutdown closed the old connection");
+            assertWaiting(replacement, "replacement started before the old worker exited");
+            release.countDown();
+            TransferPolicy reloadedPolicy = replacement.get(5, TimeUnit.SECONDS);
+            assertTrue(reloadedPolicy != policyAfterConfigChange, "replacement created a fresh policy");
+            assertTrue(policyAfterConfigChange.isDisposed(), "finishing last activity disposes policy");
+            assertEquals(1, app.registeredCallbackCount(), "only replacement lifecycle callback remains");
+
             JSONObject reloaded = performSync(factory3, host3, new JSONObject().put("operation", "status").put("transferId", id));
             assertEquals("completed", reloaded.optString("status", ""), "reloaded status ok");
             JSONObject tr = reloaded.optJSONObject("result").optJSONObject("transfer");
@@ -499,7 +529,37 @@ public final class GofastrTransfersAdapterTest {
             assertEquals("completed", resumed.optString("status", ""), "resume call ok");
             waitForState(factory3, host3, id, "completed");
         } finally {
+            allowUnregister.countDown();
+            release.countDown();
+            replacementWorker.shutdownNow();
             GofastrTransfers.shutdownAllPoliciesForTest();
+        }
+    }
+
+    private static void assertWaiting(Future<?> replacement, String message) throws Exception {
+        try {
+            replacement.get(200, TimeUnit.MILLISECONDS);
+            throw new AssertionError(message);
+        } catch (TimeoutException expected) {
+            // The old policy still owns the root.
+        }
+    }
+
+    private static void awaitRelease(CountDownLatch latch) {
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    assertTrue(latch.await(10, TimeUnit.SECONDS), "test did not release teardown gate");
+                    return;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }

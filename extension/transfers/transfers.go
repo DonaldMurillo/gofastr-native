@@ -136,6 +136,7 @@ var forbiddenHeaders = map[string]bool{
 	"connection":        true,
 	"cookie":            true,
 	"range":             true,
+	"if-range":          true,
 	"content-range":     true,
 	"keep-alive":        true,
 	"proxy-connection":  true,

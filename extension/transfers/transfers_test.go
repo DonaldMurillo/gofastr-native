@@ -96,6 +96,7 @@ func TestRequestValidationSecurityAndBounds(t *testing.T) {
 		{"forbidden Cookie header", func(r *transfers.Request) { r.Headers = map[string]string{"Cookie": "a=b"} }},
 		{"forbidden Range header", func(r *transfers.Request) { r.Headers = map[string]string{"Range": "bytes=0-10"} }},
 		{"forbidden Content-Range header", func(r *transfers.Request) { r.Headers = map[string]string{"Content-Range": "bytes 0-10/11"} }},
+		{"forbidden If-Range header", func(r *transfers.Request) { r.Headers = map[string]string{"If-rAnGe": `"resource-tag"`} }},
 		{"forbidden Keep-Alive header", func(r *transfers.Request) { r.Headers = map[string]string{"Keep-Alive": "timeout=5"} }},
 		{"forbidden Proxy-Connection header", func(r *transfers.Request) { r.Headers = map[string]string{"Proxy-Connection": "keep-alive"} }},
 		{"forbidden TE header", func(r *transfers.Request) { r.Headers = map[string]string{"TE": "trailers"} }},

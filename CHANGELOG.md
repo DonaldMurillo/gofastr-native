@@ -17,13 +17,13 @@ This repository holds two Go modules, tagged separately:
   (`enqueue`, `status`, `pause`, `resume`, `cancel`, and `cleanup`) with a
   process-wide native Android adapter running on bounded worker threads while
   the app process is alive (not a foreground service or system background job).
-  Downloads resume from app-private `.part` byte offsets when the server
-  validates `If-Range` (strong `ETag` or `Last-Modified`), verify optional
-  SHA-256 checksums before atomic promotion, and strip all caller-supplied
-  headers on cross-origin redirects; uploads restart cleanly from byte 0 on
-  retry/resume because plain `PUT` has no server offset-query protocol. Enforces
+  Downloads send `If-Range` only to the URL that supplied the strong validator.
+  A partial response must fill its declared range and reach a known total before
+  atomic promotion. Downloads verify optional SHA-256 checksums and strip all
+  caller-supplied headers on cross-origin redirects. Upload retries start at
+  byte 0 because plain `PUT` has no server offset-query protocol. Enforces
   at most 8 tracked transfers, 64 MiB per transfer, `https://`-only
-  credential-free URLs, a 12-header forbidden-header denylist, and start-time
+  credential-free URLs, a 13-header forbidden-header denylist, and start-time
   metered-network checks via `ConnectivityManager`. See
   [resumable transfers](docs/resumable-transfers.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)

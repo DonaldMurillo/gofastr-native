@@ -7,6 +7,9 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -24,6 +27,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -42,6 +46,30 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
 
     private static final Object POLICY_LOCK = new Object();
     private static final Map<String, ManagedPolicy> POLICIES = new HashMap<>();
+    private static final TransferPolicy.FileStorage STORAGE = new TransferPolicy.FileStorage() {
+        @Override public void replace(File source, File target) throws IOException {
+            try {
+                Os.rename(source.getPath(), target.getPath());
+            } catch (ErrnoException e) {
+                throw new IOException("Could not replace transfer file", e);
+            }
+        }
+
+        @Override public File realPath(File file) throws IOException {
+            return file.getCanonicalFile();
+        }
+
+        @Override public boolean isSymbolicLink(File file) throws IOException {
+            try {
+                return OsConstants.S_ISLNK(Os.lstat(file.getPath()).st_mode);
+            } catch (ErrnoException e) {
+                if (e.errno == OsConstants.ENOENT) {
+                    return false;
+                }
+                throw new IOException("Could not check transfer file type", e);
+            }
+        }
+    };
 
     private static final class ManagedPolicy {
         final String canonicalRoot;
@@ -50,6 +78,7 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
         final Set<Activity> activeActivities = Collections.newSetFromMap(new WeakHashMap<>());
         Application registeredApp;
         Application.ActivityLifecycleCallbacks lifecycleHook;
+        boolean closing;
 
         ManagedPolicy(String canonicalRoot, TransferPolicy policy, ExecutorService workers) {
             this.canonicalRoot = canonicalRoot;
@@ -124,12 +153,16 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
             appContext = activity;
         }
         File storageRoot = new File(appContext.getFilesDir(), "gofastr-transfers");
-        String canonicalKey = canonicalStorageKey(storageRoot);
+        String canonicalKey = storageRoot.getCanonicalPath();
         Context finalAppContext = appContext;
 
         synchronized (POLICY_LOCK) {
             ManagedPolicy existing = POLICIES.get(canonicalKey);
-            if (existing != null && !existing.policy.isDisposed()) {
+            while (existing != null && existing.closing) {
+                awaitTeardownLocked();
+                existing = POLICIES.get(canonicalKey);
+            }
+            if (existing != null) {
                 existing.activeActivities.add(activity);
                 ensureLifecycleHookLocked(existing, activity.getApplication());
                 return existing.policy;
@@ -143,7 +176,9 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
             TransferPolicy.NetworkPolicy networkPolicy = allowMetered -> isNetworkAllowed(finalAppContext, allowMetered);
             TransferPolicy created;
             try {
-                created = new TransferPolicy(new File(canonicalKey), transport, networkPolicy, workers);
+                created = new TransferPolicy(
+                    new File(canonicalKey), transport, networkPolicy, workers, STORAGE
+                );
             } catch (IOException | RuntimeException e) {
                 workers.shutdownNow();
                 throw e;
@@ -172,19 +207,15 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
 
             @Override
             public void onActivityDestroyed(Activity a) {
-                boolean shouldTeardown = false;
                 synchronized (POLICY_LOCK) {
                     ManagedPolicy current = POLICIES.get(rootKey);
-                    if (current != managed) {
+                    if (current != managed || current.closing) {
                         return;
                     }
                     boolean wasTracked = current.activeActivities.remove(a);
                     if (wasTracked && a.isFinishing() && current.activeActivities.isEmpty()) {
-                        shouldTeardown = true;
+                        beginTeardownLocked(current);
                     }
-                }
-                if (shouldTeardown) {
-                    teardownManaged(rootKey, managed);
                 }
             }
         };
@@ -193,46 +224,72 @@ public final class GofastrTransfers implements Extensions.ServiceFactory {
         managed.lifecycleHook = hook;
     }
 
-    private static void teardownManaged(String rootKey, ManagedPolicy target) {
-        Application app;
-        Application.ActivityLifecycleCallbacks hook;
-        synchronized (POLICY_LOCK) {
-            ManagedPolicy current = POLICIES.get(rootKey);
-            if (current != target) {
-                return;
-            }
-            POLICIES.remove(rootKey);
-            app = target.registeredApp;
-            hook = target.lifecycleHook;
-            target.registeredApp = null;
-            target.lifecycleHook = null;
-            target.activeActivities.clear();
-        }
-        if (app != null && hook != null) {
-            try {
-                app.unregisterActivityLifecycleCallbacks(hook);
-            } catch (Exception ignored) {
-            }
-        }
-        target.policy.shutdown();
-        target.workers.shutdownNow();
-    }
-
-    static void shutdownAllPoliciesForTest() {
-        List<ManagedPolicy> snapshot;
-        synchronized (POLICY_LOCK) {
-            snapshot = new ArrayList<>(POLICIES.values());
-        }
-        for (ManagedPolicy managed : snapshot) {
-            teardownManaged(managed.canonicalRoot, managed);
+    private static void beginTeardownLocked(ManagedPolicy target) {
+        if (!target.closing) {
+            target.closing = true;
+            Thread teardown = new Thread(() -> teardownManaged(target), "gofastr-transfers-teardown");
+            teardown.setDaemon(true);
+            teardown.start();
         }
     }
 
-    static String canonicalStorageKey(File storageRoot) {
+    private static void teardownManaged(ManagedPolicy target) {
         try {
-            return storageRoot.getCanonicalPath();
-        } catch (IOException e) {
-            return storageRoot.getAbsoluteFile().toPath().normalize().toString();
+            if (target.registeredApp != null && target.lifecycleHook != null) {
+                target.registeredApp.unregisterActivityLifecycleCallbacks(target.lifecycleHook);
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            try {
+                target.policy.shutdown();
+            } finally {
+                target.workers.shutdownNow();
+                awaitWorkers(target.workers);
+                synchronized (POLICY_LOCK) {
+                    POLICIES.remove(target.canonicalRoot);
+                    POLICY_LOCK.notifyAll();
+                }
+            }
+        }
+    }
+
+    private static void awaitWorkers(ExecutorService workers) {
+        boolean interrupted = false;
+        try {
+            while (!workers.isTerminated()) {
+                try {
+                    workers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static void awaitTeardownLocked() throws IOException {
+        try {
+            POLICY_LOCK.wait();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting for transfer storage", e);
+        }
+    }
+
+    static void shutdownAllPoliciesForTest() throws IOException {
+        synchronized (POLICY_LOCK) {
+            List<ManagedPolicy> snapshot = new ArrayList<>(POLICIES.values());
+            for (ManagedPolicy managed : snapshot) {
+                beginTeardownLocked(managed);
+            }
+            for (ManagedPolicy managed : snapshot) {
+                while (POLICIES.get(managed.canonicalRoot) == managed) {
+                    awaitTeardownLocked();
+                }
+            }
         }
     }
 
