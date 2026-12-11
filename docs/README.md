@@ -44,6 +44,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Secure storage](secure-storage.md)
 - [Location](location.md): opt-in iOS permission, current position and bounded foreground updates.
 - [Share-in](share-in.md)
+- [Store review](store-review.md): explicit foreground OS/store review handoff (`store-review/v1`).
 - [Widgets](widgets.md)
 - [Video capture](capture.md): Android camera recording and WHIP streaming with GPS and camera direction, on the native and WebView renderers. Covers segmented and loop recording, impact locks and the dash cam example.
 - [iOS physical-device acceptance](ios-device-acceptance.md): what a simulator cannot check.
