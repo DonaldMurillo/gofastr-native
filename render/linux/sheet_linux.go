@@ -32,6 +32,7 @@ type sheetWindow struct {
 func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
+			w.teardownPane(ws.pane)
 			w.sheet = nil
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)

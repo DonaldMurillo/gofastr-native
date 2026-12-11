@@ -21,8 +21,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
   stable row IDs and optional single-row selection binding. Go adds a strict
-  `table/v1` requirement. Win32 and Windows GPU advertise it independently of
-  form and navigation capabilities.
+  `table/v1` requirement. Win32, Windows GPU and Linux GTK 4 advertise it
+  independently of form and navigation capabilities.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.List.Grid *GridLayout` draws the rows as tiles with up to
@@ -47,7 +47,7 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
-  bold emphasis. Win32 and Windows GPU advertise `rich-text/v1`.
+  bold emphasis. Win32, Windows GPU and Linux GTK 4 advertise `rich-text/v1`.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
@@ -194,8 +194,9 @@ Go adds a strict `rich-text/v1` requirement. Renderers without that capability
 refuse the screen. Keep using `Screen.Text` for a plain-text screen. A screen
 can contain one of `Text`, `RichText`, `Form`, `List` or `FilePreview`.
 Both Windows renderers allow selection and copying and expose the text to
-UI Automation. In the Gallery, open **Controls → Rich text** and choose
-**Switch hours** to refresh the notice.
+UI Automation. Linux GTK 4 renders the escaped spans in a read-only selectable
+`GtkLabel` with no auto-linking. In the Gallery, open **Controls → Rich text**
+and choose **Switch hours** to refresh the notice.
 
 ### Secure text fields
 

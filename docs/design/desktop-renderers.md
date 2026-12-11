@@ -280,7 +280,7 @@ Bindings live inside the app window.
 
 ### Opt-in collection grids
 
-Win32 and Windows GPU advertise `grid/v1`. Set
+Win32, Windows GPU and Linux GTK 4 advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile
@@ -333,6 +333,9 @@ dynamically and is not redistributed.
 | Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
 | `Tabs` | `GtkStackSidebar` |
 | `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
+| `Table` | A `GtkGrid` header bar with focusable sortable `GtkButton`s (`↑`/`↓`) over a scrolled row list with single-row `GtkToggleButton` selection and Open buttons for navigable rows |
+| `Grid` | A responsive `GtkFlowBox` inside a scrolled viewport showing plain-text title, subtitle and badge tiles, with `GtkToggleButton` multi-select up to `SelectionMax` and Open buttons for navigable tiles |
+| `RichText` | A read-only selectable `GtkLabel` rendered with safely escaped Pango markup (`<b>` for bold spans, literal display for all special characters, no auto-linking) |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
 

@@ -33,7 +33,9 @@ const RendererName = "gtk"
 // editable, and the controller keeps their drafts and asks before leaving
 // unsaved changes, so the window offers the editor and drafts. Sheets
 // are modal windows and presentations modal dialogs. The controller
-// watches a live list's data and reads it again when it changes.
+// watches a live list's data and reads it again when it changes. Sortable
+// tables, collection grids and read-only rich text are drawn with GTK 4
+// widgets.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
@@ -42,6 +44,9 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabiliti
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
 	nativeui.CapabilityLive:         nativeui.SupportAvailable,
+	nativeui.CapabilityGrid:         nativeui.SupportAvailable,
+	nativeui.CapabilityRichText:     nativeui.SupportAvailable,
+	nativeui.CapabilityTable:        nativeui.SupportAvailable,
 }}
 
 // Icons map nativeui icons to symbolic icon names from the freedesktop

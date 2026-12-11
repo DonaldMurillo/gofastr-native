@@ -158,6 +158,9 @@ func inspectProfiles() []inspectProfile {
 		if renderer == "win32" {
 			setSupport(caps, "available", "files", "secondary-windows")
 		}
+		if renderer == "gtk" {
+			setSupport(caps, "available", "rich-text", "grid", "table")
+		}
 		if renderer == "win32" || name == "windows-gpu" {
 			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
 			profile.Operations = map[string][]string{
