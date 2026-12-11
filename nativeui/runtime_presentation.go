@@ -85,7 +85,9 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This presentation response is already running.")
 		} else {
-			reply.Response, reply.Error = &previous.response, previous.failure
+			response := previous.response
+			response.Service = actionService(response.Service, session.contract.Renderer)
+			reply.Response, reply.Error = &response, previous.failure
 		}
 		return reply
 	}
