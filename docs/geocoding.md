@@ -62,11 +62,11 @@ only the standard Android SDK `android.location.Geocoder` and
 - **Lifecycle and bounds**: Enforces one active lookup at a time, single
   settlement, deadline timeout, late-callback suppression, non-sensitive error
   messages, UTF-8 byte-safe field sanitization/truncation, and result capping.
-  `android.location.Geocoder` provides no cancel API: on activity pause, owner
-  loss, or disposal, the adapter immediately settles the Go task as `cancelled`
-  and discards late replies without recalling a request already sent to the
-  platform provider (and on API 24–32 the blocking call keeps a shared worker
-  thread busy until the provider returns).
+  On activity pause, owner loss, or disposal, the adapter settles the Go task
+  as `cancelled` and discards late replies. On API 24–32, the worker skips
+  dispatch if the task settles while the lookup is queued, including on timeout.
+  Once dispatched, Android provides no way to recall the request. A blocking
+  call on API 24–32 keeps a shared worker busy until the provider returns.
 
 UIKit and WebView adapters are not yet included in `extension/geocoding`;
 renderers without a compiled adapter settle requests as `unsupported`.
@@ -80,19 +80,20 @@ renderers without a compiled adapter settle requests as `unsupported`.
   cross-operation fields, zero-place completion, and end-to-end admission
   through `nativeui.NewWithExtensions` and `nativeuitest`.
 - Executable JVM checks (`GeocodingPolicyTest.java` and
-  `GofastrGeocodingAdapterTest.java`, run in CI with JDK 17) compile and run
+  `GofastrGeocodingAdapterTest.java`) in the Go test suite compile and run
   unmodified `GeocodingPolicy.java` and `GofastrGeocoding.java` against
   controlled doubles, covering capability discovery, unavailable provider
   settlement, forward (bounded and unbounded) and reverse lookups, zero-place
   results, coordinate and request-key rejection, UTF-8 truncation and
   control-character sanitization, result capping, non-sensitive error mapping,
   deadline timeouts, single active lookup, single settlement, stale-callback
-  token fencing across consecutive lookups, and pause/stop/destroy/activity-switch
-  teardown.
+  token fencing across consecutive lookups, pause/stop/destroy/activity-switch
+  teardown, and suppression of queued API 24–32 lookups after pause, destroy,
+  or timeout.
 - Local Android SDK compilation (`TestAndroidGeocodingCompilesAgainstSDK` and
   `gofastr-native extension check --pkg ./extension/geocoding --java`) compiled
   unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` locally with
-  Android SDK 36 and JDK 17 (`javac --release 11`). The package-level CI log
-  does not identify the Android SDK test result.
+  Android SDK 36 and JDK 17 (`javac --release 11`). The root CI log reports
+  the package result and omits the individual SDK compile test result.
 - Android emulator runs, physical-device geocoding network/provider runs, and
   TalkBack checks are **NOT RUN**.

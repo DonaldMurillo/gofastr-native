@@ -19,7 +19,8 @@ This repository holds two Go modules, tagged separately:
   `GeocodeListener` with API 24–32 background-executor fallback). Discovery
   checks `Geocoder.isPresent()` without network lookups and declares only
   `android.permission.INTERNET` (no location permissions; forward queries and
-  reverse coordinates are sent to the platform geocoder backend). See
+  reverse coordinates are sent to the platform geocoder backend). On API 24–32,
+  lookups that settle while queued are skipped. See
   [geocoding](docs/geocoding.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
