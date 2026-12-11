@@ -151,6 +151,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		tabRoot("/device", "device", "Device", "Device contracts. The capability matrix shows what this renderer advertised.", []nativeui.Row{
 			{ID: "capabilities", Title: "Capability matrix", Destination: "/device/capabilities"},
 			{ID: "files", Title: "Files", Subtitle: "Export and import", Icon: nativeui.IconFile, Destination: "/device/files"},
+			{ID: "document-scan", Title: "Scan document", Subtitle: "Camera pages in one PDF", Icon: nativeui.IconFile, Destination: "/device/document-scan"},
 			{ID: "ocr", Title: "Text recognition", Destination: "/device/ocr"},
 			{ID: "calendar", Title: "Add to calendar", Destination: "/device/calendar"},
 			{ID: "contacts", Title: "Contacts", Subtitle: "Choose one phone number", Destination: "/device/contacts"},
@@ -165,6 +166,7 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			return nativeui.Screen{Title: "Capability matrix", Text: Matrix(ctx)}, nil
 		}},
 		filesRoute(called),
+		documentScanRoute(called),
 		brightnessRoute(),
 		ocrDemo,
 		serviceRoute("/device/calendar", "Add to calendar", "Opens an editable one-hour event. Closing the editor does not confirm a save.", "calendar", "Add to calendar", nativeui.CapabilityCalendar, nativeui.ServiceRequest{ID: "calendar", Calendar: &calendar.Request{Operation: calendar.Edit}}, called),
