@@ -203,8 +203,9 @@ Android native remains deferred. All imports are Apple system frameworks.
 ### In-app browser
 
 `device/browser.Request` is carried by `ServiceRequest.Browser` and negotiated
-as `browser/v1`. UIKit advertises it as available. WebView reports
-unavailable. URLs must be absolute HTTP/HTTPS, at most 2048 UTF-8 bytes, with a
+as `browser/v1`. UIKit and trusted iOS WKWebView hosts advertise it as
+available (`open`). Plain browsers and Android WebView report unavailable.
+URLs must be absolute HTTP/HTTPS, at most 2048 UTF-8 bytes, with a
 host, no credentials, whitespace or control characters. `ReaderMode` requests
 Reader when available. `DismissLabel` is `done` (the default), `close` or `cancel`.
 
@@ -369,8 +370,10 @@ late result is invalidated and closed, not falsely claimed to be interrupted.
 - Hosted WebView bootstrap must retain one runner initialized early in launch
   with its actual presenter and validated local-route callback, install the
   trusted-main-frame reply-capable `gofastrServices` handler, and call the runner
-  only for admitted user actions. Reply to `capabilities` without prompting, and
-  decode completion JSON into the bridge response object. Cancel on retirement.
+  only for admitted user actions. Reply to `capabilities` (including per-operation
+  details) and `operations` without prompting, refuse `iap/v1` and UIKit-only
+  services explicitly, and decode completion JSON into the bridge response
+  object. Cancel and revoke pending replies on navigation or retirement.
 - Initialize the runner/native renderer during launch before notification
   response delivery; preserve its UN delegate (or forward responses to it).
   Return false from hosted `openRoute` while bootstrap/navigation is unsafe so
