@@ -191,6 +191,7 @@ type Controller struct {
 	servicePending bool
 	ocr            *textRecognition
 	speech         *speechPlayback
+	windowHidden   bool
 	services       DesktopServices
 	status         string
 	started        bool

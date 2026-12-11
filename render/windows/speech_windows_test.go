@@ -186,6 +186,18 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 		t.Fatalf("Escape did not cancel speech: err=%v speaking=%t outcomes=%+v", escCtx.Err(), w.controller.SpeakingText(), outcomes)
 	}
 
+	// Minimizing the window (WM_SIZE SIZE_MINIMIZED) cancels active speech; restoring re-enables it.
+	click(w, w.hwnd, p.primary)
+	pumpSpeechUntil(t, w, func() bool { return w.controller.SpeakingText() })
+	minCtx := activeCtx
+	send(w.hwnd, wmSize, sizeMinimized, 0)
+	pump(t, w)
+	if minCtx.Err() != context.Canceled || w.controller.SpeakingText() || len(outcomes) != 3 || outcomes[2].Status != nativeui.EffectCancelled {
+		t.Fatalf("WM_SIZE SIZE_MINIMIZED did not cancel speech: err=%v speaking=%t outcomes=%+v", minCtx.Err(), w.controller.SpeakingText(), outcomes)
+	}
+	send(w.hwnd, wmSize, sizeRestored, 0)
+	pump(t, w)
+
 	// Close request while speaking cancels speech first, then runs draft prompt.
 	w.ask = func(nativeframe.LeavePrompt) string { return "stay" }
 	click(w, w.hwnd, p.primary)
@@ -194,7 +206,7 @@ func TestWindowSpeechDiscoveryDispatchAndCloseCancellation(t *testing.T) {
 	proceeded, cancelled := 0, 0
 	w.checkClose(func() { proceeded++ }, func() { cancelled++ })
 	pump(t, w)
-	if closeCtx.Err() != context.Canceled || w.controller.SpeakingText() || len(outcomes) != 3 || outcomes[2].Status != nativeui.EffectCancelled {
+	if closeCtx.Err() != context.Canceled || w.controller.SpeakingText() || len(outcomes) != 4 || outcomes[3].Status != nativeui.EffectCancelled {
 		t.Fatalf("close did not cancel speech: err=%v speaking=%t outcomes=%+v", closeCtx.Err(), w.controller.SpeakingText(), outcomes)
 	}
 	if proceeded != 0 || cancelled != 1 {

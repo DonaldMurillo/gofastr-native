@@ -63,10 +63,10 @@ pure-Go Windows SAPI5 COM (`ISpVoice`). `speech-recognition/v1`
 - **Foreground ownership and cancellation:** One utterance runs at a time per
   window. Cancelling playback (Escape on Win32, the Cancel dialog on Windows
   GPU), navigating away, closing or covering the owning screen with a modal
-  sheet, closing the window, or shutting down immediately purges SAPI5 playback
-  with `SPF_PURGEBEFORESPEAK`. Stale completions from inactive screens settle
-  as `cancelled` without disturbing the current screen, draft, selection, or
-  focus.
+  sheet, minimizing or hiding the window, closing the window, or shutting down
+  immediately purges SAPI5 playback with `SPF_PURGEBEFORESPEAK`. Stale
+  completions from inactive screens settle as `cancelled` without disturbing
+  the current screen, draft, selection, or focus.
 
 Portable Go tests cover request validation, flag sanitization, cancellation and
 purge behavior, voice language matching, runtime admission, controller

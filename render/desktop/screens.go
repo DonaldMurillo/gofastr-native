@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -75,7 +76,11 @@ func (w *screens) runWindow(ctx context.Context, run func(context.Context, func(
 	printContext, cancelPrint := context.WithCancel(ctx)
 	w.services.PrintPDF = w.platformPDFPrinter(printContext)
 	speechContext, cancelSpeech := context.WithCancel(ctx)
-	w.services.SpeakText = w.platformSpeaker(speechContext)
+	newSpeaker := w.newSpeaker
+	if newSpeaker == nil {
+		newSpeaker = w.platformSpeaker
+	}
+	w.services.SpeakText = newSpeaker(speechContext)
 	err := run(ctx, w.view, w.updates)
 	cancelPrint()
 	cancelSpeech()
@@ -131,6 +136,7 @@ type screens struct {
 	fileWorkers   sync.WaitGroup
 	printWorkers  sync.WaitGroup
 	speechWorkers sync.WaitGroup
+	newSpeaker    func(context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult))
 	services      nativeframe.DesktopServices
 	decodePDF     pdfDecoder
 	pdf           *pdfPreview
@@ -315,6 +321,14 @@ func (w *screens) resized(width int, focus string) bool {
 	return true
 }
 
+// visibilityChanged updates foreground visibility when the GPU window is
+// minimized, hidden, or restored, and reports whether the view changed.
+func (w *screens) visibilityChanged(visible bool) bool {
+	wasSpeaking := w.controller.SpeakingText()
+	w.controller.SetWindowVisible(visible)
+	return wasSpeaking && !w.controller.SpeakingText()
+}
+
 func (w *screens) wideAt() bool { return w.width == 0 || w.width >= splitWidth }
 
 func (w *screens) build() View {
@@ -361,7 +375,7 @@ func (w *screens) build() View {
 		}
 	}
 	return View{
-		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
+		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: w.screenNotificationArea(frame),
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)

@@ -283,21 +283,39 @@ func TestSpeechCancelsOnNavigationSheetCloseAndShutdown(t *testing.T) {
 		t.Fatalf("Back did not cancel speech and navigate: err=%v depth=%d outcomes=%+v", backCtx.Err(), c.Depth(), f.outcomes)
 	}
 
+	// 1b. Picking another row with OpenRow while the detail screen speaks cancels speech and opens the new row.
+	c.OpenRow(0, 0)
+	c.Action(1, "speak")
+	openRowCtx := gotCtx
+	c.OpenRow(0, 1)
+	if openRowCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 2 || f.outcomes[1].Status != nativeui.EffectCancelled {
+		t.Fatalf("OpenRow did not cancel detail speech: err=%v speaking=%t outcomes=%+v", openRowCtx.Err(), c.SpeakingText(), f.outcomes)
+	}
+	if st, ok := c.State(1); !ok || st.Route != "/note/2" {
+		t.Fatalf("OpenRow did not open the second row after cancelling speech: ok=%t state=%+v", ok, st)
+	}
+	c.Back()
+
 	// 2. Switching tabs cancels speech and navigates to the new tab.
 	c.Action(0, "speak")
 	tabCtx := gotCtx
 	c.OpenTab(1)
-	if tabCtx.Err() != context.Canceled || c.SpeakingText() || c.Frame(true).ActiveTab != 1 || len(f.outcomes) != 2 || f.outcomes[1].Status != nativeui.EffectCancelled {
+	if tabCtx.Err() != context.Canceled || c.SpeakingText() || c.Frame(true).ActiveTab != 1 || len(f.outcomes) != 3 || f.outcomes[2].Status != nativeui.EffectCancelled {
 		t.Fatalf("OpenTab did not cancel speech and switch tabs: err=%v tab=%d outcomes=%+v", tabCtx.Err(), c.Frame(true).ActiveTab, f.outcomes)
 	}
 	c.OpenTab(0)
 
-	// 3. Opening a modal sheet and closing it cancels sheet-owned speech.
+	// 3. Opening a modal sheet and closing it cancels sheet-owned speech;
+	// OpenRow on the covered list behind the modal sheet must not cancel sheet speech.
 	c.Action(0, "sheet")
 	c.Action(1, "speak")
 	sheetCtx := gotCtx
+	c.OpenRow(0, 1)
+	if sheetCtx.Err() != nil || !c.SpeakingText() || len(f.outcomes) != 3 {
+		t.Fatalf("OpenRow behind modal sheet disturbed sheet speech: err=%v speaking=%t outcomes=%+v", sheetCtx.Err(), c.SpeakingText(), f.outcomes)
+	}
 	c.CloseSheet()
-	if sheetCtx.Err() != context.Canceled || c.SpeakingText() || c.Frame(true).Sheet != nil || len(f.outcomes) != 3 || f.outcomes[2].Status != nativeui.EffectCancelled {
+	if sheetCtx.Err() != context.Canceled || c.SpeakingText() || c.Frame(true).Sheet != nil || len(f.outcomes) != 4 || f.outcomes[3].Status != nativeui.EffectCancelled {
 		t.Fatalf("CloseSheet did not cancel speech and dismiss sheet: err=%v outcomes=%+v", sheetCtx.Err(), f.outcomes)
 	}
 
@@ -314,7 +332,7 @@ func TestSpeechCancelsOnNavigationSheetCloseAndShutdown(t *testing.T) {
 	// Even if a late completion arrives with EffectCompleted, it must settle as cancelled
 	// without disturbing the modal sheet, status, or draft.
 	coveredDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Speech finished."})
-	if coveredCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 4 || f.outcomes[3].Status != nativeui.EffectCancelled {
+	if coveredCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 5 || f.outcomes[4].Status != nativeui.EffectCancelled {
 		t.Fatalf("covered screen did not settle as cancelled: err=%v outcomes=%+v", coveredCtx.Err(), f.outcomes)
 	}
 	if c.status != "Sheet status" || c.sheetAt != 2 {
@@ -333,7 +351,7 @@ func TestSpeechCancelsOnNavigationSheetCloseAndShutdown(t *testing.T) {
 	closeCtx := gotCtx
 	closed := 0
 	c.Close(func() { closed++ })
-	if closeCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 5 || f.outcomes[4].Status != nativeui.EffectCancelled {
+	if closeCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 6 || f.outcomes[5].Status != nativeui.EffectCancelled {
 		t.Fatalf("Close did not cancel speech: err=%v outcomes=%+v", closeCtx.Err(), f.outcomes)
 	}
 	if closed != 0 || len(surface.prompts) != 1 {
@@ -346,21 +364,41 @@ func TestSpeechCancelsOnNavigationSheetCloseAndShutdown(t *testing.T) {
 	narrowCtx := gotCtx
 	c.status = "Detail status"
 	c.Frame(false) // narrow hides level 0 behind detail at level 1
-	if narrowCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 6 || f.outcomes[5].Status != nativeui.EffectCancelled {
+	if narrowCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 7 || f.outcomes[6].Status != nativeui.EffectCancelled {
 		t.Fatalf("narrowing window did not cancel covered list speech: err=%v outcomes=%+v", narrowCtx.Err(), f.outcomes)
 	}
 	if c.status != "Detail status" {
 		t.Fatalf("stale narrow cancellation overwrote detail status: %q", c.status)
 	}
 
-	// 7. Shutdown cancels active speech and ignores late callbacks.
+	// 7. Minimizing/hiding the window cancels active speech quietly and blocks new speech until restored.
+	c.Action(1, "speak")
+	hiddenCtx := gotCtx
+	c.status = "Foreground status"
+	c.SetWindowVisible(false)
+	if hiddenCtx.Err() != context.Canceled || c.SpeakingText() || len(f.outcomes) != 8 || f.outcomes[7].Status != nativeui.EffectCancelled {
+		t.Fatalf("hiding window did not cancel speech: err=%v speaking=%t outcomes=%+v", hiddenCtx.Err(), c.SpeakingText(), f.outcomes)
+	}
+	if c.status != "Foreground status" {
+		t.Fatalf("stale hide cancellation overwrote status: %q", c.status)
+	}
+	if st, _ := c.State(1); st.Values["body"] != "protected draft" || !st.Dirty {
+		t.Fatalf("hiding window disturbed draft: %+v", st)
+	}
+	c.Action(1, "speak")
+	if c.SpeakingText() || len(f.outcomes) != 9 || f.outcomes[8].Status != nativeui.EffectCancelled {
+		t.Fatalf("speech started while window was hidden: speaking=%t outcomes=%+v", c.SpeakingText(), f.outcomes)
+	}
+	c.SetWindowVisible(true)
+
+	// 8. Shutdown cancels active speech and ignores late callbacks.
 	c.Action(1, "speak")
 	shutdownCtx, shutdownDone := gotCtx, done
 	if err := c.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	shutdownDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted})
-	if shutdownCtx.Err() != context.Canceled || c.SpeakingText() || c.Busy() || len(f.outcomes) != 6 {
+	if shutdownCtx.Err() != context.Canceled || c.SpeakingText() || c.Busy() || len(f.outcomes) != 9 {
 		t.Fatalf("Shutdown did not cancel speech and discard late callback: err=%v outcomes=%+v", shutdownCtx.Err(), f.outcomes)
 	}
 }

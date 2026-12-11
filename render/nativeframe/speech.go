@@ -86,8 +86,18 @@ func (c *Controller) cancelSpeechIfInactive() {
 	}
 }
 
+// SetWindowVisible records whether the host window is visible in the
+// foreground (not minimized or hidden). Leaving the foreground cancels any
+// active foreground speech playback.
+func (c *Controller) SetWindowVisible(visible bool) {
+	c.windowHidden = !visible
+	if c.windowHidden {
+		c.cancelSpeechIfInactive()
+	}
+}
+
 func (c *Controller) speechOwnerActive(s *session) bool {
-	if s == nil || s.closed || c.shutdown {
+	if s == nil || s.closed || c.shutdown || c.windowHidden {
 		return false
 	}
 	level := slices.Index(c.stack, s)
