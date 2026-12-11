@@ -582,29 +582,30 @@ final class OfflineMapsPolicy {
         if (task == null) return;
         executor.execute(() -> {
             task.workerThread = Thread.currentThread();
+            Outcome outcome;
             try {
-                Outcome outcome = executeDownload(request, task);
-                task.settle(outcome);
+                outcome = executeDownload(request, task);
             } catch (CancelledException cancelled) {
-                task.settle(Outcome.error("cancelled", "Offline map download cancelled."));
+                outcome = Outcome.error("cancelled", "Offline map download cancelled.");
             } catch (TileTooLargeException tooLarge) {
-                task.settle(Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit."));
+                outcome = Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit.");
             } catch (PolicyMessageException | IllegalArgumentException error) {
                 if (task.isCancelled()) {
-                    task.settle(Outcome.error("cancelled", "Offline map download cancelled."));
+                    outcome = Outcome.error("cancelled", "Offline map download cancelled.");
                 } else {
-                    task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Offline map download failed.")));
+                    outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Offline map download failed."));
                 }
             } catch (Exception error) {
                 if (task.isCancelled()) {
-                    task.settle(Outcome.error("cancelled", "Offline map download cancelled."));
+                    outcome = Outcome.error("cancelled", "Offline map download cancelled.");
                 } else {
-                    task.settle(Outcome.error("failed", "Offline map download failed."));
+                    outcome = Outcome.error("failed", "Offline map download failed.");
                 }
             } finally {
                 task.workerThread = null;
                 finishTask(task);
             }
+            task.settle(outcome);
         });
     }
 
@@ -613,16 +614,18 @@ final class OfflineMapsPolicy {
         if (task == null) return;
         executor.execute(() -> {
             task.workerThread = Thread.currentThread();
+            Outcome outcome;
             try {
-                task.settle(executeList());
+                outcome = executeList();
             } catch (IllegalArgumentException error) {
-                task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not list offline map packs.")));
+                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not list offline map packs."));
             } catch (Exception error) {
-                task.settle(Outcome.error("failed", "Could not list offline map packs."));
+                outcome = Outcome.error("failed", "Could not list offline map packs.");
             } finally {
                 task.workerThread = null;
                 finishTask(task);
             }
+            task.settle(outcome);
         });
     }
 
@@ -631,16 +634,18 @@ final class OfflineMapsPolicy {
         if (task == null) return;
         executor.execute(() -> {
             task.workerThread = Thread.currentThread();
+            Outcome outcome;
             try {
-                task.settle(executeStatus(packId));
+                outcome = executeStatus(packId);
             } catch (IllegalArgumentException error) {
-                task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not read offline map pack status.")));
+                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not read offline map pack status."));
             } catch (Exception error) {
-                task.settle(Outcome.error("failed", "Could not read offline map pack status."));
+                outcome = Outcome.error("failed", "Could not read offline map pack status.");
             } finally {
                 task.workerThread = null;
                 finishTask(task);
             }
+            task.settle(outcome);
         });
     }
 
@@ -649,16 +654,18 @@ final class OfflineMapsPolicy {
         if (task == null) return;
         executor.execute(() -> {
             task.workerThread = Thread.currentThread();
+            Outcome outcome;
             try {
-                task.settle(executeDelete(packId));
+                outcome = executeDelete(packId);
             } catch (IllegalArgumentException error) {
-                task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not delete offline map pack.")));
+                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not delete offline map pack."));
             } catch (Exception error) {
-                task.settle(Outcome.error("failed", "Could not delete offline map pack."));
+                outcome = Outcome.error("failed", "Could not delete offline map pack.");
             } finally {
                 task.workerThread = null;
                 finishTask(task);
             }
+            task.settle(outcome);
         });
     }
 
@@ -667,16 +674,18 @@ final class OfflineMapsPolicy {
         if (task == null) return;
         executor.execute(() -> {
             task.workerThread = Thread.currentThread();
+            Outcome outcome;
             try {
-                task.settle(executeClear());
+                outcome = executeClear();
             } catch (IllegalArgumentException error) {
-                task.settle(Outcome.error("failed", safeMessage(error.getMessage(), "Could not clear offline map packs.")));
+                outcome = Outcome.error("failed", safeMessage(error.getMessage(), "Could not clear offline map packs."));
             } catch (Exception error) {
-                task.settle(Outcome.error("failed", "Could not clear offline map packs."));
+                outcome = Outcome.error("failed", "Could not clear offline map packs.");
             } finally {
                 task.workerThread = null;
                 finishTask(task);
             }
+            task.settle(outcome);
         });
     }
 
