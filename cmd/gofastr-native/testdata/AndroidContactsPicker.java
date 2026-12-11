@@ -12,6 +12,41 @@ class AndroidContactsPicker {
     static final Uri PHONE_ROW = new Uri("content://synthetic.contacts/data/42");
 
     static class Build { static class VERSION { static int SDK_INT = 34; } }
+    static class Manifest { static class permission { static final String READ_CONTACTS = "android.permission.READ_CONTACTS"; } }
+    static class OperationCanceledException extends RuntimeException {}
+    static class CancellationSignal {
+        private volatile boolean cancelled;
+        void cancel() { cancelled = true; }
+        void throwIfCanceled() { if (cancelled) throw new OperationCanceledException(); }
+    }
+    static class Button { void setEnabled(boolean enabled) {} void setText(CharSequence text) {} }
+    static class ListView { void setItemChecked(int pos, boolean checked) {} }
+    static class AlertDialog {
+        static final int BUTTON_POSITIVE = -1;
+        ListView getListView() { return new ListView(); }
+        Button getButton(int which) { return new Button(); }
+        void show() {}
+        void dismiss() {}
+        interface OnMultiChoiceClickListener { void onClick(Object dialog, int which, boolean isChecked); }
+        interface OnClickListener { void onClick(Object dialog, int which); }
+        interface OnCancelListener { void onCancel(Object dialog); }
+        static class Builder {
+            Builder(Context c) {}
+            Builder setTitle(CharSequence t) { return this; }
+            Builder setMultiChoiceItems(CharSequence[] items, boolean[] checked, OnMultiChoiceClickListener l) { return this; }
+            Builder setPositiveButton(CharSequence t, OnClickListener l) { return this; }
+            Builder setNegativeButton(CharSequence t, OnClickListener l) { return this; }
+            Builder setOnCancelListener(OnCancelListener l) { return this; }
+            AlertDialog create() { return new AlertDialog(); }
+        }
+    }
+    static class ContactsContract {
+        static final String AUTHORITY = "com.android.contacts";
+        static class Contacts {
+            static final Uri CONTENT_URI = new Uri("content://com.android.contacts/contacts");
+            static final String _ID = "_id";
+        }
+    }
     static class Process {
         static int myPid() { return 123; }
         static int myUid() { return 456; }
@@ -43,6 +78,8 @@ class AndroidContactsPicker {
         static final int MATCH_DEFAULT_ONLY = 1, MATCH_SYSTEM_ONLY = 2, PERMISSION_GRANTED = 0;
         boolean session;
         final Set<Object> legacy = new HashSet<>();
+        Object resolveContentProvider(String authority, int flags) { return null; }
+        boolean isPermissionRevokedByPolicy(String permission, String pkg) { return false; }
         Object resolveActivity(Intent intent, int flags) {
             if (SESSION.equals(intent.action)) {
                 check(flags == (MATCH_DEFAULT_ONLY | MATCH_SYSTEM_ONLY), "session discovery must match the system picker");
@@ -57,6 +94,8 @@ class AndroidContactsPicker {
         final PackageManager pm = new PackageManager();
         final ContentResolver resolver = new ContentResolver();
         Uri granted;
+        String getPackageName() { return "dev.gofastr.test"; }
+        int checkSelfPermission(String permission) { return -1; }
         PackageManager getPackageManager() { return pm; }
         Object getResources() { return null; }
         ContentResolver getContentResolver() { return resolver; }
@@ -71,6 +110,8 @@ class AndroidContactsPicker {
         int code, launches;
         Intent intent;
         RuntimeException sessionLaunchError;
+        void requestPermissions(String[] permissions, int code) {}
+        void runOnUiThread(Runnable r) { r.run(); }
         void startActivityForResult(Intent intent, int code) {
             if (SESSION.equals(intent.action) && sessionLaunchError != null) throw sessionLaunchError;
             this.intent = intent;
@@ -82,6 +123,7 @@ class AndroidContactsPicker {
         Uri expected;
         ContentProviderClient provider;
         int acquired;
+        ContentProviderClient acquireUnstableContentProviderClient(String authority) { return provider; }
         ContentProviderClient acquireUnstableContentProviderClient(Uri uri) {
             check(uri == expected, "queried a different URI from the one granted by the picker");
             acquired++;
@@ -94,6 +136,9 @@ class AndroidContactsPicker {
         Cursor cursor;
         boolean closed, nullCursor, badColumns;
         ContentProviderClient(List<Map<String, Object>> rows) { this.rows = rows; }
+        Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort, CancellationSignal signal) {
+            return query(uri, projection, selection, args, sort);
+        }
         Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
             check(selection == null && args == null && sort == null, "picker URI already scopes the query");
             if (error != null) throw error;
@@ -120,9 +165,13 @@ class AndroidContactsPicker {
         String getString(int column) { return (String) get(column); }
         boolean isNull(int column) { return get(column) == null; }
         int getInt(int column) { return (int) get(column); }
+        long getLong(int column) { return ((Number) get(column)).longValue(); }
         public void close() { closed = true; }
     }
-    static class Data { static final String MIMETYPE = "mimetype", DATA1 = "data1", DATA2 = "data2", DATA3 = "data3"; }
+    static class Data {
+        static final Uri CONTENT_URI = new Uri("content://com.android.contacts/data");
+        static final String CONTACT_ID = "contact_id", MIMETYPE = "mimetype", DATA1 = "data1", DATA2 = "data2", DATA3 = "data3";
+    }
     static class Phone {
         static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/phone_v2", DISPLAY_NAME = DISPLAY_NAME_PRIMARY;
         static final Uri CONTENT_URI = new Uri("content://synthetic.contacts/data/phones");
@@ -138,7 +187,9 @@ class AndroidContactsPicker {
         static final String FORMATTED_ADDRESS = Data.DATA1, DISPLAY_NAME = DISPLAY_NAME_PRIMARY;
     }
     static class Organization { static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/organization"; }
-    static class StructuredName { static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/name"; }
+    static class StructuredName {
+        static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/name", GIVEN_NAME = Data.DATA2, FAMILY_NAME = Data.DATA3;
+    }
     static class JSONObject {
         final Map<String, Object> fields;
         JSONObject() { this(Map.of()); }

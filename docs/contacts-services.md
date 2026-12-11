@@ -35,17 +35,44 @@ can request any combination of phone, email, postal and organization. The
 picker lists contacts with at least one of the requested data types. An empty
 field list requests names only. [Android Contact Picker](https://developer.android.com/about/versions/17/features/contact-picker)
 
-If the system session picker is unavailable, Android can pick one phone
+If the system session picker is unavailable, default builds (without
+`--contacts`) declare no `READ_CONTACTS` permission and can pick one phone
 number, email address or formatted postal address when that `ACTION_PICK`
 row picker resolves. Other requests settle as `unsupported`. The phone and
 email intents continue to work with the older picker API. The minimum Android
 version is API 24. [Android common intents](https://developer.android.com/guide/components/intents-common#Contacts)
 
-The native renderer reports `contacts/v1` as available when a picker resolves.
-Use `Contract.OperationSupport` with `single-phone`, `single-email`,
-`single-postal`, or `session` to see which configurations it advertises.
-`session` covers single and multiple picks with any field combination. The
-renderer checks which picker can handle each request when it runs.
+To support multi-field single-contact selection (`phone`, `email`, `postal`,
+`organization`, or names only) and multi-contact selection (`Multiple: true`,
+up to 50 contacts) on Android versions without the system session picker,
+build native Android with `--contacts`. That opt-in adds
+`android.permission.READ_CONTACTS`, queries the `com.android.contacts`
+provider and `vnd.android.cursor.dir/contact` picker, and enables
+`contactsProviderEnabled()` in the generated activity. Even with `--contacts`,
+single-field `phone`, `email`, and `postal` requests continue to prefer the
+permission-free row picker when it resolves. Expanded requests require a
+foreground admitted screen action and request `READ_CONTACTS` at runtime only
+when not yet granted, settling as `denied` without retrying if declined.
+Single-contact expanded requests open `ACTION_PICK` on
+`ContactsContract.Contacts.CONTENT_URI` and query `ContactsContract.Data` for
+only the requested MIME types plus `StructuredName` (`GivenName` and
+`FamilyName`). Multi-contact requests load bounded contact candidates on a
+worker thread, present an accessible in-app selection dialog capped at 50
+contacts, and read only the requested fields for the confirmed selection.
+Provider reads return process-scoped opaque contact IDs, never expose raw
+contact URIs or database paths, cap values at 20 per field, 512 UTF-8 bytes
+for plain text, and 2048 UTF-8 bytes for multiline postal addresses, and log
+no contact data.
+
+The native renderer reports `contacts/v1` as available when a picker or
+opt-in provider resolves, without prompting during discovery. Use
+`Contract.OperationSupport` with `single-phone`, `single-email`,
+`single-postal`, or `session` for permission-free pickers, and `multiple`,
+`phone`, `email`, `postal`, or `organization` for opt-in provider-backed
+selection. `session` covers single and multiple picks with any field
+combination on Android 17+. Older Go runtimes that reject expanded operation
+names cleanly downgrade during `hello`. The renderer checks which picker or
+provider can handle each request when it runs.
 
 The generated Android WebView host advertises `contacts/v1` with
 `single-phone` when its AndroidX listener and a matching picker are available.
@@ -55,19 +82,28 @@ The result returns to the initiating main document only. See
 [WebView hosting](webview-hosting.md#android-native-snapshots) for discovery
 and lifecycle details.
 
-The app reads only the granted row or session URI on a worker. Ordinary
-manifests declare picker visibility queries and omit `READ_CONTACTS`. The
-picker closing without a selection returns `cancelled`. A missing picker or
-provider returns `unsupported`, a missing or blocked read grant returns
-`denied`, and malformed results or provider failures return `failed`.
+The app reads only the granted row or session URI on a worker in default
+builds. Default manifests declare picker visibility queries and omit
+`READ_CONTACTS`; only `--contacts` on native Android declares `READ_CONTACTS`.
+The picker or dialog closing without a selection returns `cancelled`. A missing
+picker or provider returns `unsupported`, a missing grant or declined
+`READ_CONTACTS` permission returns `denied`, and malformed results or provider
+failures return `failed`. Pausing, pressing Back, losing screen ownership, or
+locking a protected screen cancels an active in-app multi-select dialog or
+in-flight provider query with a single settlement.
 
-Android puts the display name in `GivenName` and leaves `FamilyName` empty.
-Session rows are grouped by the opaque lookup key. The legacy row picker uses
-that key when available and within bounds, and falls back to the selected
-row's ID otherwise. Phone and email values keep their type labels. Organization
-uses the first nonempty company name returned for each contact. The adapter
-rejects oversized or invalid data. A session can return up to 4,000 provider
-rows and 7 MiB of encoded contact data, subject to the per-contact limits above.
+Android puts the display name in `GivenName` and leaves `FamilyName` empty in
+legacy row and session picks; opt-in provider reads populate `GivenName` and
+`FamilyName` from `StructuredName` when present and fall back to the display
+name otherwise. Session rows are grouped by the opaque lookup key. The legacy
+row picker uses that key when available and within bounds, and falls back to
+the selected row's ID otherwise. Opt-in provider reads assign opaque
+process-scoped contact IDs. Phone and email values keep their type labels.
+Organization uses the first nonempty company name returned for each contact.
+The legacy and session adapters reject oversized or invalid data; opt-in
+provider reads sanitize control characters and cap counts and byte lengths to
+the contract limits. A session can return up to 4,000 provider rows and 7 MiB
+of encoded contact data, subject to the per-contact limits above.
 
 The Gallery Device tab has a Contacts demo with a **Choose contact** button
 that requests one phone number and displays the selected name and number. The
@@ -89,21 +125,26 @@ browser test `TestNotesContactsPickerWebView` cover the contract and injected
 completed/cancelled/multiple outcomes. iOS native picker GUI acceptance: NOT RUN.
 A successful build or launch does not establish picker acceptance.
 
-On Android, `TestAndroidContactsPicker` runs the Java adapter with synthetic
-picker and provider results. It covers picker negotiation and fallback,
-multiple selection, field projection, cancellation, late results, denial,
-missing providers and oversized data. It validates completed results against
-the Go contract. The renderer compiled against SDK 36 and generated Go
-bindings. A native Notes APK built with minimum API 24 and target API 36.
-`TestAndroidContactsPickerManifest` checks the native and WebView picker
-queries and verifies that both manifests omit `READ_CONTACTS`.
+On Android, CI-runnable JDK tests (`TestAndroidContactsPicker`,
+`TestAndroidContactsExpandedProvider`, and
+`TestAndroidContactsConnectLegacyHelloFallback`) compile and run the unmodified
+Java adapter and `connect` handshake against controlled Android stubs. They
+cover permission-free picker negotiation and fallback, opt-in `--contacts`
+discovery without prompting, `READ_CONTACTS` grant/denial/policy-revocation
+flows, single-contact multi-field projection, unrequested-field omission,
+opaque process-scoped contact IDs, multi-contact selection capped at 50,
+value/text/postal bounds, foreground admission gating, pause/Back/owner-loss/dispose
+cleanup, and legacy `hello` downgrade, validating completed wire payloads
+against the Go contract. `TestAndroidContactsPickerManifest` and
+`TestAndroidContactsBuildGating` verify that default native and WebView
+manifests omit `READ_CONTACTS` while `--contacts` enables it only for native
+Android. Local Android SDK compilation (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`,
+SKIPPED in CI when the Android SDK is absent) compiles the native Android
+renderer against the Android SDK and generated Go bindings.
 
 An earlier Android 15 arm64 run of `--contacts` verified single-phone selection,
 Back cancellation and reopening. It used a local Gallery build with the
 map screen stubbed out. The crash buffer was empty. Gallery now supports the
 shared map screen with an optional [Android tile provider](maps.md#android-provider-setup).
-Runtime and provider acceptance for the
-updated adapter, including the services smoke test, are NOT RUN. The available
-Android 14 emulator exited with code 1 before coming online, and no Android 17
-system image was installed. Physical device, TalkBack and IME acceptance are
-NOT RUN.
+Android emulator runtime, physical-device Contacts picker and `READ_CONTACTS`
+permission prompt, TalkBack, and IME checks are **NOT RUN**.

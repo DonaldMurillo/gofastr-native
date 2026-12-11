@@ -25,6 +25,37 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android expanded contact selection
+
+Native Android keeps the permission-free single-contact `ACTION_PICK` (and
+Android 17+ session picker) path intact by default with zero `READ_CONTACTS`
+declaration. Native Android builds can opt into `--contacts` to declare
+`READ_CONTACTS` and advertise `multiple`, `phone`, `email`, `postal`, and
+`organization` under `contacts/v1` when the system contacts provider is
+available, without prompting during capability discovery. Single-contact
+expanded requests launch `ACTION_PICK` (`ContactsContract.Contacts.CONTENT_URI`)
+and query only the requested MIME types plus `StructuredName` from
+`ContactsContract.Data`; multi-contact requests present a bounded, accessible
+in-app selection dialog capped at 50 contacts. Both return opaque
+process-scoped contact IDs, enforce explicit foreground screen action admission
+(refusing continuations and file drops in Go), bound values/text/postal
+lengths, and clean up on pause, Back, owner loss, protected-screen lock, and
+disposal with zero logging of contact data.
+
+Go checks cover `device/contacts` bounds, `nativeui` multi-field/multi-contact
+settlement and continuation/file-drop refusal, CLI `--contacts` flag and
+manifest gating, and inspect profile alignment. CI-runnable JDK fixtures
+compile and run unmodified `Contacts.java` and `GofastrActivity.connect`
+against controlled Android stubs, covering default permission-free mode,
+opt-in discovery, permission grant/denial/policy-revocation, single multi-field
+and multi-select flows, unrequested-field omission, caps, lifecycle cleanup,
+and legacy `hello` downgrade. Local Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, SKIPPED in CI when
+the Android SDK is absent) compiled the native Android renderer against the
+Android SDK and generated Go bindings. Android emulator runtime,
+physical-device Contacts picker and `READ_CONTACTS` permission prompt, and
+TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

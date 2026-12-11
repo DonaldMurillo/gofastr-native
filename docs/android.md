@@ -112,6 +112,12 @@ independent one-shot or periodic Go handlers. Declare their names with
   `--calendar` for authorization status, bounded event reads, writable calendar
   discovery and confirmed provider inserts, updates and deletes. See
   [calendar events](calendar-events.md) for permissions, bounds and acceptance.
+- [Contact selection](contacts-services.md#android) (`contacts/v1`) keeps
+  permission-free single-contact `ACTION_PICK` (and Android 17+ session picker)
+  intact by default with zero `READ_CONTACTS` permission. Build native Android
+  with `--contacts` to opt into `READ_CONTACTS` for multi-field single-contact
+  selection (`phone`, `email`, `postal`, `organization`) and bounded in-app
+  multi-contact selection (up to 50 contacts) on pre-Android 17 devices.
 - Recording requires `--microphone-usage`, then Android permission at the user's
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled
