@@ -91,11 +91,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private StatusBar statusBar;
     private final ScreenOrientation orientation = new ScreenOrientation(this);
     final KeepAwake keepAwake = new KeepAwake();
+    final PdfPreview.Coordinator pdfPreviews = new PdfPreview.Coordinator();
     final Appearance appearance = new Appearance(this);
 
     @Override public void onCreate(Bundle state) {
         setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        PdfPreview.cleanTempFiles(getCacheDir());
         statusBar = new StatusBar(getWindow(), this::dark);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
@@ -154,9 +156,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
                 caps.putAll(Extensions.capabilities(this));
+                caps.put("pdf-preview/v1", "available");
+                boolean printAvailable = PdfPrint.available(this);
+                caps.put("print/v1", printAvailable ? "available" : "unavailable");
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (printAvailable) operations.put("print/v1", Collections.singletonList("pdf"));
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
@@ -233,6 +239,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override protected void onStop() {
         appVisible = false;
+        pdfPreviews.closeActive();
         services.stopped();
         if (events != null) events.visibility(false);
         super.onStop();
@@ -312,7 +319,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         services.brightness.invalidate();
         clipboardGeneration++;
         if (events != null) events.motionVisibility(false);
-        stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
+        stopWatch(); pdfPreviews.closeActive(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
     }
@@ -344,8 +351,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(!found)return;
         privacyGeneration++;navigationPending=false;privacyLockPending=true;
         if(current!=null && current.retired) {
+            pdfPreviews.closeActive();
             services.cancelOAuth();
             services.cancelDocumentScan();
+            services.cancelPrint();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -396,6 +405,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override protected void onDestroy() {
         keepAwake.dispose();
+        pdfPreviews.closeActive();
         destroyed=true; stopWatch();
         statusBar.clearOverride();
         releaseOrientation();
@@ -454,6 +464,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
+                if (omitUnknownCapability(hello, "pdf-preview/v1", message)) continue;
+                if (omitUnknownCapability(hello, "print/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -462,6 +474,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
                     omitStoreReview(hello);
+                    advertised.remove("pdf-preview/v1");
+                    advertised.remove("print/v1");
+                    hello.getJSONObject("operations").remove("print/v1");
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -473,6 +488,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("lifecycle/v1");
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
+            advertised.remove("pdf-preview/v1");
+            advertised.remove("print/v1");
             advertised.remove("background-jobs/v1");
             omitMotion(hello);
             omitWindowBrightness(hello);

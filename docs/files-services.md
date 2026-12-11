@@ -236,6 +236,42 @@ In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
 attachment sheet, use the **Print PDF** button. The attachment, control focus
 and note draft stay in place when the print result is shown.
 
+### PDF previews on Android
+
+Native Android advertises `pdf-preview/v1` as available. When a detail screen
+supplies an authorized `FilePreview.PDF` matching `FilePreview.File`, the
+renderer shows a **Preview PDF** button and decodes nothing until the user taps
+it. At most one PDF preview remains active in the activity at a time; opening a
+second preview closes the first.
+
+The Android viewer validates the leaf filename, `application/pdf` media type,
+matching byte count up to 1 MiB, `%PDF-` header, and absence of `/Encrypt`
+before staging a private cache file for `android.graphics.pdf.PdfRenderer`. It
+admits 1 to 1,000 pages with source dimensions up to 16,384 points per edge,
+caps rendered `ARGB_8888` bitmaps at 2,048 pixels per edge on a white
+background, and enforces a 10-second per-page timeout. **Previous page**,
+**Next page**, and **Close preview** navigate one page at a time with TalkBack
+descriptions. Closing, navigating, detaching, pausing/stopping, or locking a
+protected screen closes `PdfRenderer` and `ParcelFileDescriptor` and deletes
+the temporary file. See [Android PDF previews and printing](android.md#pdf-previews-and-printing).
+
+### Print a PDF on Android
+
+Native Android advertises `print/v1` with the `pdf` operation when Android's
+`PrintManager` is available. The capability check opens no dialog.
+
+Printing uses the same Go `ServiceRequest{ID: "print", Print: &PrintRequest{PDF: document}}`
+contract as Windows and requires an explicit, non-committing foreground screen
+action. Before presenting the system print sheet, `PdfPrint` validates the
+1 MiB byte cap, `application/pdf` media type, `%PDF-` header, absence of
+`/Encrypt`, and 1–64 page count (matching the shared Go print page limit) via
+`PdfRenderer` with a 10-second staging timeout. The `PrintDocumentAdapter`
+streams from a private cache file only while the job is active and deletes it
+on `onFinish`, cancellation, write failure, Back, owner loss, protected-screen
+lock, or activity disposal. Completion confirms submission to Android's print
+service; physical printer delivery is unverified. See
+[Android PDF previews and printing](android.md#pdf-previews-and-printing).
+
 ### Scan documents on Android
 
 Native Android builds with `--android-document-scan` and camera access enabled

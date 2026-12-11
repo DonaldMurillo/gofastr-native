@@ -123,6 +123,10 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if want := []string{"edit", "status", "read", "calendars", "add", "update", "delete"}; !slices.Equal(providerOps, want) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
+	androidPrint := regexp.MustCompile(`operations\.put\("print/v1",\s*Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
+	if len(androidPrint) != 2 {
+		t.Fatal("could not find the Android print operation declaration")
+	}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
 	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))
@@ -215,6 +219,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations["print/v1"]; !slices.Equal(modes, []string{androidPrint[1]}) {
+					t.Errorf("print operations are %v in the profile and %q in the renderer", modes, androidPrint[1])
 				}
 			}
 			if profile.Name == "uikit" {
