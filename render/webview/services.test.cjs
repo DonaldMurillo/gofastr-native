@@ -106,7 +106,7 @@ test('reply-capable WK host uses decoded canonical messages and explicit one-sho
   dialog.querySelector('[data-gfw-service-perform]').click();
   dialog.querySelector('[data-gfw-service-perform]').click();
   await flush();
-  assert.deepEqual(messages, [{ kind: 'capabilities' }, { kind: 'perform', request: definition }]);
+  assert.deepEqual(messages, [{ kind: 'capabilities' }, { kind: 'perform', serviceId: 'opaque-service', request: definition }]);
   assert.deepEqual(outcomes, [{ status: 'completed', identifier: 'reminder-1', permission: 'authorized' }]);
   assert.equal(fixture.window.__gofastr_foreground.has(), false);
   assert.throws(() => fixture.open(definition), /not repeated/);
@@ -820,4 +820,486 @@ test('service extension discovery survives a broken adapter and never overrides 
   finish({ status: 'completed', result: { ok: true } });
   await flush();
   assert.deepEqual(observed, { status: 'completed', extension: '{"ok":true}' });
+});
+
+test('iOS WKWebView host negotiates per-capability and per-operation support and filters unsupported operations', async () => {
+  const messages = [];
+  const fixture = await connected(async () => ({ response: {} }), { setup({ window }) {
+    window.webkit = { messageHandlers: { gofastrServices: { async postMessage(message) {
+      messages.push(plain(message));
+      assert.equal(message.kind, 'capabilities');
+      return {
+        'browser/v1': 'available',
+        'calendar/v1': 'available',
+        'location/v1': 'available',
+        'network/v1': 'available',
+        'deviceinfo/v1': 'available',
+        'notifications/v1': 'available',
+        'sharing/v1': 'available',
+        'clipboard/v1': 'available',
+        'contacts/v1': 'available',
+        'audio/v1': 'unavailable',
+        'iap/v1': 'available',
+        'push/v1': 'available',
+        'ar/v1': 'available',
+        operations: {
+          'browser/v1': ['open', 'extra'],
+          'calendar/v1': ['status', 'add', 'read', 'edit', 'calendars', 'update', 'delete', 'subscribe'],
+          'location/v1': ['status', 'authorize', 'current', 'track', 'background'],
+          'network/v1': ['status', 'observe'],
+          'deviceinfo/v1': ['info', 'battery', 'locale', 'thermal'],
+          'notifications/v1': ['status', 'schedule', 'cancel', 'repeat'],
+          'sharing/v1': ['text', 'files'],
+          'clipboard/v1': ['write', 'read'],
+          'contacts/v1': ['single-phone', 'single-email', 'single-postal', 'session'],
+          'iap/v1': ['purchase'],
+          'push/v1': ['register'],
+        },
+      };
+    } } } };
+  } });
+  assert.deepEqual(messages, [{ kind: 'capabilities' }]);
+  const { hello } = fixture.commands[0];
+  assert.equal(hello.capabilities['browser/v1'], 'available');
+  assert.equal(hello.capabilities['calendar/v1'], 'available');
+  assert.equal(hello.capabilities['location/v1'], 'available');
+  assert.equal(hello.capabilities['network/v1'], 'available');
+  assert.equal(hello.capabilities['deviceinfo/v1'], 'available');
+  assert.equal(hello.capabilities['notifications/v1'], 'available');
+  assert.equal(hello.capabilities['sharing/v1'], 'available');
+  assert.equal(hello.capabilities['clipboard/v1'], 'available');
+  assert.equal(hello.capabilities['contacts/v1'], 'available');
+  assert.equal(hello.capabilities['audio/v1'], 'unavailable');
+  assert.equal(hello.capabilities['iap/v1'], 'unavailable');
+  assert.equal(hello.capabilities['push/v1'], undefined);
+  assert.equal(hello.capabilities['ar/v1'], undefined);
+  assert.deepEqual(hello.operations, {
+    'browser/v1': ['open'],
+    'calendar/v1': ['status', 'add', 'read', 'edit', 'calendars', 'update', 'delete'],
+    'location/v1': ['status', 'authorize', 'current', 'track'],
+    'network/v1': ['status'],
+    'deviceinfo/v1': ['info', 'battery'],
+    'notifications/v1': ['status', 'schedule', 'cancel'],
+    'sharing/v1': ['text', 'files'],
+    'clipboard/v1': ['write'],
+    'contacts/v1': ['single-phone', 'single-email', 'single-postal', 'session'],
+  });
+});
+
+test('iOS WKWebView host dispatches browser, calendar, location, network, and deviceinfo operations once with typed payloads', async () => {
+  const cases = [
+    {
+      name: 'browser',
+      service: request('browser', { url: 'https://example.com', readerMode: true }),
+      button: 'Open browser…',
+      reply: { status: 'completed' },
+      want: { status: 'completed' },
+    },
+    {
+      name: 'calendar status',
+      service: request('calendar', { operation: 'status' }),
+      button: 'Check calendar access',
+      reply: { status: 'completed', calendar: { authorization: 'full' } },
+      want: { status: 'completed', calendar: { authorization: 'full' } },
+    },
+    {
+      name: 'calendar edit',
+      service: request('calendar', { operation: 'edit', event: { title: 'Sync', start: '2028-01-01T09:00:00Z', end: '2028-01-01T10:00:00Z', allDay: false } }),
+      button: 'Open calendar editor',
+      reply: { status: 'completed', calendar: { editorOutcome: 'saved' } },
+      want: { status: 'completed', calendar: { editorOutcome: 'saved' } },
+    },
+    {
+      name: 'location current',
+      service: request('location', { operation: 'current', accuracy: 'best' }),
+      button: 'Read current location',
+      reply: { status: 'completed', location: { permission: 'when_in_use', servicesEnabled: true, precise: true, fixes: [{ latitude: 37.3349, longitude: -122.009, horizontalAccuracyMeters: 5, altitudeMeters: 0, verticalAccuracyMeters: -1, speedMetersPerSecond: -1, courseDegrees: -1, timestampMillis: 1234 }] } },
+      want: { status: 'completed', location: { permission: 'when_in_use', servicesEnabled: true, precise: true, fixes: [{ latitude: 37.3349, longitude: -122.009, horizontalAccuracyMeters: 5, altitudeMeters: 0, verticalAccuracyMeters: -1, speedMetersPerSecond: -1, courseDegrees: -1, timestampMillis: 1234 }] } },
+    },
+    {
+      name: 'network status',
+      service: request('network', { operation: 'status' }),
+      button: 'Read snapshot',
+      reply: { status: 'completed', network: { connected: true, transport: 'wifi', metered: false, validated: false, validationUnknown: true } },
+      want: { status: 'completed', network: { connected: true, transport: 'wifi', metered: false, validated: false, validationUnknown: true } },
+    },
+    {
+      name: 'deviceInfo battery',
+      service: request('deviceInfo', { operation: 'battery' }),
+      button: 'Read snapshot',
+      reply: { status: 'completed', deviceInfo: { battery: { levelKnown: true, level: 80, state: 'charging', powerSource: 'unknown', powerSave: false } } },
+      want: { status: 'completed', deviceInfo: { battery: { levelKnown: true, level: 80, state: 'charging', powerSource: 'unknown', powerSave: false } } },
+    },
+  ];
+  for (const item of cases) {
+    const messages = [];
+    let actionId;
+    const fixture = await connected(async command => {
+      if (command.kind === 'action') { actionId = command.requestId; return { response: {} }; }
+      if (command.kind === 'complete' && command.requestId === actionId) {
+        return { serviceId: 'ios-' + item.name, response: { service: item.service } };
+      }
+      return { response: {} };
+    }, { setup({ window }) {
+      window.webkit = { messageHandlers: { gofastrServices: { async postMessage(message) {
+        messages.push(plain(message));
+        if (message.kind === 'capabilities') {
+          return {
+            'browser/v1': 'available',
+            'calendar/v1': 'available',
+            'location/v1': 'available',
+            'network/v1': 'available',
+            'deviceinfo/v1': 'available',
+            operations: {
+              'browser/v1': ['open'],
+              'calendar/v1': ['status', 'add', 'read', 'edit', 'calendars', 'update', 'delete'],
+              'location/v1': ['status', 'authorize', 'current', 'track'],
+              'network/v1': ['status'],
+              'deviceinfo/v1': ['info', 'battery'],
+            },
+          };
+        }
+        return item.reply;
+      } } } };
+    } });
+    const dialog = await fixture.launch();
+    assert.equal(messages.length, 1, item.name + ': admission must not invoke perform');
+    const control = dialog.querySelector('[data-gfw-service-perform]');
+    assert.equal(control.textContent, item.button, item.name);
+    control.click();
+    control.click();
+    await flush();
+    assert.deepEqual(messages, [{ kind: 'capabilities' }, { kind: 'perform', serviceId: 'ios-' + item.name, request: item.service }], item.name);
+    const results = fixture.commands.filter(command => command.kind === 'service-result');
+    assert.equal(results.length, 1, item.name);
+    assert.deepEqual(results[0].serviceResult, item.want, item.name);
+    assert.equal(fixture.window.__gofastr_foreground.has(), false, item.name);
+  }
+});
+
+test('iOS WKWebView host refuses unadvertised operations, IAP, repeating reminders, clipboard reads, and invalid payloads without retrying', async () => {
+  const performed = [];
+  const fixture = harness({ setup({ window }) {
+    window.webkit = { messageHandlers: { gofastrServices: { async postMessage(message) {
+      if (message.kind === 'capabilities') {
+        return {
+          'browser/v1': 'available',
+          'calendar/v1': 'available',
+          'location/v1': 'unavailable',
+          'network/v1': 'available',
+          'deviceinfo/v1': 'available',
+          'notifications/v1': 'available',
+          'clipboard/v1': 'available',
+          'iap/v1': 'unavailable',
+          operations: {
+            'browser/v1': ['open'],
+            'calendar/v1': ['status'],
+            'network/v1': ['status'],
+            'deviceinfo/v1': ['info'],
+            'notifications/v1': ['status', 'schedule', 'cancel'],
+            'clipboard/v1': ['write'],
+          },
+        };
+      }
+      performed.push(plain(message));
+      if (message.request.calendar) return { status: 'cancelled', calendar: { authorization: 'full' } };
+      return { status: 'completed' };
+    } } } };
+  } });
+  const negotiated = await fixture.adapter.negotiate();
+  assert.equal(negotiated.capabilities['location/v1'], 'unavailable');
+  assert.equal(negotiated.operations['location/v1'], undefined);
+  assert.deepEqual(plain(negotiated.operations['calendar/v1']), ['status']);
+  assert.deepEqual(plain(negotiated.operations['deviceinfo/v1']), ['info']);
+
+  let seq = 0;
+  for (const service of [
+    request('calendar', { operation: 'delete', identifier: 'ev-1' }),
+    request('location', { operation: 'status' }),
+    request('deviceInfo', { operation: 'battery' }),
+    request('iap', { operation: 'purchase', productId: 'pro' }),
+    request('notification', { operation: 'schedule', identifier: 'r1', repeat: 'every-24-hours' }),
+    request('clipboard', { operation: 'read' }),
+  ]) {
+    let observed;
+    const dialog = fixture.open(service, async result => { observed = plain(result); }, 'refused-' + ++seq);
+    dialog.querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(observed.status, 'unsupported');
+  }
+  assert.equal(performed.length, 0, 'unadvertised or refused services must not invoke WK host');
+
+  // Unexpected calendar payload on cancelled result settles as failed without retrying.
+  let invalidOutcome;
+  fixture.open(request('calendar', { operation: 'status' }), async result => { invalidOutcome = plain(result); }, 'bad-cal')
+    .querySelector('[data-gfw-service-perform]').click();
+  await flush();
+  assert.equal(performed.length, 1);
+  assert.equal(invalidOutcome.status, 'failed');
+  assert.equal(invalidOutcome.calendar, undefined);
+});
+
+test('iOS WKWebView host cancellation and navigation revocation discard late replies and never mutate the new screen', async () => {
+  // 1. User cancels before perform -> settles cancelled without invoking WK perform.
+  {
+    const messages = [];
+    let observed;
+    const fixture = harness({ setup({ window }) {
+      window.webkit = { messageHandlers: { gofastrServices: { async postMessage(message) {
+        messages.push(plain(message));
+        return { 'browser/v1': 'available', operations: { 'browser/v1': ['open'] } };
+      } } } };
+    } });
+    await fixture.adapter.negotiate();
+    const dialog = fixture.open(request('browser', { url: 'https://example.com' }), async result => { observed = plain(result); }, 'cancel-before');
+    dialog.querySelector('[data-gfw-service-cancel]').click();
+    await flush();
+    assert.deepEqual(messages, [{ kind: 'capabilities' }]);
+    assert.equal(observed.status, 'cancelled');
+  }
+
+  // 2. Navigation (pagehide or DOM retirement) while perform is pending discards late resolve or reject.
+  for (const mode of ['pagehide-resolve', 'pagehide-reject', 'retire-resolve', 'retire-reject']) {
+    let resolveHost, rejectHost;
+    let actionId;
+    const fixture = await connected(async command => {
+      if (command.kind === 'action') { actionId = command.requestId; return { response: {} }; }
+      if (command.kind === 'complete' && command.requestId === actionId) {
+        return { serviceId: 'ios-nav-' + mode, response: { service: request('location', { operation: 'current' }) } };
+      }
+      return { response: {} };
+    }, { setup({ window }) {
+      window.webkit = { messageHandlers: { gofastrServices: { postMessage(message) {
+        if (message.kind === 'capabilities') {
+          return Promise.resolve({ 'location/v1': 'available', operations: { 'location/v1': ['status', 'authorize', 'current', 'track'] } });
+        }
+        return new Promise((resolve, reject) => { resolveHost = resolve; rejectHost = reject; });
+      } } } };
+    } });
+    const dialog = await fixture.launch();
+    dialog.querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    if (mode.startsWith('pagehide')) {
+      fixture.window.dispatchEvent({ type: 'pagehide' });
+    } else {
+      fixture.root.remove();
+      fixture.mutate();
+    }
+    assert.equal(fixture.window.__gofastr_foreground.has(), false, mode);
+    if (mode.endsWith('resolve')) {
+      resolveHost({ status: 'completed', location: { permission: 'when_in_use', servicesEnabled: true, precise: true } });
+    } else {
+      rejectHost(new Error('The screen changed. The native action was not retried.'));
+    }
+    await flush();
+    const settled = fixture.commands.filter(command => command.kind === 'service-result');
+    assert.deepEqual(settled, [], mode + ': revoked navigation must not settle on the new screen');
+  }
+});
+
+test('calendar, location, and browser perform wrappers cancel without invoking host when screen retires or hides while supported() is pending', async () => {
+  const cases = [
+    {
+      name: 'calendar',
+      service: request('calendar', { operation: 'delete', identifier: 'ev-1' }),
+      discovery: { 'calendar/v1': 'available', operations: { 'calendar/v1': ['delete'] } },
+    },
+    {
+      name: 'location',
+      service: request('location', { operation: 'current' }),
+      discovery: { 'location/v1': 'available', operations: { 'location/v1': ['current'] } },
+    },
+    {
+      name: 'browser',
+      service: request('browser', { url: 'https://example.com' }),
+      discovery: { 'browser/v1': 'available', operations: { 'browser/v1': ['open'] } },
+    },
+    {
+      name: 'notification',
+      service: request('notification', { operation: 'schedule', identifier: 'r1', title: 'Ping' }),
+      discovery: { 'notifications/v1': 'available', operations: { 'notifications/v1': ['schedule'] } },
+    },
+  ];
+  for (const item of cases) {
+    // 1. Document becomes hidden while supported() is awaiting capability discovery.
+    {
+      let resolveDiscovery;
+      let performCalls = 0;
+      const outcomes = [];
+      const fixture = harness({ setup({ window }) {
+        window.webkit = { messageHandlers: { gofastrServices: { postMessage(message) {
+          if (message.kind === 'capabilities') {
+            return new Promise(resolve => { resolveDiscovery = resolve; });
+          }
+          performCalls++;
+          return Promise.resolve({ status: 'completed' });
+        } } } };
+      } });
+      const dialog = fixture.open(item.service, async result => outcomes.push(plain(result)), 'hidden-' + item.name);
+      dialog.querySelector('[data-gfw-service-perform]').click();
+      await flush();
+      fixture.document.hidden = true;
+      resolveDiscovery(item.discovery);
+      await flush();
+      assert.equal(performCalls, 0, item.name + ' (hidden): host perform must never be called');
+      assert.deepEqual(outcomes, [{ status: 'cancelled' }], item.name + ' (hidden): must settle cancelled');
+    }
+
+    // 2. Screen is retired (current !== view) while supported() is awaiting capability discovery.
+    {
+      let resolveDiscovery;
+      let performCalls = 0;
+      const outcomes = [];
+      const fixture = harness({ setup({ window }) {
+        window.webkit = { messageHandlers: { gofastrServices: { postMessage(message) {
+          if (message.kind === 'capabilities') {
+            return new Promise(resolve => { resolveDiscovery = resolve; });
+          }
+          performCalls++;
+          return Promise.resolve({ status: 'completed' });
+        } } } };
+      } });
+      const dialog = fixture.open(item.service, async result => outcomes.push(plain(result)), 'retired-' + item.name);
+      dialog.querySelector('[data-gfw-service-perform]').click();
+      await flush();
+      fixture.root.remove();
+      fixture.mutate();
+      resolveDiscovery(item.discovery);
+      await flush();
+      assert.equal(performCalls, 0, item.name + ' (retired): host perform must never be called');
+      assert.deepEqual(outcomes, [], item.name + ' (retired): retired screen must not settle');
+    }
+  }
+});
+
+test('typed hostResult validation rejects mismatched, malformed, or missing calendar and location payloads', async () => {
+  const cases = [
+    {
+      name: 'calendar payload on browser service',
+      service: request('browser', { url: 'https://example.com' }),
+      reply: { status: 'completed', calendar: { authorization: 'full' } },
+      expectStatus: 'failed',
+    },
+    {
+      name: 'calendar array payload',
+      service: request('calendar', { operation: 'status' }),
+      reply: { status: 'completed', calendar: [] },
+      expectStatus: 'failed',
+    },
+    {
+      name: 'calendar completed missing payload for non-edit',
+      service: request('calendar', { operation: 'status' }),
+      reply: { status: 'completed' },
+      expectStatus: 'failed',
+    },
+    {
+      name: 'calendar edit completed without payload allowed',
+      service: request('calendar', { operation: 'edit', event: { title: 'Sync', start: '2028-01-01T09:00:00Z', end: '2028-01-01T10:00:00Z', allDay: false } }),
+      reply: { status: 'completed' },
+      expectStatus: 'completed',
+    },
+    {
+      name: 'location payload on browser service',
+      service: request('browser', { url: 'https://example.com' }),
+      reply: { status: 'completed', location: { permission: 'when_in_use', servicesEnabled: true, precise: true } },
+      expectStatus: 'failed',
+    },
+    {
+      name: 'location payload on cancelled status',
+      service: request('location', { operation: 'current' }),
+      reply: { status: 'cancelled', location: { permission: 'when_in_use', servicesEnabled: true, precise: true } },
+      expectStatus: 'failed',
+    },
+    {
+      name: 'location array payload',
+      service: request('location', { operation: 'status' }),
+      reply: { status: 'completed', location: [] },
+      expectStatus: 'failed',
+    },
+    {
+      name: 'location completed missing payload',
+      service: request('location', { operation: 'status' }),
+      reply: { status: 'completed' },
+      expectStatus: 'failed',
+    },
+  ];
+  for (const item of cases) {
+    let observed;
+    let calls = 0;
+    const fixture = harness({ setup({ window }) {
+      window.webkit = { messageHandlers: { gofastrServices: { async postMessage(message) {
+        if (message.kind === 'capabilities') {
+          return {
+            'browser/v1': 'available',
+            'calendar/v1': 'available',
+            'location/v1': 'available',
+            operations: {
+              'browser/v1': ['open'],
+              'calendar/v1': ['status', 'edit'],
+              'location/v1': ['status', 'current'],
+            },
+          };
+        }
+        calls++;
+        return item.reply;
+      } } } };
+    } });
+    await fixture.adapter.negotiate();
+    fixture.open(item.service, async result => { observed = plain(result); }, 'typed-' + item.name)
+      .querySelector('[data-gfw-service-perform]').click();
+    await flush();
+    assert.equal(calls, 1, item.name);
+    assert.equal(observed.status, item.expectStatus, item.name);
+    if (item.expectStatus === 'failed') {
+      assert.equal(observed.calendar, undefined, item.name);
+      assert.equal(observed.location, undefined, item.name);
+    }
+  }
+});
+
+test('snapshot native operation gate only dispatches operations advertised by the native host', async () => {
+  const nativePerforms = [];
+  const snapshotMessages = [];
+  const token = '01234567-89ab-cdef-0123-456789abcdef';
+  const battery = { levelKnown: true, level: 92, state: 'discharging', powerSource: 'battery', powerSave: false };
+  const fixture = harness({ setup({ window }) {
+    window.top = window;
+    window.__gofastrAndroidSnapshotDocument = token;
+    window.webkit = { messageHandlers: { gofastrServices: { async postMessage(message) {
+      if (message.kind === 'capabilities') {
+        return {
+          'network/v1': 'available',
+          'deviceinfo/v1': 'available',
+          operations: {
+            'network/v1': ['status'],
+            'deviceinfo/v1': ['info'],
+          },
+        };
+      }
+      nativePerforms.push(plain(message));
+      return { status: 'completed', deviceInfo: { battery } };
+    } } } };
+    window.__gofastrAndroidSnapshots = {
+      postMessage(raw) {
+        const parsed = JSON.parse(raw);
+        snapshotMessages.push(parsed);
+        const [, id, op] = parsed;
+        if (op === 'capabilities') {
+          this.onmessage({ data: JSON.stringify({ id, result: { 'deviceinfo/v1': ['battery'] } }) });
+          return;
+        }
+        if (op === 'battery') {
+          this.onmessage({ data: JSON.stringify({ id, result: { status: 'completed', deviceInfo: { battery } } }) });
+        }
+      },
+    };
+  } });
+  await fixture.adapter.negotiate();
+  let observed;
+  fixture.open(request('deviceInfo', { operation: 'battery' }), async result => { observed = plain(result); }, 'snap-gate-1')
+    .querySelector('[data-gfw-service-perform]').click();
+  await flush();
+  assert.deepEqual(nativePerforms, [], 'native host must not be called for an unadvertised snapshot operation');
+  assert.equal(snapshotMessages.some(([, , op, sid]) => op === 'battery' && sid === 'snap-gate-1'), true);
+  assert.deepEqual(observed, { status: 'completed', deviceInfo: { battery } });
 });
