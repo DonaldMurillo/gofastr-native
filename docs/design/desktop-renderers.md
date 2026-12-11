@@ -390,10 +390,11 @@ Platform pieces, against what macOS and Windows have:
   `open-url/v1` (`open`) run asynchronously through those same resolved
   host tools (`wl-paste`/`wl-copy` when `WAYLAND_DISPLAY` is set, else
   `xclip` or `xsel` when `DISPLAY` is set; `gio open <url>` when a
-  display session is present). URL handoff settles when GIO launches the
-  default handler. Each operation is advertised only when its
-  backing tool resolves without prompting; headless sessions or missing
-  tools leave the capability unavailable. Operations require an explicit
+  display session is present). URL handoff completes when GIO reports
+  successful dispatch to the default handler within five seconds. Each
+  operation is advertised only when its backing tool resolves without
+  prompting. Headless sessions or missing tools leave the capability
+  unavailable. Operations require an explicit
   screen action (never a continuation or file-drop reply), a foreground
   window at start (and again right before delivering clipboard reads),
   an allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,

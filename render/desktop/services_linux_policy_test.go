@@ -1051,24 +1051,49 @@ func TestLinuxOpenURLCompletesWhileHandlerIsRunning(t *testing.T) {
 	}
 	const target = "https://example.org/path?one=1&two=2"
 	browser := filepath.Join(dir, "browser")
-	write(browser, "#!/bin/sh\ntrap 'touch \"$0.exited\"' EXIT\nprintf '%s' \"$1\" > \"$0.received\"\n"+
-		"for i in $(seq 1 100); do [ -e \"$0.stop\" ] && exit 0; sleep .05; done\n", 0700)
+	write(browser, `#!/bin/sh
+set -e
+trap '[ ! -d "${0%/*}" ] || touch "$0.exited"' EXIT
+printf '%s' "$1" > "$0.url"
+mv "$0.url" "$0.received"
+for i in $(seq 1 400); do
+    if [ -e "$0.stop" ] || [ ! -d "${0%/*}" ]; then exit 0; fi
+    sleep .05
+done
+`, 0700)
 	t.Cleanup(func() { _ = os.WriteFile(browser+".stop", nil, 0600) })
 	write(filepath.Join(applications, "test-browser.desktop"), "[Desktop Entry]\nType=Application\n"+
 		"Name=Test Browser\nExec="+strconv.Quote(browser)+" %u\nMimeType=x-scheme-handler/https;\n", 0600)
 	write(filepath.Join(dir, "mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=test-browser.desktop;\n", 0600)
 
-	const dispatchTimeout = 700 * time.Millisecond
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*linuxOpenURLServiceTimeout)
 	defer cancel()
-	results := make(chan nativeui.ServiceResult, 1)
+	waitForFile := func(path string) []byte {
+		t.Helper()
+		poll := time.NewTicker(10 * time.Millisecond)
+		defer poll.Stop()
+		for {
+			payload, err := os.ReadFile(path)
+			if err == nil {
+				return payload
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for %s: %v", filepath.Base(path), ctx.Err())
+			case <-poll.C:
+			}
+		}
+	}
+	results := make(chan nativeui.ServiceResult, 2)
 	services := newLinuxDesktopServices(ctx, func(fn func()) { fn() }, nil, linuxServiceHost{
 		getenv: fakeLinuxGetenv(map[string]string{"DISPLAY": ":99", "PATH": "/usr/bin:/bin", "HOME": dir,
 			"XDG_CONFIG_HOME": dir, "XDG_CONFIG_DIRS": dir, "XDG_DATA_HOME": dir, "XDG_DATA_DIRS": dir}),
-		lookPath:       func(string) (string, error) { return gio, nil },
-		foreground:     func() bool { return true },
-		openURLTimeout: dispatchTimeout,
-		run:            execLinuxCommand,
+		lookPath:   func(string) (string, error) { return gio, nil },
+		foreground: func() bool { return true },
+		run:        execLinuxCommand,
 	})
 	services.OpenURLAsync(ctx, target, func(result nativeui.ServiceResult) { results <- result })
 	select {
@@ -1079,18 +1104,19 @@ func TestLinuxOpenURLCompletesWhileHandlerIsRunning(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	for {
-		if payload, err := os.ReadFile(browser + ".received"); err == nil && string(payload) == target {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("default handler did not receive the validated URL")
-		case <-time.After(10 * time.Millisecond):
-		}
+	if got := string(waitForFile(browser + ".received")); got != target {
+		t.Fatalf("default handler received %q, want %q", got, target)
 	}
-	time.Sleep(dispatchTimeout)
-	if _, err := os.Stat(browser + ".exited"); !os.IsNotExist(err) {
-		t.Fatal("test handler exited before the dispatch deadline")
+	select {
+	case result := <-results:
+		t.Fatalf("URL handoff reported a second result: %+v", result)
+	case <-time.After(linuxOpenURLServiceTimeout):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
+	if _, err := os.Stat(browser + ".exited"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("test handler did not stay open past the dispatch deadline: stat error %v", err)
+	}
+	write(browser+".stop", "", 0600)
+	waitForFile(browser + ".exited")
 }

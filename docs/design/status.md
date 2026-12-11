@@ -2580,6 +2580,8 @@ foreground window checks at start (plus delivery-time foreground and
 cancellation checks on clipboard reads), 64 KiB UTF-8 NUL-free bounds,
 validated HTTP(S) URLs passed as one argument to `gio open`, bounded timeouts,
 and cancellation plus worker join on window close and controller shutdown.
+URL handoff completes when `gio open` reports success. The five-second
+deadline covers dispatch.
 The shared `nativeui` runtime refuses `clipboard/v1` `read` and
 `open-url/v1` `open` from continuations and file-drop replies.
 
@@ -2589,8 +2591,10 @@ foreground and cancellation gating; 64 KiB + 1 truncation, NUL, invalid
 UTF-8, non-HTTP(S) URL rejection, exact URL argument passing, environment
 sanitization, zero secret or URL leakage in errors, `runWindow` close
 cancellation and worker join, `Controller.Shutdown` cancellation, and
-`nativeui` explicit-action admission. The installed GIO test confirms
-handoff while the configured test handler remains running.
+`nativeui` explicit-action admission. The Linux integration test with
+installed GIO verifies that the configured handler receives the exact URL,
+the service reports completion once, and the handler stays open past the
+five-second dispatch deadline.
 `GOOS=linux CGO_ENABLED=0` vet and
 test-binary compilation passed. Interactive Linux GPU window runs, live
 Wayland/X11 clipboard round-trips (`wl-copy`/`wl-paste`/`xclip`/`xsel`),
