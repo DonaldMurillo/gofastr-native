@@ -158,11 +158,11 @@ to a single `Intent.getData()` URI), revalidates leaf display names, extension
 suffixes, count, per-file byte limits, and combined byte budgets before and
 during sequential chunked streaming, and rejects invalid or unreadable
 selections whole without calling `FinishMultiImport`. A cancellable progress
-dialog (`"Importing files…"`) opens after the originating screen resumes.
-If the descriptor size is unavailable, an available provider size is checked
-against the bytes read. User cancellation,
-activity pause during copy, owner loss, or activity teardown cancels and
-releases the transfer immediately.
+dialog (`"Importing files…"`) opens after the activity resumes with the
+originating screen still current. If the descriptor has no declared length,
+the importer checks the bytes read against the provider's file size when
+available. User cancellation, activity pause during copy, owner loss, or
+activity teardown cancels and releases the transfer immediately.
 
 Folder selection, multi-file selection on other renderers, restart-persistent
 grants and their expiration or revocation, outgoing shares, byte progress

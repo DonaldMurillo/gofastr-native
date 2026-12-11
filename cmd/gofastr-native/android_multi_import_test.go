@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
@@ -33,7 +34,16 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files[filepath.Join("dev", "gofastr", "nativeui", "AndroidMultiImportFixture.java")] = string(fixture)
+	rawServices, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	services := string(rawServices)
+	lifecycle := androidJavaSection(t, services, "    void resume(){", "    void stopped(){")
+	lost := androidJavaSection(t, services, "    void ownerLost(", "    void save(")
+	dispatch := androidJavaSection(t, services, "    void activityResult(", "        if(code!=activityCode")
+	fixtureSource := strings.Replace(string(fixture), "        // SERVICES_LIFECYCLE", lifecycle+lost+dispatch+"    }", 1)
+	files[filepath.Join("dev", "gofastr", "nativeui", "AndroidMultiImportFixture.java")] = fixtureSource
 	for rel, src := range androidMultiImportStubs() {
 		files[filepath.FromSlash(rel)] = src
 	}
@@ -52,8 +62,12 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android multi-import fixture: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidMultiImportFixture").CombinedOutput(); err != nil {
-		t.Fatalf("Android multi-import fixture: %v\n%s", err, output)
+	for _, scenario := range []string{"existing", "picker-resume", "truncated-file"} {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidMultiImportFixture", scenario).CombinedOutput(); err != nil {
+				t.Fatalf("Android multi-import fixture: %v\n%s", err, output)
+			}
+		})
 	}
 }
 
@@ -164,6 +178,10 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 		`if (services.supportsMultiImport()) fileOperations.add(MultiImport.OPERATION);`,
 		`operations.put("files/v1", fileOperations);`,
 		`if (!foreground && files != null && files.has("multiPick"))`,
+		`services.resume();`,
+		`services.pause();`,
+		`services.activityResult(requestCode,resultCode,data);`,
+		`current == owner && !current.retired`,
 		`services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,`,
 		`services.fileSettled(id)`,
 	} {
@@ -179,11 +197,11 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 	for _, want := range []string{
 		`boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }`,
 		`void fileSettled(String id) { multiImport.settled(id); }`,
+		`return host.ownsForegroundFileTask(owner);`,
 		`multiImport.start(id, request.optJSONObject("multiPick"), admittedAction && foreground, owner, taskCallback(this::finish));`,
 		`if(multiImport.cancelCopy())return true;`,
 		`multiImport.resume();`,
 		`multiImport.pause();`,
-		`return host.ownsFileTask(owner);`,
 		`multiImport.ownerLost(owner);`,
 		`multiImport.dispose();`,
 		`if(multiImport.onActivityResult(status,data))return;`,

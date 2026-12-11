@@ -22,20 +22,112 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.function.Consumer;
+import java.util.concurrent.Executor;
+import java.util.function.Predicate;
 
 public final class AndroidMultiImportFixture {
     public static void main(String[] args) throws Exception {
+        switch (args[0]) {
+            case "existing": testExisting(); break;
+            case "picker-resume": testPickerResultBeforeResume(); break;
+            case "truncated-file": testTruncatedLaterFile(); break;
+            default: throw new AssertionError("Unknown scenario: " + args[0]);
+        }
+    }
+
+    private static void testExisting() {
         testDiscoveryAndMimeIntent();
         testOrderedClipDataWithZeroByteFile();
         testSingleDataFallback();
         testWholeBatchRejections();
         testPickerAndCopyCancellation();
         testPauseDuringPickerVsCopy();
-        testStagedAndCompletedCopyRequireLiveOwner();
         testOwnerLossAndDisposeAcrossAllPhases();
         testForegroundAdmissionGating();
         testLaunchExceptions();
+    }
+
+    private static void testPickerResultBeforeResume() {
+        for (String scenario : List.of("resume", "owner-lost", "owner-changed-before-resume", "owner-changed-before-settlement")) {
+            FakeResolver resolver = new FakeResolver();
+            Uri uri = Uri.content("delayed-result");
+            resolver.put(uri, ProviderFile.of("selection.txt", "text/plain", "hi", 2, 2));
+            FakeBridge bridge = new FakeBridge(4);
+            FakeHost host = new FakeHost(resolver);
+            MultiImport importer = new MultiImport(bridge, host);
+            ServiceLifecycle services = new ServiceLifecycle(importer);
+            Object owner = new Object();
+            host.canCopy = candidate -> services.foreground && candidate == owner;
+            List<JSONObject> outcomes = new ArrayList<>();
+
+            services.resume();
+            importer.start(scenario, pickJson("Choose", List.of(".txt"), 2, 10, 20), true, owner, outcomes::add);
+            services.pause();
+            services.activityResult(ServiceLifecycle.MULTI_PICK, Activity.RESULT_OK, Intent.withData(uri));
+            check(importer.busy() && host.progressTitles.isEmpty() && host.workerQueue.isEmpty(),
+                    "picker result started copying before the activity resumed");
+            host.drainWorkers();
+            host.drainMain();
+            check(outcomes.isEmpty() && bridge.beginCalls == 0 && bridge.releaseCalls == 0,
+                    "hidden owner must keep the pending selection without starting work or settling");
+
+            if ("owner-lost".equals(scenario)) {
+                services.ownerLost(owner);
+                checkRejectedWhole(scenario, outcomes, bridge, host, "cancelled");
+                check(bridge.releasedIds.contains(scenario), "owner loss must release the staged ticket");
+            } else if ("owner-changed-before-resume".equals(scenario)) {
+                host.canCopy = candidate -> false;
+            }
+            services.resume();
+            services.resume();
+            host.drainWorkers();
+            if ("owner-changed-before-settlement".equals(scenario)) {
+                check(bridge.finishMultiCalls == 1, "expected a finished copy before the owner changed");
+                host.canCopy = candidate -> false;
+            }
+            host.drainMain();
+            if ("resume".equals(scenario)) {
+                check(outcomes.size() == 1 && "completed".equals(outcomes.get(0).optString("status")),
+                        "resumed owner must settle once");
+                check(host.progressTitles.size() == 1 && host.progressDismissed == 1 && bridge.finishMultiCalls == 1,
+                        "resumed owner must start exactly one copy");
+            } else {
+                check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status"))
+                        && bridge.cancelCalls > 0 && bridge.releasedIds.contains(scenario),
+                        scenario + ": owner loss must cancel and release the ticket");
+                if (!"owner-changed-before-settlement".equals(scenario)) {
+                    check(host.progressTitles.isEmpty() && bridge.beginCalls == 0, "lost owner started a staged copy");
+                }
+            }
+        }
+    }
+
+    private static void testTruncatedLaterFile() {
+        FakeResolver resolver = new FakeResolver();
+        Uri first = Uri.content("truncated/first"), second = Uri.content("truncated/second");
+        // Use the descriptor length when present, even if the query returned a different size.
+        resolver.put(first, ProviderFile.of("first.txt", "text/plain", "ok", 3, 2));
+        resolver.put(second, ProviderFile.of("second.txt", "text/plain", "cut", 5, AssetFileDescriptor.UNKNOWN_LENGTH));
+        FakeBridge bridge = new FakeBridge(2);
+        FakeHost host = new FakeHost(resolver);
+        MultiImport importer = new MultiImport(bridge, host);
+        List<JSONObject> outcomes = new ArrayList<>();
+
+        importer.start("tx-truncated", pickJson("Choose", List.of(".txt"), 2, 8, 16), true, new Object(), outcomes::add);
+        completePick(importer, Intent.withClipData(first, second));
+        host.drainWorkers();
+        host.drainMain();
+        checkRejectedWhole("premature EOF on the second file", outcomes, bridge, host, "failed");
+        check(bridge.beginCalls == 2 && bridge.finishCalls == 1
+                && bridge.importedNames().equals(List.of("first.txt")), "only the first file should have finished");
+        check(bridge.releasedIds.contains("tx-truncated"), "truncated batch ticket must be released");
+    }
+
+    private static void completePick(MultiImport importer, Intent selection) {
+        ServiceLifecycle services = new ServiceLifecycle(importer);
+        services.pause();
+        services.activityResult(ServiceLifecycle.MULTI_PICK, Activity.RESULT_OK, selection);
+        services.resume();
     }
 
     private static void testDiscoveryAndMimeIntent() {
@@ -87,7 +179,7 @@ public final class AndroidMultiImportFixture {
         Uri u1 = Uri.content("doc/second");
         Uri u2 = Uri.content("doc/empty");
         Uri u3 = Uri.content("doc/first");
-        resolver.put(u1, ProviderFile.of("second.txt", "text/plain", "ABCD", 4, 4));
+        resolver.put(u1, ProviderFile.of("second.txt", "text/plain", "ABCD", 4, AssetFileDescriptor.UNKNOWN_LENGTH));
         resolver.put(u2, ProviderFile.of("empty.MD", "text/markdown", "", 0, 0));
         resolver.put(u3, ProviderFile.of("first.txt", "text/plain", "12345", 5, 5));
 
@@ -102,7 +194,7 @@ public final class AndroidMultiImportFixture {
         check(importer.busy(), "importer should be busy during picker");
 
         Intent result = Intent.withClipData(u1, u2, u3);
-        check(importer.onActivityResult(Activity.RESULT_OK, result), "activityResult not handled");
+        completePick(importer, result);
         check(host.progressTitles.equals(List.of("Importing files\u2026")), "progress dialog title mismatch");
         check(host.progressDismissed == 0, "dialog dismissed before worker finished");
 
@@ -137,7 +229,7 @@ public final class AndroidMultiImportFixture {
         List<JSONObject> outcomes = new ArrayList<>();
 
         importer.start("tx-solo", pickJson("Choose", List.of(".txt"), 3, 10, 20), true, owner, outcomes::add);
-        check(importer.onActivityResult(Activity.RESULT_OK, Intent.withData(solo)), "single data result not handled");
+        completePick(importer, Intent.withData(solo));
         host.drainWorkers();
         host.drainMain();
 
@@ -158,7 +250,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-overcount", pickJson("Choose", List.of(), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2, u3));
+            completePick(importer, Intent.withClipData(u1, u2, u3));
             checkRejectedWhole("over-count", outcomes, bridge, host, "failed");
         }
 
@@ -169,7 +261,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-empty", pickJson("Choose", List.of(), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, empty);
+            completePick(importer, empty);
             checkRejectedWhole("empty selection", outcomes, bridge, host, "failed");
         }
 
@@ -180,7 +272,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-scheme", pickJson("Choose", List.of(), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(new Uri("file", "/etc/passwd")));
+            completePick(importer, Intent.withData(new Uri("file", "/etc/passwd")));
             host.drainWorkers();
             host.drainMain();
             checkRejectedWhole("non-content URI", outcomes, bridge, host, "failed");
@@ -197,7 +289,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-ext", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             checkRejectedWhole("disallowed extension", outcomes, bridge, host, "failed");
@@ -214,7 +306,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-name", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             checkRejectedWhole("bad name " + badName, outcomes, bridge, host, "failed");
@@ -231,7 +323,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-perfile", pickJson("Choose", List.of(".txt"), 2, 4, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             check(bridge.finishedFiles.size() == 1, "1st file should have streamed before 2nd overflowed");
@@ -249,7 +341,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-total", pickJson("Choose", List.of(".txt"), 2, 4, 6), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             check(bridge.finishedFiles.size() == 1, "1st file should have streamed before combined overflow");
@@ -267,7 +359,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-decl", pickJson("Choose", List.of(".txt"), 2, 4, 6), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             check(bridge.beginCalls == 0, "declared size overflow should fail before streaming");
@@ -285,7 +377,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-io", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             check(bridge.finishedFiles.size() == 1, "1st file should have streamed before 2nd threw I/O error");
@@ -303,29 +395,10 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-sec", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            completePick(importer, Intent.withClipData(u1, u2));
             host.drainWorkers();
             host.drainMain();
             checkRejectedWhole("SecurityException on 2nd file", outcomes, bridge, host, "denied");
-        }
-
-        // Provider size detects a short second file without a descriptor length.
-        {
-            FakeResolver resolver = new FakeResolver();
-            Uri u1 = Uri.content("short/1"), u2 = Uri.content("short/2");
-            resolver.put(u1, ProviderFile.of("one.txt", "text/plain", "ok", 2, 2));
-            resolver.put(u2, ProviderFile.of("two.txt", "text/plain", "short", 8, AssetFileDescriptor.UNKNOWN_LENGTH));
-            FakeBridge bridge = new FakeBridge(4);
-            FakeHost host = new FakeHost(resolver);
-            MultiImport importer = new MultiImport(bridge, host);
-            List<JSONObject> outcomes = new ArrayList<>();
-            importer.start("tx-short", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
-            host.drainWorkers();
-            host.drainMain();
-            check(bridge.finishedFiles.size() == 1, "short second file must not finish");
-            check(bridge.releasedIds.contains("tx-short"), "short file must release the batch ticket");
-            checkRejectedWhole("short file without a descriptor length", outcomes, bridge, host, "failed");
         }
     }
 
@@ -351,7 +424,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-copy-cancel", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             check(host.lastCancelHandler != null, "progress dialog missing cancel handler");
 
             // User taps Cancel before worker finishes.
@@ -376,12 +449,7 @@ public final class AndroidMultiImportFixture {
             importer.pause();
             check(importer.busy() && outcomes.isEmpty() && bridge.releaseCalls == 0,
                     "pause during picker must not cancel pending picker");
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
-            host.drainWorkers();
-            host.drainMain();
-            check(importer.busy() && outcomes.isEmpty() && host.progressTitles.isEmpty() && bridge.beginCalls == 0,
-                    "picker result before resume must stay staged");
-            importer.resume();
+            completePick(importer, Intent.withData(u1));
             host.drainWorkers();
             host.drainMain();
             check(outcomes.size() == 1 && "completed".equals(outcomes.get(0).optString("status")),
@@ -398,38 +466,11 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-pause-copy", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             importer.pause();
             host.drainWorkers();
             host.drainMain();
             checkRejectedWhole("pause during copy", outcomes, bridge, host, "cancelled");
-        }
-    }
-
-    private static void testStagedAndCompletedCopyRequireLiveOwner() {
-        for (boolean lossBeforeResume : new boolean[]{true, false}) {
-            FakeResolver resolver = new FakeResolver();
-            Uri uri = Uri.content("owner-loss/1");
-            resolver.put(uri, ProviderFile.of("ok.txt", "text/plain", "ok", 2, 2));
-            FakeBridge bridge = new FakeBridge(4);
-            FakeHost host = new FakeHost(resolver);
-            MultiImport importer = new MultiImport(bridge, host);
-            List<JSONObject> outcomes = new ArrayList<>();
-            importer.start("tx-lost", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            if (lossBeforeResume) importer.pause();
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(uri));
-            host.drainWorkers();
-            check(outcomes.isEmpty(), "owner result should still be pending");
-            host.ownerPresent = false;
-            importer.resume();
-            host.drainMain();
-            host.drainWorkers();
-            check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")),
-                    "lost owner should receive one cancelled outcome");
-            check(!importer.busy() && bridge.releasedIds.contains("tx-lost"), "lost owner must release the batch");
-            if (lossBeforeResume) {
-                check(host.progressTitles.isEmpty() && bridge.beginCalls == 0, "lost staged owner must not start copying");
-            }
         }
     }
 
@@ -447,7 +488,7 @@ public final class AndroidMultiImportFixture {
             importer.start("tx-other", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, owner, outcomes::add);
             importer.ownerLost(other);
             check(importer.busy() && outcomes.isEmpty(), "unrelated owner cancelled active picker");
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             importer.ownerLost(other);
             host.drainWorkers();
             host.drainMain();
@@ -485,7 +526,7 @@ public final class AndroidMultiImportFixture {
             Object owner = new Object();
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-owner-copy", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, owner, outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             importer.ownerLost(owner);
             host.drainWorkers();
             host.drainMain();
@@ -503,7 +544,7 @@ public final class AndroidMultiImportFixture {
             Object owner = new Object();
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-owner-postcopy", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, owner, outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             // Run worker to completion (calls finishMultiImport) without draining main!
             host.drainWorkers();
             check(bridge.finishMultiCalls == 1, "worker should have finished copy");
@@ -529,7 +570,7 @@ public final class AndroidMultiImportFixture {
             Object owner = new Object();
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-owner-settling", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, owner, outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             host.drainWorkers();
             host.drainMain();
             check(outcomes.size() == 1 && "completed".equals(outcomes.get(0).optString("status")), "expected completed");
@@ -550,7 +591,7 @@ public final class AndroidMultiImportFixture {
             MultiImport importer = new MultiImport(bridge, host);
             List<JSONObject> outcomes = new ArrayList<>();
             importer.start("tx-dispose", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
-            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
+            completePick(importer, Intent.withData(u1));
             importer.dispose();
             host.drainWorkers();
             host.drainMain();
@@ -678,8 +719,8 @@ public final class AndroidMultiImportFixture {
         final List<String> progressTitles = new ArrayList<>();
         final ArrayDeque<Runnable> workerQueue = new ArrayDeque<>();
         final ArrayDeque<Runnable> mainQueue = new ArrayDeque<>();
+        Predicate<Object> canCopy = owner -> true;
         RuntimeException launchFailure;
-        boolean ownerPresent = true;
         Runnable lastCancelHandler;
         int progressDismissed;
 
@@ -701,13 +742,43 @@ public final class AndroidMultiImportFixture {
             };
         }
         @Override public ContentResolver contentResolver() { return resolver; }
-        @Override public boolean owns(Object owner) { return ownerPresent && owner != null; }
         @Override public String cacheDirectory() { return "/cache"; }
         @Override public void runOnWorker(Runnable task) { workerQueue.add(task); }
         @Override public void runOnMain(Runnable task) { mainQueue.add(task); }
+        @Override public boolean canCopyFor(Object owner) { return canCopy.test(owner); }
 
         void drainWorkers() { while (!workerQueue.isEmpty()) workerQueue.remove().run(); }
         void drainMain() { while (!mainQueue.isEmpty()) mainQueue.remove().run(); }
+    }
+
+    static final class ServiceLifecycle {
+        static final int MULTI_PICK = 409;
+        final MultiImport multiImport;
+        final OtherServices bluetoothLE = new OtherServices(), documentScan = new OtherServices(),
+                browser = new OtherServices(), contacts = new OtherServices(), speech = new OtherServices(),
+                secureStorage = new OtherServices(), location = new OtherServices();
+        final OtherServices host = new OtherServices();
+        StreamFiles stream;
+        Object recorder;
+        Runnable speechAfterPermission;
+        boolean foreground;
+        int activityCode = MULTI_PICK;
+
+        ServiceLifecycle(MultiImport importer) { this.multiImport = importer; }
+        void stopRecording(boolean keep) { throw new AssertionError("Unexpected recording"); }
+
+        // SERVICES_LIFECYCLE
+    }
+
+    static final class OtherServices {
+        final Executor workers = Runnable::run;
+        void resume() {}
+        void pause() {}
+        void cancel() {}
+        void ownerLost(Object owner) {}
+        boolean activityResult(int code, int status) { return false; }
+        boolean activityResult(int code) { return false; }
+        boolean activityResult(int code, int status, Intent data) { return false; }
     }
 
     static final class ProviderFile {
