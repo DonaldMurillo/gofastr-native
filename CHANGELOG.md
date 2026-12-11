@@ -22,6 +22,11 @@ This repository holds two Go modules, tagged separately:
   accepted files through the cancellable `macfilebind` pipeline while
   preserving unsaved drafts. See [typed file services](docs/files-services.md#stream-a-file)
   and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- Native Android screens can request a [store review handoff](docs/store-review.md)
+  through `device/storereview` and `store-review/v1` (`request`) from an
+  explicit, non-committing foreground screen action when an enabled app store
+  resolves the running app's own `market://details` listing. `HandedOff: true`
+  reports only OS/store handoff acceptance, not prompt display or submission.
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
@@ -302,7 +307,8 @@ This repository holds two Go modules, tagged separately:
   Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
-- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+- Win32 and Windows GPU support `files/v1` multi-file import with the
+  `multi-import` operation.
   Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.
