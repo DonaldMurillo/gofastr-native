@@ -18,6 +18,11 @@ This repository holds two Go modules, tagged separately:
   require an explicit non-committing screen action, and sensitive request and
   response payloads are stripped from traces, error messages, and post-settlement
   replay records. See [passkeys](docs/passkeys.md).
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
