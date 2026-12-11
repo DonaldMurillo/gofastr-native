@@ -44,6 +44,12 @@ const (
 	listScrollNone        = 0          // GTK_LIST_SCROLL_NONE
 	listScrollFocus       = 1          // GTK_LIST_SCROLL_FOCUS
 	sourceRemove          = 0          // G_SOURCE_REMOVE
+	gtkFileChooserOpen    = 0          // GTK_FILE_CHOOSER_ACTION_OPEN
+	gtkFileChooserSave    = 1          // GTK_FILE_CHOOSER_ACTION_SAVE
+	gtkResponseAccept     = -3         // GTK_RESPONSE_ACCEPT
+	gtkDialogErrorCancel  = 1          // GTK_DIALOG_ERROR_CANCELLED
+	gtkDialogErrorDismiss = 2          // GTK_DIALOG_ERROR_DISMISSED
+	gIOErrorCancelled     = 19         // G_IO_ERROR_CANCELLED
 )
 
 var (
@@ -115,6 +121,7 @@ var (
 	gtkScrolledWindowSetPolicy func(window uintptr, horizontal, vertical int32)
 
 	gtkWidgetSetVisible         func(widget uintptr, visible bool)
+	gtkWidgetGetVisible         func(widget uintptr) bool
 	gtkWidgetSetSensitive       func(widget uintptr, sensitive bool)
 	gtkWidgetSetHexpand         func(widget uintptr, expand bool)
 	gtkWidgetSetVexpand         func(widget uintptr, expand bool)
@@ -269,6 +276,45 @@ var (
 	gtkHeaderBarSetShowTitleButtons  func(bar uintptr, show bool)
 	gSimpleActionGroupNew            func() uintptr
 	gtkWidgetInsertActionGroup       func(widget uintptr, name string, group uintptr)
+
+	// File dialogs and filters: GtkFileDialog (GTK 4.10+, portal-capable)
+	// with fallback to GtkFileChooserNative (GTK 4.0-4.8).
+	gCancellableNew               func() uintptr
+	gCancellableCancel            func(cancellable uintptr)
+	gFileGetPath                  func(file uintptr) unsafe.Pointer
+	gErrorMatches                 func(err uintptr, domain uint32, code int32) bool
+	gIOErrorQuark                 func() uint32
+	gListStoreNew                 func(itemType uintptr) uintptr
+	gListStoreAppend              func(store, item uintptr)
+	gtkFileFilterGetType          func() uintptr
+	gtkFileFilterNew              func() uintptr
+	gtkFileFilterSetName          func(filter uintptr, name string)
+	gtkFileFilterAddPattern       func(filter uintptr, pattern string)
+	gtkFileFilterAddSuffix        func(filter uintptr, suffix string)
+	gtkFileDialogNew              func() uintptr
+	gtkFileDialogSetTitle         func(dialog uintptr, title string)
+	gtkFileDialogSetModal         func(dialog uintptr, modal bool)
+	gtkFileDialogSetInitialName   func(dialog uintptr, name string)
+	gtkFileDialogSetFilters       func(dialog, filters uintptr)
+	gtkFileDialogSetDefaultFilter func(dialog, filter uintptr)
+	gtkFileDialogOpen             func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogOpenFinish       func(dialog, result, err uintptr) uintptr
+	gtkFileDialogSave             func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogSaveFinish       func(dialog, result, err uintptr) uintptr
+	gtkDialogErrorQuark           func() uint32
+	gtkFileChooserNativeNew       func(title string, parent uintptr, action int32, acceptLabel, cancelLabel *byte) uintptr
+	gtkNativeDialogSetModal       func(dialog uintptr, modal bool)
+	gtkNativeDialogShow           func(dialog uintptr)
+	gtkNativeDialogHide           func(dialog uintptr)
+	gtkNativeDialogDestroy        func(dialog uintptr)
+	gtkFileChooserSetMultiple     func(chooser uintptr, selectMultiple bool)
+	gtkFileChooserSetCurrentName  func(chooser uintptr, name string)
+	gtkFileChooserAddFilter       func(chooser, filter uintptr)
+	gtkFileChooserSetFilter       func(chooser, filter uintptr)
+	gtkFileChooserGetFile         func(chooser uintptr) uintptr
+
+	gtkFileDialogAvailable  bool
+	gtkFileChooserAvailable bool
 )
 
 // loadGTK opens GTK 4 and binds every function the window calls. It
@@ -343,6 +389,7 @@ func loadGTK() error {
 		{&gtkScrolledWindowSetChild, "gtk_scrolled_window_set_child"},
 		{&gtkScrolledWindowSetPolicy, "gtk_scrolled_window_set_policy"},
 		{&gtkWidgetSetVisible, "gtk_widget_set_visible"},
+		{&gtkWidgetGetVisible, "gtk_widget_get_visible"},
 		{&gtkWidgetSetSensitive, "gtk_widget_set_sensitive"},
 		{&gtkWidgetSetHexpand, "gtk_widget_set_hexpand"},
 		{&gtkWidgetSetVexpand, "gtk_widget_set_vexpand"},
@@ -489,6 +536,17 @@ func loadGTK() error {
 		{&gtkHeaderBarSetShowTitleButtons, "gtk_header_bar_set_show_title_buttons"},
 		{&gSimpleActionGroupNew, "g_simple_action_group_new"},
 		{&gtkWidgetInsertActionGroup, "gtk_widget_insert_action_group"},
+		{&gCancellableNew, "g_cancellable_new"},
+		{&gCancellableCancel, "g_cancellable_cancel"},
+		{&gFileGetPath, "g_file_get_path"},
+		{&gErrorMatches, "g_error_matches"},
+		{&gIOErrorQuark, "g_io_error_quark"},
+		{&gListStoreNew, "g_list_store_new"},
+		{&gListStoreAppend, "g_list_store_append"},
+		{&gtkFileFilterGetType, "gtk_file_filter_get_type"},
+		{&gtkFileFilterNew, "gtk_file_filter_new"},
+		{&gtkFileFilterSetName, "gtk_file_filter_set_name"},
+		{&gtkFileFilterAddPattern, "gtk_file_filter_add_pattern"},
 	}
 	// Check the version before binding the newer functions, so an old
 	// GTK gets a clear message rather than a missing symbol.
@@ -505,7 +563,51 @@ func loadGTK() error {
 			return err
 		}
 	}
+	_ = bind(lib, &gtkFileFilterAddSuffix, "gtk_file_filter_add_suffix")
+	gtkFileDialogAvailable = tryBindGroup(lib, []gtkSymbol{
+		{&gtkFileDialogNew, "gtk_file_dialog_new"},
+		{&gtkFileDialogSetTitle, "gtk_file_dialog_set_title"},
+		{&gtkFileDialogSetModal, "gtk_file_dialog_set_modal"},
+		{&gtkFileDialogSetInitialName, "gtk_file_dialog_set_initial_name"},
+		{&gtkFileDialogSetFilters, "gtk_file_dialog_set_filters"},
+		{&gtkFileDialogSetDefaultFilter, "gtk_file_dialog_set_default_filter"},
+		{&gtkFileDialogOpen, "gtk_file_dialog_open"},
+		{&gtkFileDialogOpenFinish, "gtk_file_dialog_open_finish"},
+		{&gtkFileDialogSave, "gtk_file_dialog_save"},
+		{&gtkFileDialogSaveFinish, "gtk_file_dialog_save_finish"},
+		{&gtkDialogErrorQuark, "gtk_dialog_error_quark"},
+	})
+	gtkFileChooserAvailable = tryBindGroup(lib, []gtkSymbol{
+		{&gtkFileChooserNativeNew, "gtk_file_chooser_native_new"},
+		{&gtkNativeDialogSetModal, "gtk_native_dialog_set_modal"},
+		{&gtkNativeDialogShow, "gtk_native_dialog_show"},
+		{&gtkNativeDialogHide, "gtk_native_dialog_hide"},
+		{&gtkNativeDialogDestroy, "gtk_native_dialog_destroy"},
+		{&gtkFileChooserSetMultiple, "gtk_file_chooser_set_select_multiple"},
+		{&gtkFileChooserSetCurrentName, "gtk_file_chooser_set_current_name"},
+		{&gtkFileChooserAddFilter, "gtk_file_chooser_add_filter"},
+		{&gtkFileChooserSetFilter, "gtk_file_chooser_set_filter"},
+		{&gtkFileChooserGetFile, "gtk_file_chooser_get_file"},
+	})
 	return nil
+}
+
+type gtkSymbol struct {
+	fn   any
+	name string
+}
+
+func tryBindGroup(lib uintptr, symbols []gtkSymbol) bool {
+	for _, symbol := range symbols {
+		if err := bind(lib, symbol.fn, symbol.name); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func gtkFileDialogsAvailable() bool {
+	return gtkFileDialogAvailable || gtkFileChooserAvailable
 }
 
 func bind(lib uintptr, fn any, name string) error {

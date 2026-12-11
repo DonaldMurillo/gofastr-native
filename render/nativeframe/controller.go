@@ -296,21 +296,31 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 		c.services.advertise(hello)
 		c.renderer.Capabilities = hello.Capabilities
 	}
-	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
-		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-			failed(message)
-			return
-		}
-		c.connection = reply.Connection
-		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
-			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
-		c.open(root, nil, func(s *session) {
-			c.started = true
-			c.stack = []*session{s}
-			c.finish("")
-			ready()
-		}, func(message string) { failed("The first screen could not be shown: " + message) })
-	})
+	var sendHello func(*nativeui.Hello, bool)
+	sendHello = func(h *nativeui.Hello, canDowngrade bool) {
+		c.command(nativeui.Command{Kind: "hello", Hello: h}, func(reply nativeui.Reply, err error) {
+			if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
+				if canDowngrade && len(h.Operations) > 0 && (err != nil || reply.Error != nil && (reply.Error.Code == "invalid_request" || reply.Error.Code == "protocol")) {
+					legacy := *h
+					legacy.Operations = nil
+					sendHello(&legacy, false)
+					return
+				}
+				failed(message)
+				return
+			}
+			c.connection = reply.Connection
+			c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
+				reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
+			c.open(root, nil, func(s *session) {
+				c.started = true
+				c.stack = []*session{s}
+				c.finish("")
+				ready()
+			}, func(message string) { failed("The first screen could not be shown: " + message) })
+		})
+	}
+	sendHello(hello, true)
 }
 
 func (c *Controller) startFailed(message string) {

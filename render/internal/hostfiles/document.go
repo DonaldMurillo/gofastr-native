@@ -2,6 +2,7 @@
 package hostfiles
 
 import (
+	"errors"
 	"io"
 	"mime"
 	"os"
@@ -24,16 +25,20 @@ func TransferDocument(path string, request nativeui.FileRequest) nativeui.FileRe
 }
 
 func readPickedFile(path string, pick files.Pick) *files.Document {
-	if pick.Validate() != nil {
+	if path == "" || pick.Validate() != nil {
 		return nil
 	}
-	file, err := os.Open(path)
+	linfo, err := os.Lstat(path)
+	if err != nil || !linfo.Mode().IsRegular() || linfo.Size() > int64(pick.MaxBytes) {
+		return nil
+	}
+	file, err := openInputFile(path)
 	if err != nil {
 		return nil
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(pick.MaxBytes) {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) || info.Size() > int64(pick.MaxBytes) {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(pick.MaxBytes)+1))
@@ -57,6 +62,9 @@ func saveFile(path string, data []byte) error {
 // writeFile writes beside the selected destination before replacing it,
 // so a failed write cannot truncate an existing file.
 func writeFile(path string, write func(*os.File) error, commit func(func() error) error) error {
+	if path == "" {
+		return errors.New("invalid output path")
+	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".gofastr-save-*")
 	if err != nil {
 		return err
