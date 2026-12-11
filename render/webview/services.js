@@ -17,7 +17,7 @@
     const handler = window.webkit?.messageHandlers?.gofastrServices;
     if (typeof handler?.postMessage === 'function') return {
       capabilities: () => handler.postMessage({ kind: 'capabilities' }),
-      perform: request => handler.postMessage({ kind: 'perform', request }),
+      perform: (request, serviceId) => handler.postMessage({ kind: 'perform', serviceId, request }),
     };
     return null;
   };
@@ -428,7 +428,7 @@
     view.started = true;
     view.hostPending = true;
     lock(view, true);
-    try { await settle(view, hostResult(view, await view.host.perform(view.request))); }
+    try { await settle(view, hostResult(view, await view.host.perform(view.request, view.serviceId))); }
     catch (error) { await settle(view, { status: 'failed', message: 'The device outcome could not be confirmed. It was not retried. ' + (error.message || '') }); }
     finally { view.hostPending = false; if (current === view) lock(view, false); }
   };
@@ -855,7 +855,7 @@
         view.host = { perform: async () => {
           if (!(await operations())[snapshot.capability]?.includes(operation)) return { status: 'unsupported', message };
           if (current !== view || document.hidden) return { status: 'cancelled' };
-          if (nativeHost && (await discoverHost()).operations[snapshot.capability]?.includes(operation)) return nativeHost.perform(view.request);
+          if (nativeHost && (await discoverHost()).operations[snapshot.capability]?.includes(operation)) return nativeHost.perform(view.request, serviceId);
           return snapshotRequest(snapshot.operations[operation], serviceId);
         } };
         const control = button(view, 'Read snapshot', 'data-gfw-service-perform', () => void performHost(view));
@@ -883,7 +883,7 @@
           view.host = { perform: async () => {
             if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
             if (current !== view || document.hidden) return { status: 'cancelled' };
-            return nativeHost.perform(view.request);
+            return nativeHost.perform(view.request, serviceId);
           } };
           const knownUnavailable = !!discoveredValue && !(typeof operation === 'string' && discoveredValue.operations['calendar/v1']?.includes(operation));
           if (knownUnavailable) feedback(view, unavailable);
@@ -910,7 +910,7 @@
           view.host = { perform: async () => {
             if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
             if (current !== view || document.hidden) return { status: 'cancelled' };
-            return nativeHost.perform(view.request);
+            return nativeHost.perform(view.request, serviceId);
           } };
           const knownUnavailable = !!discoveredValue && !(typeof operation === 'string' && discoveredValue.operations['location/v1']?.includes(operation));
           if (knownUnavailable) feedback(view, unavailable);
@@ -940,7 +940,7 @@
           view.host = { perform: async () => {
             if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
             if (current !== view || document.hidden) return { status: 'cancelled' };
-            return nativeHost.perform(view.request);
+            return nativeHost.perform(view.request, serviceId);
           } };
           const knownUnavailable = !!discoveredValue && !discoveredValue.operations['browser/v1']?.includes('open');
           if (knownUnavailable) feedback(view, unavailable);
@@ -982,14 +982,15 @@
             if (Array.isArray(advertised) && !advertised.includes(operation)) {
               return { status: 'unsupported', message: 'This device cannot perform the requested reminder action.' };
             }
-            return nativeHost.perform(view.request);
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return nativeHost.perform(view.request, serviceId);
           } };
         } else if (kind === 'clipboard') {
           view.host = { perform: async () => {
             if (request.clipboard?.operation && request.clipboard.operation !== 'write') {
               return { status: 'unsupported', message: 'This WebView supports explicit clipboard text writes only.' };
             }
-            return nativeHost.perform(view.request);
+            return nativeHost.perform(view.request, serviceId);
           } };
         }
         button(view, { notification: reminderLabels[request.notification?.operation] || reminderLabels.status, share: 'Share…', clipboard: 'Copy text', contacts: 'Pick contact…', audio: 'Record audio…' }[kind], 'data-gfw-service-perform', () => void performHost(view));

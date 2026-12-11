@@ -30,6 +30,14 @@ public final class GofastrWebViewServices: NSObject, WKScriptMessageHandlerWithR
         session.attach(runner: runner, currentURL: { [weak self] in self?.webView?.url })
     }
 
+    public var currentGeneration: Int {
+        session.currentGeneration
+    }
+
+    public func observeGoReply(_ replyJSON: String, generation: Int? = nil) -> String {
+        session.observeGoReply(replyJSON, expectedGeneration: generation)
+    }
+
     public func navigationStarted() {
         session.navigationStarted()
     }

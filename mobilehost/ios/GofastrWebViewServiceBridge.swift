@@ -36,7 +36,17 @@ final class GofastrWebViewServiceSession {
     private struct Pending {
         let token: UUID
         let generation: Int
+        let serviceID: String
         var reply: ((Any?, String?) -> Void)?
+    }
+
+    private struct Admitted {
+        let generation: Int
+        let serviceID: String
+        let serviceKey: String
+        let operation: String?
+        let canonicalData: Data
+        let requestJSON: String
     }
 
     private let origin: GofastrServiceOrigin
@@ -44,7 +54,11 @@ final class GofastrWebViewServiceSession {
     private var currentURL: () -> URL?
     private var runner: GofastrWebViewServicePerforming?
     private var active: Pending?
+    private var admitted: Admitted?
+    private var consumedServiceIDs = Set<String>()
     private var generation = 0
+
+    var currentGeneration: Int { generation }
 
     init(origin: GofastrServiceOrigin,
          capabilitiesProvider: @escaping () -> [String: String],
@@ -57,9 +71,10 @@ final class GofastrWebViewServiceSession {
     }
 
     deinit {
-        if let reply = active?.reply {
-            active?.reply = nil
-            reply(nil, "The app window closed.")
+        admitted = nil
+        if let pending = active {
+            active = nil
+            pending.reply?(nil, "The app window closed.")
         }
         runner?.cancel()
     }
@@ -102,11 +117,104 @@ final class GofastrWebViewServiceSession {
 
     func navigationStarted() {
         generation += 1
-        if let reply = active?.reply {
-            active?.reply = nil
-            reply(nil, "The screen changed. The native action was not retried.")
+        admitted = nil
+        if let pending = active {
+            active = nil
+            pending.reply?(nil, "The screen changed. The native action was not retried.")
         }
         runner?.cancel()
+    }
+
+    func observeGoReply(_ replyJSON: String, expectedGeneration: Int? = nil) -> String {
+        guard replyJSON.contains("\"iosService\""),
+              let rawData = replyJSON.data(using: .utf8),
+              var root = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
+              let admission = root.removeValue(forKey: "iosService") else {
+            return replyJSON
+        }
+        let sanitized: String
+        if JSONSerialization.isValidJSONObject(root),
+           let cleaned = try? JSONSerialization.data(withJSONObject: root),
+           let text = String(data: cleaned, encoding: .utf8) {
+            sanitized = text
+        } else {
+            sanitized = replyJSON
+        }
+        guard let record = admission as? [String: Any],
+              let serviceID = record["serviceId"] as? String,
+              !serviceID.isEmpty else {
+            return sanitized
+        }
+        if let expectedGeneration, expectedGeneration != generation {
+            return sanitized
+        }
+        guard origin.permitsCurrent(currentURL()) else {
+            return sanitized
+        }
+        guard let rawService = record["service"] else {
+            consumedServiceIDs.insert(serviceID)
+            if admitted?.serviceID == serviceID {
+                admitted = nil
+            }
+            if let pending = active, pending.serviceID == serviceID {
+                active = nil
+                pending.reply?(nil, "The native service was already settled.")
+                runner?.cancel()
+            }
+            return sanitized
+        }
+        guard !consumedServiceIDs.contains(serviceID),
+              let serviceRequest = rawService as? [String: Any],
+              let extracted = Self.extractService(from: serviceRequest),
+              let canonical = Self.canonicalJSONData(serviceRequest),
+              let requestJSON = String(data: canonical, encoding: .utf8) else {
+            return sanitized
+        }
+        admitted = Admitted(
+            generation: generation,
+            serviceID: serviceID,
+            serviceKey: extracted.key,
+            operation: extracted.operation,
+            canonicalData: canonical,
+            requestJSON: requestJSON
+        )
+        return sanitized
+    }
+
+    private static func canonicalJSONData(_ object: [String: Any]) -> Data? {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]),
+              data.count <= maximumPayloadBytes else {
+            return nil
+        }
+        return data
+    }
+
+    private static func extractService(from request: [String: Any]) -> (key: String, payload: [String: Any], operation: String?)? {
+        let serviceKeys = request.keys.filter { $0 != "id" && $0 != "commit" }
+        guard serviceKeys.count == 1,
+              let serviceKey = serviceKeys.first,
+              let servicePayload = request[serviceKey] as? [String: Any] else {
+            return nil
+        }
+        let operation: String?
+        switch serviceKey {
+        case "browser":
+            operation = "open"
+        case "calendar", "location", "network", "deviceInfo", "notification":
+            operation = servicePayload["operation"] as? String
+        case "clipboard":
+            if let raw = servicePayload["operation"] as? String, !raw.isEmpty {
+                operation = raw
+            } else if servicePayload["operation"] == nil || (servicePayload["operation"] as? String) == "" {
+                operation = "write"
+            } else {
+                operation = nil
+            }
+        default:
+            operation = nil
+        }
+        return (serviceKey, servicePayload, operation)
     }
 
     func handle(mainFrame: Bool,
@@ -129,35 +237,40 @@ final class GofastrWebViewServiceSession {
             replyHandler(operations(), nil)
             return
         }
-        guard kind == "perform", payload.count == 2,
+        guard kind == "perform", payload.count == 3,
+              let serviceID = payload["serviceId"] as? String,
+              !serviceID.isEmpty,
               let request = payload["request"] as? [String: Any],
-              JSONSerialization.isValidJSONObject(request),
-              let data = try? JSONSerialization.data(withJSONObject: request),
-              data.count <= Self.maximumPayloadBytes,
-              let encoded = String(data: data, encoding: .utf8),
+              let canonical = Self.canonicalJSONData(request),
+              let extracted = Self.extractService(from: request),
               let runner else {
             replyHandler(nil, "Invalid native service request.")
             return
         }
-        let serviceKeys = request.keys.filter { $0 != "id" && $0 != "commit" }
-        guard serviceKeys.count == 1,
-              let serviceKey = serviceKeys.first,
-              let servicePayload = request[serviceKey] as? [String: Any] else {
-            replyHandler(nil, "Invalid native service request.")
-            return
-        }
-        if let refused = refusal(for: serviceKey, payload: servicePayload) {
+        if let refused = refusal(for: extracted.key, payload: extracted.payload) {
             replyHandler(refused, nil)
             return
         }
+        guard let admission = admitted,
+              admission.generation == generation,
+              admission.serviceID == serviceID,
+              !consumedServiceIDs.contains(serviceID),
+              admission.serviceKey == extracted.key,
+              admission.operation == extracted.operation,
+              admission.canonicalData == canonical else {
+            replyHandler(nil, "Native service request was not admitted by the app.")
+            return
+        }
+        admitted = nil
+        consumedServiceIDs.insert(serviceID)
         guard active == nil else {
             replyHandler(["status": "failed", "message": "Another native service is already active."], nil)
             return
         }
         let token = UUID()
-        let admitted = generation
-        active = Pending(token: token, generation: admitted, reply: replyHandler)
-        runner.perform(requestJSON: encoded) { [weak self] result in
+        let admittedGeneration = generation
+        active = Pending(token: token, generation: admittedGeneration, serviceID: serviceID, reply: replyHandler)
+        runner.perform(requestJSON: admission.requestJSON) { [weak self] result in
             guard let self else { return }
             let settled: Pending?
             if self.active?.token == token {
@@ -167,7 +280,7 @@ final class GofastrWebViewServiceSession {
                 settled = nil
             }
             guard let reply = settled?.reply else { return }
-            guard admitted == self.generation, self.origin.permitsCurrent(self.currentURL()) else {
+            guard admittedGeneration == self.generation, self.origin.permitsCurrent(self.currentURL()) else {
                 reply(nil, "The screen changed. The native action was not retried.")
                 return
             }
@@ -261,12 +374,6 @@ final class GofastrWebViewServiceSession {
         case "share":
             guard available("sharing/v1") else {
                 return ["status": "unsupported", "message": "System sharing is unavailable in this iOS WebView."]
-            }
-            if let files = payload["files"] as? [Any], !files.isEmpty, ops["sharing/v1"]?.contains("files") != true {
-                return ["status": "unsupported", "message": "File sharing is unavailable in this iOS WebView."]
-            }
-            if let text = payload["text"] as? String, !text.isEmpty, ops["sharing/v1"]?.contains("text") != true {
-                return ["status": "unsupported", "message": "Text sharing is unavailable in this iOS WebView."]
             }
             return nil
         case "contacts":

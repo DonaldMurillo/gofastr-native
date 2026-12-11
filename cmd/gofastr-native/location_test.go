@@ -66,6 +66,16 @@ func TestLocationPlistAndReleaseReport(t *testing.T) {
 			t.Fatalf("%s webview location validation failed: %v", platform, err)
 		}
 	}
+	webPlist, err := render("templates/ios/Info.plist.tmpl", web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wellFormed(t, "webview location plist", webPlist)
+	for _, expected := range []string{"<key>GofastrLocation</key><true/>", "NSLocationWhenInUseUsageDescription"} {
+		if !bytes.Contains(webPlist, []byte(expected)) {
+			t.Fatalf("missing %s in webview plist: %s", expected, webPlist)
+		}
+	}
 	plist, err := render("templates/ios/Info.plist.tmpl", a)
 	if err != nil {
 		t.Fatal(err)
