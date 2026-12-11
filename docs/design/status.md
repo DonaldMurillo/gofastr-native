@@ -25,6 +25,34 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android persistent document bookmarks
+
+Native Android advertises `bookmarks` alongside `stream` under `files/v1` for
+opaque persistent Storage Access Framework document bookmarks (`device/files`,
+`nativeui`, and `render/android/DocumentBookmarks.java`). Explicit
+non-committing screen actions can pick a document with a read-only persistable
+URI grant, list stored bookmarks with live grant status without reading file
+bytes, reopen a bookmarked document after an app restart as a bounded streamed
+snapshot (`FileResult.Handle`), and forget a bookmark to release its OS grant.
+Host storage caps bookmarks at 32 entries and keeps raw `content://` URIs inside
+the Android adapter. Revoked grants and deleted backing documents settle cleanly
+with explicit `revoked` or `expired` grant status and without opening a partial
+stream. See [persistent document bookmarks](../files-services.md#persistent-document-bookmarks)
+and [Android document bookmarks](../android.md#document-bookmarks).
+
+Go tests cover contract bounds, protocol negotiation, renderer and operation
+gating, non-committing action enforcement, continuation refusal, `filebridge`
+reopen streaming, revocation and expiry reporting, forget, and restart
+persistence. Controlled JVM fixture tests compile unmodified
+`DocumentBookmarks.java` against stubbed SAF/ContentResolver APIs and verify
+pick-restart-reopen byte equality, grant revocation, deleted documents,
+oversized rejection, forget cleanup, the 32-entry cap, picker cancellation,
+pause/owner-loss/dispose teardown, `admittedAction && foreground` gating, and
+legacy `hello` downgrade. The native Android renderer compiles against the
+Android SDK and generated Go bindings. Android emulator runtime checks,
+physical-device restart and SAF grant revocation checks, and TalkBack checks
+are **NOT RUN**.
+
 ## Android app settings
 
 An explicit Go screen action can open the host app's system details page.

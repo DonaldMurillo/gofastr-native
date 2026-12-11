@@ -178,7 +178,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     caps.put(MotionSensors.CAPABILITY, "available");
                     operations.put(MotionSensors.CAPABILITY, motionSensors);
                 }
-                if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
+                if (services.supportsFileStreams()) {
+                    operations.put("files/v1", services.supportsDocumentBookmarks()
+                        ? Arrays.asList("stream", DocumentBookmarks.OPERATION)
+                        : Collections.singletonList("stream"));
+                }
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
@@ -430,6 +434,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject advertised = new JSONObject(capabilities);
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
+        boolean droppedBookmarks = false;
         try {
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
@@ -437,6 +442,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (error == null) return result;
                 String message = error.optString("message");
                 // Older Go runtimes reject unknown capabilities before opening a connection.
+                if (!droppedBookmarks && "nativeui: invalid operation for capability \"files/v1\"".equals(message) &&
+                        operations.containsKey("files/v1") && operations.get("files/v1").contains("bookmarks")) {
+                    droppedBookmarks = true;
+                    hello.getJSONObject("operations").put("files/v1", new JSONArray(Collections.singletonList("stream")));
+                    continue;
+                }
                 if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
                     omitMotion(hello);
                     continue;
@@ -455,6 +466,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitStatusBar(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    if (operations.containsKey("files/v1")) hello.getJSONObject("operations").put("files/v1", new JSONArray(Collections.singletonList("stream")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -877,7 +889,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(response.has("presentation")) present(f,response.optJSONObject("presentation"),reply.optString("presentationId"));
         if(response.has("files")) {
             String id=reply.optString("fileId");
-            services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
+            boolean admittedFileAction = f==current && actionGeneration==foregroundGeneration;
+            services.files(id,response.optJSONObject("files"),admittedFileAction,f==current?f:null,result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
         }
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");

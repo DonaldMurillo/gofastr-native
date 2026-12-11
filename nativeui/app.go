@@ -219,6 +219,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: orientation requires a non-committing action")
 		}
 	}
+	if result.Files != nil && result.Files.isBookmark() {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: document bookmarks require a non-committing action")
+		}
+	}
 	form := screen.Form
 	if previous != nil {
 		form = previous.Form
@@ -313,6 +319,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Presentation != nil || result.Navigation != nil || result.Share != "" {
 			return Response{}, errors.New("nativeui: file operations cannot compete with other presentations")
 		}
+		if result.Files.isBookmark() && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: document bookmarks require an explicit action that preserves the editor")
+		}
 		if result.Files.Extension != nil {
 			frozen, operation := *result.Files, *result.Files.Extension
 			frozen.Extension = &operation
@@ -327,6 +336,27 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Files.StreamExport != nil {
 			frozen, export := *result.Files, *result.Files.StreamExport
 			frozen.StreamExport = &export
+			response.Files = &frozen
+		}
+		if result.Files.PickBookmark != nil {
+			frozen, pick := *result.Files, *result.Files.PickBookmark
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.PickBookmark = &pick
+			response.Files = &frozen
+		}
+		if result.Files.ReopenBookmark != nil {
+			frozen, reopen := *result.Files, *result.Files.ReopenBookmark
+			frozen.ReopenBookmark = &reopen
+			response.Files = &frozen
+		}
+		if result.Files.ForgetBookmark != nil {
+			frozen, forget := *result.Files, *result.Files.ForgetBookmark
+			frozen.ForgetBookmark = &forget
+			response.Files = &frozen
+		}
+		if result.Files.ListBookmarks != nil {
+			frozen, list := *result.Files, *result.Files.ListBookmarks
+			frozen.ListBookmarks = &list
 			response.Files = &frozen
 		}
 	}

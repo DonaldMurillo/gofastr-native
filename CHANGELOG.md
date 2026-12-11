@@ -12,6 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android supports opaque persistent document bookmarks under `files/v1`
+  (`bookmarks`, requiring `stream`) using Storage Access Framework read-only
+  persistable URI grants (`PickBookmark`, `ReopenBookmark`, `ListBookmarks`, and
+  `ForgetBookmark`). Bookmarked documents reopen as bounded streamed snapshots
+  across app restarts with explicit `revoked` and `expired` grant reporting,
+  capped at 32 entries without exposing raw `content://` URIs to Go. See
+  [persistent document bookmarks](docs/files-services.md#persistent-document-bookmarks).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
