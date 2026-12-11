@@ -183,11 +183,12 @@ Because `ACCESS_BACKGROUND_LOCATION` is never declared, on Android 10 and later
 proximity alerts should not be expected to fire while the app is in the
 background or closed. `GeofenceReceiver` re-arms stored regions on
 `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when fine location permission is
-still held, and buffers delivered transitions in private storage (up to 64
-events, expiring after 24 hours) until drained in the foreground. Removing a
-region deletes its queued transitions, and disabling `--android-geofences` or
-`--location` in a later build disarms stored alerts and clears stored
-registrations and queued transitions on startup.
+still held, and buffers up to 64 delivered transitions in private storage.
+Transitions expire after 24 hours. Cleanup runs on activity startup, resume
+and hourly while resumed, even without a subscriber. Android may defer disk
+cleanup while the app is suspended or stopped. Removing a region deletes its
+queued transitions. Disabling `--android-geofences` or `--location` in a later
+build clears stored regions and transitions and disarms the alerts on startup.
 
 Check `Contract.OperationSupport` before showing geofence actions, require
 fine location permission (`location.Authorize`) before registering regions,

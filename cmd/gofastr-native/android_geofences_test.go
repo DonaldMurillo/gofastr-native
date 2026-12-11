@@ -177,8 +177,12 @@ func TestAndroidGeofencesProviderAndRelay(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android geofences fixture: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidGeofencesFixture").CombinedOutput(); err != nil {
-		t.Fatalf("Android geofences fixture failed: %v\n%s", err, output)
+	for _, scenario := range []string{"operations", "persistence", "resume", "history"} {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidGeofencesFixture", scenario).CombinedOutput(); err != nil {
+				t.Fatalf("Android geofences fixture failed: %v\n%s", err, output)
+			}
+		})
 	}
 }
 
@@ -346,6 +350,11 @@ func TestAndroidGeofencesHelloEligibilityAndLifecycleWiring(t *testing.T) {
 	helloEligibility := androidJavaSection(t, activity,
 		"                boolean geofences = locationEnabled()",
 		"                operations.put(\"deviceinfo/v1\",")
+	resumeMaintenance := androidJavaSection(t, activity, "        foreground=true;", "        keepAwake.resume();")
+	pauseMaintenance := androidJavaSection(t, activity, "        foreground=false;", "        endForegroundScreen();")
+	maintainGeofences := androidJavaSection(t, activity,
+		"    private void maintainGeofences()",
+		"    @Override public void onConfigurationChanged(")
 	relaySetup := androidJavaSection(t, activity,
 		"                        Geofences.Relay geofenceRelay = canObserveGeofences",
 		"                        events = new AppEventRelay(")
@@ -362,6 +371,7 @@ func TestAndroidGeofencesHelloEligibilityAndLifecycleWiring(t *testing.T) {
 	runAndroidJavaFixture(t, "GeofencesEligibilityAndLifecycleChecks", `
 import java.util.*;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 class GeofencesEligibilityAndLifecycleChecks {
     static class JSONObject {}
@@ -381,9 +391,10 @@ class GeofencesEligibilityAndLifecycleChecks {
         static final String LIST = "list-geofences";
         static final String OBSERVE = "observe-geofences";
         static boolean isAvailable = true;
-        static int clearAllCalls;
+        static int clearAllCalls, pruneCalls;
         static boolean available(Object ctx) { return isAvailable; }
         static void clearAll(Object ctx) { clearAllCalls++; }
+        static void pruneHistory(Object ctx, long now) { pruneCalls++; }
 
         static class Relay implements AppEventRelay.GeofenceRelay {
             final List<Boolean> foregroundCalls = new ArrayList<>();
@@ -396,9 +407,19 @@ class GeofencesEligibilityAndLifecycleChecks {
     }
 
     static class HelloEligibilityHarness {
-        boolean locEnabled, geoEnabled;
+        boolean locEnabled, geoEnabled, foreground;
+        final Executor snapshots = Runnable::run;
+        final FakeHandler main = new FakeHandler();
+        final Runnable geofenceMaintenance = this::maintainGeofences;
         boolean locationEnabled() { return locEnabled; }
         boolean geofencesEnabled() { return geoEnabled; }
+        void resume() {
+`+resumeMaintenance+`
+        }
+        void pause() {
+`+pauseMaintenance+`
+        }
+`+maintainGeofences+`
         Map<String, List<String>> buildOperations() {
             Map<String, List<String>> operations = new LinkedHashMap<>();
 `+helloEligibility+`
@@ -419,8 +440,20 @@ class GeofencesEligibilityAndLifecycleChecks {
     }
 
     static class FakeHandler {
+        Runnable delayed;
         void post(Runnable r) {}
-        void removeCallbacks(Runnable r) {}
+        void postDelayed(Runnable r, long delay) {
+            check(delayed == null && delay == TimeUnit.HOURS.toMillis(1), "one hourly maintenance callback");
+            delayed = r;
+        }
+        void removeCallbacks(Runnable r) {
+            if (delayed == r) delayed = null;
+        }
+        void runDelayed() {
+            Runnable run = delayed;
+            delayed = null;
+            run.run();
+        }
     }
 
     static class FakeHost {
@@ -482,6 +515,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         Geofences.isAvailable = true;
         hello.locEnabled = false;
         hello.geoEnabled = false;
+        hello.resume();
         Map<String, List<String>> ops1 = hello.buildOperations();
         check(!ops1.containsKey("location/v1"), "location disabled must omit location/v1");
         check(Geofences.clearAllCalls == 1, "disabled build must call Geofences.clearAll");
@@ -490,6 +524,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         Geofences.clearAllCalls = 0;
         hello.locEnabled = true;
         hello.geoEnabled = false;
+        hello.resume();
         Map<String, List<String>> ops2 = hello.buildOperations();
         check(fgOnly.equals(ops2.get("location/v1")), "geofences=false must advertise ONLY 4 foreground ops: " + ops2);
         check(Geofences.clearAllCalls == 1, "geofences disabled must call Geofences.clearAll");
@@ -498,6 +533,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         Geofences.clearAllCalls = 0;
         hello.locEnabled = false;
         hello.geoEnabled = true;
+        hello.resume();
         Map<String, List<String>> ops3 = hello.buildOperations();
         check(!ops3.containsKey("location/v1"), "location=false must omit location/v1");
         check(Geofences.clearAllCalls == 1, "location disabled must call Geofences.clearAll");
@@ -507,9 +543,18 @@ class GeofencesEligibilityAndLifecycleChecks {
         Geofences.isAvailable = false;
         hello.locEnabled = true;
         hello.geoEnabled = true;
+        hello.resume();
         Map<String, List<String>> ops4 = hello.buildOperations();
         check(fgOnly.equals(ops4.get("location/v1")), "available=false must advertise ONLY 4 foreground ops: " + ops4);
         check(Geofences.clearAllCalls == 0, "opt-in enabled must not clear stored geofences");
+        check(Geofences.pruneCalls == 1 && hello.main.delayed != null, "enabled launch must prune without a subscriber or LocationManager");
+        hello.main.runDelayed();
+        check(Geofences.pruneCalls == 2 && hello.main.delayed != null, "foreground maintenance must repeat");
+        hello.pause();
+        check(hello.main.delayed == null, "pause must cancel periodic maintenance");
+        hello.resume();
+        check(Geofences.pruneCalls == 3 && hello.main.delayed != null, "resume must prune again");
+        hello.pause();
 
         // 5. Both enabled and available -> all 8 ops advertised, no clearAll.
         Geofences.clearAllCalls = 0;
@@ -650,8 +695,11 @@ public class PendingIntent {
     public static PendingIntent getBroadcast(Context ctx, int requestCode, Intent intent, int flags) {
         String key = (intent.action == null ? "" : intent.action) + "|" + (intent.data == null ? "" : intent.data.toString());
         if ((flags & FLAG_NO_CREATE) != 0) {
-            return ctx.pendingIntents.get(key);
+            PendingIntent existing = ctx.pendingIntents.get(key);
+            return existing == null || existing.cancelled ? null : existing;
         }
+        PendingIntent existing = ctx.pendingIntents.get(key);
+        if (existing != null && !existing.cancelled && existing.flags == flags) return existing;
         PendingIntent pi = new PendingIntent(intent, flags);
         ctx.pendingIntents.put(key, pi);
         return pi;
@@ -674,8 +722,8 @@ public interface SharedPreferences {
 }`,
 	"LocationManager.java": `package android.location;
 import android.app.PendingIntent;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 public class LocationManager {
     public static final String GPS_PROVIDER = "gps";
     public static final String NETWORK_PROVIDER = "network";
@@ -693,7 +741,7 @@ public class LocationManager {
     public boolean throwSecurityOnAdd, throwSecurityOnRemove;
     public int enabledChecks, addCalls, removals;
     public Alert lastAlert;
-    public final Map<PendingIntent, Alert> alerts = new LinkedHashMap<>();
+    public final List<Alert> alerts = new ArrayList<>();
     public boolean isLocationEnabled() { enabledChecks++; return locationEnabled; }
     public boolean isProviderEnabled(String provider) { enabledChecks++; return locationEnabled; }
     public void addProximityAlert(double lat, double lon, float radius, long expiration, PendingIntent intent) {
@@ -701,12 +749,13 @@ public class LocationManager {
         addCalls++;
         Alert a = new Alert(lat, lon, radius, expiration, intent);
         lastAlert = a;
-        alerts.put(intent, a);
+        alerts.removeIf(old -> old.pending == intent && old.lat == lat && old.lon == lon && old.radius == radius);
+        alerts.add(a);
     }
     public void removeProximityAlert(PendingIntent intent) {
         if (throwSecurityOnRemove) throw new SecurityException("denied");
         removals++;
-        alerts.remove(intent);
+        alerts.removeIf(alert -> alert.pending == intent);
     }
 }`,
 	"Context.java": `package android.content;
@@ -722,6 +771,7 @@ public class Context {
     public LocationManager locationManager;
     public boolean fineGranted, coarseGranted;
     public boolean failPrefsCommit;
+    public int failedCommitsRemaining, successfulCommits;
     public int permissionChecks, serviceLookups;
     public final Map<String, PendingIntent> pendingIntents = new HashMap<>();
     private final Map<String, MemPrefs> prefs = new HashMap<>();
@@ -747,21 +797,36 @@ public class Context {
         MemPrefs p = prefs.get(name);
         return p != null && p.map.containsKey(key);
     }
+    public Object diskPref(String name, String key) {
+        MemPrefs p = prefs.get(name);
+        return p == null ? null : p.disk.get(key);
+    }
     final class MemPrefs implements SharedPreferences {
         final Map<String, Object> map = new HashMap<>();
+        final Map<String, Object> disk = new HashMap<>();
         public String getString(String key, String def) { Object v = map.get(key); return v instanceof String ? (String) v : def; }
         public boolean getBoolean(String key, boolean def) { Object v = map.get(key); return v instanceof Boolean ? (Boolean) v : def; }
         public Editor edit() {
             return new Editor() {
                 final Map<String, Object> staged = new HashMap<>();
                 final java.util.Set<String> removed = new java.util.HashSet<>();
-                public Editor putString(String k, String v) { removed.remove(k); staged.put(k, v); return this; }
+                public Editor putString(String k, String v) {
+                    if (v == null) return remove(k);
+                    removed.remove(k); staged.put(k, v); return this;
+                }
                 public Editor putBoolean(String k, boolean v) { removed.remove(k); staged.put(k, v); return this; }
                 public Editor remove(String k) { staged.remove(k); removed.add(k); return this; }
                 public boolean commit() {
-                    if (failPrefsCommit) return false;
                     for (String k : removed) map.remove(k);
                     map.putAll(staged);
+                    if (failPrefsCommit) return false;
+                    if (failedCommitsRemaining > 0) {
+                        failedCommitsRemaining--;
+                        return false;
+                    }
+                    disk.clear();
+                    disk.putAll(map);
+                    successfulCommits++;
                     return true;
                 }
             };
