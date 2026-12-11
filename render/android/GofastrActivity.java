@@ -122,6 +122,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 List<String> audioOps = AudioObserver.operations(this, microphoneEnabled());
                 caps.put("audio/v1", audioOps.isEmpty() ? "unavailable" : "available");
                 caps.put("open-url/v1", "available");
+                boolean appSettings = AppSettings.available(this);
+                caps.put("app-settings/v1", appSettings ? "available" : "unavailable");
                 caps.put("keep-awake/v1", "available");
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
@@ -152,6 +154,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
@@ -447,6 +450,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -464,6 +468,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             advertised.remove("lifecycle/v1");
+            advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
             downgradeAudio(hello, operations);
             omitMotion(hello);
