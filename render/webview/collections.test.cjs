@@ -29,6 +29,48 @@ test('webview hello advertises table/v1, grid/v1, sectioned-list/v1, and list-re
   fixture.depart();
 });
 
+test('a pre-collections peer opens ordinary screens while retaining its capability checks', async () => {
+  const collectionNames = ['table/v1', 'grid/v1', 'sectioned-list/v1', 'list-reorder/v1'];
+  let negotiated;
+  const fixture = await connected(async command => {
+    if (command.kind === 'open' && command.route === '/requires-grid' && !negotiated['grid/v1']) {
+      return { error: { code: 'unsupported', message: 'This screen requires grid/v1.' } };
+    }
+    return {};
+  }, {
+    beforeRuntime({ window }) {
+      const transport = window.__gofastr_transport;
+      window.__gofastr_transport = async (path, options) => {
+        const command = JSON.parse(options.body);
+        const result = await transport(path, options);
+        if (command.kind !== 'hello') return result;
+        const unsupported = collectionNames.find(name => command.hello.capabilities[name]);
+        if (unsupported) {
+          return { ok: true, json: async () => ({ version: 1, error: {
+            code: 'protocol', message: 'nativeui: invalid capability "' + unsupported + '"',
+          } }) };
+        }
+        negotiated = command.hello.capabilities;
+        return result;
+      };
+    },
+  });
+  const attempts = fixture.commands.filter(command => command.kind === 'hello');
+  assert.equal(attempts.length, 2);
+  const legacyCapabilities = { ...attempts[0].hello.capabilities };
+  for (const name of collectionNames) delete legacyCapabilities[name];
+  assert.deepEqual(negotiated, legacyCapabilities);
+  assert.equal(fixture.root.dataset.gfwInstance, 'instance-1');
+
+  fixture.root.dataset.gfwConfig = JSON.stringify({ route: '/requires-grid' });
+  fixture.mutate();
+  await flush();
+  assert.equal(fixture.root.dataset.gfwInstance, undefined);
+  assert.match(fixture.status.textContent, /requires grid\/v1/);
+  assert.equal(fixture.commands.filter(command => command.kind === 'hello').length, 2);
+  fixture.depart();
+});
+
 test('table sorting matches Go UTF-8 text and signed int64 numeric rules with stable source-order tie-breaks in both directions', () => {
   const table = sampleTable();
   const ids = order => components.sortTableRows(table, order).map(row => row.id);
@@ -144,6 +186,42 @@ test('table DOM cycles aria-sort, refuses non-sortable columns and disabled rows
   fixture.depart();
 });
 
+test('only the latest action can replace a table with an asynchronous refresh', async () => {
+  const opens = [];
+  const fixture = await connected(async command => {
+    if (command.kind === 'action' || command.kind === 'complete') return { response: {} };
+    if (command.kind === 'open') return new Promise(resolve => opens.push(resolve));
+    return {};
+  }, { table: sampleTable() });
+  const tableReply = (generation, count) => {
+    const table = sampleTable();
+    table.rows[0].cells[1] = count;
+    return { instance: 'table-' + generation, screen: { route: '/items', table } };
+  };
+
+  await fixture.launch();
+  await fixture.launch();
+  assert.equal(opens.length, 2);
+  opens[1](tableReply(2, '20'));
+  await flush();
+  opens[0](tableReply(1, '11'));
+  await flush();
+  assert.equal(fixture.root.dataset.gfwInstance, 'table-2');
+  assert.equal(JSON.parse(fixture.root.dataset.gfwConfig).table.rows[0].cells[1], '20');
+  assert.deepEqual(fixture.commands.filter(command => command.kind === 'close').map(command => command.instance), ['instance-1', 'table-1']);
+
+  await fixture.launch();
+  await fixture.launch();
+  assert.equal(opens.length, 4);
+  opens[2](tableReply(3, '30'));
+  await flush();
+  assert.equal(fixture.root.dataset.gfwInstance, 'table-2');
+  opens[3](tableReply(4, '40'));
+  await flush();
+  assert.equal(fixture.root.dataset.gfwInstance, 'table-4');
+  fixture.depart();
+});
+
 test('grid respects responsive column bounds, SelectionMax, disabled tile refusal, keyboard/click activation, and busy/modal gating', async () => {
   assert.equal(components.gridColumns({ columns: 0 }), 1);
   assert.equal(components.gridColumns({ columns: 4 }), 4);
@@ -196,6 +274,15 @@ test('grid respects responsive column bounds, SelectionMax, disabled tile refusa
   assert.equal(fixture.root.querySelector('[data-gfw-grid-tile="pears"]').getAttribute('aria-selected'), 'true');
   assert.equal(fixture.root.querySelector('[data-gfw-grid-tile="apples"]').getAttribute('aria-selected'), 'true');
   assert.equal(fixture.root.querySelector('[data-gfw-select="oranges"]').disabled, true);
+  const tiles = grid.querySelectorAll('[data-gfw-grid-tile]');
+  tiles.forEach((tile, index) => { tile.getBoundingClientRect = () => ({ top: Math.floor(index / 2) * 100 }); });
+  const key = (target, key) => fixture.document.dispatchEvent({ type: 'keydown', target, key });
+  key(pearsBox, 'ArrowRight');
+  assert.equal(fixture.document.activeElement, applesBox);
+  key(pearsBox, 'ArrowDown');
+  assert.equal(fixture.document.activeElement, applesBox);
+  key(applesBox, 'ArrowRight');
+  assert.equal(fixture.document.activeElement, fixture.root.querySelector('[data-gfw-grid-link="oranges"]'));
   fixture.root.querySelector('[data-gfw-grid-tile="oranges"]').click();
   assert.equal(fixture.root.querySelector('[data-gfw-grid-tile="oranges"]').getAttribute('aria-selected'), 'false');
 

@@ -221,6 +221,7 @@
       await window.__gofastr.loadModule(name);
     }
   };
+  const collectionCapabilities = ['table/v1', 'grid/v1', 'sectioned-list/v1', 'list-reorder/v1'];
   const connect = root => connection ||= loadExtensions(root).then(async () => {
     const names = JSON.parse(root.dataset.gfwConfig || '{}').componentExtensions || [];
     if (names.length && !rendering) throw new Error('Required component rendering support is unavailable.');
@@ -229,19 +230,27 @@
       capabilities: { ...(discovered?.capabilities || { 'live/v1': 'available' }), ...(rendering?.capabilities(names) || {}) },
       operations: discovered?.operations,
     };
-  }).then(discovered => request(root, { kind: 'hello', hello: {
-    minimum: 1, maximum: 1, renderer: 'webview', capabilities: {
-      'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
-      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available',
-      'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
-      'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
-      'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
-      'photos/v1': files?.photoCapability?.() || 'unavailable', 'camera/v1': files?.photoCapability?.() || 'unavailable',
-      ...(files?.capabilities?.() || {}),
-      ...discovered.capabilities,
-    },
-    operations: discovered.operations,
-  } })).then(reply => {
+  }).then(async discovered => {
+    const hello = {
+      minimum: 1, maximum: 1, renderer: 'webview', capabilities: {
+        'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
+        'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available',
+        'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
+        'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
+        'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
+        'photos/v1': files?.photoCapability?.() || 'unavailable', 'camera/v1': files?.photoCapability?.() || 'unavailable',
+        ...(files?.capabilities?.() || {}),
+        ...discovered.capabilities,
+      },
+      operations: discovered.operations,
+    };
+    let reply = await request(root, { kind: 'hello', hello });
+    if (reply.error?.code === 'protocol' && collectionCapabilities.some(
+      capability => reply.error.message === 'nativeui: invalid capability "' + capability + '"'
+    )) {
+      for (const capability of collectionCapabilities) delete hello.capabilities[capability];
+      reply = await request(root, { kind: 'hello', hello });
+    }
     if (reply.error) throw new Error(reply.error.message);
     return reply;
   });
@@ -688,12 +697,16 @@
 
   const refreshTable = async (root, state) => {
     if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor) return;
+    const originalInstance = state.instance;
+    const responseGeneration = state.responseGeneration;
     const hello = await connect(root);
     const reply = await request(root, { kind: 'open', connection: hello.connection, route: state.config.route, values: {} });
     const discard = () => {
       if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
     };
-    if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor || reply.error || !reply.screen?.table || reply.screen.form) {
+    if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor ||
+        state.instance !== originalInstance || state.responseGeneration !== responseGeneration ||
+        reply.error || !reply.instance || !reply.screen?.table || reply.screen.form) {
       discard();
       return;
     }
@@ -701,7 +714,6 @@
     const active = document.activeElement;
     const focusedSort = active?.getAttribute?.('data-gfw-table-sort') || '';
     const focusedRow = active?.closest?.('[data-gfw-table-row]')?.dataset.gfwTableRow || '';
-    const oldInstance = state.instance;
     state.instance = reply.instance;
     root.dataset.gfwInstance = reply.instance;
     state.config.table = reply.screen.table;
@@ -720,7 +732,7 @@
       (row?.querySelector(active?.hasAttribute?.('data-gfw-table-select') ? '[data-gfw-table-select]' : '[data-gfw-table-open]') || row || root).focus?.({ preventScroll: true });
     }
     window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
-    if (oldInstance) void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
+    if (originalInstance) void request(root, { kind: 'close', connection: hello.connection, instance: originalInstance, values: {} }).catch(() => {});
   };
 
   const toggleGridTile = (state, rowId) => {
@@ -1175,22 +1187,26 @@
         return;
       }
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+        if (state.busy || state.queryPending || state.uncertain || modalOpen()) return;
         const grid = gridTile.closest('[data-gfw-grid]');
         const tiles = grid ? Array.from(grid.querySelectorAll('[data-gfw-grid-tile]')) : [];
         const index = tiles.indexOf(gridTile);
         if (index >= 0 && tiles.length > 1) {
-          const cols = Math.max(1, Number(grid.dataset.gfwGridColumns) || 1);
-          let nextIndex = index;
-          if (event.key === 'ArrowRight') nextIndex = Math.min(tiles.length - 1, index + 1);
-          else if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1);
-          else if (event.key === 'ArrowDown') nextIndex = Math.min(tiles.length - 1, index + cols);
-          else if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - cols);
-          else if (event.key === 'Home') nextIndex = 0;
-          else if (event.key === 'End') nextIndex = tiles.length - 1;
-          if (nextIndex !== index) {
-            event.preventDefault();
-            const target = tiles[nextIndex].querySelector('[data-gfw-grid-link], [data-gfw-select], [tabindex]') || tiles[nextIndex];
-            target.focus?.();
+          const top = tiles[0].getBoundingClientRect().top;
+          const columns = tiles.findIndex(tile => tile.getBoundingClientRect().top > top + 1);
+          const stride = columns > 0 ? columns : tiles.length;
+          const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: stride, ArrowUp: -stride, Home: 1, End: -1 }[event.key];
+          let nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tiles.length - 1 : index + step;
+          event.preventDefault();
+          for (; nextIndex >= 0 && nextIndex < tiles.length; nextIndex += step) {
+            const tile = tiles[nextIndex];
+            if (tile.getAttribute('aria-disabled') === 'true') continue;
+            const target = Array.from(tile.querySelectorAll('[data-gfw-grid-link], [data-gfw-select], [tabindex]'))
+              .find(control => !control.disabled && !control.hidden && control.getAttribute('aria-disabled') !== 'true');
+            if (target) {
+              target.focus();
+              break;
+            }
           }
           return;
         }
@@ -1478,6 +1494,7 @@
 
   const beginResponse = (state) => {
     state.live?.suspend();
+    state.responseGeneration = (state.responseGeneration || 0) + 1;
     const buttons = new Map(Array.from(state.root.querySelectorAll('button[form="gfw-form"]')).map((button) => [button, button.disabled]));
     state.busy = true;
     state.form.setAttribute('aria-busy', 'true');
