@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"os"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -19,7 +20,16 @@ var (
 	getClassName    = user32.NewProc("GetClassNameW")
 	isWindowVisible = user32.NewProc("IsWindowVisible")
 	enumWindows     = user32.NewProc("EnumWindows")
+
+	commonControls       = windows.NewLazySystemDLL("comctl32.dll")
+	setWindowSubclass    = commonControls.NewProc("SetWindowSubclass")
+	removeWindowSubclass = commonControls.NewProc("RemoveWindowSubclass")
+	defWindowSubclass    = commonControls.NewProc("DefSubclassProc")
 )
+
+var windowSubclassAvailable = sync.OnceValue(func() bool {
+	return setWindowSubclass.Find() == nil && removeWindowSubclass.Find() == nil && defWindowSubclass.Find() == nil
+})
 
 // findGPUWindow locates the visible Ebitengine window in this process.
 func findGPUWindow() uintptr {
