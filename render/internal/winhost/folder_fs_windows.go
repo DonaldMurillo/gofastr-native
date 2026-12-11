@@ -15,7 +15,7 @@ import (
 
 type folderDir struct{ *os.File }
 
-// Omitting FILE_SHARE_DELETE keeps an opened directory or source in place.
+// Omitting FILE_SHARE_DELETE keeps an opened directory in place.
 const folderReadSharing = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
 
 func openFolderRoot(name string) (*folderDir, error) {
@@ -58,7 +58,8 @@ func (dir *folderDir) openDir(name string) (*folderDir, error) {
 }
 
 func (dir *folderDir) openSource(name string) (*os.File, error) {
-	return dir.openChild(name, windows.FILE_GENERIC_READ, folderReadSharing, windows.FILE_NON_DIRECTORY_FILE)
+	// Copy from a handle that excludes writers and renames until EOF.
+	return dir.openChild(name, windows.FILE_GENERIC_READ, windows.FILE_SHARE_READ, windows.FILE_NON_DIRECTORY_FILE)
 }
 
 func (dir *folderDir) openChild(name string, access, sharing, options uint32) (*os.File, error) {

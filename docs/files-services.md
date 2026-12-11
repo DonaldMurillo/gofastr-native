@@ -184,9 +184,10 @@ parented to the owning window or modal sheet, then scans and copies matching
 files off the UI thread behind a cancellable progress dialog. The host never
 exposes OS folder paths to Go. Symlinks, Windows reparse points, directory
 cycles, non-regular files, empty folders (or folders with zero matching files),
-over-count batches, oversized files, combined-byte overflow, and mid-copy file
-mutations or cancellations fail the whole batch without finalizing the
-transfer and immediately release earlier snapshots.
+over-count batches, oversized files, combined-byte overflow, changed file
+identity or size, and cancellations fail the whole batch and release earlier
+snapshots. Windows requires a read handle that excludes writes and renames
+while each file is copied. If a writer already holds the file, the batch fails.
 
 On completion, the Go continuation receives `FileResult.Handles` sorted
 deterministically by relative POSIX name, reusing the multi-import ownership

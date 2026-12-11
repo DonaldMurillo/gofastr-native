@@ -3,11 +3,57 @@
 package winhost
 
 import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"golang.org/x/sys/windows"
 )
+
+func TestFolderImportSourceDisallowsConcurrentWrites(t *testing.T) {
+	root := t.TempDir()
+	const name = "source.txt"
+	path := filepath.Join(root, name)
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openFolderRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+
+	source, err := dir.openSource(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	if err := os.WriteFile(path, []byte("new"), 0600); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("same-size overwrite while the source is open: %v", err)
+	}
+	if data, err := io.ReadAll(source); err != nil || string(data) != "old" {
+		t.Fatalf("source contents changed during the copy: %q, %v", data, err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if opened, err := dir.openSource(name); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		if opened != nil {
+			opened.Close()
+		}
+		t.Fatalf("open source with an existing writer: %v", err)
+	}
+}
 
 func TestFolderChooserAvailabilityAndValidation(t *testing.T) {
 	if !FolderChooserAvailable() {
