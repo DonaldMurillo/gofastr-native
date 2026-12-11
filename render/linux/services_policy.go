@@ -69,13 +69,12 @@ func validateExternalURL(raw string) error {
 	return (links.Open{URL: raw}).Validate()
 }
 
-// xdgOpenArgs validates target and returns the argument list for xdg-open with
-// an explicit "--" separator so nothing can be parsed as an option flag.
+// xdgOpenArgs validates the HTTP(S) operand before passing it to xdg-open.
 func xdgOpenArgs(target string) ([]string, error) {
 	if err := validateExternalURL(target); err != nil {
 		return nil, err
 	}
-	return []string{"--", target}, nil
+	return []string{target}, nil
 }
 
 // runXDGOpenCommand runs xdg-open directly (never through a shell) with a bounded

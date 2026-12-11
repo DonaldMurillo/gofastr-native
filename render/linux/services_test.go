@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -585,8 +586,8 @@ func TestXDGOpenArgsAndRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid URL rejected: %v", err)
 	}
-	if !slices.Equal(args, []string{"--", "https://example.org/path?a=1&b=2"}) {
-		t.Fatalf("args = %q, want [-- https://example.org/path?a=1&b=2]", args)
+	if !slices.Equal(args, []string{"https://example.org/path?a=1&b=2"}) {
+		t.Fatalf("args = %q, want [https://example.org/path?a=1&b=2]", args)
 	}
 	for _, bad := range []string{"", "--help", "file:///tmp/a", "javascript:alert(1)", "https://example.org/a\nb"} {
 		if _, err := xdgOpenArgs(bad); err == nil {
@@ -602,7 +603,7 @@ func TestXDGOpenArgsAndRunner(t *testing.T) {
 	}
 	lookMissing := func(string) (string, error) { return "", exec.ErrNotFound }
 
-	// Success: verifies binary, explicit "--" separator, no shell invocation.
+	// Success: verifies the binary and single URL operand.
 	var gotName string
 	var gotArgs []string
 	res := runXDGOpenCommand(context.Background(), lookFound, func(ctx context.Context, name string, args ...string) error {
@@ -613,7 +614,7 @@ func TestXDGOpenArgsAndRunner(t *testing.T) {
 		gotArgs = slices.Clone(args)
 		return nil
 	}, "https://example.org/open", time.Second)
-	if res.Status != nativeui.EffectCompleted || gotName != "/usr/bin/xdg-open" || !slices.Equal(gotArgs, []string{"--", "https://example.org/open"}) {
+	if res.Status != nativeui.EffectCompleted || gotName != "/usr/bin/xdg-open" || !slices.Equal(gotArgs, []string{"https://example.org/open"}) {
 		t.Fatalf("completed: res=%+v name=%q args=%q", res, gotName, gotArgs)
 	}
 
@@ -652,6 +653,27 @@ func TestXDGOpenArgsAndRunner(t *testing.T) {
 	}, "https://example.org/open", 15*time.Millisecond)
 	if res.Status != nativeui.EffectFailed {
 		t.Fatalf("timed out: %+v", res)
+	}
+}
+
+func TestInstalledXDGOpenAcceptsValidatedURL(t *testing.T) {
+	installed, err := exec.LookPath("xdg-open")
+	if err != nil {
+		t.Skip("xdg-open unavailable")
+	}
+	const target = "https://example.org/path?one=1&two=2"
+	stub := filepath.Join(t.TempDir(), "browser")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = '"+target+"' ]\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result := runXDGOpenCommand(t.Context(), func(string) (string, error) { return installed, nil },
+		func(ctx context.Context, name string, args ...string) error {
+			command := exec.CommandContext(ctx, name, args...)
+			command.Env = []string{"HOME=" + filepath.Dir(stub), "BROWSER=" + stub, "PATH=/usr/bin:/bin"}
+			return command.Run()
+		}, target, 3*time.Second)
+	if result.Status != nativeui.EffectCompleted {
+		t.Fatalf("installed xdg-open rejected the URL: %s", result.Status)
 	}
 }
 
