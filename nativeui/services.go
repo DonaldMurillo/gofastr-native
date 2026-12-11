@@ -37,6 +37,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
+	"github.com/DonaldMurillo/gofastr-native/device/storereview"
 	"github.com/DonaldMurillo/gofastr-native/device/widgets"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
@@ -64,6 +65,7 @@ type ServiceRequest struct {
 	Audio          *audio.Request          `json:"audio,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
 	StatusBar      *statusbar.Request      `json:"statusBar,omitempty"`
+	StoreReview    *storereview.Request    `json:"storeReview,omitempty"`
 	Orientation    *orientation.Request    `json:"orientation,omitempty"`
 	IncomingShare  *sharein.Request        `json:"incomingShare,omitempty"`
 	Calendar       *calendar.Request       `json:"calendar,omitempty"`
@@ -111,6 +113,7 @@ type ServiceResult struct {
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
 	BackgroundJob  *jobs.State            `json:"backgroundJob,omitempty"`
 	IAP            *iap.Result            `json:"iap,omitempty"`
+	StoreReview    *storereview.Result    `json:"storeReview,omitempty"`
 	// Extension is a completed service extension's JSON result, already
 	// checked by the library's AcceptService. Decode it with the library's
 	// typed helper.
@@ -128,7 +131,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -212,6 +215,11 @@ func (request ServiceRequest) Validate() error {
 			return errors.New("nativeui: status-bar appearance cannot commit editor state")
 		}
 		return request.StatusBar.Validate()
+	case request.StoreReview != nil:
+		if request.Commit {
+			return errors.New("nativeui: store review cannot commit editor state")
+		}
+		return request.StoreReview.Validate()
 	case request.Orientation != nil:
 		if request.Commit {
 			return errors.New("nativeui: orientation cannot commit editor state")
@@ -300,6 +308,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilitySpeechRecognition
 	case request.StatusBar != nil:
 		return CapabilityStatusBar
+	case request.StoreReview != nil:
+		return CapabilityStoreReview
 	case request.Extension != nil:
 		return Capability(request.Extension.Name)
 	default:
@@ -313,6 +323,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if request.Brightness != nil && outcome.Permission != "" {
 		return errors.New("nativeui: window brightness has no permission result")
+	}
+	if request.StoreReview != nil && outcome.Permission != "" {
+		return errors.New("nativeui: store review outcomes cannot report permission")
+	}
+	if outcome.StoreReview != nil && (request.StoreReview == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected store review content")
 	}
 	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected background job content")
@@ -542,6 +558,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: in-app purchase result is required")
 			}
 			if err := request.IAP.Accept(*outcome.IAP); err != nil {
+				return err
+			}
+		}
+		if request.StoreReview != nil {
+			if outcome.StoreReview == nil {
+				return errors.New("nativeui: store review result is required")
+			}
+			if err := request.StoreReview.Accept(*outcome.StoreReview); err != nil {
 				return err
 			}
 		}
