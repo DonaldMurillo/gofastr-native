@@ -96,6 +96,7 @@
     }
     const proceed = () => {
       if (!root.isConnected || !current(state)) return;
+      state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       state.live?.suspend();
       services?.releasePlayback(root);
       components.remaskSecureFields(root, false);
@@ -112,6 +113,7 @@
       return;
     }
     if (previous && local(state.config, previous)) {
+      state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       const revision = state.revision;
       if (historyBarrier) historyBarrier.traverse(-1, () => current(state) && root.isConnected && state.revision === revision &&
         !state.uncertain && !state.composing.size && !state.editor?.pending && !state.editor?.unknown && !modalOpen());
