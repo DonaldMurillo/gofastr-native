@@ -44,6 +44,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected abstract Backend createBackend();
     protected String urlScheme() { return ""; }
     protected String oauthRedirectURI() { return ""; }
+    protected List<String> passkeyRPIDs() { return Collections.emptyList(); }
+    protected boolean passkeysEnabled() { return !passkeyRPIDs().isEmpty(); }
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
     protected boolean cameraEnabled() { return false; }
     protected boolean documentScanEnabled() { return false; }
@@ -127,6 +129,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
+                boolean storeReview = StoreReview.available(this);
+                caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -137,7 +141,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 boolean oauth = services.supportsOAuth();
                 caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
-                boolean passkeys = Passkeys.available(this);
+                boolean passkeys = passkeysEnabled() && services.supportsPasskeys();
                 caps.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");
                 caps.put(ScreenOrientation.CAPABILITY, "available");
                 caps.put("iap/v1", services.iapOperations().isEmpty() ? "unavailable" : "available");
@@ -159,6 +163,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
+                else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
@@ -166,6 +172,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!clipboardModes.isEmpty()) operations.put("clipboard/v1", clipboardModes);
                 if (oauth) operations.put(OAuthLogin.CAPABILITY, Collections.singletonList(OAuthLogin.OPERATION));
                 if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());
+                else operations.remove(Passkeys.CAPABILITY);
                 operations.put(ScreenOrientation.CAPABILITY, ScreenOrientation.operations());
                 operations.put("calendar/v1", calendarProviderEnabled()
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
@@ -452,6 +459,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, Passkeys.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
@@ -462,6 +470,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
                     omitPasskeys(hello);
+                    omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -479,6 +488,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitScreenOrientation(hello);
             omitStatusBar(hello);
             omitPasskeys(hello);
+            omitStoreReview(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -495,6 +505,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitStatusBar(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(StatusBar.CAPABILITY);
         hello.getJSONObject("operations").remove(StatusBar.CAPABILITY);
+    }
+    private static void omitStoreReview(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(StoreReview.CAPABILITY);
+        hello.getJSONObject("operations").remove(StoreReview.CAPABILITY);
     }
     private static void omitScreenOrientation(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(ScreenOrientation.CAPABILITY);

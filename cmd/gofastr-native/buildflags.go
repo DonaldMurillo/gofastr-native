@@ -33,6 +33,7 @@ type buildFlags struct {
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
+	passkeysRPID                                                    *string
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
 	notifyIcon                                                      *bool
@@ -66,6 +67,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		urlScheme:           fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
 		appLinkHosts:        fs.String("app-link-hosts", "", "comma-separated Universal Link or App Link hosts (native iOS and Android)"),
 		oauthRedirect:       fs.String("android-oauth-redirect-uri", "", "exact custom-scheme OAuth callback URI (native Android)"),
+		passkeysRPID:        fs.String("android-passkeys-rp-id", "", "comma-separated WebAuthn relying party domain(s) (native Android)"),
 		receiveShares:       fs.Bool("receive-shares", false, "enable the private incoming-share inbox"),
 		secureStorage:       fs.Bool("secure-storage", false, "enable secure storage and authentication"),
 		biometricUsage:      fs.String("biometric-usage", "", "Face ID purpose text"),
@@ -144,6 +146,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-oauth-redirect-uri") {
 			fmt.Fprintln(stderr, "--android-oauth-redirect-uri applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-passkeys-rp-id") {
+			fmt.Fprintln(stderr, "--android-passkeys-rp-id applies only to build, run, and dev")
 			return 2
 		}
 		if f.given("android-background-jobs") {
@@ -229,6 +235,20 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if f.given("android-passkeys-rp-id") || *f.passkeysRPID != "" {
+		if *f.platform != "android-emu" || *f.renderer != "native" {
+			fmt.Fprintln(stderr, "--android-passkeys-rp-id requires the native Android renderer")
+			return 2
+		}
+		if strings.TrimSpace(*f.passkeysRPID) == "" {
+			fmt.Fprintln(stderr, "--android-passkeys-rp-id expects one or more lowercase registrable domains")
+			return 2
+		}
+		if _, err := parseAndroidPasskeysRPIDs(*f.passkeysRPID); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
 	if *f.wait < 0 {
 		fmt.Fprintln(stderr, "--wait must not be negative")
 		return 2
@@ -312,6 +332,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.URLScheme = *f.urlScheme
 	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
+	a.AndroidPasskeysRPIDs, _ = parseAndroidPasskeysRPIDs(*f.passkeysRPID)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
 	a.NetworkStatus = *f.networkStatus
 	a.SignInWithApple = *f.signInWithApple

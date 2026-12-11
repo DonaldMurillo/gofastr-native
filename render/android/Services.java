@@ -56,11 +56,12 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.passkeys=new Passkeys(host,host.main::post);this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.passkeys=new Passkeys(host,host.main::post,host.passkeyRPIDs());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
     boolean supportsOAuth() { return oauth.available(host); }
+    boolean supportsPasskeys() { return passkeys.available(); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
     void cancelOAuth() { oauth.cancel(); }
     void cancelPasskeys() { passkeys.cancel(); }
@@ -238,6 +239,9 @@ public final class Services {
                 JSONObject passkey=request.optJSONObject("passkey");
                 if(passkey==null) finish(outcome("failed", "The passkey request is invalid."));
                 else passkeys.run(passkey, admittedAction && foreground, owner, taskCallback(this::finish));
+            }
+            else if(request.has("storeReview")) {
+                finish(StoreReview.request(host, request.optJSONObject("storeReview"), admittedAction && foreground));
             }
             else if(request.has("statusBar")) {
                 String operation = request.getJSONObject("statusBar").optString("operation");

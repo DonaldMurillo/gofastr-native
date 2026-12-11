@@ -30,21 +30,51 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 `device/passkeys` defines WebAuthn passkey creation (`create`) and sign-in
 (`sign-in`) under `passkeys/v1`. Native Android implements the adapter using
 the platform `android.credentials.CredentialManager` API on Android 14 (API 34)
-and newer with no external dependencies, advertising `passkeys/v1` only when
-the platform service is available without prompting. Challenge issuance and
-WebAuthn verification remain strictly with the Go application. Sensitive
-`RequestJSON` and `ResponseJSON` payloads are withheld from unadmitted replies,
-traces, error messages, and post-settlement replay records. See
-[passkeys](../passkeys.md).
+and newer with no external dependencies. The feature is opt-in via
+`--android-passkeys-rp-id` (one or more lowercase registrable domains, native
+renderer only): `passkeys/v1` and its operations are advertised only when at
+least one relying party ID is configured and the platform service is present
+without prompting, and `Passkeys.java` refuses any request whose `rp.id` or
+`rpId` does not match the build-time domain(s) before calling Credential
+Manager. Challenge issuance and WebAuthn verification remain strictly with the
+Go application. Sensitive `RequestJSON` and `ResponseJSON` payloads are
+withheld from unadmitted replies, traces, error messages, and post-settlement
+replay records. See [passkeys](../passkeys.md).
 
-Go tests cover `device/passkeys` validation, `nativeui` discovery,
-non-committing action and continuation guards, and sensitive-payload redaction.
-Controlled JVM tests cover API 33 vs API 34+ discovery, `create` and `sign-in`
-bundle contracts, error mapping, `CancellationSignal` teardown on owner loss
-and disposal, `Services` admission gating, and legacy-hello fallback. The
-renderer compiled against the Android SDK and generated Go bindings. Android
-14+ device/emulator Credential Manager UI, Digital Asset Links verification,
-and TalkBack checks are **NOT RUN**.
+Go tests cover `device/passkeys` validation, `nativeui` request validation
+wiring, discovery, non-committing action and continuation guards, and
+sensitive-payload redaction across first replies and replays (`action`,
+`file-result`, `respond`, and `service-result`). SDK-free CLI tests cover
+`--android-passkeys-rp-id` flag validation, native activity template opt-in,
+and inspect-profile alignment. Controlled JVM tests cover opt-in advertisement
+gating (configured vs unconfigured, API 33 vs API 34+), RP ID mismatch refusal,
+`create` and `sign-in` bundle contracts, error mapping, `CancellationSignal`
+teardown and stale-callback fencing, `Services` admission gating, and
+legacy-hello fallback. The native Android renderer compiled against the Android
+SDK and generated Go bindings. Android 14+ device/emulator Credential Manager
+UI, Digital Asset Links verification, and TalkBack checks are **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2202,6 +2232,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

@@ -26,6 +26,10 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.AndroidPasskeysRPIDs, err = parseAndroidPasskeysRPIDs("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
 	directory, sources := androidHostSources(t, &a)
 	for _, kind := range []string{"file", "component", "service"} {
 		files, err := scaffoldFiles("example.android-"+kind+"/v1", kind, "adapter")
@@ -46,7 +50,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "Passkeys", "Passkeys$Api34", "ScreenOrientation", "StatusBar", "DocumentScan", "DocumentScanPdf"} {
+	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "Passkeys", "Passkeys$Api34", "ScreenOrientation", "StatusBar", "StoreReview", "DocumentScan", "DocumentScanPdf"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
