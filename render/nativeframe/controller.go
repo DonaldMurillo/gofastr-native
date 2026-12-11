@@ -254,11 +254,10 @@ func NewController(renderer Renderer, app App, surface Surface, run Runner) *Con
 func (c *Controller) Start(dataDir string) {
 	c.begin("Starting…")
 	c.run(func() func() {
-		err := c.app.Start(dataDir)
-		if err == nil {
-			c.appStarted = true
-		}
-		if err != nil {
+		// If Start panics, Stop can release resources acquired before the panic.
+		c.appStarted = true
+		if err := c.app.Start(dataDir); err != nil {
+			c.appStarted = false
 			return func() { c.startFailed("The app could not start: " + err.Error()) }
 		}
 		root := c.app.Root()
@@ -1821,14 +1820,16 @@ func (c *Controller) command(command nativeui.Command, done func(nativeui.Reply,
 			c.turn.Wait()
 		}
 		c.order.Unlock()
+		defer func() {
+			c.order.Lock()
+			c.serving++
+			c.turn.Broadcast()
+			c.order.Unlock()
+		}()
 		reply, err := call(c.app, command)
 		if command.Kind == "hello" && err == nil && reply.Error == nil {
 			c.connected = reply.Connection
 		}
-		c.order.Lock()
-		c.serving++
-		c.turn.Broadcast()
-		c.order.Unlock()
 		return func() { done(reply, err) }
 	})
 }

@@ -72,10 +72,12 @@ type Session struct {
 }
 
 // NewSession creates a headless-ready terminal session for app. By default,
-// backend commands run inline and timers (search debounce, draft checkpoints)
-// queue until FlushTimers is called.
+// the session is focused, backend commands run inline, and timers (search
+// debounce, draft checkpoints) queue until FlushTimers is called.
 func NewSession(app App, opts Options) *Session {
-	return newSession(app, opts, sessionHooks{})
+	s := newSession(app, opts, sessionHooks{})
+	s.focused = true
+	return s
 }
 
 func newSession(app App, opts Options, hooks sessionHooks) *Session {
@@ -93,7 +95,6 @@ func newSession(app App, opts Options, hooks sessionHooks) *Session {
 		width:       80,
 		height:      24,
 		splitWidth:  splitWidth,
-		focused:     true,
 		selectedRow: make(map[string]int),
 		detailsOpen: make(map[string]bool),
 		typedSearch: make(map[string]string),
@@ -126,7 +127,7 @@ func (s *Session) Connect(route string, ready func(error)) {
 }
 
 // Shutdown drains in-flight commands, sends a clean disconnect for the active
-// connection, and stops the app if Start started it.
+// connection, and stops the app after a successful or interrupted Start.
 func (s *Session) Shutdown() error {
 	if s.shutdownDone {
 		return nil
@@ -362,7 +363,7 @@ func (s *Session) HandleEvent(ev input.Event) bool {
 		s.Render(s.width, s.height)
 	}
 	if f, ok := ev.(input.Focus); ok {
-		s.focused = f.Focused
+		s.SetFocused(f.Focused)
 		return true
 	}
 	consumed := s.tree.Dispatch(ev)
@@ -393,9 +394,6 @@ func (s *Session) RequestQuit() {
 
 func (s *Session) handleUnhandled(ev input.Event) bool {
 	switch e := ev.(type) {
-	case input.Focus:
-		s.focused = e.Focused
-		return true
 	case input.Key:
 		if e.Code == input.KeyRune && e.Rune == 'c' && e.Mods == input.ModCtrl {
 			s.RequestQuit()

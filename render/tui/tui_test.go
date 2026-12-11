@@ -220,6 +220,36 @@ func TestLegacyHelloDowngrade(t *testing.T) {
 	})
 }
 
+func TestPreTUIRuntimeRequiresRebuild(t *testing.T) {
+	var commands []string
+	app := App{
+		Start: func(string) error { return nil },
+		Stop:  func() error { return nil },
+		Root:  func() string { return "/home" },
+		Command: func(payload string) (string, error) {
+			var cmd nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &cmd); err != nil {
+				return "", err
+			}
+			commands = append(commands, cmd.Kind)
+			if cmd.Kind != "hello" || cmd.Hello == nil || cmd.Hello.Renderer != "tui" {
+				t.Fatalf("unexpected command to legacy runtime: %s", payload)
+			}
+			// The version 1 runtime returned this reply before it recognized tui.
+			return `{"version":1,"revision":0,"error":{"code":"protocol","message":"nativeui: unknown renderer"},"changed":false}`, nil
+		},
+	}
+	s := NewSession(app, Options{})
+	s.Start(t.TempDir())
+	defer s.Shutdown()
+	if s.Controller().Started() || s.HelloAttempts() != 1 || !slices.Equal(commands, []string{"hello"}) {
+		t.Fatalf("started = %v, hello attempts = %d, commands = %v", s.Controller().Started(), s.HelloAttempts(), commands)
+	}
+	if len(s.alerts) != 1 || !strings.Contains(s.alerts[0], "Rebuild the app with a nativeui runtime that supports tui.") {
+		t.Fatalf("missing upgrade instruction: %v", s.alerts)
+	}
+}
+
 func TestClipboardCallbacksOSC52BackgroundAndUnsupportedService(t *testing.T) {
 	var copied string
 	var readVal string

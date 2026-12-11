@@ -142,6 +142,10 @@ func (b *protocolBridge) negotiateHello(initial nativeui.Command) (string, error
 			b.recordHello(candidate, attempts, reply.Contract, reply.Connection)
 			return raw, nil
 		}
+		if candidate.Renderer == RendererName && reply.Error.Code == "protocol" && reply.Error.Message == "nativeui: unknown renderer" {
+			b.recordHello(candidate, attempts, nil, "")
+			return raw, errors.New("The app's runtime does not recognize the tui renderer. Rebuild the app with a nativeui runtime that supports tui.")
+		}
 		if !shouldDowngradeHello(reply.Error) {
 			b.recordHello(candidate, attempts, nil, "")
 			return raw, nil
@@ -322,8 +326,7 @@ func (b *protocolBridge) Disconnect() error {
 	return nil
 }
 
-func (b *protocolBridge) stop() error {
-	discErr := b.Disconnect()
-	stopErr := b.raw.Stop()
-	return errors.Join(discErr, stopErr)
+func (b *protocolBridge) stop() (err error) {
+	defer func() { err = errors.Join(err, b.raw.Stop()) }()
+	return b.Disconnect()
 }
