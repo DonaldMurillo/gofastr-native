@@ -120,6 +120,8 @@ independent one-shot or periodic Go handlers. Declare their names with
   the native Android renderer; `--location-usage` is optional and unused on
   Android. The manifest gains `ACCESS_COARSE_LOCATION` and
   `ACCESS_FINE_LOCATION`, never background location or Play Services.
+- [App settings](#app-settings) opens this app's system details page from an
+  explicit Go action and reports the launch handoff.
 - Live reads run separately from commands. They watch only the authorized query
   while the collection is visible. Retired reads can reopen once without replaying
   a write. Editors are never replaced by live-read replies.
@@ -158,6 +160,32 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## App settings
+
+Offer an **Open app settings** action when `nativeui.RendererContract(ctx)`
+reports `SupportAvailable` for `OperationSupport(nativeui.CapabilityAppSettings,
+settings.OpenApp)`. The renderer queries Android for a system handler for this
+app's package during connection setup. Discovery has no prompt or launch, and
+the operation requires no build flag or runtime permission.
+
+Register `app-settings` in the route's `Services` map and return this request
+from the action handler. The request type comes from `device/settings`.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "app-settings",
+    AppSettings: &settings.Request{Operation: settings.OpenApp},
+}}, nil
+```
+
+`EffectCompleted` with `ServiceResult.AppSettings.HandedOff` confirms Android
+accepted the launch. The continuation can run before the user returns. When the
+user returns, read the relevant permission again. For example, send
+`notifications.Request{Operation: notifications.Status, Identifier: reminderID}`
+in a separate service action and read `ServiceResult.Permission`. Android reports
+`authorized` or `denied` for app notifications without prompting. The Settings
+handoff uses Android's [app details action](https://developer.android.com/reference/android/provider/Settings#ACTION_APPLICATION_DETAILS_SETTINGS).
 
 ## App orientation
 
