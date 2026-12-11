@@ -7,6 +7,7 @@ public struct GofastrNativeBackend {
     let render: (String, String) throws -> String
     let dispatch: (String, String, String) throws -> String
     let command: ((String) throws -> String)?
+    let fileStreams: GofastrIOSFileStreams?
 
     public init(
         start: @escaping (String) throws -> Void,
@@ -14,7 +15,8 @@ public struct GofastrNativeBackend {
         root: @escaping () -> String,
         render: @escaping (String, String) throws -> String,
         dispatch: @escaping (String, String, String) throws -> String,
-        command: ((String) throws -> String)? = nil
+        command: ((String) throws -> String)? = nil,
+        fileStreams: GofastrIOSFileStreams? = nil
     ) {
         self.start = start
         self.stop = stop
@@ -22,6 +24,7 @@ public struct GofastrNativeBackend {
         self.render = render
         self.dispatch = dispatch
         self.command = command
+        self.fileStreams = fileStreams
     }
 }
 
@@ -267,9 +270,6 @@ final class MobileHost {
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
-        var legacyCapabilities = capabilities
-        legacyCapabilities.removeValue(forKey: "lifecycle/v1")
-        let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
         let accept: (Result<MobileReply, Error>) -> Void = { result in
             if case .success(let reply) = result {
                 self.connection = reply.connection ?? ""
@@ -278,6 +278,7 @@ final class MobileHost {
             completion(result)
         }
         var operations = MobileComponentExtensions.operations()
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
@@ -288,15 +289,14 @@ final class MobileHost {
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
         let advertised = hello.merging(["operations": operations]) { _, details in details }
         command(["kind": "hello", "hello": advertised]) { result in
-            // Older Go runtimes reject the extra field before opening a connection.
-            if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command" {
-                self.command(["kind": "hello", "hello": legacyHello], completion: accept)
-            } else if case .success(let reply) = result, reply.error?.message == "nativeui: invalid capability \"lifecycle/v1\"" {
-                let legacy = legacyHello.merging(["operations": operations]) { _, details in details }
-                self.command(["kind": "hello", "hello": legacy], completion: accept)
-            } else {
-                accept(result)
-            }
+            MobileHelloNegotiation.handleReply(
+                result,
+                capabilities: capabilities,
+                operations: operations,
+                errorMessage: { $0.error?.message },
+                send: { self.command($0, completion: $1) },
+                completion: accept
+            )
         }
     }
 
@@ -518,6 +518,7 @@ public final class GofastrNativeRenderer {
         }
         host.active = false
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
+        if !preservePermissionPrompts { host.foreground.suspendFileStreams() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -1399,6 +1400,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func closeSession() {
         guard !privacyRevoked else { return }
+        host.foreground.cancelFileStream(ownedBy: self)
         componentViews?.dispose()
         guard !hasUncertainEditor, !busy else { return }
         cancelWatch()
@@ -1412,6 +1414,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
+        host.foreground.cancelFileStream(ownedBy: self)
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil
@@ -2184,9 +2187,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             setBusy(true)
-            if !host.foreground.show(files, identifier: fileID, from: self, respond: { [weak self] result in
+            if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams, respond: { [weak self] result in
                 self?.fileResult(fileID, result: result)
             }) {
+                if files.isStream { host.backend.fileStreams?.release(fileID) }
                 setBusy(false)
                 report(MobileFailure(code: "unsupported", message: "This file task cannot be shown while another transient is active.", fields: nil))
             }

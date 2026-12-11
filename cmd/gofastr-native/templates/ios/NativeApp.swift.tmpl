@@ -37,7 +37,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             let encoded = {{.Prefix}}Command(payload, &error)
             if let error { throw error }
             return encoded
-        }
+        },
+        fileStreams: GofastrIOSFileStreams(chunkSize: Int(IosfilebindChunkSize),
+            beginImport: { id, d, n, t in try GofastrIOSFileStreams.check { IosfilebindBeginImport(id, d, n, t, $0) } }, writeImport: { id, data in try GofastrIOSFileStreams.check { IosfilebindWriteImport(id, data, $0) } },
+            finishImport: { id in try GofastrIOSFileStreams.check { IosfilebindFinishImport(id, $0) } }, finishMultiImport: { id in try GofastrIOSFileStreams.check { IosfilebindFinishMultiImport(id, $0) } },
+            readExport: { id in try GofastrIOSFileStreams.read { IosfilebindReadExport(id, $0) } }, check: { id in try GofastrIOSFileStreams.check { IosfilebindCheck(id, $0) } }, cancel: { IosfilebindCancel($0) }, release: { IosfilebindRelease($0) })
     ))
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
