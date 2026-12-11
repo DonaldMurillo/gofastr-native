@@ -430,4 +430,17 @@ func TestAndroidNFCProvider(t *testing.T) {
 			runAndroidJavaFixture(t, "NfcReaderFixture", source, group)
 		})
 	}
+	for _, tc := range []struct{ group, call string }{
+		{"cancel-before-connect", "ndef.connect();"},
+		{"cancel-before-read", "message = ndef.getNdefMessage();"},
+	} {
+		t.Run(tc.group, func(t *testing.T) {
+			if strings.Count(body, tc.call) != 1 {
+				t.Fatalf("expected one call site for %s", tc.call)
+			}
+			// Pause after the production retirement check, immediately before NFC I/O.
+			paused := strings.Replace(body, tc.call, "ndef.beforeIO.run();\n            "+tc.call, 1)
+			runAndroidJavaFixture(t, "NfcReaderFixture", imports.String()+string(fixture)+"\nfinal class NfcReader"+paused, tc.group)
+		})
+	}
 }

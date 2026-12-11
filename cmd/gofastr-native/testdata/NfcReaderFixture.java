@@ -22,6 +22,12 @@ public class NfcReaderFixture {
             case "cancel-during-connect":
                 new NfcReaderFixture().cancelDuringConnect();
                 break;
+            case "cancel-before-connect":
+                new NfcReaderFixture().cancelBeforeIO(false);
+                break;
+            case "cancel-before-read":
+                new NfcReaderFixture().cancelBeforeIO(true);
+                break;
             default:
                 throw new AssertionError("Unknown NFC test group: " + args[0]);
         }
@@ -370,13 +376,47 @@ public class NfcReaderFixture {
         CompletableFuture<Void> delivery = CompletableFuture.runAsync(() -> callback.onTagDiscovered(new Tag(RAW_UID, ndef)));
         waitFor(connecting);
         reader.cancel();
-        resume.complete(null);
+        require(outcomes.isEmpty(), "cancellation settled while connect was still running");
+        require(resume.complete(null), "cancellation blocked on connect");
         waitFor(delivery);
 
+        host.main.drainPosts();
         expect("cancelled");
         require(ndef.connects == 1 && ndef.closes == 1, "cancelled connection did not close");
         require(ndef.reads == 0, "callback read NDEF after cancellation during connect");
-        require(host.main.posted.isEmpty(), "callback posted an outcome after cancellation during connect");
+    }
+
+    private void cancelBeforeIO(boolean connected) {
+        NfcAdapter adapter = new NfcAdapter();
+        NfcAdapter.defaultAdapter = adapter;
+        reader.perform(request(), true, owner, outcomes::add);
+
+        CompletableFuture<Void> beforeIO = new CompletableFuture<>();
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        Ndef ndef = new Ndef(null);
+        ndef.beforeIO = () -> {
+            beforeIO.complete(null);
+            waitFor(resume);
+        };
+        NfcAdapter.ReaderCallback callback = adapter.callback;
+        CompletableFuture<Void> delivery = CompletableFuture.runAsync(() -> callback.onTagDiscovered(new Tag(RAW_UID, ndef)));
+        waitFor(beforeIO);
+
+        require(ndef.connects == (connected ? 1 : 0) && ndef.reads == 0, "callback paused at the wrong call");
+        require(reader.cancel(), "cancellation was refused");
+        require(adapter.disables == 1 && host.main.deadline == null && !host.dialog.showing,
+                "cancellation did not release reader mode while the callback was paused");
+        host.main.drainPosts();
+        boolean settled = !outcomes.isEmpty();
+        require(resume.complete(null), "cancellation blocked on the NFC callback");
+        waitFor(delivery);
+
+        int calls = connected ? ndef.reads : ndef.connects;
+        require(!settled || calls == 0, (connected ? "getNdefMessage()" : "connect()") + " started after cancellation settled");
+        host.main.drainPosts();
+        expect("cancelled");
+        require(ndef.closes == 1, "cancelled callback did not close the tag connection");
+        if (!connected) require(ndef.reads == 0, "cancelled callback read NDEF after connect");
     }
 
     private static void deliverTag(NfcAdapter.ReaderCallback callback, Ndef ndef) {
@@ -504,6 +544,7 @@ final class Ndef {
     FormatException formatError;
     int connects, reads, closes;
     Runnable onConnect;
+    Runnable beforeIO;
     Ndef(NdefMessage message) { this.message = message; }
     static Ndef get(Tag tag) { return tag.ndef; }
     void connect() throws IOException {
