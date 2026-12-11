@@ -138,7 +138,7 @@ func checkServiceWiring(in dir: URL) throws {
             return try reply([:])
         }
     })
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Services Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer {
@@ -277,7 +277,7 @@ func checkServiceHistoryRenewal(in dir: URL) throws {
         default: return try reply([:])
         }
     })
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Service History Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer { host.orderOut(nil); renderer.stop() }

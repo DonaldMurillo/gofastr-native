@@ -94,6 +94,7 @@ selected item beside the list rather than pushed over it.
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
+| Menu-bar item | An `NSStatusItem` titled and labeled with the app name offers **Show**, the active front pane's Go screen actions (using `NotificationAreaMenu` when declared or projecting `Screen.Actions` with primary actions first, respecting `disabled` and capped at 32), and **Close**. |
 
 The generated AppKit host advertises `files/v1` for bounded picks and
 exports up to 1 MiB and `stream` for single-file imports and exports.
@@ -137,6 +138,21 @@ Image previews use bounded JPEG data, and file previews use metadata
 and up to 16 KiB of plain text. AppKit renders these from the screen
 snapshot. Quick Look integration and audio playback remain outside the
 AppKit preview support.
+
+The AppKit renderer also registers a menu-bar item (`NSStatusItem`) through
+an injectable `MacStatusBarHost` seam (backed by `NSStatusBar.system` in
+production builds) using the app's plain title as its button title, tooltip
+and accessibility label, and removes it on renderer stop, main window close
+and teardown. **Show** deminiaturizes or unhides the main window, activates
+the app and focuses the frontmost window or active sheet/modal without
+discarding focus or drafts. Screen actions reflect the active front pane in
+the main window (the detail column when open, otherwise the content column),
+disable and refuse dispatch whenever the renderer is busy or a sheet,
+modal alert or leave prompt owns the window, re-validate route, pane identity
+and eligibility before activation and dispatch so stale menu clicks are
+refused, and read current form control values before dispatch. **Close**
+activates the window and routes through `performClose` / `windowShouldClose`
+so unsaved-draft leave prompts are always honored.
 
 ## Windows: Win32 controls
 

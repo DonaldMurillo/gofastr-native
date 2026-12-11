@@ -12,6 +12,17 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The macOS AppKit renderer (`render/macos`) now installs a native menu-bar
+  item (`NSStatusItem`) named for the app, offering **Show**, the active front
+  pane's eligible Go screen actions (honoring `Screen.NotificationAreaMenu` when
+  declared or projecting `Screen.Actions` with primary actions first, respecting
+  `disabled` and capped at 32 entries), and **Close**. Screen actions are
+  disabled and refused while busy or while a sheet or modal alert owns the
+  window, re-validate route, pane identity and eligibility before dispatch, and
+  read live form controls so unsaved edits are preserved. **Close** routes
+  through the normal window close flow so unsaved-draft prompts are always
+  honored, and the status item is removed cleanly on window close, stop and
+  teardown. See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
