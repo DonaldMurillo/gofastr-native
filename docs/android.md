@@ -56,6 +56,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   content URI. A worker bounds source bytes, samples decoding, applies orientation,
   and reencodes a JPEG without source metadata. Camera access can be disabled with
   `--camera-usage ''`.
+- [Document scanning](#document-scanning) is opt-in via `--android-document-scan`
+  (requires enabled camera access). It captures up to 8 pages through the
+  installed camera app and streams one bounded PDF back to Go through the
+  stream bridge.
 - The [barcode scanner](scanner.md) (`scanner/v1`) is the opt-in
   `extension/barcode` adapter. It reads one code offline from a system camera
   photo or a selected image.
@@ -93,6 +97,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -118,6 +126,8 @@ independent one-shot or periodic Go handlers. Declare their names with
   the native Android renderer; `--location-usage` is optional and unused on
   Android. The manifest gains `ACCESS_COARSE_LOCATION` and
   `ACCESS_FINE_LOCATION`, never background location or Play Services.
+- [App settings](#app-settings) opens this app's system details page from an
+  explicit Go action and reports the launch handoff.
 - Live reads run separately from commands. They watch only the authorized query
   while the collection is visible. Retired reads can reopen once without replaying
   a write. Editors are never replaced by live-read replies.
@@ -156,6 +166,82 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Document scanning
+
+Build with `--renderer native --android-document-scan` and camera access
+enabled (the default unless `--camera-usage ''` is passed). Check
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDocumentScanOperation)`
+for `nativeui.SupportAvailable` before offering a scan action. Native Android
+advertises `scan-document` alongside `stream` under `files/v1` when the build
+opts in, file streaming is active, camera access is enabled, and an installed
+camera app resolves `ACTION_IMAGE_CAPTURE`. Discovery does not request
+`CAMERA` permission or open the camera.
+
+Return a `nativeui.FileRequest` with `DocumentScan` from an explicit action
+that preserves the screen and editor, and register its ID in `Route.Files`:
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "scan",
+    DocumentScan: &files.DocumentScan{MaxPages: 4, MaxBytes: files.MaxScanBytes},
+}}, nil
+```
+
+`MaxPages` must be 1 through `files.MaxScanPages` (8). `MaxBytes` must be 1
+through `files.MaxScanBytes` (16 MiB). Each page capture uses a private
+randomly named `TransferProvider` URI with temporary URI grants that are
+revoked and deleted immediately after decoding. When another compiled feature
+declares `android.permission.CAMERA` in the manifest, the renderer requests it
+at runtime before launching the camera; otherwise `ACTION_IMAGE_CAPTURE`
+delegates capture to the system camera app without adding an unsolicited
+`CAMERA` permission.
+
+After each capture, a worker verifies the image is a bounded JPEG (up to
+16 MiB and 100 megapixels), downsamples to at most 1,280 pixels on the long
+edge, applies EXIF orientation, and drops source metadata. A native dialog lets
+the user choose **Add page** (until `MaxPages` is reached), **Use PDF**, or
+**Cancel scan**. Choosing **Use PDF** writes each page onto a white canvas with
+`android.graphics.pdf.PdfDocument` (scaled to 792 points on the long edge) and
+streams `scan.pdf` (`application/pdf`) back through `StreamFiles.Bridge`. Go
+verifies the canonical metadata, byte limit, and `%PDF-` header before invoking
+the continuation with `FileResult.Handle`.
+
+Pausing during page reading, page selection, or PDF writing, pressing Back,
+losing screen ownership, or locking a protected screen cancels the scan,
+dismisses any dialog, recycles bitmaps, removes temporary captures, and
+releases the stream transfer.
+
+In native Android Gallery built with `--android-document-scan`, open
+**Device → Scan document** and choose **Scan first page**. Capture one or more
+pages, choose **Use PDF**, and verify the reported byte count. Emulator
+runtime, physical camera capture, and TalkBack checks are **NOT RUN**.
+
+## App settings
+
+Offer an **Open app settings** action when `nativeui.RendererContract(ctx)`
+reports `SupportAvailable` for `OperationSupport(nativeui.CapabilityAppSettings,
+settings.OpenApp)`. The renderer queries Android for a system handler for this
+app's package during connection setup. Discovery has no prompt or launch, and
+the operation requires no build flag or runtime permission.
+
+Register `app-settings` in the route's `Services` map and return this request
+from the action handler. The request type comes from `device/settings`.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "app-settings",
+    AppSettings: &settings.Request{Operation: settings.OpenApp},
+}}, nil
+```
+
+`EffectCompleted` with `ServiceResult.AppSettings.HandedOff` confirms Android
+accepted the launch. The continuation can run before the user returns. When the
+user returns, read the relevant permission again. For example, send
+`notifications.Request{Operation: notifications.Status, Identifier: reminderID}`
+in a separate service action and read `ServiceResult.Permission`. Android reports
+`authorized` or `denied` for app notifications without prompting. The Settings
+handoff uses Android's [app details action](https://developer.android.com/reference/android/provider/Settings#ACTION_APPLICATION_DETAILS_SETTINGS).
 
 ## App orientation
 
@@ -481,7 +567,47 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
+
+## Composers and dialer
+
+An explicit screen action can return a `nativeui.ServiceRequest` with
+`Handoff: &handoff.Request{Operation: handoff.Dial, Number: "+12025550101"}`
+from `device/handoff`. Register a `ServiceRespond` for the request's ID
+on the same route. Use
+`contract.OperationSupport(nativeui.CapabilitySystemHandoff, string(handoff.Dial))`
+to check for an installed handler. The `mail`, `sms`, and `dial` operations
+are discovered independently at connection time.
+
+| Operation | Prefill |
+| --- | --- |
+| `mail` | One optional plain ASCII mailbox with a dotted domain, plus an optional subject and body |
+| `sms` | One optional phone number and an optional body |
+| `dial` | One required phone number |
+
+Phone numbers take up to 15 ASCII digits with an optional leading `+`. The
+mailbox limit is 254 bytes. The part before `@` takes up to 64 bytes and
+allows letters, digits, `_`, `+`, and `-`, with periods between segments.
+Subjects take up to 256 UTF-8 bytes and bodies take up to 4096 UTF-8 bytes. Control
+characters, including tabs and line breaks, are invalid in subjects and
+bodies. The renderer encodes mail fields in `mailto:`, passes SMS text as
+an extra on `smsto:`, and uses `ACTION_DIAL` with `tel:`. These build in
+without call or SMS permissions. [Android common intents](https://developer.android.com/guide/components/intents-common)
+
+`completed` means Android accepted the handoff. The user reviews and confirms
+any sending or calling in the system app. Android supplies no result for
+sending, calling, or closing these apps, so closing them produces no second
+outcome. A missing handler returns `unsupported` and a blocked launch
+returns `denied`. If the initiating screen or draft changes before launch,
+or the activity pauses, the user has to choose the action again. The
+renderer uses the same Go draft and service settlement path as other device
+actions.
+
+In the native `examples/devicefeatures/featuresnative` app, **Composers and
+dialer** lists the available actions with sample details. Open each installed
+handler, review the fields, then return to the demo without sending a
+message or placing a call.
 
 ## Opening web URLs and receiving Android App Links
 

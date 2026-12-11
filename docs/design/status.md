@@ -25,6 +25,67 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
+
+## Android multi-page document scanning
+
+Native Android builds can opt into multi-page camera
+[document scanning](../android.md#document-scanning) with
+`--android-document-scan` when camera access is enabled. The renderer
+advertises `scan-document` alongside `stream` under `files/v1` when an
+installed camera activity resolves `ACTION_IMAGE_CAPTURE` without requesting
+camera permission during discovery. Each scan captures 1 to 8 pages through
+private `TransferProvider` URIs, normalizes EXIF orientation and strips source
+metadata, writes a multi-page PDF via `android.graphics.pdf.PdfDocument`, and
+streams it back to Go as a bounded `files.Handle` (`scan.pdf`,
+`application/pdf`, up to 16 MiB).
+
+Go checks cover `device/files.DocumentScan` bounds and metadata validation,
+`nativeui` capability/operation negotiation, explicit-action admission, PDF
+header and byte-limit validation, settlement outcomes, protected-screen lock
+revocation, CLI flag gating, and the Gallery demo. Controlled JVM fixtures
+exercise `DocumentScan.java`, `DocumentScanPdf.java`, `Bounded.java`,
+`Services.files` dispatch, and `GofastrActivity.connect` legacy-hello
+compatibility, including permission prompts, multi-page capture, chunked PDF
+streaming, swallowed write errors, pause, Back cancellation, owner loss, and
+disposal. The native Android renderer compiles against the Android SDK and
+generated Go bindings. Android emulator runtime and service smoke, physical
+camera capture, device PDF rendering, and TalkBack checks are **NOT RUN**.
+
+## Android app settings
+
+An explicit Go screen action can open the host app's system details page.
+The `app-settings/v1` capability advertises `open-app` when the Android
+renderer finds a system handler. Discovery performs a package-manager query.
+The typed result confirms handoff. Apps can read permission status with their
+existing service operations after returning. See [app settings](../android.md#app-settings).
+
+Go tests cover operation admission, result validation and draft preservation.
+An executable Java check covers discovery, launch and failure outcomes.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator and physical-device
+runtime checks and TalkBack acceptance: **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
@@ -775,6 +836,20 @@ HTTP(S) URL to Windows. Clipboard reads use the originating window or
 sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
+
+Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+operation when Windows COM is available (no `observe` subscription). Each
+snapshot queries the Windows Network List Manager (`INetworkListManager` and
+`INetworkCostManager`) and the default-route interface (`GetBestInterfaceEx`
+and `GetIfEntry2Ex`) off the window thread with a 5-second timeout and settles
+once on the controller's thread without disturbing an open editor draft.
+Portable tests cover raw flag and transport mapping, timeout and error
+forwarding, `nativeui` admission, `nativeframe` settlement, late answers after
+close, lost-settlement recovery, and GPU screen dispatch. Windows tests read
+live snapshots from the local Windows Network List Manager (including from an
+STA thread) and exercised the hidden Win32 window fixture. Manual Wi-Fi or
+Ethernet toggling, metered network checks, and accessibility checks for Windows
+network status: **NOT RUN**. See [network status](../network-status.md).
 
 Win32 and Windows GPU also advertise `read-image` and `write-image` for
 `clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
@@ -1982,6 +2057,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   of the open draft. Live clipboard access, browser handoff, hardware
   acceptance and screen-reader checks for these actions: NOT RUN. The
   macOS and Linux GPU hosts leave these typed operations unavailable.
+- On Windows, the GPU window also advertises `network/v1` (`status`) through
+  the same Network List Manager adapter as Win32; portable GPU screen tests
+  checked discovery, connected, disconnected, failure, draft preservation, and
+  shutdown teardown. Manual Wi-Fi or Ethernet toggling, metered networks, and
+  accessibility checks: **NOT RUN**. macOS and Linux GPU hosts leave
+  `network/v1` unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and
@@ -2135,6 +2216,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:
@@ -2646,12 +2743,13 @@ followed directly by reset, and placed-object navigation. Device world tracking,
 camera permission UX, the retry when the app becomes active and VoiceOver remain
 NOT RUN.
 
-The typed `browser/v1` service opens SFSafariViewController in native iOS,
-with optional Reader mode and dismiss label. Native Android uses an installed
+The typed `browser/v1` service opens SFSafariViewController in native iOS and
+trusted iOS WKWebView hosts, with optional Reader mode and dismiss label.
+Native Android uses an installed
 [Custom Tabs provider](../android.md#in-app-browsing) and reports availability
 from package-manager queries. Starter offers **Open docs** in About and from
 the item editor. Android OAuth sign-in remains open in [#111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
-WebView advertises the browser service as unavailable.
+Plain browsers and Android WebView advertise the browser service as unavailable.
 
 On Android, executable Java tests with a fake package manager and activity cover
 provider discovery, URL rejection, unavailable providers, backgrounding,
@@ -2743,7 +2841,9 @@ against the SDK and Go bindings. Controlled provider tests cover permission
 grants and denial, event eligibility, single-row mutation confirmation and
 activity disposal. The Android 14 emulator exited before boot on two attempts.
 Current Android calendar runtime acceptance, physical device checks and
-accessibility are NOT RUN. WebView reports unsupported. See
+accessibility are NOT RUN. Trusted iOS WKWebView builds with `--calendar`
+expose the same seven EventKit operations through `gofastrServices`; plain
+browsers and Android WebView report unsupported. See
 [calendar events](../calendar-events.md) for features and provider differences.
 Android builds can opt into FCM [push notifications](../push.md) with
 `--push-config` and `--push-libraries`. They share the iOS `device/push`
@@ -2804,8 +2904,9 @@ Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
-requests on native Android and UIKit without permissions or opt-in flags. The
-devicefeatures demo displays both snapshots. WebView reports unsupported.
+requests on native Android, UIKit, and trusted iOS and Android WebView hosts
+without permissions or opt-in flags. The devicefeatures demo displays both
+snapshots. Plain browsers report unsupported.
 Android 14 emulator acceptance compared model/API with system
 properties and displayed an injected 42% AC-charging battery snapshot.
 Physical-device acceptance is NOT RUN.
@@ -2865,14 +2966,19 @@ subscriptions and consumable purchases remain open in
 [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
-are available in UIKit, native Android, and the generated Android WebView host.
-The WebView host negotiates `info`, `battery`, and opt-in `status` individually
-when the engine supports the origin-scoped AndroidX listener. It checks the
-foreground main document and Go's issued service ID before reading. Controlled
-Java, Go, and Node checks cover discovery, admission, cancellation, and
-settlement. The CLI built a debug WebView APK with both ABIs and the generated
-Go bindings. Emulator, physical device, and accessibility acceptance for the
-snapshot bridge are **NOT RUN**. See [WebView hosting](../webview-hosting.md#android-native-snapshots).
+are available in UIKit, native Android, trusted iOS WKWebView hosts, and the
+generated Android WebView host.
+The WebView hosts negotiate `info`, `battery`, and `status` individually
+(Android requires `--network-status` and engine support for the origin-scoped
+AndroidX listener; iOS reads them through `gofastrServices` without a flag).
+Android checks the foreground main document and Go's issued service ID before
+reading; iOS binds `gofastrServices` to the trusted app main frame and active
+document generation. Controlled Swift, Java, Go, and Node checks cover
+discovery, admission, cancellation, navigation revocation, and settlement.
+The CLI built a debug WebView APK with both ABIs and the generated Go bindings.
+Emulator, live WKWebView simulator, physical device, and accessibility
+acceptance for the WebView snapshot bridges are **NOT RUN**. See
+[WebView hosting](../webview-hosting.md#ios-native-services).
 
 UIKit reports unknown internet validation on connected paths and unknown
 battery details when the OS cannot supply them.
@@ -3293,6 +3399,52 @@ verified the original phone picker, Back cancellation and reopening.
 Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
 exited before coming online, and no Android 17 system image was installed.
 Physical device and accessibility acceptance are NOT RUN.
+
+## iOS WebView native services
+
+The trusted iOS WKWebView host exposes per-capability and per-operation
+discovery through `gofastrServices`, backed by `GofastrServiceRunner`. It
+advertises `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
+(`info`, `battery`), `notifications/v1` (`status`, `schedule`, `cancel`),
+`contacts/v1` (`single-phone`, `single-email`, `single-postal`, `session`),
+`sharing/v1` (`text`, `files`), `clipboard/v1` (`write`), and opt-in
+`calendar/v1` (`status`, `add`, `read`, `edit`, `calendars`, `update`,
+`delete` with `--calendar --calendar-usage`), `location/v1` (`status`,
+`authorize`, `current`, `track` with `--location --location-usage`), and
+`audio/v1` (with `--microphone-usage`). `iap/v1` and UIKit-only services
+remain explicitly refused. Every call requires the trusted app main frame, a
+matching unconsumed Go-admitted `serviceId`, operation, and canonical payload
+observed through `GoBridge`, and the current document generation; provisional
+navigation clears pending admissions and active state, cancels the active
+runner, revokes pending replies once, and discards late completions.
+
+Executable Swift bridge tests, iOS simulator SDK typechecking (standalone and
+against `GofastrServiceRunner`), Go CLI/bridge/protocol tests, and WebView Node
+tests cover discovery, operation filtering, Go-admission binding (forged IDs,
+replays, mismatched operations, tampered payloads, retirement, and navigation
+invalidation), dispatch, cancellation, busy rejection, navigation revocation,
+IAP/UIKit-only refusals, and rejected frame origins and subframes. The
+executable Swift bridge tests and iOS simulator SDK typechecks run on macOS
+with Swift/Xcode and do not run in CI. Live WKWebView Simulator, physical
+iPhone, headless Chromium, and VoiceOver checks are **NOT RUN**. See
+[iOS native services](../webview-hosting.md#ios-native-services).
+
+## Android composers and dialer
+
+Native Android advertises installed handlers individually as `mail`, `sms`,
+and `dial` under `system-handoff/v1`. An explicit Go screen action opens
+the corresponding system app with bounded prefill. The renderer settles
+the launch once with the Go service ID. `completed` records Android accepting
+the launch. Sending, placing a call, and dismissing the system app remain
+outside the reported outcome.
+
+Go tests cover validation, owner and draft settlement, and stale results.
+Controlled JVM tests cover intent encoding, foreground changes, duplicate
+replies, missing providers, and denied launches. Manifest tests verify the narrow visibility
+queries and absence of call and SMS permissions. The renderer compiles against
+the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
+because the Android 14 emulator exited before coming online. Installed
+provider, physical-device, and accessibility acceptance are NOT RUN.
 
 ## Android WebView reminders
 
