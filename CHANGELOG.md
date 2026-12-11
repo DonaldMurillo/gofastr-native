@@ -18,6 +18,17 @@ This repository holds two Go modules, tagged separately:
   `CameraControlState.java`, API 24+ with `CONTROL_ZOOM_RATIO` on API 30+ and
   `SCALER_CROP_REGION` fallback on API 24–29). See
   [camera controls](docs/camera-controls.md).
+- Trusted iOS WKWebView screens now discover per-operation service support
+  through `gofastrServices` and can invoke additional `GofastrServiceRunner`
+  services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
+  (`info`, `battery`), opt-in `calendar/v1` (`status`, `add`, `read`, `edit`,
+  `calendars`, `update`, `delete`), and opt-in `location/v1` (`status`,
+  `authorize`, `current`, `track`), alongside explicit operation lists for
+  `notifications/v1`, `sharing/v1`, `clipboard/v1`, and `contacts/v1`. iOS
+  WebView builds now accept `--calendar --calendar-usage` and
+  `--location --location-usage`. `iap/v1` and UIKit-only services remain
+  explicitly refused. See
+  [iOS WebView native services](docs/webview-hosting.md#ios-native-services).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
