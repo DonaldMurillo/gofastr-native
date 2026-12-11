@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Added the `extension/watch` (`gofastr.watch/v1`) compiled service extension
+  with a zero-dependency native Android adapter (`GofastrWatch.java` and
+  `WatchCompanionPolicy.java`). Apps opt in through
+  `nativeui.NewWithExtensions` for no-prompt companion `status`, monotonic
+  app-owned `update-state` persistence, bounded foreground `send-message`, and
+  an at-least-once 32-entry FIFO inbound inbox (`next-message` and
+  `acknowledge`), with an injectable transport seam for Wear OS Data Layer
+  bridges. See [watch companion](docs/watch-companion.md).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
