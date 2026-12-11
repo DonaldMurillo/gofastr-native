@@ -290,6 +290,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void endForegroundScreen() {
         foregroundGeneration++;
         statusBar.clearOverride();
+        endExtensionScope();
+    }
+
+    private void endExtensionScope() {
         Extensions.ForegroundScope previous = extensionScope;
         extensionScope = null;
         if (previous != null) previous.end();
@@ -407,7 +411,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onDestroy() {
         keepAwake.dispose();
         destroyed=true; stopWatch();
-        endForegroundScreen();
+        statusBar.clearOverride();
+        endExtensionScope();
         releaseOrientation();
         if (events != null) events.close();
         if(presentation!=null) presentation.dismiss(); services.dispose();
