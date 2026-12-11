@@ -561,7 +561,8 @@ final class MacSession {
 
     func setSecureValue(_ key: String, _ value: String) {
         guard let field = field(for: key), field.isSecureText, field.disabled != true, field.readOnly != true else { return }
-        if (secureValues[key] ?? "") == value { return }
+        // Swift string equality treats canonically equivalent spellings as equal.
+        if (secureValues[key] ?? "").utf8.elementsEqual(value.utf8) { return }
         secureRevision += 1
         if value.isEmpty {
             secureValues.removeValue(forKey: key)
@@ -2191,17 +2192,6 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     public func windowDidMiniaturize(_ notification: Notification) {
         cancelWindowShare()
-        remaskAllSecureFields()
-    }
-
-    public func windowDidResignKey(_ notification: Notification) {
-        remaskAllSecureFields()
-    }
-
-    private func remaskAllSecureFields() {
-        content.remaskSecureFields()
-        detail.remaskSecureFields()
-        for layer in sheets { layer.controller.pane.remaskSecureFields() }
     }
 
     private func cancelWindowShare() {

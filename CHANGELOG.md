@@ -14,9 +14,10 @@ This repository holds two Go modules, tagged separately:
 
 - macOS AppKit (`render/macos`) advertises and renders `number-field/v1`,
   `secure-text-field/v1`, `slider/v1`, and `progress/v1` for shared form and
-  status screens. Secure text fields stay masked by default with an optional
-  Show/Hide toggle that re-masks on focus loss or screen leave, remain volatile
-  outside drafts and checkpoints, and clear once an explicit action succeeds.
+  status screens. Secure text stays masked, preserves the exact UTF-8 bytes
+  for explicit actions, and stays out of drafts and checkpoints. The renderer
+  clears submitted text when an action accepts it and clears any remaining
+  secure input when the form is removed.
   See [AppKit controls](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

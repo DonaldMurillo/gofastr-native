@@ -2,6 +2,7 @@ package macos
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // checkProgram drives renderer decisions and controlled AppKit windows.
@@ -19,6 +22,18 @@ import AppKit
 
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
+}
+
+switch CommandLine.arguments.dropFirst().first {
+case "secure-editor":
+    try checkSecureFieldEditor()
+    print("ok")
+    exit(0)
+case "secure-navigation":
+    try checkSecureNavigation()
+    exit(0)
+default:
+    break
 }
 
 func response(_ json: String) throws -> MacResponse {
@@ -251,12 +266,51 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
 	fixturesPath := writeFormControlFixtures(t, dir)
-	cmd := exec.CommandContext(ctx, exe)
-	cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath)
-	out, err := cmd.CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	run := func(t *testing.T, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath)
+		out, err := cmd.Output()
+		if err != nil {
+			if failure, ok := err.(*exec.ExitError); ok {
+				t.Fatalf("check: %v\n%s\n%s", err, out, failure.Stderr)
+			}
+			t.Fatalf("check: %v", err)
+		}
+		return out
 	}
+	t.Run("renderer", func(t *testing.T) {
+		if out := run(t); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	t.Run("secure-editor", func(t *testing.T) {
+		if out := run(t, "secure-editor"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	t.Run("secure-navigation", func(t *testing.T) {
+		var actions []nativeui.Command
+		if err := json.Unmarshal(run(t, "secure-navigation"), &actions); err != nil {
+			t.Fatalf("decode submitted actions: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Instance != actions[1].Instance {
+			t.Fatal("expected two explicit actions on the same form instance")
+		}
+		t.Run("exact-UTF8", func(t *testing.T) {
+			if got := actions[0].Values["secret"]; got != "cafe\u0301" {
+				t.Errorf("action submitted UTF-8 %x, want %x", got, "cafe\u0301")
+			}
+		})
+		t.Run("back", func(t *testing.T) {
+			if _, ok := actions[1].Values["secret"]; ok {
+				t.Error("Back restored a blank secure control but the next action sent a secret")
+			}
+			if got := actions[1].Values["note"]; got != "ordinary draft" {
+				t.Errorf("Back action sent note %q, want ordinary draft", got)
+			}
+		})
+	})
 }
 
 func targetTriple() string {

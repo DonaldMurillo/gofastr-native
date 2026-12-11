@@ -162,211 +162,39 @@ final class MacNumberField: NSTextField, NSTextFieldDelegate {
 
 // MARK: - Secure Text Field
 
-/// Masked single-line input with an optional Show/Hide toggle that preserves
-/// caret/selection, re-masks on window resign or leave, and never echoes the
-/// secret value into accessibility help or drafts.
-final class MacSecureTextField: NSStackView, NSTextFieldDelegate {
+/// Uses AppKit's secure field editor for masking, accessibility and clipboard handling.
+final class MacSecureTextField: NSSecureTextField, NSTextFieldDelegate {
     var onChange: ((String) -> Void)?
-    let fieldKey: String
-    let fieldLabel: String
-    let isFieldDisabled: Bool
-    let isFieldReadOnly: Bool
-    let maskedField = NSSecureTextField()
-    let plainField = NSTextField()
-    let revealButton: NSButton
-    private let slot = NSView()
-    private(set) var isRevealed = false
-    private var suppressChange = false
-    private var observers: [NSObjectProtocol] = []
-
-    var activeTextField: NSTextField { isRevealed ? plainField : maskedField }
-    var textValue: String { activeTextField.stringValue }
 
     init(field: MacField) {
-        fieldKey = field.key
-        fieldLabel = field.label
-        isFieldDisabled = field.disabled == true
-        isFieldReadOnly = field.readOnly == true
-        revealButton = NSButton(title: "Show", target: nil, action: nil)
         super.init(frame: .zero)
-
-        orientation = .horizontal
-        alignment = .firstBaseline
-        spacing = 6
         identifier = NSUserInterfaceItemIdentifier(field.key)
-
-        for input in [maskedField, plainField] {
-            input.stringValue = ""
-            input.placeholderString = field.placeholder
-            input.isBezeled = true
-            input.bezelStyle = .squareBezel
-            input.drawsBackground = true
-            input.usesSingleLineMode = true
-            input.lineBreakMode = .byTruncatingTail
-            input.allowsEditingTextAttributes = false
-            input.delegate = self
-            input.setAccessibilityLabel(field.label)
-            input.translatesAutoresizingMaskIntoConstraints = false
-            if isFieldDisabled {
-                input.isEnabled = false
-                input.isEditable = false
-                input.isSelectable = false
-            } else if isFieldReadOnly {
-                input.isEnabled = true
-                input.isEditable = false
-                input.isSelectable = true
-            } else {
-                input.isEnabled = true
-                input.isEditable = true
-                input.isSelectable = true
-            }
-            slot.addSubview(input)
-            NSLayoutConstraint.activate([
-                input.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
-                input.trailingAnchor.constraint(equalTo: slot.trailingAnchor),
-                input.topAnchor.constraint(equalTo: slot.topAnchor),
-                input.bottomAnchor.constraint(equalTo: slot.bottomAnchor),
-            ])
-        }
-        slot.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
-        plainField.isHidden = true
-
-        revealButton.bezelStyle = .push
-        revealButton.controlSize = .small
-        revealButton.target = self
-        revealButton.action = #selector(toggleReveal(_:))
-        revealButton.isEnabled = !isFieldDisabled && !isFieldReadOnly
-        revealButton.isHidden = isFieldDisabled || isFieldReadOnly
-        updateRevealButton()
-
-        addArrangedSubview(slot)
-        addArrangedSubview(revealButton)
-
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] notification in
-            guard let self else { return }
-            if let resigned = notification.object as? NSWindow, self.window == nil || resigned === self.window {
-                self.remask()
-            } else if notification.object == nil {
-                self.remask()
-            }
-        })
-        observers.append(center.addObserver(forName: NSApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.remask()
-        })
+        placeholderString = field.placeholder
+        isEnabled = field.disabled != true
+        isEditable = isEnabled && field.readOnly != true
+        isSelectable = isEnabled
+        isBezeled = true
+        bezelStyle = .squareBezel
+        drawsBackground = true
+        usesSingleLineMode = true
+        lineBreakMode = .byTruncatingTail
+        allowsEditingTextAttributes = false
+        delegate = self
+        setAccessibilityLabel(field.label)
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    deinit {
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        maskedField.stringValue = ""
-        plainField.stringValue = ""
-    }
-
-    override func accessibilityValue() -> Any? { nil }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            remask()
-        }
-    }
-
-    override func removeFromSuperview() {
-        remask()
-        super.removeFromSuperview()
-    }
-
-    func setValidationError(_ message: String?) {
-        let help = (message?.isEmpty == false) ? message : nil
-        maskedField.setAccessibilityHelp(help)
-        plainField.setAccessibilityHelp(help)
-    }
-
-    @objc func toggleReveal(_ sender: Any?) {
-        setRevealed(!isRevealed)
-    }
-
-    func setRevealed(_ revealed: Bool) {
-        if revealed && (isFieldDisabled || isFieldReadOnly) {
-            return
-        }
-        guard revealed != isRevealed else {
-            if !revealed { plainField.stringValue = "" }
-            return
-        }
-        let previous = activeTextField
-        let currentText = previous.stringValue
-        let previousEditor = previous.currentEditor() as? NSTextView
-        let wasFocused = previousEditor != nil
-        let savedRange = previousEditor?.selectedRange()
-
-        suppressChange = true
-        defer { suppressChange = false }
-
-        isRevealed = revealed
-        if revealed {
-            plainField.stringValue = currentText
-            maskedField.stringValue = ""
-            maskedField.isHidden = true
-            plainField.isHidden = false
-        } else {
-            maskedField.stringValue = currentText
-            plainField.stringValue = ""
-            plainField.isHidden = true
-            maskedField.isHidden = false
-        }
-        updateRevealButton()
-
-        if wasFocused, let hostWindow = window {
-            let next = activeTextField
-            hostWindow.makeFirstResponder(next)
-            if let nextEditor = next.currentEditor() as? NSTextView {
-                macDisableTextSubstitutions(on: nextEditor)
-                if let savedRange {
-                    let length = (next.stringValue as NSString).length
-                    let location = Swift.min(savedRange.location, length)
-                    let clampedLength = Swift.min(savedRange.length, length - location)
-                    nextEditor.setSelectedRange(NSRange(location: location, length: clampedLength))
-                }
-            }
-        }
-    }
-
-    func remask() {
-        setRevealed(false)
-    }
-
-    func clearSecret() {
-        suppressChange = true
-        defer { suppressChange = false }
-        isRevealed = false
-        maskedField.stringValue = ""
-        plainField.stringValue = ""
-        plainField.isHidden = true
-        maskedField.isHidden = false
-        updateRevealButton()
-    }
-
-    private func updateRevealButton() {
-        let title = isRevealed ? "Hide" : "Show"
-        let accessible = "\(title) \(fieldLabel)"
-        revealButton.title = title
-        revealButton.toolTip = accessible
-        revealButton.setAccessibilityLabel(accessible)
-    }
-
     func controlTextDidBeginEditing(_ notification: Notification) {
-        if let field = notification.object as? NSTextField, let editor = field.currentEditor() as? NSTextView {
+        if let editor = currentEditor() as? NSTextView {
             macDisableTextSubstitutions(on: editor)
         }
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard !suppressChange, !isFieldDisabled, !isFieldReadOnly,
-              let field = notification.object as? NSTextField, field === activeTextField else { return }
-        onChange?(field.stringValue)
+        guard isEnabled, isEditable else { return }
+        onChange?(stringValue)
     }
 }
 
