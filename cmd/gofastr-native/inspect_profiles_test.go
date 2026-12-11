@@ -180,7 +180,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
 	maps.Copy(windowsGPUOperations, windowsOperations)
-	gtkServicesBlock := block(read("render/linux/services_policy.go"), "return nativeframe.DesktopServices{", "}")
+	gtkServices := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")
+	gtkServicesBlock := block(gtkServices, "nativeframe.DesktopServices{", "\n\t}")
 	gtkOperations := make(map[string][]string)
 	gtkFieldToOp := map[string][2]string{
 		"ReadClipboard":       {"clipboard/v1", "read"},
@@ -195,12 +196,22 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		"PrintPDF":            {"print/v1", "pdf"},
 		"NetworkStatus":       {"network/v1", "status"},
 	}
-	for _, match := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(gtkServicesBlock, -1) {
-		mapping, ok := gtkFieldToOp[match[1]]
+	recordGTKOperation := func(field string) {
+		if field == "CancelPending" {
+			return // Lifecycle callback, with no negotiated operation.
+		}
+		mapping, ok := gtkFieldToOp[field]
 		if !ok {
-			t.Fatalf("unmapped GTK DesktopServices field %q", match[1])
+			t.Fatalf("unmapped GTK DesktopServices field %q", field)
 		}
 		gtkOperations[mapping[0]] = append(gtkOperations[mapping[0]], mapping[1])
+	}
+	// Clipboard reads are installed conditionally for supported displays.
+	for _, match := range regexp.MustCompile(`\bservices\.(\w+)\s*=`).FindAllStringSubmatch(gtkServices, -1) {
+		recordGTKOperation(match[1])
+	}
+	for _, match := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(gtkServicesBlock, -1) {
+		recordGTKOperation(match[1])
 	}
 	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations, "gtk": gtkOperations}
 	for renderer, operations := range desktopOperations {
