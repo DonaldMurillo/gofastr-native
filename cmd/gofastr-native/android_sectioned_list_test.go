@@ -322,8 +322,15 @@ func TestAndroidSectionedListAndReorderJVMFixture(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile SectionedLists JVM fixture: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidSectionedListFixture", dataDir).CombinedOutput(); err != nil {
-		t.Fatalf("run SectionedLists JVM fixture: %v\n%s", err, output)
+	for _, scenario := range []string{"sections", "reorder", "outside-focus", "refused-keyboard-focus"} {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidSectionedListFixture", dataDir, scenario).CombinedOutput(); err != nil {
+				t.Fatalf("run SectionedLists JVM fixture: %v\n%s", err, output)
+			}
+		})
+	}
+	if t.Failed() {
+		return
 	}
 
 	// Round-trip the exact reorder payloads emitted by Java back into a fresh Gallery runtime.
@@ -400,8 +407,17 @@ public class Build {
 public interface ViewParent {
     ViewParent getParent();
 }`,
+	"Bundle.java": `package android.os;
+public class Bundle {}`,
+	"AccessibilityNodeInfo.java": `package android.view.accessibility;
+public class AccessibilityNodeInfo {
+    public static final int ACTION_ACCESSIBILITY_FOCUS = 64;
+    public static final int ACTION_CLICK = 16;
+}`,
 	"View.java": `package android.view;
 import android.os.Build;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityNodeInfo;
 public class View {
     public interface OnClickListener {
         void onClick(View v);
@@ -412,6 +428,8 @@ public class View {
     private boolean enabled = true;
     private boolean focusable = true;
     private boolean focused;
+    private boolean refuseInputFocus;
+    private boolean accessibilityFocused;
     private boolean accessibilityHeading;
     private OnClickListener clickListener;
 
@@ -445,19 +463,30 @@ public class View {
         if (clickListener != null) clickListener.onClick(this);
     }
     protected void clearFocusTree() { this.focused = false; }
-    private View rootView() {
+    protected void clearAccessibilityFocusTree() { this.accessibilityFocused = false; }
+    public View getRootView() {
         View current = this;
         while (current.parent instanceof View) current = (View) current.parent;
         return current;
     }
+    public boolean hasWindowFocus() { return true; }
+    public void refuseInputFocus() { refuseInputFocus = true; }
     public boolean requestFocus() {
-        if (!enabled || !focusable) return false;
-        rootView().clearFocusTree();
+        if (!enabled || !focusable || refuseInputFocus) return false;
+        getRootView().clearFocusTree();
         this.focused = true;
         return true;
     }
     public boolean isFocused() { return focused; }
     public View findFocus() { return focused ? this : null; }
+    public boolean isAccessibilityFocused() { return accessibilityFocused; }
+    public boolean performAccessibilityAction(int action, Bundle arguments) {
+        if (action == AccessibilityNodeInfo.ACTION_CLICK) return performClick();
+        if (action != AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS || parent == null || accessibilityFocused) return false;
+        getRootView().clearAccessibilityFocusTree();
+        accessibilityFocused = true;
+        return true;
+    }
 }`,
 	"ViewGroup.java": `package android.view;
 import java.util.ArrayList;
@@ -471,6 +500,7 @@ public class ViewGroup extends View implements ViewParent {
     public void removeAllViews() {
         for (View child : children) {
             child.clearFocusTree();
+            child.clearAccessibilityFocusTree();
             child.parent = null;
         }
         children.clear();
@@ -480,6 +510,10 @@ public class ViewGroup extends View implements ViewParent {
     @Override protected void clearFocusTree() {
         super.clearFocusTree();
         for (View child : children) child.clearFocusTree();
+    }
+    @Override protected void clearAccessibilityFocusTree() {
+        super.clearAccessibilityFocusTree();
+        for (View child : children) child.clearAccessibilityFocusTree();
     }
     @Override public View findFocus() {
         if (isFocused()) return this;

@@ -2,6 +2,7 @@ package dev.gofastr.nativeui;
 
 import android.os.Build;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -31,6 +32,7 @@ public class AndroidSectionedListFixture {
     private static final class FakeHost implements SectionedLists.Host {
         boolean canAct = true;
         boolean selectionMode;
+        List<String> refusedInputFocus = List.of();
         final Map<String, String> values;
         final List<RecordedReorder> reorders = new ArrayList<>();
         final List<TextView> sectionHeaders = new ArrayList<>();
@@ -99,6 +101,7 @@ public class AndroidSectionedListFixture {
             cb.setEnabled(enabled);
             cb.setContentDescription("Select " + title);
             cb.setTag("native.selection." + rowId);
+            if (refusedInputFocus.contains(cb.getTag())) cb.refuseInputFocus();
             viewsById.put("native.selection." + rowId, cb);
             return cb;
         }
@@ -125,6 +128,7 @@ public class AndroidSectionedListFixture {
             labels.setEnabled(!disabled);
             labels.setFocusable(!disabled);
             labels.setTag("native.row." + id);
+            if (refusedInputFocus.contains(labels.getTag())) labels.refuseInputFocus();
             line.addView(labels);
             viewsById.put("native.row." + id, labels);
             handle.focusView = labels;
@@ -173,11 +177,23 @@ public class AndroidSectionedListFixture {
         if (!condition) throw new AssertionError(message);
     }
 
+    private static void accessibilityFocus(View view) {
+        check(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null),
+                "could not set accessibility focus on " + view.getTag());
+    }
+
     public static void main(String[] args) throws Exception {
         Path dir = Paths.get(args[0]);
-        testSectionsEmptyAndApiLevels(dir);
-        testGallerySectionedSelectionFocusAndPruning(dir);
-        testGalleryReorderBoundaryGatingAndFocus(dir);
+        switch (args[1]) {
+            case "sections":
+                testSectionsEmptyAndApiLevels(dir);
+                testGallerySectionedSelectionFocusAndPruning(dir);
+                break;
+            case "reorder": testGalleryReorderBoundaryGatingAndFocus(dir); break;
+            case "outside-focus": testOutsideFocusAfterReorder(dir); break;
+            case "refused-keyboard-focus": testRefusedKeyboardFocus(dir); break;
+            default: throw new AssertionError("unknown scenario: " + args[1]);
+        }
     }
 
     private static void testSectionsEmptyAndApiLevels(Path dir) throws Exception {
@@ -220,7 +236,7 @@ public class AndroidSectionedListFixture {
     }
 
     private static void testGallerySectionedSelectionFocusAndPruning(Path dir) throws Exception {
-        Build.VERSION.SDK_INT = 34;
+        Build.VERSION.SDK_INT = 24;
         LinearLayout container = new LinearLayout();
         Map<String, String> values = new LinkedHashMap<>();
         values.put("selected", "[]");
@@ -241,6 +257,7 @@ public class AndroidSectionedListFixture {
         check("[\"budget\"]".equals(values.get("selected")), "selection did not record budget: " + values.get("selected"));
         check(host.viewsById.get("native.row.budget").requestFocus(), "could not focus budget row");
         check(container.findFocus() == host.viewsById.get("native.row.budget"), "budget row did not gain focus");
+        accessibilityFocus(budgetCheck);
 
         // 2. Refresh after "Mark done" moves "budget" from To do -> Done.
         host.resetViews();
@@ -251,9 +268,12 @@ public class AndroidSectionedListFixture {
         check(moved.hadFocusInsideList && moved.restoredFocus == host.viewsById.get("native.row.budget"),
                 "focus did not follow budget across section move");
         check(container.findFocus() == host.viewsById.get("native.row.budget"), "container focus not on moved budget row");
+        check(!budgetCheck.isAccessibilityFocused() && host.viewsById.get("native.selection.budget").isAccessibilityFocused(),
+                "accessibility focus did not follow the budget checkbox across sections");
 
-        // Focus budget's checkbox, then reverse sections (Done above To do).
+        // Reverse sections with keyboard focus on the checkbox and accessibility focus on the row.
         check(host.viewsById.get("native.selection.budget").requestFocus(), "could not focus budget checkbox");
+        accessibilityFocus(host.viewsById.get("native.row.budget"));
         host.resetViews();
         SectionedLists.RenderResult reversed = renderer.render(container, loadList(dir, "sections_reversed.json"), values, host);
         check("Done".equals(host.sectionHeaders.get(0).getText()) && "To do".equals(host.sectionHeaders.get(1).getText()),
@@ -262,6 +282,8 @@ public class AndroidSectionedListFixture {
         check(((CheckBox) host.viewsById.get("native.selection.budget")).isChecked(), "budget selection lost after reversing sections");
         check(reversed.restoredFocus == host.viewsById.get("native.selection.budget"),
                 "checkbox focus did not follow budget across section reversal");
+        check(host.viewsById.get("native.row.budget").isAccessibilityFocused(),
+                "row accessibility focus did not follow budget across section reversal");
 
         // 3. Prune removed/disabled selected IDs and clear focus cleanly when focused row disappears.
         values.put("selected", "[\"budget\",\"agenda\",\"venue\",\"todo\"]");
@@ -274,6 +296,9 @@ public class AndroidSectionedListFixture {
         check(!((CheckBox) host.viewsById.get("native.selection.agenda")).isChecked(), "disabled agenda must not be checked");
         check(pruned.hadFocusInsideList && pruned.restoredFocus == null && container.findFocus() == null,
                 "focus must be cleared cleanly when focused row is removed, not shifted to another row");
+        for (View view : host.viewsById.values()) {
+            check(!view.isAccessibilityFocused(), "removed row transferred accessibility focus to " + view.getTag());
+        }
     }
 
     private static void testGalleryReorderBoundaryGatingAndFocus(Path dir) throws Exception {
@@ -332,29 +357,48 @@ public class AndroidSectionedListFixture {
         check(!planUp.isEnabled() && planDown.isEnabled() && packUp.isEnabled() && !meetDown.isEnabled(),
                 "setInteractive(true) must preserve boundary disabling");
 
-        // Trigger Move down on plan (recorded for Go verification).
-        planDown.performClick();
+        // Activate Move down through accessibility. The same control is still enabled in the new order.
+        accessibilityFocus(planDown);
+        check(planDown.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null), "could not activate Move down");
         check(host.reorders.size() == 1, "expected 1 reorder after planDown");
         RecordedReorder downPayload = host.reorders.get(0);
         check("move".equals(downPayload.action) &&
                 downPayload.values.equals(Map.of("row", "plan", "moveAfter", "pack")),
                 "unexpected Move down payload: " + downPayload.action + " " + downPayload.values);
-        renderer.clearPendingFocus();
+        JSONObject updated = loadList(dir, "reorder_after_pack_up.json");
+        host.resetViews();
+        SectionedLists.RenderResult afterDown = renderer.render(container, updated, values, host);
+        check(host.viewsById.get("native.row.moveDown.plan").isAccessibilityFocused(),
+                "accessibility focus must stay on Plan's Move down button after the reorder");
+        check(!afterDown.hadFocusInsideList && container.findFocus() == null,
+                "an accessibility action must not acquire keyboard focus");
 
-        // Trigger Move up on pack, then render the updated order and verify focus preservation on pack.
-        packUp.performClick();
+        // Activate Move up on Pack. At the boundary the moved row is the focus fallback.
+        host.resetViews();
+        renderer.render(container, initial, values, host);
+        packUp = (Button) host.viewsById.get("native.row.moveUp.pack");
+        check(packUp.requestFocus(), "could not set keyboard focus on Pack's Move up button");
+        accessibilityFocus(packUp);
+        check(packUp.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null), "could not activate Move up");
         check(host.reorders.size() == 2, "expected 2 reorders after packUp");
         RecordedReorder upPayload = host.reorders.get(1);
         check("move".equals(upPayload.action) &&
                 upPayload.values.equals(Map.of("row", "pack", "moveBefore", "plan")),
                 "unexpected Move up payload: " + upPayload.action + " " + upPayload.values);
 
+        host.canAct = false;
+        renderer.setInteractive(false);
+        check(packUp.isAccessibilityFocused(), "disabling a button must retain its accessibility focus");
+        host.canAct = true;
+        renderer.setInteractive(true);
         host.resetViews();
-        SectionedLists.RenderResult afterMove = renderer.render(container, loadList(dir, "reorder_after_pack_up.json"), values, host);
+        SectionedLists.RenderResult afterMove = renderer.render(container, updated, values, host);
         check(host.rowOrder.equals(List.of("pack", "plan", "meet", "archived")), "reordered row order: " + host.rowOrder);
         check(afterMove.hadFocusInsideList && afterMove.restoredFocus == host.viewsById.get("native.row.pack"),
                 "focus must land on moved row pack after refresh");
         check(container.findFocus() == host.viewsById.get("native.row.pack"), "container focus must be on pack");
+        check(host.viewsById.get("native.row.pack").isAccessibilityFocused(),
+                "accessibility focus must fall back to the moved row when its Move up button is disabled");
         check(!((Button) host.viewsById.get("native.row.moveUp.pack")).isEnabled(), "pack at index 0 must disable Move up");
         check(((Button) host.viewsById.get("native.row.moveDown.pack")).isEnabled(), "pack at index 0 must enable Move down");
 
@@ -366,5 +410,52 @@ public class AndroidSectionedListFixture {
             exported.put(JSON.object("action", r.action, "values", vals));
         }
         Files.writeString(dir.resolve("emitted_reorders.json"), exported.toString(), StandardCharsets.UTF_8);
+    }
+
+    private static void testOutsideFocusAfterReorder(Path dir) throws Exception {
+        LinearLayout root = new LinearLayout();
+        Button outside = new Button();
+        root.addView(outside);
+        LinearLayout container = new LinearLayout();
+        root.addView(container);
+        Map<String, String> values = new LinkedHashMap<>();
+        FakeHost host = new FakeHost(values);
+        SectionedLists renderer = new SectionedLists();
+        renderer.render(container, loadList(dir, "reorder_initial.json"), values, host);
+
+        View move = host.viewsById.get("native.row.moveUp.pack");
+        check(move.requestFocus(), "could not set keyboard focus on the move button");
+        accessibilityFocus(move);
+        check(move.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null), "could not activate Move up");
+        check(outside.requestFocus(), "could not move keyboard focus outside the list");
+        accessibilityFocus(outside);
+        host.resetViews();
+        SectionedLists.RenderResult result = renderer.render(container, loadList(dir, "reorder_after_pack_up.json"), values, host);
+        check(outside.isAccessibilityFocused(), "reorder stole accessibility focus from an outside control");
+        check(root.findFocus() == outside && !result.hadFocusInsideList && result.restoredFocus == null,
+                "reorder stole keyboard focus from an outside control");
+    }
+
+    private static void testRefusedKeyboardFocus(Path dir) throws Exception {
+        LinearLayout container = new LinearLayout();
+        Map<String, String> values = new LinkedHashMap<>();
+        FakeHost host = new FakeHost(values);
+        host.selectionMode = true;
+        SectionedLists renderer = new SectionedLists();
+        renderer.render(container, loadList(dir, "sections_initial.json"), values, host);
+        check(host.viewsById.get("native.selection.budget").requestFocus(), "could not focus initial checkbox");
+
+        host.resetViews();
+        host.refusedInputFocus = List.of("native.selection.budget");
+        SectionedLists.RenderResult moved = renderer.render(container, loadList(dir, "sections_moved.json"), values, host);
+        View row = host.viewsById.get("native.row.budget");
+        check(moved.hadFocusInsideList && moved.restoredFocus == row && container.findFocus() == row,
+                "keyboard focus must fall back to the row when the checkbox refuses focus");
+
+        host.resetViews();
+        host.refusedInputFocus = List.of("native.row.budget");
+        SectionedLists.RenderResult reversed = renderer.render(container, loadList(dir, "sections_reversed.json"), values, host);
+        check(reversed.hadFocusInsideList && reversed.restoredFocus == null && container.findFocus() == null,
+                "a refused keyboard focus request must not be reported as restored");
     }
 }
