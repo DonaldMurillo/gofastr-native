@@ -54,6 +54,7 @@ class AndroidVideoHelloChecks {
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
     static class VideoPlayer { static final String CAPABILITY = "video/v1"; }
+    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
@@ -240,6 +241,195 @@ func TestAndroidVideoPlayerFixture(t *testing.T) {
 	}
 }
 
+func TestAndroidVideoActivityMountVisibility(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+
+	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoPlayerSrc, err := renderandroid.Sources.ReadFile("VideoPlayer.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity := string(activityRaw)
+	videoReconcile := androidJavaSection(t, activity, `            JSONObject videoModel=screen.optJSONObject("video");`, `            Set<String> retained=new HashSet<>();`)
+	resumeComponents := androidJavaSection(t, activity, "        void resumeComponents() {", "        void suspend() {")
+	suspendMethod := androidJavaSection(t, activity, "        void suspend() {", "        void dispose() {")
+
+	dir := t.TempDir()
+	filesDir := filepath.Join(dir, "files")
+	appDir := filepath.Join(filesDir, "app")
+	if err := os.MkdirAll(filepath.Join(appDir, "clips"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "clips", "intro.mp4"), []byte("fixture-video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	harness := `package dev.gofastr.nativeui;
+
+import android.content.Context;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.os.Handler;
+import android.widget.LinearLayout;
+import android.widget.VideoView;
+import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.json.JSONObject;
+
+public class GofastrActivity extends Context {
+    private final File filesDir;
+    final Handler main = new Handler();
+
+    GofastrActivity(AudioManager audio, File filesDir) {
+        super(audio);
+        this.filesDir = filesDir;
+    }
+
+    File getFilesDir() { return filesDir; }
+    void failure(String msg, Exception e) { throw new RuntimeException(msg, e); }
+
+    static class Component { void resume() {} void suspend() {} }
+    static class ComponentSlot { final Component component = new Component(); }
+    static class Legacy { void suspend() {} }
+    static class RevealedRow { void close() {} }
+
+    class Frame {
+        JSONObject screen = new JSONObject();
+        LinearLayout media = new LinearLayout(GofastrActivity.this);
+        Legacy legacy;
+        RevealedRow revealedRow;
+        VideoPlayer video;
+        boolean componentsVisible;
+        final Map<String, ComponentSlot> components = new LinkedHashMap<>();
+
+        void reconcileVideo() {
+` + videoReconcile + `
+        }
+` + resumeComponents + `
+` + suspendMethod + `
+    }
+
+    private static void check(boolean cond, String message) {
+        if (!cond) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) {
+        File filesDir = new File(args[0]);
+        JSONObject autoPlayConfig = new JSONObject(args[1]);
+        AudioManager audio = new AudioManager();
+        GofastrActivity activity = new GofastrActivity(audio, filesDir);
+
+        // Case 1: Frame mounts VideoPlayer while componentsVisible == false.
+        // Must NOT call video.resume() until resumeComponents() runs.
+        Frame hiddenFrame = activity.new Frame();
+        hiddenFrame.screen.put("video", autoPlayConfig);
+        hiddenFrame.reconcileVideo();
+        check(hiddenFrame.video != null && hiddenFrame.media.children.size() == 1,
+                "video player was not mounted into media container");
+        VideoView hiddenView = hiddenFrame.video.videoView();
+        hiddenView.dispatchPrepared(new MediaPlayer(5000));
+        check(VideoPlayer.STATE_READY.equals(hiddenFrame.video.state())
+                && !hiddenView.playing && hiddenView.startCount == 0
+                && !hiddenFrame.video.hasAudioFocus() && audio.focusRequests == 0,
+                "mounting VideoPlayer while componentsVisible==false started playback prematurely");
+
+        // Once the frame becomes visible, resumeComponents() resumes VideoPlayer and starts autoPlay.
+        hiddenFrame.resumeComponents();
+        check(VideoPlayer.STATE_PLAYING.equals(hiddenFrame.video.state())
+                && hiddenView.playing && hiddenView.startCount == 1
+                && hiddenFrame.video.hasAudioFocus() && audio.activeFocusCount == 1,
+                "resumeComponents() did not start prepared autoPlay video");
+
+        // Suspending the frame pauses and releases audio focus.
+        hiddenFrame.suspend();
+        check(!hiddenFrame.componentsVisible && VideoPlayer.STATE_PAUSED.equals(hiddenFrame.video.state())
+                && !hiddenView.playing && !hiddenFrame.video.hasAudioFocus() && audio.activeFocusCount == 0,
+                "suspend() did not pause active video");
+
+        // Removing video from the screen releases and unmounts it.
+        hiddenFrame.screen = new JSONObject();
+        hiddenFrame.reconcileVideo();
+        check(hiddenFrame.video == null && hiddenFrame.media.children.isEmpty(),
+                "removing video from screen did not release and detach VideoPlayer");
+
+        // Case 2: Frame is ALREADY visible (componentsVisible == true) when video is first mounted.
+        Frame visibleFrame = activity.new Frame();
+        visibleFrame.resumeComponents();
+        visibleFrame.screen.put("video", autoPlayConfig);
+        visibleFrame.reconcileVideo();
+        check(visibleFrame.video != null && visibleFrame.media.children.size() == 1,
+                "visible frame did not mount video player");
+        VideoView visibleView = visibleFrame.video.videoView();
+        visibleView.dispatchPrepared(new MediaPlayer(5000));
+        check(VideoPlayer.STATE_PLAYING.equals(visibleFrame.video.state())
+                && visibleView.playing && visibleFrame.video.hasAudioFocus(),
+                "mounting VideoPlayer while componentsVisible==true did not auto-play on prepare");
+
+        // Reconciling the same video config again updates in place without reloading or resetting position.
+        VideoPlayer originalPlayer = visibleFrame.video;
+        visibleView.position = 1800;
+        int pathCallsBefore = visibleView.setPathCount;
+        visibleFrame.reconcileVideo();
+        check(visibleFrame.video == originalPlayer && visibleView.setPathCount == pathCallsBefore
+                && VideoPlayer.STATE_PLAYING.equals(visibleFrame.video.state()) && visibleView.position == 1800,
+                "reconciling unchanged video config reloaded or reset live playback");
+
+        visibleFrame.suspend();
+    }
+}
+`
+
+	sources := map[string]string{
+		"dev/gofastr/nativeui/VideoPlayer.java":     string(videoPlayerSrc),
+		"dev/gofastr/nativeui/GofastrActivity.java": harness,
+	}
+	for path, content := range androidVideoStubs {
+		sources[path] = content
+	}
+
+	srcDir := filepath.Join(dir, "src")
+	classesDir := filepath.Join(dir, "classes")
+	if err := os.MkdirAll(classesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for rel, content := range sources {
+		full := filepath.Join(srcDir, filepath.FromSlash(rel))
+		if err := writeSource(full, []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, full)
+	}
+	compileArgs := append([]string{"-encoding", "UTF-8", "-d", classesDir}, files...)
+	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("compile GofastrActivity video mount visibility harness: %v\n%s", err, output)
+	}
+
+	autoPlayJSON, err := json.Marshal(video.Player{
+		LocalPath: "clips/intro.mp4",
+		Title:     "Autoplay Clip",
+		AutoPlay:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(java, "-cp", classesDir, "dev.gofastr.nativeui.GofastrActivity",
+		filesDir, string(autoPlayJSON)).CombinedOutput(); err != nil {
+		t.Fatalf("GofastrActivity video mount visibility harness failed: %v\n%s", err, output)
+	}
+}
+
 var androidVideoStubs = map[string]string{
 	"android/os/Build.java": `package android.os;
 public class Build {
@@ -421,7 +611,9 @@ public class LinearLayout extends View {
     public void setOrientation(int orientation) {}
     public void setGravity(int gravity) {}
     public void addView(View child) { children.add(child); }
+    public void addView(View child, int index) { children.add(index, child); }
     public void addView(View child, LayoutParams params) { children.add(child); }
+    public void removeView(View child) { children.remove(child); }
 }`,
 	"android/widget/TextView.java": `package android.widget;
 import android.content.Context;
@@ -468,18 +660,21 @@ public class VideoView extends View {
     public boolean playing;
     public int position;
     public int duration;
+    public int startCount;
     public int stopCount;
+    public int setPathCount;
+    public int setUriCount;
     public MediaPlayer.OnPreparedListener preparedListener;
     public MediaPlayer.OnCompletionListener completionListener;
     public MediaPlayer.OnErrorListener errorListener;
 
     public VideoView(Context context) { super(context); }
-    public void setVideoPath(String path) { lastPath = path; lastUri = null; }
-    public void setVideoURI(Uri uri) { lastUri = uri; lastPath = null; }
+    public void setVideoPath(String path) { lastPath = path; lastUri = null; setPathCount++; }
+    public void setVideoURI(Uri uri) { lastUri = uri; lastPath = null; setUriCount++; }
     public void setOnPreparedListener(MediaPlayer.OnPreparedListener listener) { preparedListener = listener; }
     public void setOnCompletionListener(MediaPlayer.OnCompletionListener listener) { completionListener = listener; }
     public void setOnErrorListener(MediaPlayer.OnErrorListener listener) { errorListener = listener; }
-    public void start() { playing = true; }
+    public void start() { playing = true; startCount++; }
     public void pause() { playing = false; }
     public void stopPlayback() { playing = false; stopCount++; }
     public void seekTo(int msec) { position = msec; }
@@ -528,6 +723,11 @@ public class JSONObject {
     public boolean optBoolean(String key, boolean fallback) {
         Object value = fields.get(key);
         return value instanceof Boolean ? (Boolean) value : fallback;
+    }
+
+    public JSONObject optJSONObject(String key) {
+        Object value = fields.get(key);
+        return value instanceof JSONObject ? (JSONObject) value : null;
     }
 
     @Override public String toString() {

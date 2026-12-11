@@ -28,6 +28,7 @@ public final class AndroidVideoFixture {
 
         testLocalSandbox(appDir, symlinkTested);
         testStreamURLEnforcement();
+        testForegroundOnlyAutoPlayAndFailConfigStop(appDir, localConfig, autoPlayConfig);
         testPlayPauseSeekFocusAndErrors(appDir, localConfig, streamConfig);
         testLegacyApi24AudioFocus(appDir, autoPlayConfig);
         testSourceSwapAndReleaseCallbackFencing(appDir, localConfig, streamConfig);
@@ -120,6 +121,75 @@ public final class AndroidVideoFixture {
         }
     }
 
+    private static void testForegroundOnlyAutoPlayAndFailConfigStop(
+            File appDir, JSONObject localConfig, JSONObject autoPlayConfig) {
+        Build.VERSION.SDK_INT = 34;
+
+        // 1. autoPlay=true prepares while visible==false -> must NOT start until resume().
+        AudioManager audio = new AudioManager();
+        Context ctx = new Context(audio);
+        Handler handler = new Handler();
+        VideoPlayer autoPlayer = new VideoPlayer(ctx, appDir, handler, autoPlayConfig, AndroidVideoFixture::record);
+        VideoView vv = autoPlayer.videoView();
+        vv.dispatchPrepared(new MediaPlayer(6000));
+        check(VideoPlayer.STATE_READY.equals(autoPlayer.state()) && !vv.playing && vv.startCount == 0
+                && !autoPlayer.hasAudioFocus() && audio.focusRequests == 0,
+                "autoPlay=true must not start playback while visible==false");
+
+        // Becoming visible via resume() starts playback.
+        autoPlayer.resume();
+        check(VideoPlayer.STATE_PLAYING.equals(autoPlayer.state()) && vv.playing && vv.startCount == 1
+                && autoPlayer.hasAudioFocus() && audio.activeFocusCount == 1,
+                "resume() did not start prepared autoPlay=true video");
+
+        // After suspend() (visible==false), a newly prepared autoPlay=true source must wait for resume().
+        autoPlayer.suspend();
+        check(VideoPlayer.STATE_PAUSED.equals(autoPlayer.state()) && !vv.playing && !autoPlayer.hasAudioFocus(),
+                "suspend() did not pause active autoPlay video");
+        autoPlayer.update(new JSONObject("{\"localPath\":\"clips/intro.mp4\",\"autoPlay\":true}"));
+        vv.dispatchPrepared(new MediaPlayer(7000));
+        check(VideoPlayer.STATE_READY.equals(autoPlayer.state()) && !vv.playing && vv.startCount == 1
+                && !autoPlayer.hasAudioFocus() && audio.activeFocusCount == 0,
+                "autoPlay=true prepared while suspended must not start before resume()");
+        autoPlayer.resume();
+        check(VideoPlayer.STATE_PLAYING.equals(autoPlayer.state()) && vv.playing && vv.startCount == 2
+                && autoPlayer.hasAudioFocus() && audio.activeFocusCount == 1,
+                "resume() after suspended prepare did not start playback");
+
+        // 2. Updating a playing video to a missing local file fails via failConfig -> must stopPlayback and clear listeners.
+        int stopsBefore = vv.stopCount;
+        autoPlayer.update(new JSONObject("{\"localPath\":\"clips/missing-on-disk.mp4\"}"));
+        check(VideoPlayer.STATE_ERROR.equals(autoPlayer.state())
+                && VideoPlayer.ERROR_UNAVAILABLE.equals(autoPlayer.errorCode()),
+                "missing local file update did not transition to unavailable error: " + autoPlayer.playbackEvent());
+        check(vv.stopCount == stopsBefore + 1 && !vv.playing,
+                "failConfig did not stop the previous VideoView playback");
+        check(vv.preparedListener == null && vv.completionListener == null && vv.errorListener == null,
+                "failConfig did not clear VideoView listeners");
+        check(!autoPlayer.hasAudioFocus() && audio.activeFocusCount == 0,
+                "failConfig did not abandon audio focus");
+        autoPlayer.release();
+
+        // 3. autoPlay=false prepares, then resume() is called -> must NOT start automatically.
+        AudioManager manualAudio = new AudioManager();
+        VideoPlayer manualPlayer = new VideoPlayer(
+                new Context(manualAudio), appDir, new Handler(), localConfig, AndroidVideoFixture::record);
+        VideoView manualView = manualPlayer.videoView();
+        manualView.dispatchPrepared(new MediaPlayer(5000));
+        check(VideoPlayer.STATE_READY.equals(manualPlayer.state()) && !manualView.playing && manualView.startCount == 0,
+                "autoPlay=false started on prepare");
+        manualPlayer.resume();
+        check(VideoPlayer.STATE_READY.equals(manualPlayer.state()) && !manualView.playing && manualView.startCount == 0
+                && !manualPlayer.hasAudioFocus() && manualAudio.focusRequests == 0,
+                "resume() started a prepared autoPlay=false video");
+        manualPlayer.suspend();
+        manualPlayer.resume();
+        check(VideoPlayer.STATE_READY.equals(manualPlayer.state()) && !manualView.playing && manualView.startCount == 0
+                && !manualPlayer.hasAudioFocus() && manualAudio.focusRequests == 0,
+                "second resume() started an autoPlay=false video");
+        manualPlayer.release();
+    }
+
     private static void testPlayPauseSeekFocusAndErrors(File appDir, JSONObject localConfig, JSONObject streamConfig) {
         Build.VERSION.SDK_INT = 34;
         AudioManager audio = new AudioManager();
@@ -173,6 +243,29 @@ public final class AndroidVideoFixture {
         player.seekBar().simulateUserSeek(4200);
         check(player.positionMillis() == 4200 && vv.position == 4200, "user SeekBar drag failed");
 
+        // Same-source update during active playback must NOT reload, stop, or reset position.
+        int pathCountBefore = vv.setPathCount;
+        int stopCountBefore = vv.stopCount;
+        MediaPlayer.OnPreparedListener preparedBefore = vv.preparedListener;
+        JSONObject sameSourceUpdated = new JSONObject(
+                "{\"localPath\":\"clips/intro.mp4\",\"title\":\"Intro Clip Refreshed\",\"muted\":true,\"loop\":true,\"initialPositionMillis\":0}");
+        player.update(sameSourceUpdated);
+        check(VideoPlayer.STATE_PLAYING.equals(player.state()) && vv.playing,
+                "same-source update disrupted active playback: " + player.state());
+        check(vv.setPathCount == pathCountBefore && vv.stopCount == stopCountBefore && vv.preparedListener == preparedBefore,
+                "same-source update reloaded VideoView instead of taking the shortcut");
+        check(player.positionMillis() == 4200 && vv.position == 4200,
+                "same-source update reset playback position: " + player.positionMillis());
+        check(player.hasAudioFocus() && audio.activeFocusCount == 1,
+                "same-source update dropped audio focus");
+        check(player.isMuted() && mp.leftVolume == 0f && mp.rightVolume == 0f && player.isLooping() && mp.looping,
+                "same-source update did not apply live muted/loop changes");
+        player.update(new JSONObject(
+                "{\"localPath\":\"clips/intro.mp4\",\"title\":\"Intro Clip\",\"muted\":false,\"loop\":false,\"initialPositionMillis\":2500}"));
+        check(vv.setPathCount == pathCountBefore && VideoPlayer.STATE_PLAYING.equals(player.state())
+                && player.positionMillis() == 4200 && vv.position == 4200 && !player.isMuted() && !player.isLooping(),
+                "second same-source update did not preserve live playback");
+
         // Progress tick runs while playing and advances seekBar.
         vv.position = 5000;
         handler.runPending();
@@ -184,12 +277,21 @@ public final class AndroidVideoFixture {
         check(!player.hasAudioFocus() && audio.api26Abandons == 1 && audio.activeFocusCount == 0,
                 "pause did not abandon audio focus");
 
-        // Resume play, then simulate external transient audio focus loss -> pauses and abandons.
-        player.play();
-        check(player.hasAudioFocus() && audio.activeFocusCount == 1, "re-play did not re-acquire focus");
-        audio.dispatchFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
-        check(VideoPlayer.STATE_PAUSED.equals(player.state()) && !vv.playing && !player.hasAudioFocus()
-                && audio.activeFocusCount == 0, "audio focus loss did not pause and abandon");
+        // External audio focus loss pauses and abandons focus for ALL three loss constants.
+        for (int focusLoss : new int[]{
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+        }) {
+            player.play();
+            check(VideoPlayer.STATE_PLAYING.equals(player.state()) && vv.playing
+                    && player.hasAudioFocus() && audio.activeFocusCount == 1,
+                    "re-play before audio focus loss " + focusLoss + " did not re-acquire focus");
+            audio.dispatchFocusChange(focusLoss);
+            check(VideoPlayer.STATE_PAUSED.equals(player.state()) && !vv.playing && !player.hasAudioFocus()
+                    && audio.activeFocusCount == 0,
+                    "audio focus loss " + focusLoss + " did not pause and abandon");
+        }
 
         // Resume play, then Activity suspend (onPause / onStop / screen navigation) abandons focus.
         player.play();
