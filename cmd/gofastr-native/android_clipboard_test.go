@@ -22,14 +22,22 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			`if(current!=frame)clipboardGeneration++`,
 			`apply(f,response,settled,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null)`,
 			`apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null,ScreenOrientation.INELIGIBLE,false)`,
-			`settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled())`,
+			`ClipboardAccess.requiresOwner(service)`,
+			`settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled(service))`,
 			`services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,lease == null ? ScreenOrientation.INELIGIBLE : lease,result ->`,
 			`mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result)`,
+			`if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));`,
 		},
 		"Services.java": {
-			`clipboard=new ClipboardAccess(host)`,
+			`clipboard=new ClipboardAccess(host,host.workers,host.main::post)`,
 			`return clipboard.operations()`,
-			`finish(clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner))`,
+			`clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner,taskCallback(this::finish))`,
+			`clipboard.dispose()`,
+		},
+		"TransferProvider.java": {
+			`if(type==null && "png".equals(lower))return "image/png";`,
+			`public String[] getStreamTypes(Uri uri,String mimeTypeFilter)`,
+			`if(!mode.equals("r") && "clipboard.png".equals(file.getName()))throw new FileNotFoundException();`,
 		},
 	} {
 		source, err := renderandroid.Sources.ReadFile(file)
@@ -48,9 +56,10 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			}
 		}
 	}
+	wantOps := []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage}
 	for _, profile := range inspectProfiles() {
-		if profile.Name == "android" && !slices.Equal(profile.Operations[string(nativeui.CapabilityClipboard)], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) {
-			t.Fatal("the Android inspect profile must advertise text read and write")
+		if profile.Name == "android" && !slices.Equal(profile.Operations[string(nativeui.CapabilityClipboard)], wantOps) {
+			t.Fatalf("the Android inspect profile clipboard operations = %v, want %v", profile.Operations[string(nativeui.CapabilityClipboard)], wantOps)
 		}
 	}
 }
@@ -64,16 +73,25 @@ func TestAndroidClipboardOnJVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bounded, err := renderandroid.Sources.ReadFile("Bounded.java")
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixture, err := os.ReadFile("testdata/AndroidClipboardFixture.java")
 	if err != nil {
 		t.Fatal(err)
 	}
-	imports := androidJavaSection(t, string(access), "import java.nio.CharBuffer;", "/**")
+	imports := androidJavaSection(t, string(access), "import java.io.ByteArrayOutputStream;", "/**")
 	_, class, found := strings.Cut(string(access), "final class ClipboardAccess")
 	if !found {
 		t.Fatal("clipboard adapter missing")
 	}
+	_, boundedClass, found := strings.Cut(string(bounded), "public final class Bounded")
+	if !found {
+		t.Fatal("bounded reader missing")
+	}
 	owner := androidJavaSection(t, string(activity), "    private boolean clipboardWindowFocused(", "    private void mutate(")
-	source := strings.Replace(string(fixture), "    // Production clipboard adapter and ownership checks", "    static final class ClipboardAccess"+class+owner, 1)
+	injected := "    static final class Bounded" + boundedClass + "\n    static final class ClipboardAccess" + class + owner
+	source := strings.Replace(string(fixture), "    // Production clipboard adapter and ownership checks", injected, 1)
 	runAndroidJavaFixture(t, "AndroidClipboardFixture", imports+source)
 }

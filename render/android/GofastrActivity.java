@@ -451,6 +451,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitStatusBar(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -844,11 +845,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             ack(f,id,"announcement/v1","cancelled");
         }
         JSONObject service = response.optJSONObject("service");
-        boolean clipboardRead = ClipboardAccess.isRead(service);
-        // Settle an admitted read even if its window was hidden while Go ran.
+        boolean clipboardOwned = ClipboardAccess.requiresOwner(service);
+        // Settle an admitted clipboard read or image write even if its window was hidden while Go ran.
         // A later resume cannot grant focus to that old action.
-        if (clipboardRead && (clipboardOwner == null || !clipboardOwner.getAsBoolean())) {
-            settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled());
+        if (clipboardOwned && (clipboardOwner == null || !clipboardOwner.getAsBoolean())) {
+            settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled(service));
             return;
         }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}

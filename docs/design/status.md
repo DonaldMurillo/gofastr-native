@@ -2723,15 +2723,22 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 
-Native Android advertises clipboard text reads and writes separately. Gallery's
+Native Android advertises clipboard text and PNG image operations (`read`,
+`write`, `read-image` and `write-image`) under `clipboard/v1`. Gallery's
 **Device → Clipboard** offers **Read clipboard** on supported renderers.
-The Android host accepts one bounded plain-text item after an explicit action
-on the current, resumed and focused screen. Controlled JVM tests cover
-discovery, focus loss, unsupported content, UTF-8 bounds and write/clear
-compatibility. Go tests cover admission and settlement with an edited draft.
-The renderer compiled against the Android SDK and generated Go bindings. The
-Android 14 emulator exited before boot on two attempts. Android service smoke,
-physical-device clipboard behavior, TalkBack and hardware IME are NOT RUN.
+The Android host accepts one bounded plain-text item or one bounded `content://`
+image item (PNG directly or static JPEG/WebP transcoded to PNG, up to 1 MiB and
+2048 pixels per side) after an explicit action on the current, resumed and
+focused screen. Image writes validate PNG bytes and stage a single read-only
+`TransferProvider` `content://` URI, deleting and revoking the prior file on
+overwrite, text write/clear or disposal. Controlled JVM tests cover discovery,
+focus loss before and during async worker execution, `TransferProvider` staging
+and cleanup, PNG/JPEG/WebP handling, animated/corrupt/oversized rejection,
+UTF-8 bounds and write/clear compatibility. Go tests cover `android` admission,
+unadvertised rejection, trace/replay stripping and settlement with an edited
+draft. The renderer compiled against the Android SDK and generated Go bindings.
+Android emulator runs, service smoke, cross-app paste on physical Android
+hardware, TalkBack and hardware IME are **NOT RUN**.
 See [Android clipboard access](../android.md#clipboard).
 
 Notes opens the system calendar event editor on Android and in iOS builds
