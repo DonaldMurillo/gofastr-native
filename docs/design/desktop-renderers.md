@@ -95,6 +95,11 @@ selected item beside the list rather than pushed over it.
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
 
+Same-list refreshes preserve selection and keyboard focus by stable row ID
+when another row's detail is open. AppKit's Move Up and Move Down menu items
+apply only to the list instance and adjacent row shown when the menu opened.
+Reopen the menu after a refresh changes the instance or the move.
+
 The generated AppKit host advertises `files/v1` for bounded picks and
 exports up to 1 MiB and `stream` for single-file imports and exports.
 The user opens the panel through a Go-defined action. The renderer uses

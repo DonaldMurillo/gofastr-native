@@ -1475,15 +1475,19 @@ AppKit advertises `sectioned-list/v1` and `list-reorder/v1`. Sectioned lists
 render non-selectable `NSTableView` group headers in declared order, omit empty
 sections, display the list's empty message when every section is empty, and
 keep row selection and keyboard focus on the same stable row ID across section
-reorders and cross-section moves while pruning removed or disabled IDs.
+reorders and cross-section moves while pruning removed or disabled IDs. A
+same-list refresh keeps this selection when another row's detail is open.
 Reorderable lists show accessible Move Up and Move Down row buttons (with
 VoiceOver labels naming the row and direction), matching context-menu items,
 and Option+Up / Option+Down keyboard shortcuts. Moves disable at boundaries and
 beside disabled rows, respect busy and modal/sheet guards, submit `row` with
 `moveBefore` or `moveAfter`, and return focus to the moved row after refresh.
+Context-menu moves expire when the list instance or the displayed move changes.
 Compiled AppKit tests cover real Go-marshaled Gallery sectioned and reorderable
-list screens and round-trip reorder payloads through the Go Gallery handler;
-interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
+list screens and round-trip reorder payloads through the Go Gallery handler.
+They also exercise a mounted list with another row's detail open and activate
+menu items retained through changes to adjacent rows and the list instance.
+Interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
 checks are **NOT RUN**.
 
 An attachment card or linked thumbnail opens its registered Go screen
