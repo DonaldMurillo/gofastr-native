@@ -31,7 +31,7 @@ package desktop
 // (checkboxes and switches), Value (text fields and read-only choices),
 // RangeValue (sliders), Selection (tab groups and tables), and SelectionItem
 // (tabs and visible rows).
-// UI Automation sees the table's visible rows.
+// UI Automation sees bounded screen tables and the visible rows of workspace tables.
 
 import (
 	"fmt"
@@ -661,6 +661,9 @@ func (p *accProvider) Publish(snap accSnapshot) {
 			if e.Role == accStatusRole && old.Name != e.Name {
 				changes = append(changes, change{obj, "live", old, *e})
 			}
+			if e.Role == accButtonRole && old.Name != e.Name {
+				changes = append(changes, change{obj, "name", old, *e})
+			}
 			if old.Value != e.Value {
 				changes = append(changes, change{obj, "value", old, *e})
 			}
@@ -715,6 +718,12 @@ func (p *accProvider) Publish(snap accSnapshot) {
 				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
 		case "live":
 			accUiaRaiseEvent.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accEventLiveChanged)
+		case "name":
+			oldV, newV := accVarBSTR(c.old.Name), accVarBSTR(c.ne.Name)
+			accUiaRaiseProp.Call(uintptr(unsafe.Pointer(&c.obj.simple)), accPropName,
+				uintptr(unsafe.Pointer(&oldV)), uintptr(unsafe.Pointer(&newV)))
+			accBSTRFree(uintptr(oldV.Val))
+			accBSTRFree(uintptr(newV.Val))
 		case "value":
 			c.obj.raiseValueChanged(c.old, c.ne)
 		case "progress":

@@ -31,6 +31,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/device/securestore"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharein"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
@@ -56,6 +57,7 @@ type ServiceRequest struct {
 	Print          *PrintRequest           `json:"print,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
+	AppSettings    *settings.Request       `json:"appSettings,omitempty"`
 	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
@@ -90,6 +92,7 @@ type ServiceResult struct {
 	Status         EffectStatus           `json:"status"`
 	Message        string                 `json:"message,omitempty"`
 	Permission     string                 `json:"permission,omitempty"`
+	AppSettings    *settings.Result       `json:"appSettings,omitempty"`
 	Identifier     string                 `json:"identifier,omitempty"`
 	File           *files.Document        `json:"file,omitempty"`
 	DurationMillis int                    `json:"durationMillis,omitempty"`
@@ -123,7 +126,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -173,6 +176,8 @@ func (request ServiceRequest) Validate() error {
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
 		return request.OpenURL.Validate()
+	case request.AppSettings != nil:
+		return request.AppSettings.Validate()
 	case request.KeepAwake != nil:
 		return nil
 	case request.IncomingShare != nil:
@@ -254,6 +259,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityClipboard
 	case request.OpenURL != nil:
 		return CapabilityOpenURL
+	case request.AppSettings != nil:
+		return CapabilityAppSettings
 	case request.KeepAwake != nil:
 		return CapabilityKeepAwake
 	case request.IncomingShare != nil:
@@ -304,6 +311,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	clipboardRead := request.Clipboard != nil && request.Clipboard.IsRead()
 	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only a completed clipboard read may return content")
+	}
+	if outcome.AppSettings != nil && (request.AppSettings == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected app settings handoff")
+	}
+	if request.AppSettings != nil && outcome.Permission != "" {
+		return errors.New("nativeui: opening app settings cannot report a permission state")
 	}
 	if outcome.Transcript != "" && (request.Speech == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only successful speech recognition may return a transcript")
@@ -366,6 +379,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	switch outcome.Status {
 	case EffectCompleted:
+		if request.AppSettings != nil && (outcome.AppSettings == nil || !outcome.AppSettings.HandedOff) {
+			return errors.New("nativeui: a completed app settings request requires handoff confirmation")
+		}
 		if clipboardRead {
 			if outcome.Clipboard == nil {
 				return errors.New("nativeui: a completed clipboard read requires content")
