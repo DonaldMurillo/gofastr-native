@@ -260,15 +260,32 @@ test('secure text field masks by default, toggles accessibly, remasks on hide/le
   assert.equal(fixture.toggle.getAttribute('aria-label'), 'Show Sample text');
   assert.equal(fixture.status.textContent, 'Sample received.');
 
-  // Unknown outcome also clears and re-masks secure input.
   fixture.toggle.click();
   fixture.secure.value = 'still secret';
   fixture.document.dispatchEvent({ type: 'input', target: fixture.secure });
   assert.equal(fixture.secure.getAttribute('type'), 'text');
-  for (const lostReplies of [false, true]) {
+  fixture.depart();
+  assert.equal(fixture.secure.value, '');
+  assert.equal(fixture.secure.getAttribute('type'), 'password');
+});
+
+test('an unconfirmed action clears and re-masks a revealed secure field', async t => {
+  const outcomes = [
+    { name: 'explicit unknown', completeReads: 0 },
+    { name: 'both replies lost', completeReads: 1 },
+    { name: 'stale completion reads exhausted', completeReads: 2, completion: { error: { code: 'stale', message: 'Read current revision.' } } },
+    { name: 'no completion record', completeReads: 1, completion: { error: { code: 'pending', message: 'No completed action is available for this request.' } } },
+  ];
+  for (const { name, completeReads, completion } of outcomes) await t.test(name, async () => {
     const unknownFixture = await connected(async command => {
-      if (lostReplies && ['action', 'complete'].includes(command.kind)) throw new Error('Connection lost.');
-      if (command.kind === 'action') return { error: { code: 'unknown', message: 'The save outcome is unknown.' }, editor: { unknown: true } };
+      if (command.kind === 'action') {
+        if (completeReads) throw new Error('Action reply lost.');
+        return { error: { code: 'unknown', message: 'The save outcome is unknown.' }, editor: { unknown: true } };
+      }
+      if (command.kind === 'complete') {
+        if (completion) return completion;
+        throw new Error('Completion reply lost.');
+      }
       return {};
     }, {
       config: { routes: [{ path: '/items', actions: ['submit'] }] },
@@ -293,18 +310,16 @@ test('secure text field masks by default, toggles accessibly, remasks on hide/le
     unknownFixture.t.click();
     unknownFixture.s.value = 'transient secret';
     unknownFixture.document.dispatchEvent({ type: 'input', target: unknownFixture.s });
+    assert.equal(unknownFixture.s.getAttribute('type'), 'text');
     unknownFixture.document.dispatchEvent({ type: 'submit', target: unknownFixture.form, submitter: unknownFixture.opener });
     await flush();
+    assert.equal(unknownFixture.commands.find(command => command.kind === 'action')?.values.sample, 'transient secret');
+    assert.equal(unknownFixture.commands.filter(command => command.kind === 'complete').length, completeReads);
     assert.equal(unknownFixture.s.value, '');
     assert.equal(unknownFixture.s.getAttribute('type'), 'password');
     assert.equal(unknownFixture.t.getAttribute('aria-pressed'), 'false');
     unknownFixture.depart();
-  }
-
-  // Retiring / navigating away clears and re-masks the secure field.
-  fixture.depart();
-  assert.equal(fixture.secure.value, '');
-  assert.equal(fixture.secure.getAttribute('type'), 'password');
+  });
 });
 
 test('slider maps min/max/step, clamps and snaps, updates output and form map, and gates disabled/busy states', async () => {
@@ -556,7 +571,7 @@ test('rich text renders literal text nodes and coalesced bold runs safely, skips
   live.depart();
 });
 
-test('full snapshots hide omitted progress and rich text, and a new content kind navigates before binding', async () => {
+test('full snapshots hide omitted progress and a change from rich text navigates before binding', async () => {
   const progress = { label: 'Copying', value: 1, max: 2 };
   const richText = [{ text: 'Starting' }];
   let step = 0;
@@ -564,13 +579,13 @@ test('full snapshots hide omitted progress and rich text, and a new content kind
     if (command.kind === 'action') { step++; return { response: {} }; }
     if (command.kind === 'complete') return { response: {} };
     if (command.kind === 'open') {
-      const screen = step === 1 ? { richText } : step === 2 ? { progress } : { form: { fields: [] } };
-      return { instance: 'fresh-' + step, screen: { route: '/items', ...screen } };
+      const screen = step === 1 ? { richText } : { progress };
+      return { instance: 'fresh-' + step, screen: { route: '/items', title: 'Copy files', ...screen } };
     }
     return {};
   }, {
     config: { routes: [{ path: '/items', actions: ['advance'] }], progress, richText },
-    openScreen: { route: '/items', progress, richText },
+    openScreen: { route: '/items', title: 'Copy files', progress, richText },
     beforeRuntime(f) { f.form.replaceChildren(); f.opener.value = 'advance'; },
   });
   const click = async () => {
@@ -583,23 +598,24 @@ test('full snapshots hide omitted progress and rich text, and a new content kind
   assert.equal(progressSection.hidden, true);
   assert.equal(richSection.hidden, false);
   await click();
-  assert.equal(progressSection.hidden, false);
-  assert.equal(richSection.hidden, true);
-  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-2');
-  await click();
-  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-2');
+  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-1');
   assert.equal(fixture.navigations.at(-1)?.[0], '/items');
-  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-3'));
+  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-2'));
   fixture.depart();
 });
 
-test('new progress appears on an open editor without replacing its controls', async () => {
+test('progress can appear and disappear on an open editor without replacing its controls', async () => {
+  let reads = 0;
   const fixture = await connected(async command => {
     if (command.kind === 'action' || command.kind === 'complete') return { response: {} };
-    if (command.kind === 'render-media') return { screen: { progress: { label: 'Copying', value: 1, max: 2 } } };
+    if (command.kind === 'render-media') {
+      const screen = { route: '/items', title: '' };
+      if (++reads === 1) screen.progress = { label: 'Copying', value: 1, max: 2 };
+      return { screen };
+    }
     return {};
   }, {
-    openScreen: { form: { fields: [] } },
+    openScreen: { route: '/items', title: 'Copy files', form: { fields: [{ key: 'title', kind: 'text', label: 'Title', value: 'Saved title' }] } },
     config: { routes: [{ path: '/items', actions: ['advance'] }] },
     beforeRuntime(f) { f.opener.value = 'advance'; },
   });
@@ -607,9 +623,10 @@ test('new progress appears on an open editor without replacing its controls', as
   field.value = 'Unsaved draft';
   const instance = fixture.root.dataset.gfwInstance;
   assert.equal(fixture.root.querySelector('[data-gfw-progress]'), null);
-  fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
-  await flush();
+  await fixture.launch();
   assert.equal(fixture.root.querySelector('[data-gfw-progress-status]').textContent, '1 of 2 (50%)');
+  await fixture.launch();
+  assert.equal(fixture.root.querySelector('[data-gfw-progress]').hidden, true);
   assert.equal(fixture.form.querySelector('[data-gfw-field]'), field);
   assert.equal(field.value, 'Unsaved draft');
   assert.equal(fixture.root.dataset.gfwInstance, instance);

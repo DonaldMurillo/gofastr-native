@@ -316,9 +316,11 @@
   const screenContentKind = screen => {
     if (screen?.form) return 'editor';
     if (screen?.list) return 'list';
+    if (screen?.table) return 'table';
     if (screen?.filePreview) return 'file-preview';
     if (screen?.text) return 'text';
-    return 'read-only';
+    if (screen?.richText?.length) return 'rich-text';
+    if (screen?.progress || screen?.components?.length) return 'read-only';
   };
 
   const start = async (root, state) => {
@@ -337,8 +339,8 @@
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
     if (reply.screen) {
-      showProgress(root, state, reply.screen.progress || null);
-      showRichText(root, state, reply.screen.richText || null);
+      showProgress(root, state, reply.screen.progress);
+      showRichText(root, state, reply.screen.richText);
     }
     state.contentKind = screenContentKind(reply.screen);
     state.hasEditor = !!reply.screen?.form;
@@ -489,8 +491,8 @@
           showImages(root, state, screen.images || []);
           showAttachments(root, state, screen.attachments || []);
           showComponents(root, state, screen.components || []);
-          showProgress(root, state, screen.progress || null);
-          showRichText(root, state, screen.richText || null);
+          showProgress(root, state, screen.progress);
+          showRichText(root, state, screen.richText);
           root.dataset.gfwConfig = JSON.stringify(state.config);
           state.source = root.dataset.gfwConfig;
           if (options.route) {
@@ -592,8 +594,8 @@
   const showRichText = (root, state, spans) => {
     let container = Array.from(root.querySelectorAll('[data-gfw-rich-text]')).find(item => !item.closest('[data-gfw-component]'));
     if (!Array.isArray(spans) || !spans.length) {
-      if (container && spans !== undefined) container.hidden = true;
-      if (spans === null) delete state.config.richText;
+      if (container) container.hidden = true;
+      delete state.config.richText;
       return;
     }
     if (!container) {
@@ -615,8 +617,9 @@
     const discard = () => {
       if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
     };
-    if (!current(state) || !root.isConnected || reply.error || !reply.screen) { discard(); return; }
-    if (screenContentKind(reply.screen) !== state.contentKind) {
+    const kind = screenContentKind(reply.screen);
+    if (!current(state) || !root.isConnected || reply.error || !kind) { discard(); return; }
+    if (kind !== state.contentKind) {
       discard();
       navigate(root, state, state.config.route, { replace: true, force: true });
       return;
@@ -625,8 +628,8 @@
     state.instance = reply.instance;
     root.dataset.gfwInstance = reply.instance;
     state.revision = reply.revision || 0;
-    showProgress(root, state, reply.screen.progress || null);
-    showRichText(root, state, reply.screen.richText || null);
+    showProgress(root, state, reply.screen.progress);
+    showRichText(root, state, reply.screen.richText);
     showImages(root, state, reply.screen.images || []);
     showAttachments(root, state, reply.screen.attachments || []);
     showComponents(root, state, reply.screen.components || []);
@@ -1362,7 +1365,10 @@
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const reply = await command(root, state, 'complete', { requestId });
-        if (!root.isConnected || !current(state) || !(reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error))) return reply;
+        if (!root.isConnected || !current(state)) return reply;
+        if (reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error)) continue;
+        if (!reply.response) markUncertain(root, state);
+        return reply;
       }
       throw new Error('The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.');
     } catch (error) {
@@ -1380,8 +1386,9 @@
     } catch (_) {
       submitted = await readCompletion(root, state, requestId);
     }
+    if (submitted.error?.code === 'unknown' || submitted.editor?.unknown) markUncertain(root, state);
     if (submitted.error && !submitted.response) return { ...submitted, writeRejected: writeReply };
-    if (kind === 'action' && (!submitted.error || submitted.error.code === 'unknown')) components.remaskSecureFields(root, true);
+    if (kind === 'action' && !submitted.error) components.remaskSecureFields(root, true);
     return readCompletion(root, state, requestId);
   };
 
@@ -1585,10 +1592,10 @@
         try {
           const refreshed = await command(root, state, 'render-media');
           if (current(state) && root.isConnected && !refreshed.error && refreshed.screen) {
-            showProgress(root, state, refreshed.screen.progress || null);
+            showProgress(root, state, refreshed.screen.progress);
           }
         } catch (_) {}
-      } else if (!state.hasEditor && (state.config.progress || state.config.richText)) {
+      } else if (state.contentKind) {
         try { await refreshScreenInPlace(root, state); } catch (_) {}
       }
     }
