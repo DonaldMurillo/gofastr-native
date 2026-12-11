@@ -44,6 +44,7 @@ const (
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
 	CapabilityOpenURL         Capability = "open-url/v1"
+	CapabilitySystemHandoff   Capability = "system-handoff/v1"
 	CapabilityAppSettings     Capability = "app-settings/v1"
 	CapabilityKeepAwake       Capability = "keep-awake/v1"
 	CapabilityAudio           Capability = "audio/v1"
@@ -178,6 +179,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: multi-file import requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -248,7 +253,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }
 
