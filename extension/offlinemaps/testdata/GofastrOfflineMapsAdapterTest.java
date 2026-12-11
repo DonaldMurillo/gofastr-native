@@ -7,8 +7,10 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import java.io.File;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -36,15 +38,32 @@ public final class GofastrOfflineMapsAdapterTest {
         if (args.length < 1) {
             throw new IllegalArgumentException("Expected temp root directory argument");
         }
+        if ("--clear-symlinks".equals(args[0])) {
+            testClearSymlinks(new File(args[1]));
+            return;
+        }
         File base = new File(args[0]);
+        testStaleLifecycleCallbacks(new File(base, "stale-lifecycle"));
         testCapabilitiesAndInvalidRequests(new File(base, "caps"));
         testBoundsKeyValidation(new File(base, "bounds"));
+        testExecutorExceptionUsesFixedMessage(new File(base, "executor"));
         testAndroidNetworkPolicyMeteredAndOffline(new File(base, "network"));
         testSingleSettleSink(new File(base, "sink"));
         testLifecyclePauseStopDestroyFiltering(new File(base, "lifecycle"));
         testProcessWidePolicySharing(new File(base, "shared-policy"));
         testResumedActivityGate(new File(base, "resumed-gate"));
         System.out.println("GofastrOfflineMapsAdapterTest PASS");
+    }
+
+    private static void testClearSymlinks(File filesDir) throws Exception {
+        TestEnv env = new TestEnv(filesDir, true, false);
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
+        JSONObject clearRequest = new JSONObject().put("operation", "clear");
+        JSONObject out = performSync(adapter, env.host, clearRequest);
+        assertEq("completed", out.optString("status", ""), "clear with symlinks succeeds");
+        assertEq(2, out.optJSONObject("result").getInt("sweptTempCount"), "clear sweeps both links");
+        JSONObject again = performSync(adapter, env.host, clearRequest);
+        assertEq(0, again.optJSONObject("result").getInt("sweptTempCount"), "second clear has nothing to sweep");
     }
 
     private static void testCapabilitiesAndInvalidRequests(File root) throws Exception {
@@ -92,6 +111,32 @@ public final class GofastrOfflineMapsAdapterTest {
             JSONObject out = performSync(adapter, env.host, req);
             assertEq("failed", out.optString("status", ""), "missing " + key + " rejected");
         }
+
+        JSONObject malformedBounds = validDownloadJson();
+        malformedBounds.optJSONObject("bounds").put("south", "/data/private/location");
+        JSONObject malformed = performSync(adapter, env.host, malformedBounds);
+        assertEq("failed", malformed.optString("status", ""), "malformed bounds rejected");
+        assertEq("Invalid offline maps request.", malformed.optString("message", ""),
+                "bounds type error uses fixed message");
+    }
+
+    private static void testExecutorExceptionUsesFixedMessage(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        AtomicInteger attempts = new AtomicInteger();
+        TestEnv env = new TestEnv(root, true, false, work -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalArgumentException("/data/private/worker");
+            }
+            work.run();
+        });
+        env.resume();
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
+        JSONObject failed = performSync(adapter, env.host, validDownloadJson());
+        assertEq("failed", failed.optString("status", ""), "executor exception fails download");
+        assertEq("Could not start offline map operation.", failed.optString("message", ""),
+                "executor exception uses fixed message");
+        assertEq("completed", performSync(adapter, env.host, validDownloadJson()).optString("status", ""),
+                "executor exception releases policy slot");
     }
 
     private static void testAndroidNetworkPolicyMeteredAndOffline(File root) throws Exception {
@@ -273,6 +318,47 @@ public final class GofastrOfflineMapsAdapterTest {
         }
     }
 
+    private static void testStaleLifecycleCallbacks(File root) throws Exception {
+        for (String event : new String[] { "pause", "stop", "destroy" }) {
+            GofastrOfflineMaps.resetForTests();
+            File filesDir = new File(root, event);
+            Queue<Runnable> firstPosts = new ArrayDeque<>();
+            Queue<Runnable> secondWork = new ArrayDeque<>();
+            TestEnv first = new TestEnv(filesDir, true, false, Runnable::run, firstPosts::add);
+            Activity secondActivity = new Activity(first.app, filesDir, first.connectivity);
+            ExtensionHost second = new ExtensionHost() {
+                @Override public Activity activity() { return secondActivity; }
+                @Override public void execute(Runnable work) { secondWork.add(work); }
+                @Override public void post(Runnable work) { work.run(); }
+            };
+            first.resume();
+            first.app.dispatchResumed(secondActivity);
+
+            GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
+            AtomicReference<JSONObject> firstOut = new AtomicReference<>();
+            AtomicReference<JSONObject> secondOut = new AtomicReference<>();
+            adapter.perform(first.host, validDownloadJson(), firstOut::set);
+            assertEq(2, firstPosts.size(), event + ": removal and delivery still queued for first activity");
+            adapter.perform(second, validDownloadJson(), secondOut::set);
+            assertEq(1, secondWork.size(), event + ": second activity acquired the shared policy slot");
+
+            if ("pause".equals(event)) {
+                first.app.dispatchPaused(first.activity);
+            } else if ("stop".equals(event)) {
+                first.app.dispatchStopped(first.activity);
+            } else {
+                first.app.dispatchDestroyed(first.activity);
+            }
+            assertEq(null, secondOut.get(), event + ": stale callback must not cancel the second download");
+            secondWork.remove().run();
+            assertEq("completed", secondOut.get().optString("status", ""), event + ": second download completes");
+            while (!firstPosts.isEmpty()) {
+                firstPosts.remove().run();
+            }
+            assertEq("completed", firstOut.get().optString("status", ""), event + ": first download completes");
+        }
+    }
+
     private static void testResumedActivityGate(File root) throws Exception {
         GofastrOfflineMaps.resetForTests();
         AtomicInteger fetches = new AtomicInteger(0);
@@ -361,6 +447,10 @@ public final class GofastrOfflineMapsAdapterTest {
         }
 
         TestEnv(File filesDir, boolean connected, boolean metered, Executor executor) {
+            this(filesDir, connected, metered, executor, Runnable::run);
+        }
+
+        TestEnv(File filesDir, boolean connected, boolean metered, Executor executor, Executor poster) {
             NetworkCapabilities caps = new NetworkCapabilities();
             caps.setCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET, connected);
             caps.setCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED, !metered);
@@ -369,7 +459,7 @@ public final class GofastrOfflineMapsAdapterTest {
             this.host = new ExtensionHost() {
                 @Override public Activity activity() { return activity; }
                 @Override public void execute(Runnable work) { executor.execute(work); }
-                @Override public void post(Runnable work) { work.run(); }
+                @Override public void post(Runnable work) { poster.execute(work); }
             };
         }
 

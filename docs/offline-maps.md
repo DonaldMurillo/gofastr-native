@@ -117,10 +117,11 @@ pause, activity stop, or activity destruction settles immediately as
 `cancelled`; the background worker deletes the `.tmp` staging directory when it
 next reaches a cancellation check (up to the 5 s connect / 5 s read socket
 timeouts, or longer against a slow streaming response; during that window new
-requests fail as busy). Any I/O error returns a fixed non-sensitive failure
-message without exposing local filesystem paths or tile coordinates. `clear`
-removes stored packs and sweeps any orphaned `.tmp` directories without
-following symbolic links.
+requests fail as busy). Each lifecycle callback can cancel only the operation
+that registered it. Parsing, I/O and platform failures return fixed messages
+without exposing local filesystem paths or tile coordinates. `clear` removes
+stored packs and sweeps orphaned `.tmp` entries, including dangling symbolic
+links. Cleanup leaves link targets untouched.
 
 iOS and WebView adapters are not included; renderers without a compiled adapter
 settle requests as `unsupported`.
@@ -137,19 +138,20 @@ settle requests as `unsupported`.
     covering HTTPS-only/no-redirect/200-only/declared-length/256 KiB streaming/
     cancel tile fetch checks, persistence across restart, busy refusal,
     post-last-tile cancel, commit-time `MAX_PACKS` recheck, tampered `pack.meta`
-    rejection, `safeMessage` URL filtering, OS-path-free I/O error messages,
+    rejection, fixed messages for I/O and dependency errors,
     traversal `packId` refusal, and `clear` orphan sweeping.
   - `TestAndroidGofastrOfflineMapsAdapterJVM` compiles and runs unmodified
     `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against minimal
     Android stubs covering capability/operation discovery, bounds-key checks,
     metered/offline `ConnectivityManager` gating, single-settlement sink
-    behavior, hosting-activity pause/stop/destroy filtering, process-wide
-    policy sharing across recreated factories, and the resumed-activity gate
-    for `download`.
-- Local SDK compilation (with Android SDK platform `android-36` installed;
-  **SKIPPED in CI** because CI has no Android SDK):
-  `TestAndroidOfflineMapsCompileAgainstSDK` (`javac --release 11`) and
-  `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/offlinemaps --java`.
+    behavior, operation-scoped pause/stop/destroy callbacks with delayed
+    removal, fixed messages for malformed bounds and executor rejection,
+    live and dangling symlink cleanup, process-wide policy sharing across
+    recreated factories, and the resumed-activity gate for `download`.
+- `TestAndroidOfflineMapsCompileAgainstSDK` (`javac --release 11`) and
+  `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/offlinemaps --java`
+  passed locally against SDK platform `android-36`. The package-level CI log
+  reports the Go package result and omits individual test outcomes.
 - `GOWORK=off go vet ./extension/offlinemaps/...` and
   `GOWORK=off GOOS=linux CGO_ENABLED=0 go vet ./extension/offlinemaps/...`.
 

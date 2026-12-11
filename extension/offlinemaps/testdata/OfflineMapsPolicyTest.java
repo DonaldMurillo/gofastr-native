@@ -9,6 +9,8 @@ import java.io.OutputStreamWriter;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,8 +61,24 @@ public final class OfflineMapsPolicyTest {
         testCommitTimeMaxPacksRecheck(new File(base, "commit-maxpacks"));
         testReadMetadataIntegrity(new File(base, "metadata-integrity"));
         testSafeMessageAndPathSanitization(new File(base, "sanitize"));
+        testDependencyExceptionUsesFixedMessage(new File(base, "dependency-failure"));
         testInvalidPackIdTraversalRefused(new File(base, "traversal"));
         System.out.println("OfflineMapsPolicyTest PASS");
+    }
+
+    private static OfflineMapsPolicy newPolicy(File root, OfflineMapsPolicy.TileFetcher fetcher,
+            OfflineMapsPolicy.NetworkPolicy network) {
+        return new OfflineMapsPolicy(root, fetcher, network, OfflineMapsPolicyTest::isDirectoryWithoutFollowingLinks);
+    }
+
+    private static OfflineMapsPolicy newPolicy(File root, OfflineMapsPolicy.TileFetcher fetcher,
+            OfflineMapsPolicy.NetworkPolicy network, OfflineMapsPolicy.Clock clock, OfflineMapsPolicy.IdGenerator ids) {
+        return new OfflineMapsPolicy(root, fetcher, network, OfflineMapsPolicyTest::isDirectoryWithoutFollowingLinks,
+                clock, ids);
+    }
+
+    private static boolean isDirectoryWithoutFollowingLinks(File file) {
+        return Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS);
     }
 
     private static void verifyGoTileCountAgreement(String[] vectors) {
@@ -115,7 +133,7 @@ public final class OfflineMapsPolicyTest {
             return idx == 1 ? PNG_TILE : (idx == 2 ? JPEG_TILE : WEBP_TILE);
         };
         OfflineMapsPolicy.NetworkPolicy unmetered = fixedNetwork(true, false);
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root, fetcher, unmetered, clock::incrementAndGet, () -> sequentialId(counter.incrementAndGet()));
 
         OfflineMapsPolicy.Bounds bounds = new OfflineMapsPolicy.Bounds(37.75, -122.45, 37.80, -122.40);
@@ -138,7 +156,7 @@ public final class OfflineMapsPolicyTest {
         assertTrue(new File(packDir, "pack.meta").isFile(), "pack.meta exists");
 
         // Simulated restart with a brand new OfflineMapsPolicy on the same root directory.
-        OfflineMapsPolicy restarted = new OfflineMapsPolicy(
+        OfflineMapsPolicy restarted = newPolicy(
                 root, (url, max, cancelled) -> { throw new AssertionError("no network on list/status/delete"); }, unmetered);
 
         OfflineMapsPolicy.Outcome listed = runSingle(sink -> restarted.performList("screen-2", DIRECT, sink));
@@ -172,7 +190,7 @@ public final class OfflineMapsPolicyTest {
         OfflineMapsPolicy.NetworkPolicy unmetered = fixedNetwork(true, false);
 
         // 1. HTML error page instead of raster tile image.
-        OfflineMapsPolicy htmlPolicy = new OfflineMapsPolicy(
+        OfflineMapsPolicy htmlPolicy = newPolicy(
                 root,
                 (url, max, cancelled) -> "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>".getBytes(StandardCharsets.UTF_8),
                 unmetered);
@@ -186,7 +204,7 @@ public final class OfflineMapsPolicyTest {
         // 2. Oversized single tile (> 256 KiB).
         byte[] oversizedTile = new byte[OfflineMapsPolicy.MAX_TILE_BYTES + 1];
         System.arraycopy(PNG_TILE, 0, oversizedTile, 0, PNG_TILE.length);
-        OfflineMapsPolicy bigTilePolicy = new OfflineMapsPolicy(root, (url, max, cancelled) -> oversizedTile, unmetered);
+        OfflineMapsPolicy bigTilePolicy = newPolicy(root, (url, max, cancelled) -> oversizedTile, unmetered);
         OfflineMapsPolicy.Outcome bigTileOut = runSingle(sink -> bigTilePolicy.performDownload(req, "o", DIRECT, sink));
         assertEq("failed", bigTileOut.status, "oversized tile rejected");
         assertEq(0, countTmpEntries(root), "oversized tile cleans tmp dir");
@@ -194,7 +212,7 @@ public final class OfflineMapsPolicyTest {
         // 3. Oversized pack (> req.maxBytes).
         OfflineMapsPolicy.DownloadRequest tinyBudget = new OfflineMapsPolicy.DownloadRequest(
                 "Tiny Budget", VALID_URL, "© Example", bounds, 0, 1, PNG_TILE.length * 2L, false);
-        OfflineMapsPolicy budgetPolicy = new OfflineMapsPolicy(root, (url, max, cancelled) -> PNG_TILE, unmetered);
+        OfflineMapsPolicy budgetPolicy = newPolicy(root, (url, max, cancelled) -> PNG_TILE, unmetered);
         OfflineMapsPolicy.Outcome budgetOut = runSingle(sink -> budgetPolicy.performDownload(tinyBudget, "o", DIRECT, sink));
         assertEq("failed", budgetOut.status, "pack over maxBytes rejected");
         assertEq(0, countTmpEntries(root), "over-budget cleans tmp dir");
@@ -202,7 +220,7 @@ public final class OfflineMapsPolicyTest {
 
         // 4. > 512 tiles refused BEFORE any network fetch.
         AtomicInteger fetches = new AtomicInteger(0);
-        OfflineMapsPolicy hugePolicy = new OfflineMapsPolicy(
+        OfflineMapsPolicy hugePolicy = newPolicy(
                 root,
                 (url, max, cancelled) -> {
                     fetches.incrementAndGet();
@@ -227,7 +245,7 @@ public final class OfflineMapsPolicyTest {
             @Override public boolean isConnected() { return connected.get(); }
             @Override public boolean isMetered() { return metered.get(); }
         };
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root,
                 (url, max, cancelled) -> {
                     fetches.incrementAndGet();
@@ -287,22 +305,22 @@ public final class OfflineMapsPolicyTest {
             AtomicReference<OfflineMapsPolicy.Outcome> outcomeRef = new AtomicReference<>();
             Object owner = new Object();
 
-            OfflineMapsPolicy policy = new OfflineMapsPolicy(
+            OfflineMapsPolicy policy = newPolicy(
                     modeRoot,
                     (url, max, cancelled) -> {
                         int n = tileCalls.incrementAndGet();
                         if (n == 2) {
                             switch (mode) {
                                 case "cancel":
-                                    ref.get().cancel();
+                                    ref.get().cancel(owner, "Cancelled.");
                                     break;
                                 case "pause":
-                                    ref.get().pause();
+                                    ref.get().cancel(owner, "Paused.");
                                     break;
                                 case "ownerLost":
                                     // Unrelated owner must NOT cancel.
-                                    assertTrue(!ref.get().ownerLost(new Object()), "unrelated owner should not cancel");
-                                    assertTrue(ref.get().ownerLost(owner), "matching owner should cancel");
+                                    assertTrue(!ref.get().cancel(new Object(), "Cancelled."), "unrelated owner should not cancel");
+                                    assertTrue(ref.get().cancel(owner, "Cancelled."), "matching owner should cancel");
                                     break;
                                 case "dispose":
                                     ref.get().dispose();
@@ -333,7 +351,7 @@ public final class OfflineMapsPolicyTest {
 
     private static void testClearSweepsPacksAndOrphanTemps(File root) throws IOException {
         AtomicInteger idSeq = new AtomicInteger(0);
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root,
                 (url, max, cancelled) -> PNG_TILE,
                 fixedNetwork(true, false),
@@ -469,7 +487,7 @@ public final class OfflineMapsPolicyTest {
         CountDownLatch firstDone = new CountDownLatch(1);
         AtomicReference<OfflineMapsPolicy.Outcome> firstOutcome = new AtomicReference<>();
 
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root,
                 (url, max, cancelled) -> {
                     inFetch.countDown();
@@ -506,13 +524,13 @@ public final class OfflineMapsPolicyTest {
 
     private static void testCancelAfterLastTilePreventsCommit(File root) {
         AtomicReference<OfflineMapsPolicy> ref = new AtomicReference<>();
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root,
                 (url, max, cancelled) -> PNG_TILE,
                 fixedNetwork(true, false),
                 () -> {
                     // Cancel after the final tile has been written, right before metadata/commit.
-                    ref.get().cancel();
+                    ref.get().cancel("o", "Cancelled.");
                     return 1_700_000_000_000L;
                 },
                 () -> sequentialId(1));
@@ -531,7 +549,7 @@ public final class OfflineMapsPolicyTest {
     private static void testCommitTimeMaxPacksRecheck(File root) throws IOException {
         AtomicInteger idSeq = new AtomicInteger(0);
         OfflineMapsPolicy.Bounds b = new OfflineMapsPolicy.Bounds(0, 0, 0, 0);
-        OfflineMapsPolicy seeder = new OfflineMapsPolicy(
+        OfflineMapsPolicy seeder = newPolicy(
                 root,
                 (url, max, cancelled) -> PNG_TILE,
                 fixedNetwork(true, false),
@@ -545,7 +563,7 @@ public final class OfflineMapsPolicyTest {
         assertEq(OfflineMapsPolicy.MAX_PACKS - 1, countPackEntries(root), "7 packs seeded");
 
         // While download #8 is fetching its tile, another pack fills slot #8 on disk.
-        OfflineMapsPolicy racing = new OfflineMapsPolicy(
+        OfflineMapsPolicy racing = newPolicy(
                 root,
                 (url, max, cancelled) -> {
                     writeSyntheticPack(root, sequentialId(99), "Concurrent Pack", "© Example",
@@ -587,7 +605,7 @@ public final class OfflineMapsPolicyTest {
         // 9. createdAtMillis <= 0
         writeSyntheticPack(root, sequentialId(10), "Zero Time", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 0L);
 
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root, (url, max, cancelled) -> { throw new AssertionError("no network"); }, fixedNetwork(true, false));
 
         OfflineMapsPolicy.Outcome listed = runSingle(sink -> policy.performList("o", DIRECT, sink));
@@ -616,7 +634,7 @@ public final class OfflineMapsPolicyTest {
 
         // Force a real tile-write IOException whose exception message contains the OS path and tile coords.
         String packId = sequentialId(55);
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 root,
                 (url, max, cancelled) -> {
                     // Create the target tile file path as a directory so FileOutputStream throws an OS-path IOException.
@@ -642,6 +660,22 @@ public final class OfflineMapsPolicyTest {
         assertEq(0, countTmpEntries(root), "IOException cleans tmp dir");
     }
 
+    private static void testDependencyExceptionUsesFixedMessage(File root) {
+        OfflineMapsPolicy policy = newPolicy(
+                root,
+                (url, max, cancelled) -> {
+                    throw new IllegalArgumentException("/data/private/tiles/0/0/0.png");
+                },
+                fixedNetwork(true, false));
+        OfflineMapsPolicy.DownloadRequest req = new OfflineMapsPolicy.DownloadRequest(
+                "Dependency Failure", VALID_URL, "Example", new OfflineMapsPolicy.Bounds(0, 0, 0, 0),
+                0, 0, 1024, false);
+        OfflineMapsPolicy.Outcome out = runSingle(sink -> policy.performDownload(req, "o", DIRECT, sink));
+        assertEq("failed", out.status, "dependency exception fails download");
+        assertEq("Offline map download failed.", out.message, "dependency exception uses fixed message");
+        assertEq(0, countTmpEntries(root), "dependency exception cleans tmp dir");
+    }
+
     private static void testInvalidPackIdTraversalRefused(File root) throws IOException {
         File nestedRoot = new File(root, "packs");
         assertTrue(nestedRoot.mkdirs(), "create nested packs root");
@@ -649,7 +683,7 @@ public final class OfflineMapsPolicyTest {
         assertTrue(sibling.mkdirs(), "create sibling escape dir");
         writeSyntheticPackDir(root, "escape", "../escape", "Secret", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 1000L);
 
-        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+        OfflineMapsPolicy policy = newPolicy(
                 nestedRoot, (url, max, cancelled) -> { throw new AssertionError("no network"); }, fixedNetwork(true, false));
 
         OfflineMapsPolicy.Outcome st = runSingle(sink -> policy.performStatus("../escape", "o", DIRECT, sink));

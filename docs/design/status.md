@@ -39,14 +39,16 @@ templates (no URL userinfo; query keys and IP/private hosts match
 (`<= 32 MiB`) byte budgets, at most 8 stored packs, PNG/JPEG/WebP magic-byte
 checks, unmetered-by-default network gating, atomic `.tmp` staging serialized
 with cancellation (staging cleanup runs when the worker next checks
-cancellation, up to socket timeouts), symlink-safe deletion, and orphan `.tmp`
-sweeping on `clear`. `GofastrOfflineMaps.java` shares one process-wide
-`OfflineMapsPolicy` per canonical app-private storage root, requires a resumed
+cancellation, up to socket timeouts), deletion without following links, and
+orphan `.tmp` sweeping on `clear`, including dangling symlinks.
+`GofastrOfflineMaps.java` shares one process-wide `OfflineMapsPolicy` per
+canonical app-private storage root, requires a resumed
 hosting activity to start `download` (adapter API 2 does not pass Go's
 explicit-action flag, so continuations or deferred replies while resumed are
-not refused at the adapter boundary), returns fixed non-sensitive messages on
-I/O errors without OS paths or tile coordinates, and uses only `ExtensionHost`
-and standard Android API 24+ APIs. See [offline maps](../offline-maps.md).
+not refused at the adapter boundary), and ties each lifecycle callback to its
+operation. Parsing, I/O and platform failures return fixed messages without
+OS paths or tile coordinates. The adapter uses `ExtensionHost` and standard
+Android API 24+ APIs. See [offline maps](../offline-maps.md).
 
 Go tests cover manifest/lint contracts (`extensiontest.Check`,
 `extensionlint.Static`), Slippy Map `TileCount` bounds, template/bounds/result
@@ -54,15 +56,17 @@ validation, all five request/result shapes, and `nativeui.NewWithExtensions`
 admission through `nativeuitest`. CI-runnable JDK fixtures run unmodified
 `OfflineMapsPolicy.java` (`TestAndroidOfflineMapsPolicyJVM`, including HTTPS/
 no-redirect/200-only/size/cancel fetch guards, busy refusal, post-last-tile
-cancel, commit-time `MAX_PACKS` recheck, metadata integrity, path-free I/O
-errors, and traversal refusal) and unmodified `GofastrOfflineMaps.java`
-(`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
+cancel, commit-time `MAX_PACKS` recheck, metadata integrity, fixed I/O and
+dependency error messages, and traversal refusal) and unmodified
+`GofastrOfflineMaps.java` (`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
 including process-wide policy sharing, resumed-activity gating, metered/offline
-checks, and pause/stop/destroy filtering). Local developer runs with Android
-SDK platform `android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
+checks, operation-scoped pause/stop/destroy callbacks with delayed removal,
+fixed messages for malformed bounds and executor rejection, and cleanup of
+live and dangling symlinks). Local runs with Android SDK platform
+`android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
 (`javac --release 11`) and `gofastr-native extension check --pkg
-./extension/offlinemaps --java`; CI skips the SDK compile test because no
-Android SDK is installed there. Android emulator runtime, physical-device
+./extension/offlinemaps --java`. The package-level CI log omits individual
+test outcomes. Android emulator runtime, physical-device
 offline map pack downloads over real tile servers, hardware metered/unmetered
 transitions, and TalkBack checks are **NOT RUN**.
 

@@ -77,6 +77,39 @@ func TestAndroidGofastrOfflineMapsAdapterJVM(t *testing.T) {
 		"android/os/Bundle.java": `package android.os;
 public class Bundle {}
 `,
+		"android/system/ErrnoException.java": `package android.system;
+public class ErrnoException extends Exception {}
+`,
+		"android/system/StructStat.java": `package android.system;
+public class StructStat {
+    public final int st_mode;
+    StructStat(int mode) { st_mode = mode; }
+}
+`,
+		"android/system/OsConstants.java": `package android.system;
+public final class OsConstants {
+    public static final int S_IFDIR = 0040000;
+    public static boolean S_ISDIR(int mode) { return mode == S_IFDIR; }
+}
+`,
+		"android/system/Os.java": `package android.system;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+public final class Os {
+    public static StructStat lstat(String path) throws ErrnoException {
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(
+                    Path.of(path), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return new StructStat(attributes.isDirectory() ? OsConstants.S_IFDIR : 0);
+        } catch (IOException error) {
+            throw new ErrnoException();
+        }
+    }
+}
+`,
 		"android/content/Context.java": `package android.content;
 import java.io.File;
 public class Context {
@@ -229,7 +262,7 @@ public class JSONObject {
     public double getDouble(String name) throws JSONException {
         Object v = map.get(name);
         if (v instanceof Number) return ((Number) v).doubleValue();
-        throw new JSONException("Not a double: " + name);
+        throw new JSONException("Value " + v + " at " + name + " cannot be converted to double");
     }
     public int getInt(String name) throws JSONException {
         Object v = map.get(name);
@@ -292,11 +325,51 @@ public final class Extensions {
 		t.Fatalf("compile GofastrOfflineMaps.java and JVM adapter fixture: %v\n%s", err, output)
 	}
 
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest", filepath.Join(dir, "work")).CombinedOutput()
-	if err != nil {
-		t.Fatalf("run GofastrOfflineMapsAdapterTest: %v\n%s", err, output)
-	}
-	t.Logf("%s", strings.TrimSpace(string(output)))
+	t.Run("adapter", func(t *testing.T) {
+		output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest",
+			filepath.Join(dir, "work")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run GofastrOfflineMapsAdapterTest: %v\n%s", err, output)
+		}
+		t.Logf("%s", strings.TrimSpace(string(output)))
+	})
+
+	t.Run("clear symlinks", func(t *testing.T) {
+		base := t.TempDir()
+		packs := filepath.Join(base, "gofastr-offlinemaps")
+		outside := filepath.Join(base, "outside")
+		for _, dir := range []string{packs, outside} {
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tile := filepath.Join(outside, "tile.png")
+		if err := os.WriteFile(tile, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		links := []struct{ path, target string }{
+			{filepath.Join(packs, "live.tmp"), outside},
+			{filepath.Join(packs, "dangling.tmp"), filepath.Join(base, "missing")},
+		}
+		for _, link := range links {
+			if err := os.Symlink(link.target, link.path); err != nil {
+				t.Skipf("cannot create test symlink: %v", err)
+			}
+		}
+		output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest",
+			"--clear-symlinks", base).CombinedOutput()
+		if err != nil {
+			t.Errorf("clear symlinks: %v\n%s", err, output)
+		}
+		for _, link := range links {
+			if _, err := os.Lstat(link.path); !os.IsNotExist(err) {
+				t.Errorf("clear left %s: Lstat error = %v", filepath.Base(link.path), err)
+			}
+		}
+		if got, err := os.ReadFile(tile); err != nil || string(got) != "keep" {
+			t.Errorf("clear modified the live link target: tile = %q, error = %v", got, err)
+		}
+	})
 }
 
 func TestAndroidOfflineMapsCompileAgainstSDK(t *testing.T) {
@@ -345,6 +418,7 @@ func TestAndroidOfflineMapsCompileAgainstSDK(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("javac against %s failed: %v\n%s", filepath.Base(filepath.Dir(androidJar)), err, output)
 	}
+	t.Logf("compiled against %s", filepath.Base(filepath.Dir(androidJar)))
 }
 
 func findAndroidJar() string {
