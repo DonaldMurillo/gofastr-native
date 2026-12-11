@@ -197,9 +197,12 @@ unavailable, and cannot be selected or opened. Empty tables display the column
 headers with `Table.Empty` (or `"No rows."` when omitted). Same-route refreshes
 retain the active sort order while that column stays sortable, keep the
 selected row ID while that row remains enabled (pruning removed or disabled
-selections), and preserve horizontal scroll position and focus by stable view
-tag. Table taps are ignored while commands, navigation, or modal presentations
-are active.
+selections), and preserve horizontal scroll position. When the table owns
+keyboard focus, it uses the focused control's stable tag to restore focus after
+the refresh. A route change resets horizontal scroll and discards the previous
+focus target. The refresh sends the current screen values to Go with the table's
+selection key omitted. Table taps are ignored while commands, navigation, or
+modal presentations are active.
 
 In the Component Gallery, open **Controls → Sortable table** to sort **Item**
 or **Count**, select or open a stock row, and test **Refresh counts**.

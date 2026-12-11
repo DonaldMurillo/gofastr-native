@@ -92,7 +92,7 @@ final class Tables {
         }
     }
 
-    /** Local sort, selection, scroll and focus state for one mounted table screen. */
+    /** Local sort, selection and scroll state for one mounted table screen. */
     static final class State {
         String route = "";
         boolean initialized;
@@ -104,7 +104,10 @@ final class Tables {
         Order order = Order.NONE;
         String selectedRowId = "";
         int scrollX;
-        String focusedTag = "";
+
+        boolean isSameRoute(String nextRoute) {
+            return initialized && route.equals(nextRoute == null ? "" : nextRoute);
+        }
 
         void apply(String nextRoute, JSONObject tableJson, Map<String, String> values) {
             String normalizedRoute = nextRoute == null ? "" : nextRoute;
@@ -122,8 +125,7 @@ final class Tables {
             boolean orderDescending = orderObj != null && orderObj.optBoolean("descending");
             Order parsedOrder = canSort(nextColumns, orderColumn) ? new Order(orderColumn, orderDescending) : Order.NONE;
 
-            boolean sameRoute = initialized && this.route.equals(normalizedRoute);
-            if (sameRoute) {
+            if (isSameRoute(normalizedRoute)) {
                 if (!this.order.column.isEmpty() && !canSort(nextColumns, this.order.column)) {
                     this.order = parsedOrder;
                 }
@@ -141,7 +143,6 @@ final class Tables {
                 }
                 this.selectedRowId = isEnabledRow(nextRows, initialSelected) ? initialSelected : "";
                 this.scrollX = 0;
-                this.focusedTag = "";
             }
 
             this.route = normalizedRoute;
@@ -386,13 +387,13 @@ final class Tables {
 
     void bind(String route, JSONObject tableJson, Map<String, String> values,
               BooleanSupplier allowed, Consumer<String> onNavigate, Runnable onChanged) {
-        captureViewState();
+        String focusedTag = state.isSameRoute(route) ? captureViewState() : null;
         this.values = values;
         this.allowed = allowed == null ? () -> true : allowed;
         this.onNavigate = onNavigate == null ? destination -> {} : onNavigate;
         this.onChanged = onChanged == null ? () -> {} : onChanged;
         state.apply(route, tableJson, values);
-        render();
+        render(focusedTag);
     }
 
     void syncInteractive() {
@@ -402,18 +403,15 @@ final class Tables {
         }
     }
 
-    private void captureViewState() {
+    private String captureViewState() {
         if (tableLayout.getChildCount() > 0) {
             state.scrollX = scroller.getScrollX();
         }
         View focused = root.findFocus();
-        if (focused != null && focused.getTag() instanceof String) {
-            state.focusedTag = (String) focused.getTag();
-        }
+        return focused != null && focused.getTag() instanceof String ? (String) focused.getTag() : null;
     }
 
-    void render() {
-        captureViewState();
+    private void render(String focusedTag) {
         final int targetScrollX = state.scrollX;
         rendering = true;
         try {
@@ -457,9 +455,8 @@ final class Tables {
             if (col.sortable()) {
                 Button button = host.button(header.label, tag, v -> {
                     if (state.sort(col.id, allowed)) {
-                        state.focusedTag = tag;
                         onChanged.run();
-                        render();
+                        render(captureViewState());
                     }
                 });
                 button.setTypeface(null, Typeface.BOLD);
@@ -525,10 +522,9 @@ final class Tables {
                     tr.setEnabled(canInteract);
                     tr.setOnClickListener(v -> {
                         if (!allowed.getAsBoolean()) return;
-                        state.focusedTag = rowTag;
                         String destination = state.activateRow(row.id, values, allowed);
                         onChanged.run();
-                        render();
+                        render(captureViewState());
                         if (!destination.isEmpty()) onNavigate.accept(destination);
                     });
                     interactiveControls.add(tr);
@@ -555,10 +551,9 @@ final class Tables {
                                 selector.setChecked(row.id.equals(state.selectedRowId));
                                 return;
                             }
-                            state.focusedTag = selectionTag;
                             if (state.selectRow(row.id, true, values, allowed)) {
                                 onChanged.run();
-                                render();
+                                render(captureViewState());
                             }
                         });
                         interactiveControls.add(selector);
@@ -608,8 +603,8 @@ final class Tables {
         scroller.scrollTo(targetScrollX, 0);
         scroller.post(() -> scroller.scrollTo(targetScrollX, 0));
 
-        if (!state.focusedTag.isEmpty()) {
-            View focused = root.findViewWithTag(state.focusedTag);
+        if (focusedTag != null) {
+            View focused = root.findViewWithTag(focusedTag);
             if (focused != null && focused.isEnabled()) {
                 focused.requestFocus();
             }

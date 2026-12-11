@@ -751,7 +751,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             workers.execute(()->{try{JSONObject response=new JSONObject(backend.render(route,values));main.post(()->{if(!destroyed && f==current && !f.busy && revision==f.revision && instance.equals(f.instance) && response.optJSONObject("screen")!=null){f.screen=response.optJSONObject("screen");f.update();toolbar();}});}catch(Exception e){main.post(()->{if(f==current)f.status("The attachment list could not refresh. Your text is still here.");});}});
             return;
         }
-        Map<String,String> query = f.screen.has("table") ? new LinkedHashMap<>() : new LinkedHashMap<>(f.values);
+        Map<String,String> query = new LinkedHashMap<>(f.values);
+        JSONObject table = f.screen.optJSONObject("table");
+        JSONObject selection = table == null ? null : table.optJSONObject("selection");
+        if (selection != null) query.remove(selection.optString("key"));
         open(f.screen.optString("route"),query,"refresh",f);
     }
     private void action(Frame f,String action,Map<String,String> extra) {
