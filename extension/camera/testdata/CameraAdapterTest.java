@@ -245,6 +245,13 @@ public final class CameraAdapterTest {
                 && session.repeating.get(CaptureRequest.CONTROL_AF_TRIGGER) == CaptureRequest.CONTROL_AF_TRIGGER_IDLE,
                 "lock must use AF AUTO and leave repeating requests idle");
         check(f.text("status").contains("Locking focus"), "preview claimed focus lock before a capture result");
+        Runnable oldRepeatingAbort = session.repeatingAbort();
+        f.component.update(config("back", 2.5, "locked"), event -> {});
+        worker();
+        oldRepeatingAbort.run();
+        session.failRepeating();
+        f.deliver();
+        check(f.text("status").contains("Locking focus"), "a repeating request failure settled the focus lock");
         session.focusResult(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
         f.deliver();
         check(f.text("status").contains("Focus locked"), "focused capture result did not report lock");
@@ -262,6 +269,75 @@ public final class CameraAdapterTest {
         session.focusResult(CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
         f.deliver();
         check(f.text("status").contains("Focus lock failed"), "unfocused capture result reported successful lock");
+    }
+
+    private enum StartFailure { FAILED, ABORTED, REJECTED }
+
+    private static void focusStartFailure(StartFailure failure) throws Exception {
+        Fixture f = back();
+        f.mount(config("back", 1, "locked"));
+        Opening opening = f.opening(0);
+        f.configured(opening);
+        CameraCaptureSession session = opening.device.session;
+        session.rejectFocusStart = failure == StartFailure.REJECTED;
+        f.deliver();
+        check(f.text("status").contains("Locking focus"), "lock did not report its pending state");
+
+        if (failure == StartFailure.FAILED) session.failFocusStart();
+        if (failure == StartFailure.ABORTED) session.abortFocusStart();
+        session.focusResult(CaptureResult.CONTROL_AF_STATE_INACTIVE);
+        f.deliver();
+        check(f.text("status").contains("Focus lock failed"), "AF START " + failure + " left focus pending");
+        check(!opening.device.closed && !session.closed && f.text("overlay").isEmpty()
+                && session.repeating.get(CaptureRequest.CONTROL_AF_TRIGGER) == CaptureRequest.CONTROL_AF_TRIGGER_IDLE,
+                "AF START failure interrupted the preview");
+
+        session.focusResult(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
+        f.deliver();
+        check(f.text("status").contains("Focus lock failed"), "a later frame overwrote the START failure");
+        session.rejectFocusStart = false;
+        long starts = triggerCount(session, CaptureRequest.CONTROL_AF_TRIGGER_START);
+        f.component.update(config("back", 2, "locked"), event -> {});
+        f.deliver();
+        check(triggerCount(session, CaptureRequest.CONTROL_AF_TRIGGER_START) == starts, "zoom retried the failed lock");
+
+        f.component.update(config("back", 2, "continuous-auto"), event -> {});
+        f.component.update(config("back", 2, "locked"), event -> {});
+        f.deliver();
+        check(triggerCount(session, CaptureRequest.CONTROL_AF_TRIGGER_START) == starts + 1,
+                "reentering locked focus did not retry after failure");
+        session.focusResult(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
+        f.deliver();
+        check(f.text("status").contains("Focus locked"), "retry after failure did not lock focus");
+    }
+
+    private static void staleFocusFailure(boolean reopen) throws Exception {
+        Fixture f = back();
+        f.mount(config("back", 1, "locked"));
+        Opening opening = f.opening(0);
+        f.configured(opening);
+        f.deliver();
+        opening.device.session.failFocusStart();
+        check(!f.main.isEmpty(), "AF START failure did not queue a result");
+        Runnable result = f.main.remove();
+
+        if (reopen) {
+            f.component.suspend();
+            f.component.resume();
+            worker();
+            f.configured(f.opening(1));
+            f.deliver();
+        } else {
+            f.component.update(config("back", 1, "continuous-auto"), event -> {});
+            f.component.update(config("back", 1, "locked"), event -> {});
+        }
+        result.run();
+        check(f.text("status").contains("Locking focus"), "a retired focus failure settled the current lock");
+        worker();
+        CameraCaptureSession current = f.opening(reopen ? 1 : 0).device.session;
+        current.focusResult(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED);
+        f.deliver();
+        check(f.text("status").contains("Focus locked"), "current focus lock did not complete");
     }
 
     private static void point(boolean zoomRatio) throws Exception {
@@ -333,6 +409,11 @@ public final class CameraAdapterTest {
             case "exact-back": exactBack(true); break;
             case "focus-lock": lock(true); break;
             case "fixed-focus": lock(false); break;
+            case "focus-start-failed": focusStartFailure(StartFailure.FAILED); break;
+            case "focus-start-aborted": focusStartFailure(StartFailure.ABORTED); break;
+            case "focus-start-rejected": focusStartFailure(StartFailure.REJECTED); break;
+            case "stale-focus-mode": staleFocusFailure(false); break;
+            case "stale-focus-open": staleFocusFailure(true); break;
             case "crop-focus": point(false); break;
             case "zoom-ratio-focus": point(true); break;
             default: throw new AssertionError(args[0]);

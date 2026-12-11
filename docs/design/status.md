@@ -37,8 +37,9 @@ and `exposure`. The preview requires an exact match for the requested lens
 facing. On API 30+ it uses `CONTROL_ZOOM_RATIO`, falling back to centered
 `SCALER_CROP_REGION` on API 24–29. Point focus maps through the preview
 texture and stream crop. Locked focus issues a one-shot trigger and reports
-the capture result. Cameras without flash report the torch as unavailable.
-Exposure rounds and clamps EV compensation to hardware steps. Teardown
+the result. Failed, aborted, or rejected triggers report a focus failure
+while the preview keeps running. Cameras without flash report the torch as
+unavailable. Exposure rounds and clamps EV compensation to hardware steps. Teardown
 turns off the torch and releases Camera2 resources. A pending open keeps
 its worker until Camera2 delivers the device or an error. Retired opens
 cannot update the replacement preview. See [camera controls](../camera-controls.md).
@@ -48,9 +49,10 @@ Go tests cover `extensiontest.Check`, `extensionlint`, config/wire bounds, and
 clamping, crop-region math, metering coordinates, EV step rounding, flash
 availability, permission denial/grant, and teardown. Tests run the Camera2
 adapter with controlled callbacks to cover replacement-session races, exact
-lens selection, and focus request sequences. `GofastrCamera.java` and
-`CameraControlState.java` compiled against the Android SDK and adapter API 2
-via both `go test` and `gofastr-native extension check --pkg ./extension/camera --java`.
+lens selection, focus request sequences, and failed focus starts.
+`GofastrCamera.java` and `CameraControlState.java` compiled against the
+Android SDK and adapter API 2 via both `go test` and
+`gofastr-native extension check --pkg ./extension/camera --java`.
 Android emulator runtime execution, physical-device Camera2 preview and
 zoom/torch/focus/exposure hardware verification, and TalkBack checks are
 **NOT RUN**.

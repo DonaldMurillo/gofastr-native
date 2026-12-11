@@ -80,8 +80,9 @@ dependencies.
   transform and stream aspect ratio. On API 24–29 the metering rectangle
   stays inside the centered zoom crop. With `CONTROL_ZOOM_RATIO`, Camera2
   uses post-zoom coordinates. Point focus requires support for AF regions
-  and AF auto mode. Locked focus sends a one-shot AF start and uses the
-  capture result to report success or failure. Changing focus modes cancels
+  and AF auto mode. Locked focus sends a one-shot AF start and reports the
+  result. If Camera2 fails, aborts, or rejects the start request, the preview
+  reports "Focus lock failed" and keeps running. Changing focus modes cancels
   a one-shot lock. Fixed-focus lenses skip the trigger.
 - **Exposure**: `compensationEV` rounds and clamps to
   `CONTROL_AE_COMPENSATION_RANGE` using `CONTROL_AE_COMPENSATION_STEP` and sets
