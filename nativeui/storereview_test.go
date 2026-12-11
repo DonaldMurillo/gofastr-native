@@ -81,9 +81,13 @@ func TestStoreReviewAdmissionSettlementAndReplay(t *testing.T) {
 		{name: "native Android missing operation", renderer: "android", support: SupportAvailable},
 		{name: "native Android wrong operation", renderer: "android", support: SupportAvailable, operations: []string{"open"}},
 		{name: "native Android fallback", renderer: "android", support: SupportFallback, operations: []string{storereview.RequestReview}},
+		{name: "UIKit available", renderer: "uikit", support: SupportAvailable, operations: []string{storereview.RequestReview}, wantAdmit: true},
+		{name: "UIKit unavailable", renderer: "uikit", support: SupportUnavailable},
+		{name: "UIKit missing operation", renderer: "uikit", support: SupportAvailable},
+		{name: "UIKit wrong operation", renderer: "uikit", support: SupportAvailable, operations: []string{"open"}},
+		{name: "UIKit fallback", renderer: "uikit", support: SupportFallback, operations: []string{storereview.RequestReview}},
 		{name: "WebView", renderer: "webview", support: SupportAvailable, operations: []string{storereview.RequestReview}},
 		{name: "desktop win32", renderer: "win32", support: SupportAvailable, operations: []string{storereview.RequestReview}},
-		{name: "UIKit", renderer: "uikit", support: SupportAvailable, operations: []string{storereview.RequestReview}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var actions, continuations int
@@ -173,7 +177,7 @@ func TestStoreReviewAdmissionSettlementAndReplay(t *testing.T) {
 				t.Fatal("completion recovery reissued the action or minted a second service ID")
 			}
 
-			// Invalid completed outcome (missing handedOff payload) is rejected without settling.
+			// Invalid completed outcomes (missing handedOff payload or extra sensitive fields) are rejected without settling.
 			bad := Command{
 				Kind: "service-result", RequestID: "bad-outcome", ServiceID: admitted.ServiceID,
 				Connection: connected.Connection, Instance: opened.Instance, Revision: 2,
@@ -182,6 +186,16 @@ func TestStoreReviewAdmissionSettlementAndReplay(t *testing.T) {
 			}
 			if reply := serviceCommand(t, ctx, runtime, bad); reply.Error == nil || reply.Error.Code != "validation" || continuations != 0 {
 				t.Fatalf("accepted completed result without storeReview payload: %+v", reply)
+			}
+			extra := bad
+			extra.RequestID = "extra-outcome"
+			extra.ServiceResult = &ServiceResult{
+				Status:      EffectCompleted,
+				StoreReview: &storereview.Result{HandedOff: true},
+				Permission:  "authorized",
+			}
+			if reply := serviceCommand(t, ctx, runtime, extra); reply.Error == nil || reply.Error.Code != "validation" || continuations != 0 {
+				t.Fatalf("accepted completed result with extra permission field: %+v", reply)
 			}
 
 			// Valid completed outcome settles idempotently and preserves the newer draft.
@@ -260,73 +274,97 @@ func TestStoreReviewRequiresExplicitNonCommittingActionAndRefusesContinuations(t
 		})
 	}
 
-	// A service continuation attempting to chain a store-review request is refused.
+	// A service continuation attempting to chain a store-review request is refused on both Android and UIKit.
 	ctx := context.Background()
-	app, err := New("/", Route{
-		Path: "/",
-		Screen: func(context.Context, Request) (Screen, error) {
-			return Screen{Title: "Check", Text: "Status", Actions: []Action{{ID: "check", Label: "Check"}}}, nil
-		},
-		Actions: map[string]Handle{"check": func(context.Context, Request) (Result, error) {
-			return Result{Service: &ServiceRequest{ID: "net", Network: &network.Request{Operation: network.Status}}}, nil
-		}},
-		Services: map[string]ServiceRespond{
-			"net": func(context.Context, Request, ServiceResult) (Result, error) {
-				return Result{Service: reviewReq}, nil
-			},
-			"review": func(context.Context, Request, ServiceResult) (Result, error) {
-				return Result{}, nil
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation:  SupportAvailable,
-			CapabilityEditor:      SupportAvailable,
-			CapabilityNetwork:     SupportAvailable,
-			CapabilityStoreReview: SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityNetwork:     {network.Status},
-			CapabilityStoreReview: {storereview.RequestReview},
-		},
-	}})
-	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
-	cmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "check", RequestID: "check-1"}
-	_ = serviceCommand(t, ctx, runtime, cmd)
-	cmd.Kind = "complete"
-	admitted := serviceCommand(t, ctx, runtime, cmd)
-	if admitted.Error != nil || admitted.ServiceID == "" {
-		t.Fatalf("network admission failed: %+v", admitted)
-	}
-	chained := serviceCommand(t, ctx, runtime, Command{
-		Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, Revision: 1,
-		RequestID: "net-done", ServiceID: admitted.ServiceID,
-		ServiceResult: &ServiceResult{Status: EffectCompleted, Network: &network.Result{Connected: true, Transport: "wifi"}},
-	})
-	if chained.Error == nil {
-		t.Fatalf("service continuation was allowed to start a store-review request: %+v", chained)
-	}
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer+" continuation and file-drop refusal", func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Check", Text: "Status", Actions: []Action{{ID: "check", Label: "Check"}}}, nil
+				},
+				Actions: map[string]Handle{"check": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "net", Network: &network.Request{Operation: network.Status}}}, nil
+				}},
+				Services: map[string]ServiceRespond{
+					"net": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{Service: reviewReq}, nil
+					},
+					"review": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation:  SupportAvailable,
+					CapabilityEditor:      SupportAvailable,
+					CapabilityNetwork:     SupportAvailable,
+					CapabilityStoreReview: SupportAvailable,
+				},
+				Operations: map[Capability][]string{
+					CapabilityNetwork:     {network.Status},
+					CapabilityStoreReview: {storereview.RequestReview},
+				},
+			}})
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			cmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "check", RequestID: "check-1"}
+			_ = serviceCommand(t, ctx, runtime, cmd)
+			cmd.Kind = "complete"
+			admitted := serviceCommand(t, ctx, runtime, cmd)
+			if admitted.Error != nil || admitted.ServiceID == "" {
+				t.Fatalf("network admission failed: %+v", admitted)
+			}
+			chained := serviceCommand(t, ctx, runtime, Command{
+				Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, Revision: 1,
+				RequestID: "net-done", ServiceID: admitted.ServiceID,
+				ServiceResult: &ServiceResult{Status: EffectCompleted, Network: &network.Result{Connected: true, Transport: "wifi"}},
+			})
+			if chained.Error == nil {
+				t.Fatalf("service continuation was allowed to start a store-review request: %+v", chained)
+			}
 
-	// Defense-in-depth: presentService refuses any continuation record (record.resolves != "") with invalid_request.
-	session := runtime.sessions[opened.Instance]
-	session.mu.Lock()
-	reply := Reply{Version: 1, Response: &Response{Version: 1, Result: Result{Service: reviewReq}}}
-	runtime.presentService(ctx, session, &runtimeAction{
-		sourceAction: "check",
-		resolves:     admitted.ServiceID,
-		response:     Response{Version: 1, Result: Result{Service: reviewReq}},
-	}, Command{Revision: session.revision}, &reply)
-	session.mu.Unlock()
-	if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
-		t.Fatalf("presentService did not refuse continuation with invalid_request: %+v", reply)
+			// Defense-in-depth: presentService refuses any continuation record (record.resolves != "")
+			// or file-drop record (record.dropRevision != nil) with invalid_request.
+			session := runtime.sessions[opened.Instance]
+			dropRev := uint64(1)
+			for _, rec := range []struct {
+				name   string
+				record *runtimeAction
+			}{
+				{
+					name: "continuation",
+					record: &runtimeAction{
+						sourceAction: "check",
+						resolves:     admitted.ServiceID,
+						response:     Response{Version: 1, Result: Result{Service: reviewReq}},
+					},
+				},
+				{
+					name: "file drop",
+					record: &runtimeAction{
+						sourceAction: "check",
+						dropRevision: &dropRev,
+						response:     Response{Version: 1, Result: Result{Service: reviewReq}},
+					},
+				},
+			} {
+				session.mu.Lock()
+				reply := Reply{Version: 1, Response: &Response{Version: 1, Result: Result{Service: reviewReq}}}
+				runtime.presentService(ctx, session, rec.record, Command{Revision: session.revision}, &reply)
+				session.mu.Unlock()
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
+					t.Fatalf("presentService did not refuse %s with invalid_request: %+v", rec.name, reply)
+				}
+			}
+		})
 	}
 }
