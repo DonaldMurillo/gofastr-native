@@ -56,6 +56,11 @@ Open **Device → Text recognition** in Windows GPU and choose **Recognize text*
 to read the bundled image with the local Windows recognizer. The action appears
 when Windows has a recognizer for a profile language.
 
+On native Android built with `--android-document-scan`, open **Device → Scan
+document** and choose **Scan first page** to capture up to four camera pages
+into one PDF. Gallery announces the PDF byte size and discards the scan.
+Emulator, physical camera, and TalkBack checks are **NOT RUN**.
+
 Add `--debug-trace` to enable tracing in the gallery's native binding. The
 x86_64 Android gallery APK was built with that flag. Device installation,
 launch and native log routing have not been checked for this change. See
@@ -97,6 +102,7 @@ The root has four tabs.
 | `/feedback/text`, `/feedback/images` | Plain text; two PNGs drawn by Go | none |
 | `/device/capabilities` | The negotiated contract as text | none |
 | `/device/files` | Small-file import and export, plus streams where advertised | files |
+| `/device/document-scan` | Multi-page camera scan to one PDF; reports byte count and discards it | `files/v1` with `scan-document` for the action (native Android with `--android-document-scan`) |
 | `/device/ocr` | Read a bundled sample image using the local Windows recognizer | `ocr/v1` with `recognize` for the action |
 | `/device/clipboard`, `/device/share-text` | Clipboard and system share through device services | clipboard, sharing |
 | `/device/brightness` | Set the activity window to 40% brightness and restore the previous value | window-brightness (native Android) |
