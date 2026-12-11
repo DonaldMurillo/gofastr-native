@@ -12,6 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The macOS GPU renderer (`render/desktop`) advertises `clipboard/v1` (`read`
+  and `write`, including clearing with empty text) and `open-url/v1` (`open`)
+  for explicit screen actions. Operations check foreground window ownership,
+  run `/usr/bin/pbpaste`, `/usr/bin/pbcopy` (with `LANG=en_US.UTF-8`), and
+  `/usr/bin/open -- <url>` off the UI thread with bounded timeouts and output
+  limits, cancel on window close or owner loss, and preserve unsaved drafts
+  and focus.
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).

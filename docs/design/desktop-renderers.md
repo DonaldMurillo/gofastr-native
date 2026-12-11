@@ -439,7 +439,13 @@ manager is there so `wmctrl -c` can ask the window to close; xdotool's
   answers, the `EventSource` replacement) is in `render/internal/webhost`.
 - GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
   the Ebitengine renderer draws the same app with the same navigation,
-  drafts, sheets and presentations as the Win32 window.
+  drafts, sheets and presentations as the Win32 window. On macOS, the GPU
+  window also advertises `clipboard/v1` (`read`, `write`) and `open-url/v1`
+  (`open`) via foreground-checked, off-thread `/usr/bin/pbpaste`,
+  `/usr/bin/pbcopy` (`LANG=en_US.UTF-8`), and `/usr/bin/open -- <url>`
+  execution with bounded timeouts and cancellation on window close or owner
+  loss; image clipboard operations, sharing, printing, and OCR remain
+  unadvertised on macOS GPU.
 
 ## CLI
 
