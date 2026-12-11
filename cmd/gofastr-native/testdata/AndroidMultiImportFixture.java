@@ -32,6 +32,7 @@ public final class AndroidMultiImportFixture {
         testWholeBatchRejections();
         testPickerAndCopyCancellation();
         testPauseDuringPickerVsCopy();
+        testStagedAndCompletedCopyRequireLiveOwner();
         testOwnerLossAndDisposeAcrossAllPhases();
         testForegroundAdmissionGating();
         testLaunchExceptions();
@@ -307,6 +308,25 @@ public final class AndroidMultiImportFixture {
             host.drainMain();
             checkRejectedWhole("SecurityException on 2nd file", outcomes, bridge, host, "denied");
         }
+
+        // Provider size detects a short second file without a descriptor length.
+        {
+            FakeResolver resolver = new FakeResolver();
+            Uri u1 = Uri.content("short/1"), u2 = Uri.content("short/2");
+            resolver.put(u1, ProviderFile.of("one.txt", "text/plain", "ok", 2, 2));
+            resolver.put(u2, ProviderFile.of("two.txt", "text/plain", "short", 8, AssetFileDescriptor.UNKNOWN_LENGTH));
+            FakeBridge bridge = new FakeBridge(4);
+            FakeHost host = new FakeHost(resolver);
+            MultiImport importer = new MultiImport(bridge, host);
+            List<JSONObject> outcomes = new ArrayList<>();
+            importer.start("tx-short", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
+            importer.onActivityResult(Activity.RESULT_OK, Intent.withClipData(u1, u2));
+            host.drainWorkers();
+            host.drainMain();
+            check(bridge.finishedFiles.size() == 1, "short second file must not finish");
+            check(bridge.releasedIds.contains("tx-short"), "short file must release the batch ticket");
+            checkRejectedWhole("short file without a descriptor length", outcomes, bridge, host, "failed");
+        }
     }
 
     private static void testPickerAndCopyCancellation() {
@@ -359,6 +379,11 @@ public final class AndroidMultiImportFixture {
             importer.onActivityResult(Activity.RESULT_OK, Intent.withData(u1));
             host.drainWorkers();
             host.drainMain();
+            check(importer.busy() && outcomes.isEmpty() && host.progressTitles.isEmpty() && bridge.beginCalls == 0,
+                    "picker result before resume must stay staged");
+            importer.resume();
+            host.drainWorkers();
+            host.drainMain();
             check(outcomes.size() == 1 && "completed".equals(outcomes.get(0).optString("status")),
                     "import should succeed after picker pause/return");
         }
@@ -378,6 +403,33 @@ public final class AndroidMultiImportFixture {
             host.drainWorkers();
             host.drainMain();
             checkRejectedWhole("pause during copy", outcomes, bridge, host, "cancelled");
+        }
+    }
+
+    private static void testStagedAndCompletedCopyRequireLiveOwner() {
+        for (boolean lossBeforeResume : new boolean[]{true, false}) {
+            FakeResolver resolver = new FakeResolver();
+            Uri uri = Uri.content("owner-loss/1");
+            resolver.put(uri, ProviderFile.of("ok.txt", "text/plain", "ok", 2, 2));
+            FakeBridge bridge = new FakeBridge(4);
+            FakeHost host = new FakeHost(resolver);
+            MultiImport importer = new MultiImport(bridge, host);
+            List<JSONObject> outcomes = new ArrayList<>();
+            importer.start("tx-lost", pickJson("Choose", List.of(".txt"), 2, 10, 20), true, new Object(), outcomes::add);
+            if (lossBeforeResume) importer.pause();
+            importer.onActivityResult(Activity.RESULT_OK, Intent.withData(uri));
+            host.drainWorkers();
+            check(outcomes.isEmpty(), "owner result should still be pending");
+            host.ownerPresent = false;
+            importer.resume();
+            host.drainMain();
+            host.drainWorkers();
+            check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")),
+                    "lost owner should receive one cancelled outcome");
+            check(!importer.busy() && bridge.releasedIds.contains("tx-lost"), "lost owner must release the batch");
+            if (lossBeforeResume) {
+                check(host.progressTitles.isEmpty() && bridge.beginCalls == 0, "lost staged owner must not start copying");
+            }
         }
     }
 
@@ -627,6 +679,7 @@ public final class AndroidMultiImportFixture {
         final ArrayDeque<Runnable> workerQueue = new ArrayDeque<>();
         final ArrayDeque<Runnable> mainQueue = new ArrayDeque<>();
         RuntimeException launchFailure;
+        boolean ownerPresent = true;
         Runnable lastCancelHandler;
         int progressDismissed;
 
@@ -648,6 +701,7 @@ public final class AndroidMultiImportFixture {
             };
         }
         @Override public ContentResolver contentResolver() { return resolver; }
+        @Override public boolean owns(Object owner) { return ownerPresent && owner != null; }
         @Override public String cacheDirectory() { return "/cache"; }
         @Override public void runOnWorker(Runnable task) { workerQueue.add(task); }
         @Override public void runOnMain(Runnable task) { mainQueue.add(task); }

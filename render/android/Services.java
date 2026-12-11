@@ -58,6 +58,7 @@ public final class Services {
     private static final int AR_ACTIVITY=408, MULTI_PICK=409;
     Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.multiImport=new MultiImport(fileBridge,new MultiImport.Host(){
         @Override public void launchPicker(Intent intent){activityCode=MULTI_PICK;host.startActivityForResult(intent,MULTI_PICK);}
+        @Override public boolean owns(Object owner){return host.ownsFileTask(owner);}
         @Override public Runnable showProgress(String title,Runnable onCancel){ProgressBar progress=new ProgressBar(host);progress.setIndeterminate(true);AlertDialog dialog=new AlertDialog.Builder(host).setTitle(title).setView(progress).setCancelable(true).setNegativeButton("Cancel",(d,which)->onCancel.run()).setOnCancelListener(d->onCancel.run()).show();return dialog::dismiss;}
         @Override public ContentResolver contentResolver(){return host.getContentResolver();}
         @Override public String cacheDirectory(){return host.getCacheDir().getAbsolutePath();}
@@ -444,7 +445,7 @@ public final class Services {
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
     boolean back(){if(browser.cancel() || bluetoothLE.cancel() || documentScan.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();multiImport.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;bluetoothLE.pause();documentScan.pause();multiImport.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
     void ownerLost(Object owner){bluetoothLE.ownerLost(owner);documentScan.ownerLost(owner);multiImport.ownerLost(owner);}

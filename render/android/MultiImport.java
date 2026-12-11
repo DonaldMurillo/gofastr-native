@@ -77,6 +77,7 @@ final class MultiImport {
     interface Host {
         void launchPicker(Intent intent) throws Exception;
         Runnable showProgress(String title, Runnable onCancel);
+        boolean owns(Object owner);
         ContentResolver contentResolver();
         String cacheDirectory();
         void runOnWorker(Runnable task);
@@ -122,7 +123,7 @@ final class MultiImport {
         }
     }
 
-    private enum Phase { IDLE, PICKING, COPYING }
+    private enum Phase { IDLE, PICKING, WAITING_FOR_RESUME, COPYING }
 
     private final StreamFiles.Bridge bridge;
     private final Host host;
@@ -132,6 +133,7 @@ final class MultiImport {
     private String activeId;
     private Object activeOwner;
     private Request activeRequest;
+    private List<Uri> selectedUris;
     private Consumer<JSONObject> activeCallback;
     private BatchTransfer activeTransfer;
     private Runnable dismissDialog;
@@ -139,6 +141,7 @@ final class MultiImport {
     private String settlingId;
     private Object settlingOwner;
     private boolean disposed;
+    private boolean foreground;
 
     MultiImport(StreamFiles.Bridge bridge, Host host) {
         this(bridge, host, MultiImport::systemMimeType);
@@ -282,7 +285,7 @@ final class MultiImport {
             callback.accept(JSON.object("status", "unsupported"));
             return;
         }
-        if (!admittedForeground || owner == null) {
+        if (!admittedForeground || owner == null || !host.owns(owner)) {
             bridge.release(id);
             callback.accept(JSON.object("status", "cancelled"));
             return;
@@ -299,6 +302,7 @@ final class MultiImport {
             callback.accept(JSON.object("status", "failed"));
             return;
         }
+        foreground = true;
         phase = Phase.PICKING;
         activeId = id;
         activeOwner = owner;
@@ -326,28 +330,50 @@ final class MultiImport {
             abortActive("failed");
             return true;
         }
-        phase = Phase.COPYING;
-        final String id = activeId;
-        final BatchTransfer transfer = new BatchTransfer(bridge, id, activeRequest);
-        activeTransfer = transfer;
-        dismissDialog = host.showProgress(PROGRESS_TITLE, this::cancelCopy);
-        final ContentResolver resolver = host.contentResolver();
-        final String cacheDir = host.cacheDirectory();
-        host.runOnWorker(() -> {
-            String status = transfer.transfer(resolver, uris, cacheDir);
-            host.runOnMain(() -> onWorkerDone(transfer, id, status));
-        });
+        selectedUris = uris;
+        phase = Phase.WAITING_FOR_RESUME;
+        startCopyIfReady();
         return true;
     }
 
-    private void onWorkerDone(BatchTransfer transfer, String id, String status) {
+    private void startCopyIfReady() {
+        if (disposed || phase != Phase.WAITING_FOR_RESUME || !foreground) return;
+        final Object owner = activeOwner;
+        if (!host.owns(owner)) {
+            abortActive("cancelled");
+            return;
+        }
+        final List<Uri> uris = selectedUris;
+        selectedUris = null;
+        final String id = activeId;
+        final BatchTransfer transfer = new BatchTransfer(bridge, id, activeRequest);
+        phase = Phase.COPYING;
+        activeTransfer = transfer;
+        try {
+            dismissDialog = host.showProgress(PROGRESS_TITLE, this::cancelCopy);
+            final ContentResolver resolver = host.contentResolver();
+            final String cacheDir = host.cacheDirectory();
+            host.runOnWorker(() -> {
+                String status = transfer.transfer(resolver, uris, cacheDir);
+                host.runOnMain(() -> onWorkerDone(transfer, id, owner, status));
+            });
+        } catch (RuntimeException ignored) {
+            activeTransfer = null;
+            abortActive("failed");
+        }
+    }
+
+    private void onWorkerDone(BatchTransfer transfer, String id, Object owner, String status) {
         if (disposed || phase != Phase.COPYING || activeTransfer != transfer || !id.equals(activeId)) {
             if (bridge != null && id != null) bridge.release(id);
             return;
         }
+        if (!foreground || activeOwner != owner || !host.owns(owner)) {
+            abortActive("cancelled");
+            return;
+        }
         Runnable dismiss = dismissDialog;
         Consumer<JSONObject> callback = activeCallback;
-        Object owner = activeOwner;
         phase = Phase.IDLE;
         activeId = null;
         activeOwner = null;
@@ -368,12 +394,18 @@ final class MultiImport {
     }
 
     boolean cancelCopy() {
-        if (disposed || phase != Phase.COPYING) return false;
+        if (disposed || (phase != Phase.COPYING && phase != Phase.WAITING_FOR_RESUME)) return false;
         abortActive("cancelled");
         return true;
     }
 
+    void resume() {
+        foreground = true;
+        startCopyIfReady();
+    }
+
     void pause() {
+        foreground = false;
         // Android pauses the activity while the system SAF picker is on screen.
         // Only an active file copy is cancelled on pause.
         if (phase == Phase.COPYING) {
@@ -411,6 +443,7 @@ final class MultiImport {
         activeId = null;
         activeOwner = null;
         activeRequest = null;
+        selectedUris = null;
         activeCallback = null;
         activeTransfer = null;
         dismissDialog = null;
@@ -436,6 +469,7 @@ final class MultiImport {
         activeId = null;
         activeOwner = null;
         activeRequest = null;
+        selectedUris = null;
         activeCallback = null;
         activeTransfer = null;
         dismissDialog = null;
@@ -454,11 +488,13 @@ final class MultiImport {
         final Uri uri;
         final String name;
         final String mediaType;
+        final long providerSize;
 
-        FileMeta(Uri uri, String name, String mediaType) {
+        FileMeta(Uri uri, String name, String mediaType, long providerSize) {
             this.uri = uri;
             this.name = name;
             this.mediaType = mediaType;
+            this.providerSize = providerSize;
         }
     }
 
@@ -556,7 +592,7 @@ final class MultiImport {
                         }
                         declaredTotal += declaredSize;
                     }
-                    entries.add(new FileMeta(uri, name, mediaType));
+                    entries.add(new FileMeta(uri, name, mediaType, declaredSize));
                 }
 
                 long totalBytes = 0;
@@ -572,6 +608,7 @@ final class MultiImport {
                         if (sized && (declared < 0 || declared > request.maxBytes || declared > request.maxTotalBytes - totalBytes)) {
                             throw new IOException("Selected file exceeds byte limit");
                         }
+                        long expectedBytes = sized ? declared : entry.providerSize;
                         long fileBytes = 0;
                         try (InputStream input = asset.createInputStream()) {
                             if (input == null) throw new IOException("No provider input stream");
@@ -589,7 +626,7 @@ final class MultiImport {
                                     totalBytes += count;
                                 }
                                 checkCancelled();
-                                if (sized && fileBytes != declared) {
+                                if (expectedBytes >= 0 && fileBytes != expectedBytes) {
                                     throw new IOException("Provider input length changed");
                                 }
                                 ParcelFileDescriptor descriptor = asset.getParcelFileDescriptor();

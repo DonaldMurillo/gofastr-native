@@ -1309,6 +1309,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override public byte[] readBounded(java.io.InputStream input,int maxBytes) throws java.io.IOException{return Services.read(input,maxBytes);}
     @Override public JSONObject document(String name,String mediaType,byte[] bytes){return Services.document(name,mediaType,bytes);}
     @Override public void identifyView(View view,String id){identify(view,id);}
+    boolean ownsFileTask(Object owner) { return owner != null && owner == current; }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){super.onActivityResult(requestCode,resultCode,data);services.activityResult(requestCode,resultCode,data);}
     /** Static, because Android gives the answer to the activity that replaced the one that asked. Main thread only. */
     private static final Map<Integer,Consumer<Map<String,Boolean>>> extensionPermissions=new HashMap<>();
