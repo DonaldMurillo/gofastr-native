@@ -59,6 +59,43 @@ public final class Extensions {
         /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
         default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+
+        /**
+         * Receives foreground authority for this task, or null for a request without a live screen action.
+         * Services that require a foreground user action must check it before starting.
+         */
+        default void perform(ExtensionHost host, JSONObject request, ForegroundAction action, Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
+    }
+
+    /** Main-thread authority for one service request from a foreground screen action. */
+    public static final class ForegroundAction {
+        final Object owner;
+        private boolean current = true;
+        private Runnable onLost;
+
+        ForegroundAction(Object owner) { this.owner = owner; }
+
+        public boolean isCurrent() { return current; }
+
+        /** Registers the task's cancellation callback. Called once, or immediately if authority has ended. */
+        public void onLost(Runnable callback) {
+            if (onLost != null) throw new IllegalStateException("A foreground loss callback is already registered");
+            if (current) onLost = callback;
+            else callback.run();
+        }
+
+        void lose() {
+            Runnable callback = onLost;
+            close();
+            if (callback != null) callback.run();
+        }
+
+        void close() {
+            current = false;
+            onLost = null;
+        }
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }

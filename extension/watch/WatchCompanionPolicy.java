@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -31,15 +32,15 @@ public final class WatchCompanionPolicy {
     public static final String OP_ACKNOWLEDGE = "acknowledge";
 
     public static final int MAX_STATE_ENTRIES = 32;
-    public static final int MAX_STATE_BYTES = 16384;
+    public static final int MAX_REQUEST_BYTES = 8192;
     public static final int MAX_KEY_BYTES = 64;
     public static final int MAX_VALUE_BYTES = 1024;
     public static final int MAX_MESSAGE_TOPIC_BYTES = 64;
-    public static final int MAX_MESSAGE_BYTES = 8192;
+    public static final int MAX_REPLY_BYTES = 8192;
+    public static final int MAX_INBOX_PAYLOAD_BYTES = 8192;
     public static final int MAX_INBOX_ENTRIES = 32;
     public static final int MAX_TIMEOUT_MILLIS = 10000;
     public static final int DEFAULT_TIMEOUT_MILLIS = 5000;
-    public static final int MAX_STATUS_MESSAGE_BYTES = 512;
 
     static final String KEY_STATE = "watch_state";
     static final String KEY_INBOX = "watch_inbox";
@@ -83,7 +84,8 @@ public final class WatchCompanionPolicy {
     /** Callback for an in-flight foreground watch message. */
     public interface SendCallback {
         void onReply(String replyPayload);
-        void onFailure(String status, String message);
+        /** The adapter reports a fixed message based on status. The diagnostic is ignored. */
+        void onFailure(String status, String diagnostic);
     }
 
     /** Main-thread posting and timeout scheduling abstraction. */
@@ -221,9 +223,9 @@ public final class WatchCompanionPolicy {
             this.inboundMessage = inboundMessage;
         }
 
-        public static Outcome error(String status, String message) {
+        private static Outcome error(String status, String message) {
             return new Outcome(
-                normalizeFailureStatus(status), sanitizeMessage(message, "Watch companion operation failed."), "",
+                status, message, "",
                 false, false, false, 0L, 0, 0L, false, "", "", false, null
             );
         }
@@ -417,7 +419,7 @@ public final class WatchCompanionPolicy {
             return null;
         }
         String normalizedPayload = payload == null ? "" : payload;
-        if (!validBoundedString(normalizedPayload, MAX_MESSAGE_BYTES) || receivedAtMillis <= 0L) {
+        if (!validBoundedString(normalizedPayload, MAX_INBOX_PAYLOAD_BYTES) || receivedAtMillis <= 0L) {
             return null;
         }
         synchronized (STORAGE_LOCK) {
@@ -434,7 +436,7 @@ public final class WatchCompanionPolicy {
         }
     }
 
-    public void perform(Request request, Object owner, Consumer<Outcome> callback) {
+    public void perform(Request request, Object owner, BooleanSupplier actionCurrent, Consumer<Outcome> callback) {
         if (callback == null) {
             throw new IllegalArgumentException("WatchCompanionPolicy callback is required");
         }
@@ -461,7 +463,7 @@ public final class WatchCompanionPolicy {
                 callback.accept(handleUpdateState(request));
                 return;
             case OP_SEND_MESSAGE:
-                handleSendMessage(request, owner, callback);
+                handleSendMessage(request, owner, actionCurrent, callback);
                 return;
             case OP_NEXT_MESSAGE:
                 callback.accept(handleNextMessage());
@@ -539,8 +541,8 @@ public final class WatchCompanionPolicy {
             }
         }
         String entriesJson = encodeEntriesJson(entries);
-        if (utf8Length(entriesJson) > MAX_STATE_BYTES) {
-            return Outcome.error("failed", "Watch state snapshot exceeds the 16 KiB limit.");
+        if (utf8Length(entriesJson) > MAX_REQUEST_BYTES) {
+            return Outcome.error("failed", "Watch state snapshot exceeds the request size limit.");
         }
         synchronized (STORAGE_LOCK) {
             StateSnapshot existing = loadState(store);
@@ -564,14 +566,18 @@ public final class WatchCompanionPolicy {
         return Outcome.updateStateResult(request.revision, delivered);
     }
 
-    private void handleSendMessage(Request request, Object owner, Consumer<Outcome> callback) {
+    private void handleSendMessage(Request request, Object owner, BooleanSupplier actionCurrent, Consumer<Outcome> callback) {
+        if (owner == null || actionCurrent == null || !actionCurrent.getAsBoolean()) {
+            callback.accept(inactiveAction());
+            return;
+        }
         if (!validToken(request.topic, MAX_MESSAGE_TOPIC_BYTES)) {
             callback.accept(Outcome.error("failed", "Watch message topic is invalid."));
             return;
         }
         String payload = request.payload == null ? "" : request.payload;
-        if (!validBoundedString(payload, MAX_MESSAGE_BYTES)) {
-            callback.accept(Outcome.error("failed", "Watch message payload is invalid or exceeds 8 KiB."));
+        if (!validBoundedString(payload, MAX_REQUEST_BYTES)) {
+            callback.accept(Outcome.error("failed", "Watch message payload is invalid or exceeds the request size limit."));
             return;
         }
         int timeoutMillis = request.timeoutMillis == 0 ? DEFAULT_TIMEOUT_MILLIS : request.timeoutMillis;
@@ -602,12 +608,16 @@ public final class WatchCompanionPolicy {
         );
         flight.attachTimeout(cancelTimeout);
 
+        if (flight.settled.get() || !actionCurrent.getAsBoolean()) {
+            flight.settle(inactiveAction(), true);
+            return;
+        }
         try {
             SendHandle handle = transport.sendMessage(messageId, request.topic, payload, timeoutMillis, new SendCallback() {
                 @Override public void onReply(String replyPayload) {
                     scheduler.post(() -> {
                         String reply = replyPayload == null ? "" : replyPayload;
-                        if (!validBoundedString(reply, MAX_MESSAGE_BYTES)) {
+                        if (!validBoundedString(reply, MAX_REPLY_BYTES)) {
                             flight.settle(Outcome.error("failed", "Watch reply exceeded the 8 KiB message limit."), false);
                             return;
                         }
@@ -615,9 +625,9 @@ public final class WatchCompanionPolicy {
                     });
                 }
 
-                @Override public void onFailure(String status, String message) {
+                @Override public void onFailure(String status, String ignoredMessage) {
                     scheduler.post(() ->
-                        flight.settle(Outcome.error(status, message), false)
+                        flight.settle(transportFailure(status), false)
                     );
                 }
             });
@@ -696,18 +706,17 @@ public final class WatchCompanionPolicy {
         return generateMessageId();
     }
 
-    private static String normalizeFailureStatus(String status) {
-        if ("cancelled".equals(status) || "denied".equals(status) || "unsupported".equals(status) || "failed".equals(status)) {
-            return status;
-        }
-        return "failed";
+    private static Outcome inactiveAction() {
+        return Outcome.error("cancelled", "Send watch messages from the foreground screen that started the action.");
     }
 
-    private static String sanitizeMessage(String message, String fallback) {
-        if (message != null && !message.isEmpty() && validToken(message, MAX_STATUS_MESSAGE_BYTES)) {
-            return message;
+    private static Outcome transportFailure(String status) {
+        switch (status == null ? "" : status) {
+            case "cancelled": return Outcome.error("cancelled", "Watch message was cancelled.");
+            case "denied": return Outcome.error("denied", "Watch message was denied.");
+            case "unsupported": return Outcome.error("unsupported", "Watch messaging is unsupported.");
+            default: return Outcome.error("failed", "Watch message could not be sent.");
         }
-        return fallback;
     }
 
     private static void cancelSilently(SendHandle handle) {
@@ -850,7 +859,7 @@ public final class WatchCompanionPolicy {
                 String topic = (String) topicObj;
                 String payload = (String) payloadObj;
                 long ts = ((Number) tsObj).longValue();
-                if (validMessageId(id) && validToken(topic, MAX_MESSAGE_TOPIC_BYTES) && validBoundedString(payload, MAX_MESSAGE_BYTES) && ts > 0L) {
+                if (validMessageId(id) && validToken(topic, MAX_MESSAGE_TOPIC_BYTES) && validBoundedString(payload, MAX_INBOX_PAYLOAD_BYTES) && ts > 0L) {
                     items.add(new InboundMessage(id, topic, payload, ts));
                 }
             }

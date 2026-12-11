@@ -289,6 +289,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void endForegroundScreen() {
         foregroundGeneration++;
         statusBar.clearOverride();
+        if (services != null) services.foregroundScreenLost();
     }
 
     private boolean orientationForeground(Frame frame) {

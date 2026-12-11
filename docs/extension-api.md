@@ -150,6 +150,14 @@ starting with a letter and containing only letters, digits and hyphens. Keep
 permission checks in the service request flow. The default method reports no
 details.
 
+For a service operation that requires a live foreground user action, override
+`perform(host, request, Extensions.ForegroundAction action, result)`. Require a
+non-null action with `action.isCurrent()` before starting the operation.
+Register a cancellation callback with `action.onLost(callback)` to stop work
+and settle when the screen leaves the foreground or its owner closes. Use the
+action and its callback on the main thread. The default overload forwards to the
+three-argument method for existing adapters.
+
 `ExtensionHost` provides:
 
 | Method | Use |

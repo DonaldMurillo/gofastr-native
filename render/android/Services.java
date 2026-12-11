@@ -39,6 +39,7 @@ public final class Services {
     private AlertDialog streamDialog;
     private String streamId;
     private Consumer<JSONObject> result;
+    private Extensions.ForegroundAction extensionAction;
     private Consumer<Uri> picked;
     private Consumer<Intent> arActivity;
     private Runnable permissionGranted;
@@ -68,6 +69,10 @@ public final class Services {
     private boolean begin(Consumer<JSONObject> callback) {if(result!=null){callback.accept(JSON.object("status","failed"));return false;}result=callback;fileTask=false;return true;}
     private void finish(JSONObject outcome) {
         if(disposed)return;
+        if (extensionAction != null) {
+            extensionAction.close();
+            extensionAction = null;
+        }
         if(fileTask){JSONObject file=outcome.optJSONObject("file");outcome=JSON.object("status",outcome.optString("status","failed"));if(file!=null)GofastrActivity.put(outcome,"file",file);}
         Consumer<JSONObject> callback=result;result=null;picked=null;arActivity=null;permissionGranted=null;activityCode=0;
         stream=null;
@@ -302,7 +307,10 @@ public final class Services {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
                 if(!(factory instanceof Extensions.ServiceFactory) || !"available".equals(factory.capabilities(host).get(name))){finish(outcome("unsupported","This service is not compiled into this app."));return;}
-                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),taskCallback(value->{
+                if (admittedAction && owner != null && foreground && !disposed && !host.isFinishing()) {
+                    extensionAction = new Extensions.ForegroundAction(owner);
+                }
+                ((Extensions.ServiceFactory)factory).perform(host,new JSONObject(operation.optString("payload")),extensionAction,taskCallback(value->{
                     String status=value==null?"failed":value.optString("status","failed");JSONObject settled=JSON.object("status",status);
                     String message=plainMessage(value==null?"":value.optString("message",""));if(!message.isEmpty())GofastrActivity.put(settled,"message",message);
                     JSONObject result=value==null?null:value.optJSONObject("result");
@@ -433,9 +441,20 @@ public final class Services {
     void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;bluetoothLE.pause();documentScan.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);documentScan.ownerLost(owner);}
+    void foregroundScreenLost() {
+        Extensions.ForegroundAction action = extensionAction;
+        extensionAction = null;
+        if (action == null) return;
+        try { action.lose(); }
+        catch (RuntimeException e) { failed(e); }
+    }
+    void ownerLost(Object owner) {
+        if (extensionAction != null && extensionAction.owner == owner) foregroundScreenLost();
+        bluetoothLE.ownerLost(owner);
+        documentScan.ownerLost(owner);
+    }
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;foregroundScreenLost();brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;

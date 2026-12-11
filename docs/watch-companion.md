@@ -4,8 +4,7 @@
 (`gofastr.watch/v1`, adapter API 2) for bounded watch companion messaging and
 monotonic state synchronization.
 
-Applications remain Go-authored and explicitly opt in per app through
-`nativeui.NewWithExtensions`. Core packages and renderers are unchanged.
+Applications opt in per app through `nativeui.NewWithExtensions`.
 
 ## Registration and typed Go usage
 
@@ -48,7 +47,7 @@ control characters.
 | --- | --- | --- | --- |
 | `status` | none | `paired`, `companionInstalled`, `reachable`, `stateRevision`, `pendingMessages` | Read-only availability and queue snapshot. Never prompts or pairs. `reachable` requires both `paired` and `companionInstalled`. |
 | `update-state` | `revision` (`>= 1`), optional `entries` | `acceptedRevision`, `delivered` | Persists the snapshot durably in app-private storage if `revision` strictly advances past the stored revision; rejects equal or regressing revisions cleanly. Reports `delivered: false` when queued while unreachable or unconfirmed by transport. |
-| `send-message` | `topic`, optional `payload`, `timeoutMillis` (`1..10000`, default `5000`) | `messageId`, optional `replyPayload` | Sends one bounded foreground message to a reachable companion. Fails cleanly when unreachable instead of claiming delivery. |
+| `send-message` | `topic`, optional `payload`, `timeoutMillis` (`1..10000`, default `5000`) | `messageId`, optional `replyPayload` | Sends one message from a live foreground screen action to a reachable companion. Returns `cancelled` if the action loses its screen or foreground authority. |
 | `next-message` | none | `hasMessage`, optional `message` (`id`, `topic`, `payload`, `receivedAtMillis`) | Peeks the oldest unacknowledged watch-originated inbound message without removing it. |
 | `acknowledge` | `messageId` | `messageId`, `pendingMessages` | Removes `messageId` from the app-private inbox after Go durably processes it. Idempotent when already removed. |
 
@@ -57,21 +56,29 @@ control characters.
 | Limit | Value | Notes |
 | --- | --- | --- |
 | `MaxStateEntries` | `32` | Maximum keys in a state snapshot |
-| `MaxStateBytes` | `16384` | Maximum serialized JSON bytes for `Entries` in the domain model and Android policy; single `ServiceOperation` wire payloads are also bounded by `extension.MaxPayload` (`8192` bytes) |
+| `MaxRequestBytes` | `8192` | Maximum bytes of the full JSON request in `ServiceOperation.Payload` |
 | `MaxKeyBytes` | `64` | Non-empty valid UTF-8, no control characters |
 | `MaxValueBytes` | `1024` | Valid UTF-8, no NUL bytes |
 | `MaxMessageTopicBytes` | `64` | Non-empty valid UTF-8, no control characters |
-| `MaxMessageBytes` | `8192` | Valid UTF-8, no NUL bytes (applies to outbound `Payload`, `ReplyPayload`, and inbound `Message.Payload`; `ServiceOperation` wire envelopes are bounded by `extension.MaxPayload` = `8192` bytes, while results use `extension.MaxServiceResult` = `64 KiB`) |
+| `MaxReplyBytes` | `8192` | UTF-8 bytes of `ReplyPayload`, with no NUL bytes |
+| `MaxInboxPayloadBytes` | `8192` | UTF-8 bytes of inbound `Message.Payload`, with no NUL bytes |
 | `MaxInboxEntries` | `32` | Bounded FIFO app-private inbox; when full, the oldest entry is evicted before storing a newer message |
 | `MaxTimeoutMillis` | `10000` | Default `5000` (`DefaultTimeoutMillis`) when `0` is passed to `watch.Service` |
 | Opaque message ID | `^wmsg-[0-9a-f]{32}$` | Cryptographically random per-message opaque identifier |
+
+`Request.Validate` and `Service` measure the complete request after JSON
+encoding and default timeout insertion. The operation, revision or topic,
+timeout, keys, values, payload, punctuation, and JSON escaping all count toward
+the 8,192-byte cap. The space available for state entries or an outbound
+payload varies with those fields. Replies and inbox messages use the separate
+64 KiB `extension.MaxServiceResult` envelope.
 
 ## Native Android adapter
 
 `GofastrWatch.java` implements `Extensions.ServiceFactory` using only
 `ExtensionHost` and standard Android SDK APIs (API 24+, with
-`android.companion.CompanionDeviceManager` guarded on API 26+ and
-`getMyAssociations()` guarded on API 33+). It declares no broad Android
+`android.companion.CompanionDeviceManager` guarded on API 26+).
+It declares no broad Android
 permissions and has zero external dependencies.
 
 - **Pure-Java policy**: `WatchCompanionPolicy.java` isolates monotonic revision
@@ -87,26 +94,29 @@ permissions and has zero external dependencies.
   companion bridge can install a `WatchCompanionPolicy.Transport` via
   `GofastrWatch.installTransport(transport)` and enqueue watch-originated
   messages via `GofastrWatch.deliverInboundMessage(context, topic, payload, receivedAtMillis)`.
-  Without a custom transport, `GofastrWatch` uses read-only
-  `CompanionDeviceManager` association checks, queues state updates durably in
-  app-private `SharedPreferences` with `delivered: false`, and fails
-  `send-message` honestly because no live watch transport is reachable.
-- **Lifecycle cleanup**: `GofastrWatch` registers activity lifecycle callbacks
-  on the hosting `Application` and cancels pending foreground `send-message`
-  waits on pause, stop (owner loss), and destroy (dispose) with
-  single-settlement guarantees.
+  Only an app transport can confirm watch pairing, installation, and
+  reachability. The default adapter reports all three as false and saves state
+  in app-private `SharedPreferences` with `delivered: false`.
+  Transport failures return a fixed adapter message selected by status.
+- **Foreground authorization**. The renderer binds each send to the screen
+  action that requested it. A pause, loss of foreground, or screen change
+  revokes that authority and cancels any pending send. A response deferred
+  across a pause cannot start a send when the app resumes.
 
 ## Verification status
 
 Verified:
 - Go contract tests, `extensiontest.Check`, `extensionlint.Static`, bounds,
-  forbidden cross-operation field rejection, opaque ID validation, and
+  exact encoded request boundaries, cross-operation field rejection, opaque ID validation, and
   `nativeui.NewWithExtensions` end-to-end admission through `nativeuitest`.
 - Pure-JVM tests compiling and running unmodified `WatchCompanionPolicy.java`
   for discovery, monotonic state persistence and restart reload, stale-revision
   rejection, reachable vs unreachable `send-message`, timeout and
   single-settlement guards, 32-entry FIFO inbox peek/acknowledge/eviction, and
-  pause/owner-loss/dispose cancellation.
+  pause/owner-loss/dispose cancellation, and fixed transport failure messages.
+- JVM tests of `GofastrWatch.java` with controlled Android classes check stale
+  action rejection, cancellation when the originating screen changes within
+  an activity, and pairing status with a non-watch association.
 - Real Android SDK `javac --release 11` compilation of unmodified
   `GofastrWatch.java` and `WatchCompanionPolicy.java` against the bundled
   Android renderer (`go test ./extension/watch/...` and
@@ -115,5 +125,6 @@ Verified:
 **NOT RUN**:
 - Android emulator runtime execution
 - Physical Wear OS / watch pairing
+- Physical watchOS or watchOS simulator
 - Wear Data Layer transport delivery
-- TalkBack accessibility checks
+- TalkBack and VoiceOver accessibility checks

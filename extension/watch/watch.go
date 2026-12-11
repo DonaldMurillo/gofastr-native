@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"regexp"
 	"strings"
 
@@ -47,14 +46,19 @@ const (
 // Bounded contract limits shared by the Go policy and native adapter.
 const (
 	MaxStateEntries      = 32
-	MaxStateBytes        = 16384
 	MaxKeyBytes          = 64
 	MaxValueBytes        = 1024
 	MaxMessageTopicBytes = 64
-	MaxMessageBytes      = 8192
 	MaxInboxEntries      = 32
 	MaxTimeoutMillis     = 10000
 	DefaultTimeoutMillis = 5000
+
+	// MaxRequestBytes bounds the complete JSON request, including escaped fields.
+	MaxRequestBytes = extension.MaxPayload
+	// MaxReplyBytes bounds the UTF-8 payload of a transport reply.
+	MaxReplyBytes = 8192
+	// MaxInboxPayloadBytes bounds the UTF-8 payload of one inbound message.
+	MaxInboxPayloadBytes = 8192
 )
 
 var messageIDPattern = regexp.MustCompile(`^wmsg-[0-9a-f]{32}$`)
@@ -110,7 +114,7 @@ func (message Message) Validate() error {
 	if !validToken(message.Topic, MaxMessageTopicBytes) {
 		return errors.New("watch: invalid message topic")
 	}
-	if !uitext.NoNUL(message.Payload, MaxMessageBytes) {
+	if !uitext.NoNUL(message.Payload, MaxInboxPayloadBytes) {
 		return errors.New("watch: invalid or oversized message payload")
 	}
 	if message.ReceivedAtMillis <= 0 {
@@ -119,8 +123,13 @@ func (message Message) Validate() error {
 	return nil
 }
 
-// Validate checks request fields and bounds without touching device state.
+// Validate checks request fields and the encoded request size, including defaults.
 func (request Request) Validate() error {
+	_, err := request.encode()
+	return err
+}
+
+func (request Request) validateFields() error {
 	switch request.Operation {
 	case Status:
 		if request.Revision != 0 || request.Entries != nil || request.Topic != "" || request.Payload != "" || request.TimeoutMillis != 0 || request.MessageID != "" {
@@ -146,15 +155,6 @@ func (request Request) Validate() error {
 				return errors.New("watch: invalid or oversized state entry value")
 			}
 		}
-		if len(request.Entries) > 0 {
-			encoded, err := json.Marshal(request.Entries)
-			if err != nil {
-				return err
-			}
-			if len(encoded) > MaxStateBytes {
-				return fmt.Errorf("watch: state snapshot exceeds %d bytes", MaxStateBytes)
-			}
-		}
 		return nil
 
 	case SendMessage:
@@ -164,7 +164,7 @@ func (request Request) Validate() error {
 		if !validToken(request.Topic, MaxMessageTopicBytes) {
 			return errors.New("watch: invalid message topic")
 		}
-		if !uitext.NoNUL(request.Payload, MaxMessageBytes) {
+		if !uitext.NoNUL(request.Payload, MaxRequestBytes) {
 			return errors.New("watch: invalid or oversized message payload")
 		}
 		if request.TimeoutMillis < 0 || request.TimeoutMillis > MaxTimeoutMillis {
@@ -192,33 +192,33 @@ func (request Request) Validate() error {
 	}
 }
 
-// Service builds a validated extension.ServiceOperation for nativeui.ServiceRequest.Extension.
-func Service(request Request) (*extension.ServiceOperation, error) {
-	normalized := request
-	if normalized.Entries != nil {
-		normalized.Entries = maps.Clone(normalized.Entries)
+func (request Request) encode() ([]byte, error) {
+	if request.Operation == SendMessage && request.TimeoutMillis == 0 {
+		request.TimeoutMillis = DefaultTimeoutMillis
 	}
-	if normalized.Operation == SendMessage && normalized.TimeoutMillis == 0 {
-		normalized.TimeoutMillis = DefaultTimeoutMillis
-	}
-	if err := normalized.Validate(); err != nil {
+	if err := request.validateFields(); err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(normalized)
+	encoded, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	if len(encoded) > extension.MaxPayload {
-		return nil, fmt.Errorf("watch: encoded service payload exceeds %d bytes", extension.MaxPayload)
+	if len(encoded) > MaxRequestBytes {
+		return nil, fmt.Errorf("watch: encoded service payload exceeds %d bytes", MaxRequestBytes)
 	}
-	operation := &extension.ServiceOperation{
-		Name:    Name,
-		Payload: string(encoded),
-	}
-	if err := validateService(*operation); err != nil {
+	return encoded, nil
+}
+
+// Service builds a validated extension.ServiceOperation for nativeui.ServiceRequest.Extension.
+func Service(request Request) (*extension.ServiceOperation, error) {
+	encoded, err := request.encode()
+	if err != nil {
 		return nil, err
 	}
-	return operation, nil
+	return &extension.ServiceOperation{
+		Name:    Name,
+		Payload: string(encoded),
+	}, nil
 }
 
 // DecodeResult strictly decodes a completed nativeui.ServiceResult.Extension JSON object.
@@ -239,7 +239,7 @@ func DecodeResult(raw string) (Result, error) {
 	if result.MessageID != "" && !ValidMessageID(result.MessageID) {
 		return result, errors.New("watch: invalid messageId")
 	}
-	if !uitext.NoNUL(result.ReplyPayload, MaxMessageBytes) {
+	if !uitext.NoNUL(result.ReplyPayload, MaxReplyBytes) {
 		return result, errors.New("watch: invalid or oversized replyPayload")
 	}
 	if result.Message != nil {
@@ -255,6 +255,10 @@ func (request Request) Accept(result Result) error {
 	if err := request.Validate(); err != nil {
 		return err
 	}
+	return request.acceptResult(result)
+}
+
+func (request Request) acceptResult(result Result) error {
 	switch request.Operation {
 	case Status:
 		if result.AcceptedRevision != 0 || result.Delivered || result.MessageID != "" || result.ReplyPayload != "" || result.HasMessage || result.Message != nil {
@@ -287,7 +291,7 @@ func (request Request) Accept(result Result) error {
 		if !ValidMessageID(result.MessageID) {
 			return errors.New("watch: send-message requires a valid messageId")
 		}
-		if !uitext.NoNUL(result.ReplyPayload, MaxMessageBytes) {
+		if !uitext.NoNUL(result.ReplyPayload, MaxReplyBytes) {
 			return errors.New("watch: invalid or oversized replyPayload")
 		}
 		return nil
@@ -377,7 +381,7 @@ func decodeServiceRequest(operation extension.ServiceOperation) (Request, error)
 	if operation.Name != Name {
 		return request, errors.New("watch: unexpected extension identity")
 	}
-	keys, err := decodeObjectKeys(operation.Payload, extension.MaxPayload)
+	keys, err := decodeObjectKeys(operation.Payload, MaxRequestBytes)
 	if err != nil {
 		return request, err
 	}
@@ -391,7 +395,7 @@ func decodeServiceRequest(operation extension.ServiceOperation) (Request, error)
 	if err := checkAllowedKeys(keys, allowed, string(request.Operation)+" request"); err != nil {
 		return request, err
 	}
-	if err := request.Validate(); err != nil {
+	if err := request.validateFields(); err != nil {
 		return request, err
 	}
 	if request.Operation == SendMessage && (request.TimeoutMillis < 1 || request.TimeoutMillis > MaxTimeoutMillis) {
@@ -426,7 +430,7 @@ func acceptService(operation extension.ServiceOperation, raw string) error {
 			return errors.New("watch: next-message cannot include message when hasMessage is false")
 		}
 	}
-	return request.Accept(result)
+	return request.acceptResult(result)
 }
 
 // Definition returns the compiled service extension definition for gofastr.watch/v1.
