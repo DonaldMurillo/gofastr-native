@@ -31,21 +31,50 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 player contract under `video/v1` with `play-local`, `play-stream`, and `seek`
 operations. Go validates single-source exclusivity (relative app-private
 `.mp4`/`.webm`/`.m4v` key or credential-free `https://` URL), label and seek
-bounds, and bounded playback events with safe error codes, and gates `open` and
-`render-media` on capability and operation support. Native Android implements
-`render/android/VideoPlayer.java` with standard SDK views (`VideoView`,
-`MediaPlayer`, `SeekBar`, play/pause/mute controls, TalkBack descriptions),
-canonical app-directory sandbox enforcement, transient audio focus, deterministic
-fenced release, and legacy `hello` downgrade. See [foreground video playback](../video.md).
+bounds, and bounded `video.PlaybackEvent` values with safe error codes, and
+gates `open` and `render-media` on capability and operation support. Native
+Android implements `render/android/VideoPlayer.java` with standard SDK views
+(`VideoView`, `MediaPlayer`, `SeekBar`, play/pause/mute controls, TalkBack
+descriptions), canonical app-directory sandbox enforcement, transient audio
+focus, deterministic fenced release, and legacy `hello` downgrade.
+`GofastrActivity` drives playback controls locally and does not yet deliver
+`video.PlaybackEvent` transitions back to Go screens. See
+[foreground video playback](../video.md).
 
 Go tests cover contract validation, capability/operation gating, and redacted
-outlines. Controlled JDK 17 JVM fixture checks compile unmodified
-`VideoPlayer.java` against stubbed Android media/view classes and round-trip
-Go-marshaled JSON across sandbox/symlink rejection, stream URL validation,
-bounded seek clamping, audio focus acquire/abandon, late-callback fencing, and
-legacy `hello` downgrade. The native renderer compiles against the Android SDK
-and generated Go bindings. Android emulator playback, physical-device
+outlines. Controlled JVM fixture checks compile unmodified `VideoPlayer.java`
+and `GofastrActivity.java` mount/visibility wiring against stubbed Android
+media/view classes and round-trip Go-marshaled JSON across sandbox/symlink
+rejection, stream URL validation, foreground-only autoplay gating, same-source
+update preservation, stop/cleanup on failed updates, bounded seek clamping,
+audio focus acquire/abandon across all external focus-loss modes, late-callback
+fencing, and legacy `hello` downgrade.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed locally with
+an Android SDK and JDK 17; CI has no Android SDK job, so SDK compilation is
+**NOT RUN** in CI. Android emulator playback, physical-device
 codec/stream/audio-focus acceptance, and TalkBack checks: **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2203,6 +2232,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

@@ -62,7 +62,9 @@ Optional fields are bounded:
   (`math.MaxInt32`).
 - `Muted`, `Loop`, and `AutoPlay` (default `false`).
 
-Renderer playback state transitions use `video.PlaybackEvent`:
+`device/video` also defines the bounded `video.PlaybackEvent` shape for
+playback state transitions (produced internally by `VideoPlayer.java` when an
+event listener is attached):
 
 - `State`: `idle`, `loading`, `ready`, `playing`, `paused`, `ended`, or `error`.
 - `PositionMillis` and `DurationMillis`: non-negative, bounded by
@@ -71,6 +73,10 @@ Renderer playback state transitions use `video.PlaybackEvent`:
 - `ErrorCode`: present only in `error` state, restricted to `unsupported`,
   `network`, `decode`, `unavailable`, or `failed`. Raw exception messages and
   stream URLs are never reported.
+
+`GofastrActivity` currently drives playback controls locally inside the Android
+view without attaching a listener, and no protocol message carries
+`video.PlaybackEvent` transitions back to Go screens yet.
 
 ## Native Android adapter
 
@@ -98,12 +104,18 @@ API level 24.
 
 - Go contract, protocol negotiation, and runtime operation-gating unit tests
   pass with `GOWORK=off`.
-- Controlled JDK 17 JVM fixture tests compile unmodified
-  `render/android/VideoPlayer.java` against stubbed Android media/view classes,
-  round-trip real Go-marshaled JSON, and verify local sandbox and symlink
-  rejection, HTTPS stream validation, bounded seek clamping, audio focus
-  acquire/abandon, late-callback fencing, and legacy `hello` downgrade.
-- Native Android renderer compilation against the Android SDK and generated Go
-  bindings covers `VideoPlayer` and `VideoPlayer$Api26`.
-- Android emulator playback, physical-device codec/stream/audio-focus
-  acceptance, and TalkBack runtime checks: **NOT RUN**.
+- Controlled JVM fixture tests compile unmodified
+  `render/android/VideoPlayer.java` and the `GofastrActivity.java` video
+  mount/lifecycle wiring against stubbed Android media/view classes, round-trip
+  real Go-marshaled JSON, and verify local sandbox and symlink rejection, HTTPS
+  stream validation, foreground-only autoplay gating, same-source update
+  preservation, stop/cleanup on invalid updates, bounded seek clamping, audio
+  focus acquire/abandon across all external focus-loss modes, late-callback
+  fencing, and legacy `hello` downgrade.
+- `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled
+  `VideoPlayer` and `VideoPlayer$Api26` against the Android SDK and generated
+  Go bindings on a local host with an Android SDK and JDK 17; CI has no Android
+  SDK job, so SDK compilation is **NOT RUN** in CI.
+- Android emulator playback, `scripts/android_smoke.py --services`,
+  physical-device codec/stream/audio-focus acceptance, and TalkBack runtime
+  checks: **NOT RUN**.
