@@ -2571,22 +2571,28 @@ Portal interactive file chooser runs under Wayland or X11.
 The Linux GPU host implements `files/v1` (bounded Open and Save, single-file
 `stream`, and `multi-import`) over `org.freedesktop.portal.FileChooser` in pure
 Go using `github.com/godbus/dbus/v5` with `CGO_ENABLED=0`. Startup discovery
-checks without prompting whether `org.freedesktop.portal.Desktop` is owned
-(with `FileChooser` `version >= 1`) or activatable on the D-Bus session bus;
-without a session bus or portal, `files/v1` is advertised as `unavailable`.
+has a two-second budget and uses an existing local Unix session bus. A running
+or activatable portal frontend must return a `FileChooser` version of at
+least 1 before the renderer advertises `files/v1`. The version lookup does not
+open a dialog. The `linux-gpu-portal` inspect profile models a positive probe.
 Each dialog runs off the UI thread, subscribes to
 `org.freedesktop.portal.Request.Response` before calling `OpenFile` or
 `SaveFile`, sanitizes `SaveFile` `current_name`, maps extension and MIME
 filters to `a(sa(us))`, strictly decodes local `file://` URIs without exposing
 host paths to Go app code, enforces at most one unsettled multi-import ticket
 per window, and calls `org.freedesktop.portal.Request.Close` when the window
-tears down or a transfer ticket is cancelled.
+tears down or a transfer ticket is cancelled. Window teardown also cancels a
+chooser's in-progress D-Bus handshake. A legacy runtime that rejects the
+operation map still receives the bounded file capability.
 
 Portable unit tests (`files_portal_test.go`) check prompt-free availability
 discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
 response handling, mismatched portal request paths, strict `file://` URI
 decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
 bounded, streamed, and multi-file transfers through `screens` and `hostfiles`.
+Linux socket tests stall D-Bus authentication and `Hello` to check startup
+and window shutdown. They also verify `Request.Close` on an established
+connection after cancellation.
 Cross-compiled `GOOS=linux CGO_ENABLED=0` `go vet` and `go test -c` checks
 passed for both `amd64` and `arm64`. Live Linux XDG Desktop Portal interactive
 file chooser runs on Wayland and X11, and Orca screen-reader checks for portal
