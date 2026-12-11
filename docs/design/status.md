@@ -277,6 +277,10 @@ operation set. X11 offers clipboard writes and URL handoffs:
   shell, 10 s timeout, cancelled on owner close and shutdown) when
   `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
 
+If a window or sheet is closing during a handoff, an invalid edit stays in
+the draft while the cancelled service settles. The usual leave prompt can
+then keep or discard the draft.
+
 Portable Go tests in `render/linux` and `render/nativeframe` cover the
 `gtk` `hello` handshake, clipboard write/read bounds and error mapping,
 external URL validation, `GtkUriLauncher` and `xdg-open` selection and
