@@ -518,6 +518,10 @@ final class MacSession {
     /// values only as the reopened screen's own values, so a failed read
     /// leaves the list, its Filter menu and its actions as they were.
     var pendingQuery: [String: String] = [:]
+    /// Local table state kept while another screen is pushed over this session
+    /// in the detail column or an app sheet, so Back restores order, selection
+    /// and scroll position.
+    var tableState: MacTableState?
 
     init(instance: String, screen: MacScreen, editor: MacEditor?) {
         self.instance = instance
