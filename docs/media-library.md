@@ -19,11 +19,16 @@ bounds):
 | Operation | Purpose | Key bounds |
 | --- | --- | --- |
 | `access-status` | Read current OS media library grant (`none`, `partial`, `full`, `denied`, `unavailable`) without prompting. | `kind`: `photo`, `video`, or `mixed`. |
-| `list-albums` | List accessible `MediaStore` albums sorted by item count, title, and opaque ID. Prompts once via `ExtensionHost.requestExtensionPermissions` if access is `none` and the manifest declares read permissions. | `maxAlbums`: `1..64`. |
+| `list-albums` | List accessible `MediaStore` albums sorted by item count, title, and opaque ID. When access is `none`, prompts for declared photo, video, or legacy storage permissions that have not been requested. | `maxAlbums`: `1..64`. |
 | `browse-album` | Paginate items inside a previously listed opaque `albumId`. | `limit`: `1..32`, `offset`: `0..10000`. |
 | `thumbnail` | Export a bounded JPEG or PNG thumbnail for a previously listed or staged opaque `assetId`. | `maxDimension`: `32..512`, `maxBytes`: `1..36864` (36 KiB raw so base64 + JSON stays within `extension.MaxServiceResult`, 64 KiB). |
 | `pick-media` | Launch Android's system picker via `ExtensionHost.choose` without broad library permissions, staging into an app-private cache directory with rollback on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
 | `release` | Delete one staged private asset (`assetId`) or all staged assets (empty `assetId`). | Single-asset release reports `0` or `1`. |
+
+Each album or item query visits up to 4,096 cursor rows across the eligible
+collections, including rows it skips. Across picker requests, private staging
+holds up to 16 files and 256 MiB. Release staged assets to free space for
+subsequent selections.
 
 ### Adapter API 2 notes
 
@@ -54,8 +59,11 @@ bounds):
   `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`,
   `READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+ partial access), and
   `READ_EXTERNAL_STORAGE` (API 24–32). Capability and operation discovery never
-  checks or requests permissions. Permission revocation clears cached album and
-  item handles and settles subsequent `MediaStore` reads as `denied`.
+  checks or requests permissions. When a relevant grant narrows during a
+  `MediaStore` read, the operation discards its result and settles as `denied`.
+  Grant reductions invalidate cached album and item handles. Thumbnails of
+  previously listed items under partial access check that the row is still
+  visible before and after loading.
 - **Lifecycle cancellation and recreation.** Active `MediaStore` queries and
   thumbnail loads cancel via `CancellationSignal` when the owning activity
   pauses, stops, or is destroyed (filtering `a == activity`). Because the

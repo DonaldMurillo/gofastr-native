@@ -78,7 +78,7 @@ public final class MediaLibraryPolicyTest {
 
         MediaLibraryPolicy prompted = newPolicy("ml-prompt-");
         assertEq("none", prompted.classifyAccess("video", noGrant(34, false)), "before prompt");
-        prompted.recordPermissionPrompted();
+        prompted.recordPermissionPrompted(new String[]{MediaLibraryPolicy.PERM_READ_MEDIA_VIDEO});
         assertEq("denied", prompted.classifyAccess("video", noGrant(34, false)), "after prompt denial");
     }
 
@@ -164,7 +164,7 @@ public final class MediaLibraryPolicyTest {
         policy.completeThumbnail(h3, "../../secret.jpg", 128, 4096, () -> fullGrant(34), (ref, st, d, b) -> {
             queried.set(true);
             return new MediaLibraryPolicy.ThumbnailData("image/jpeg", 64, 64, SAMPLE_JPEG);
-        }, null);
+        }, null, null);
         assertEq("failed", out[0].status, "traversal assetId rejected");
         assertTrue(!queried.get(), "loader must not run for traversal assetId");
 
@@ -172,7 +172,7 @@ public final class MediaLibraryPolicyTest {
         policy.completeThumbnail(h4, "media-0123456789abcdef0123456789abcdef", 128, 4096, () -> fullGrant(34), (ref, st, d, b) -> {
             queried.set(true);
             return new MediaLibraryPolicy.ThumbnailData("image/jpeg", 64, 64, SAMPLE_JPEG);
-        }, null);
+        }, null, null);
         assertEq("failed", out[0].status, "unknown assetId rejected");
         assertTrue(!queried.get(), "loader must not run for unknown assetId");
     }
@@ -198,30 +198,30 @@ public final class MediaLibraryPolicyTest {
             assertEq("55", ref.rowKey, "store rowKey mapped");
             assertTrue(st == null, "not staged");
             return new MediaLibraryPolicy.ThumbnailData("image/jpeg", 200, 150, SAMPLE_JPEG);
-        }, () -> fullGrant(34));
+        }, () -> fullGrant(34), null);
         assertEq("completed", out[0].status, "store thumbnail completed");
         assertEq(itemId, out[0].thumbnail.assetId, "thumbnail assetId");
-        assertEq(SAMPLE_JPEG.length, out[0].thumbnail.sizeBytes, "thumbnail byte size");
+        assertEq(SAMPLE_JPEG.length, out[0].thumbnail.bytes.length, "thumbnail byte size");
 
         // Invalid header rejected
         MediaLibraryPolicy.OperationHandle h4 = policy.beginOperation("thumbnail", false, o -> out[0] = o);
         policy.completeThumbnail(h4, itemId, 256, 1024, () -> fullGrant(34),
                 (ref, st, dim, maxB) -> new MediaLibraryPolicy.ThumbnailData("image/jpeg", 64, 64, "not-jpeg".getBytes(StandardCharsets.UTF_8)),
-                () -> fullGrant(34));
+                () -> fullGrant(34), null);
         assertEq("failed", out[0].status, "non-jpeg bytes rejected");
 
         // Oversized dimensions rejected
         MediaLibraryPolicy.OperationHandle h5 = policy.beginOperation("thumbnail", false, o -> out[0] = o);
         policy.completeThumbnail(h5, itemId, 128, 1024, () -> fullGrant(34),
                 (ref, st, dim, maxB) -> new MediaLibraryPolicy.ThumbnailData("image/jpeg", 256, 128, SAMPLE_JPEG),
-                () -> fullGrant(34));
+                () -> fullGrant(34), null);
         assertEq("failed", out[0].status, "oversized thumbnail dimensions rejected");
 
         // Permission revoked during thumbnail read clears store handles and denies
         MediaLibraryPolicy.OperationHandle h6 = policy.beginOperation("thumbnail", false, o -> out[0] = o);
         policy.completeThumbnail(h6, itemId, 128, 1024, () -> fullGrant(34),
                 (ref, st, dim, maxB) -> { throw new SecurityException("revoked /storage/emulated/0/DCIM/secret.jpg"); },
-                () -> noGrant(34, false));
+                () -> noGrant(34, false), null);
         assertEq("denied", out[0].status, "revoked thumbnail denied");
         assertTrue(!out[0].message.contains("/storage") && !out[0].message.contains("secret"), "no path in denied message");
         assertEq(0, policy.knownStoreItemCount(), "known items cleared on revocation");
@@ -266,7 +266,7 @@ public final class MediaLibraryPolicyTest {
         policy.completeThumbnail(h3, assetId, 128, 1024, null, (ref, st, d, b) -> {
             assertTrue(ref == null && st != null && st.file.isFile(), "resolved staged file");
             return new MediaLibraryPolicy.ThumbnailData("image/jpeg", 32, 32, SAMPLE_JPEG);
-        }, null);
+        }, null, null);
         assertEq("completed", out[0].status, "staged thumbnail completed without media store grant");
 
         // Release deletes staged file

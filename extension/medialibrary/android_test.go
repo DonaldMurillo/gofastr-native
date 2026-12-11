@@ -1,6 +1,7 @@
 package medialibrary_test
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -83,6 +84,17 @@ public final class CancellationSignal {
 		writeStub("android/os/OperationCanceledException.java", `package android.os;
 public class OperationCanceledException extends RuntimeException {}
 `),
+		writeStub("android/util/Base64.java", `package android.util;
+public final class Base64 {
+    public static final int NO_WRAP = 2;
+    public static int encodes;
+    public static String encodeToString(byte[] data, int flags) {
+        if (flags != NO_WRAP) throw new AssertionError("thumbnail requires unwrapped, padded Base64");
+        encodes++;
+        return java.util.Base64.getEncoder().encodeToString(data);
+    }
+}
+`),
 		writeStub("android/util/Size.java", `package android.util;
 public final class Size {
     private final int width, height;
@@ -96,6 +108,8 @@ public final class Uri {
     private final String raw;
     public Uri(String raw) { this.raw = raw; }
     public static Uri parse(String s) { return new Uri(s); }
+    public String getScheme() { return java.net.URI.create(raw).getScheme(); }
+    public String getAuthority() { return java.net.URI.create(raw).getAuthority(); }
     @Override public String toString() { return raw; }
 }
 `),
@@ -299,12 +313,19 @@ public class ContentResolver {
     }
 
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder, CancellationSignal signal) {
+        if (projection.length == 1 && OpenableColumns.DISPLAY_NAME.equals(projection[0])) {
+            return query(uri, projection, selection, selectionArgs, sortOrder);
+        }
         if (queryFailure != null) {
             throw queryFailure;
         }
         List<Object[]> src = uri.toString().contains("/video/") ? videoRows : imageRows;
         List<Object[]> filtered = new ArrayList<>();
+        boolean item = uri.toString().matches(".*/[0-9]+");
         for (Object[] r : src) {
+            if (item && !uri.toString().endsWith("/" + r[0])) {
+                continue;
+            }
             if (selectionArgs != null && selectionArgs.length == 1 && !selectionArgs[0].equals(r[1])) {
                 continue;
             }
@@ -480,11 +501,32 @@ public final class Extensions {
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("compile GofastrMediaLibrary adapter JVM fixture: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrMediaLibraryAdapterTest").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run GofastrMediaLibraryAdapterTest: %v\n%s", err, output)
+	t.Run("MinimumAPILinkage", func(t *testing.T) {
+		for _, class := range []string{"MediaLibraryPolicy", "GofastrMediaLibrary"} {
+			compiled, err := os.ReadFile(filepath.Join(classes, "dev", "gofastr", "nativeui", class+".class"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A desktop JDK provides this class even when the minSdk does not.
+			if bytes.Contains(compiled, []byte("java/util/Base64")) {
+				t.Errorf("%s references java.util.Base64, which requires API 26", class)
+			}
+		}
+	})
+	for _, name := range []string{
+		"ExistingBehavior", "MinimumAPIThumbnail", "PermissionGroups", "NarrowingDuringReads",
+		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota",
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := []string{"-cp", classes, "dev.gofastr.nativeui.GofastrMediaLibraryAdapterTest"}
+			if name != "ExistingBehavior" {
+				args = append(args, name)
+			}
+			if output, err := exec.Command(java, args...).CombinedOutput(); err != nil {
+				t.Fatalf("run adapter fixture: %v\n%s", err, output)
+			}
+		})
 	}
-	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
 func TestAndroidMediaLibraryCompileAgainstSDK(t *testing.T) {
