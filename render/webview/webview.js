@@ -26,14 +26,14 @@
     try { history.replaceState({ ...history.state, gfwAnnotated: true }, ''); } catch (_) {}
   }
 
-  const values = (form, visibleOnly = false, defaults = false) => components.serialize(
-    form.querySelectorAll('[data-gfw-field]'), 'gfwField', visibleOnly, defaults);
+  const values = (form, visibleOnly = false, defaults = false, includeSecure = false) => components.serialize(
+    form.querySelectorAll('[data-gfw-field]'), 'gfwField', visibleOnly, defaults, includeSecure);
   const queryValues = state => ({
     ...components.serialize(state.root.querySelectorAll('[data-gfw-filter]'), 'gfwFilter'),
     ...components.serialize(state.root.querySelectorAll('[data-gfw-query]'), 'gfwQuery'),
   });
-  const currentValues = state => {
-    const current = components.listValues(state.config, values(state.form), queryValues(state), state.selected);
+  const currentValues = (state, includeSecure = false) => {
+    const current = components.listValues(state.config, values(state.form, false, false, includeSecure), queryValues(state), state.selected);
     if (state.actionRow) current.row = state.actionRow;
     return current;
   };
@@ -98,6 +98,7 @@
       if (!root.isConnected || !current(state)) return;
       state.live?.suspend();
       services?.releasePlayback(root);
+      components.remaskSecureFields(root, false);
       saveTab(state);
       runtime.navigate(path, options);
     };
@@ -218,6 +219,23 @@
       await window.__gofastr.loadModule(name);
     }
   };
+  const legacyFallbackCapabilities = ['number-field/v1', 'secure-text-field/v1', 'slider/v1', 'progress/v1', 'rich-text/v1'];
+  const sendHello = async (root, hello) => {
+    let reply = await request(root, { kind: 'hello', hello });
+    if (reply.error?.code === 'protocol' && /invalid capability/i.test(reply.error.message || '')) {
+      const legacyCapabilities = { ...hello.capabilities };
+      let stripped = false;
+      for (const name of legacyFallbackCapabilities) {
+        if (Object.hasOwn(legacyCapabilities, name)) {
+          delete legacyCapabilities[name];
+          stripped = true;
+        }
+      }
+      if (stripped) reply = await request(root, { kind: 'hello', hello: { ...hello, capabilities: legacyCapabilities } });
+    }
+    if (reply.error) throw new Error(reply.error.message);
+    return reply;
+  };
   const connect = root => connection ||= loadExtensions(root).then(async () => {
     const names = JSON.parse(root.dataset.gfwConfig || '{}').componentExtensions || [];
     if (names.length && !rendering) throw new Error('Required component rendering support is unavailable.');
@@ -226,9 +244,11 @@
       capabilities: { ...(discovered?.capabilities || { 'live/v1': 'available' }), ...(rendering?.capabilities(names) || {}) },
       operations: discovered?.operations,
     };
-  }).then(discovered => request(root, { kind: 'hello', hello: {
+  }).then(discovered => sendHello(root, {
     minimum: 1, maximum: 1, renderer: 'webview', capabilities: {
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
+      'number-field/v1': 'available', 'secure-text-field/v1': 'available',
+      'slider/v1': 'available', 'progress/v1': 'available', 'rich-text/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
@@ -237,21 +257,20 @@
       ...discovered.capabilities,
     },
     operations: discovered.operations,
-  } })).then(reply => {
-    if (reply.error) throw new Error(reply.error.message);
-    return reply;
-  });
+  }));
 
   const command = async (root, state, kind, extra = {}, options = {}) => {
     if (!['checkpoint', 'watch'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
     const hello = await connect(root);
     return request(root, { kind, connection: hello.connection, instance: state.instance,
-      revision: state.revision, values: currentValues(state), ...extra }, options);
+      revision: state.revision, values: currentValues(state, kind === 'action'), ...extra }, options);
   };
 
   const observe = (root, state, reply) => {
-    if (reply.error?.code === 'unknown' || reply.editor?.unknown) state.uncertain = true;
-    else if (reply.response) state.uncertain = false;
+    if (reply.error?.code === 'unknown' || reply.editor?.unknown) {
+      state.uncertain = true;
+      components.remaskSecureFields(root, true);
+    } else if (reply.response) state.uncertain = false;
     if (reply.editor && reply.revision === state.revision) {
       state.editor = reply.editor;
       root.dataset.gfwEditor = JSON.stringify(reply.editor);
@@ -306,6 +325,8 @@
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
+    if (reply.screen && Object.hasOwn(reply.screen, 'progress')) showProgress(root, state, reply.screen.progress || null);
+    if (reply.screen && Object.hasOwn(reply.screen, 'richText')) showRichText(root, state, reply.screen.richText || null);
     state.hasEditor = !!reply.screen?.form;
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
@@ -327,7 +348,7 @@
       state.baseline = reply.editor.baseline;
       if (untouched && reply.editor.restored) {
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type !== 'hidden') components.setField(field, reply.editor.values[field.dataset.gfwField] ?? '');
+          if (field.type !== 'hidden' && !components.isSecureField(field)) components.setField(field, reply.editor.values[field.dataset.gfwField] ?? '');
         }
         if (dirty(state)) {
           remember(root, state);
@@ -380,6 +401,18 @@
         const group = root.querySelector('[data-gfw-components]');
         const placeholder = next.querySelector('[data-gfw-components]');
         if (group && placeholder) placeholder.replaceWith(group);
+        const existingProgress = root.querySelector('[data-gfw-progress]');
+        const nextProgress = next.querySelector('[data-gfw-progress]');
+        if (existingProgress && nextProgress && config.progress) {
+          rendering?.renderProgress(existingProgress, config.progress);
+          nextProgress.replaceWith(existingProgress);
+        }
+        const existingRichText = root.querySelector('[data-gfw-rich-text]');
+        const nextRichText = next.querySelector('[data-gfw-rich-text]');
+        if (existingRichText && nextRichText && Array.isArray(config.richText)) {
+          rendering?.renderRichText(existingRichText, config.richText);
+          nextRichText.replaceWith(existingRichText);
+        }
         for (const name of state.form.getAttributeNames()) if (!form.hasAttribute(name)) state.form.removeAttribute(name);
         for (const name of form.getAttributeNames()) state.form.setAttribute(name, form.getAttribute(name));
         state.form.replaceChildren(...form.childNodes);
@@ -439,6 +472,7 @@
           showImages(root, state, screen.images || []);
           showAttachments(root, state, screen.attachments || []);
           showComponents(root, state, screen.components || []);
+          if (Object.hasOwn(screen, 'progress')) showProgress(root, state, screen.progress || null);
           if (options.route) {
             runtime?._pushURL?.(screen.route, { replace: options.replace !== false });
             const query = root.querySelector('[data-gfw-search]');
@@ -514,6 +548,66 @@
       navigate(root, state, destination);
     };
     state.rendering.reconcile(snapshots, { names: state.config.componentExtensions || [], config: state.config.componentOptions, open });
+  };
+
+  const showProgress = (root, state, progress) => {
+    let section = Array.from(root.querySelectorAll('[data-gfw-progress]')).find(item => !item.closest('[data-gfw-component]'));
+    if (!progress) {
+      if (section) section.hidden = true;
+      delete state.config.progress;
+      return;
+    }
+    if (!section) {
+      section = document.createElement('section');
+      section.className = 'gfw-progress';
+      section.setAttribute('data-gfw-progress', '');
+      const anchor = root.querySelector('[data-gfw-list], [data-gfw-rich-text], [data-gfw-form]');
+      if (anchor?.parentElement) anchor.parentElement.insertBefore(section, anchor);
+      else root.append(section);
+    }
+    rendering?.renderProgress(section, progress);
+    state.config.progress = progress;
+  };
+
+  const showRichText = (root, state, spans) => {
+    let container = Array.from(root.querySelectorAll('[data-gfw-rich-text]')).find(item => !item.closest('[data-gfw-component]'));
+    if (!Array.isArray(spans) || !spans.length) {
+      if (container && spans !== undefined) container.hidden = true;
+      if (spans === null) delete state.config.richText;
+      return;
+    }
+    if (!container) {
+      container = document.createElement('div');
+      container.className = 'gfw-text gfw-rich-text';
+      container.setAttribute('data-gfw-rich-text', '');
+      if (state.form?.parentElement) state.form.parentElement.insertBefore(container, state.form);
+      else root.append(container);
+    }
+    container.hidden = false;
+    rendering?.renderRichText(container, spans);
+    state.config.richText = spans;
+  };
+
+  const refreshScreenInPlace = async (root, state) => {
+    if (!current(state) || !root.isConnected) return;
+    const hello = await connect(root);
+    const reply = await request(root, { kind: 'open', connection: hello.connection, route: state.config.route, values: {} });
+    const discard = () => {
+      if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
+    };
+    if (!current(state) || !root.isConnected || reply.error || !reply.screen) { discard(); return; }
+    const oldInstance = state.instance;
+    state.instance = reply.instance;
+    root.dataset.gfwInstance = reply.instance;
+    state.revision = reply.revision || 0;
+    if (Object.hasOwn(reply.screen, 'progress')) showProgress(root, state, reply.screen.progress || null);
+    if (Object.hasOwn(reply.screen, 'richText')) showRichText(root, state, reply.screen.richText || null);
+    showImages(root, state, reply.screen.images || []);
+    showAttachments(root, state, reply.screen.attachments || []);
+    showComponents(root, state, reply.screen.components || []);
+    root.dataset.gfwConfig = JSON.stringify(state.config);
+    state.source = root.dataset.gfwConfig;
+    if (oldInstance) void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
   };
 
   const showAttachments = (root, state, attachments) => {
@@ -700,6 +794,7 @@
     state.retired = true;
     state.live?.close();
     if (!retainRendering) state.rendering?.dispose();
+    components.remaskSecureFields(state.root, !retainRendering);
     clearTimeout(state.checkpointTimer);
     if (swipe?.state === state) resetSwipe();
     presentations.close(state.root, false);
@@ -736,6 +831,8 @@
       const headerActions = root.querySelector('.gfm-nav > .gfm-nav-actions:last-child');
       if (overflow && headerActions && overflow.parentElement !== headerActions) headerActions.append(overflow);
       root.dataset.gfwCapabilities = JSON.stringify(capabilities());
+      for (const slider of form.querySelectorAll('input[type="range"][data-gfw-field]')) components.syncSlider(slider);
+      components.remaskSecureFields(root, false);
       if (dirty(state)) {
         remember(root, state);
         formResult(state, false);
@@ -747,7 +844,7 @@
           const draft = raw ? JSON.parse(raw) : null;
           if (draft && draft.values && typeof draft.values === 'object') {
             for (const field of form.querySelectorAll('[data-gfw-field]')) {
-              if (field.type !== 'hidden' && Object.hasOwn(draft.values, field.dataset.gfwField) && typeof draft.values[field.dataset.gfwField] === 'string') {
+              if (field.type !== 'hidden' && !components.isSecureField(field) && Object.hasOwn(draft.values, field.dataset.gfwField) && typeof draft.values[field.dataset.gfwField] === 'string') {
                 components.setField(field, draft.values[field.dataset.gfwField]);
               }
             }
@@ -797,6 +894,7 @@
 
   const background = () => {
     for (const state of activeScreens) {
+      components.remaskSecureFields(state.root, false);
       saveTab(state); state.live?.suspend();
       if (!state.hasEditor || !current(state) || !state.root.isConnected) continue;
       clearTimeout(state.checkpointTimer);
@@ -938,9 +1036,17 @@
     const root = event.target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (state && event.target.matches('[data-gfw-field]')) {
-      if (event.target.disabled) return;
+      if (event.target.disabled || event.target.readOnly) return;
+      if (event.target.type === 'range') {
+        if (state.busy || modalOpen()) {
+          components.syncSlider(event.target);
+          return;
+        }
+        components.syncSlider(event.target);
+      }
       if (event.target.type === 'checkbox') event.target.dataset.gfwOptionalEmpty = 'false';
       state.revision++;
+      if (components.isSecureField(event.target)) return;
       remember(root, state);
       if (!event.isComposing) scheduleCheckpoint(root, state);
     }
@@ -1011,6 +1117,17 @@
       status(root, 'Finish or cancel the open modal task first.', true);
       return;
     }
+    const secureToggle = event.target.closest('[data-gfw-secure-toggle]');
+    if (secureToggle) {
+      if (secureToggle.disabled) return;
+      const key = secureToggle.dataset.gfwSecureToggle;
+      const input = Array.from(state.form.querySelectorAll('[data-gfw-secure="true"]')).find(item => item.dataset.gfwField === key);
+      if (input && !input.disabled) {
+        const revealed = input.getAttribute('type') === 'password';
+        components.setSecureVisibility(input, secureToggle, revealed);
+      }
+      return;
+    }
     if (event.target.closest('[data-gfw-selection-toggle]')) {
       if (state.busy || state.queryPending || state.uncertain) return;
       state.selecting = !state.selecting;
@@ -1041,8 +1158,9 @@
           return;
         }
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type !== 'hidden') components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
+          if (field.type !== 'hidden' && !components.isSecureField(field)) components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
         }
+        components.remaskSecureFields(root, true);
         const removed = removeDraft(state);
         showFields(state);
         formResult(state, true);
@@ -1190,9 +1308,11 @@
   const beginResponse = (state) => {
     state.live?.suspend();
     const buttons = new Map(Array.from(state.root.querySelectorAll('button[form="gfw-form"]')).map((button) => [button, button.disabled]));
+    const sliders = new Map(Array.from(state.root.querySelectorAll('input[type="range"][data-gfw-field]')).map((slider) => [slider, slider.disabled]));
     state.busy = true;
     state.form.setAttribute('aria-busy', 'true');
     for (const button of buttons.keys()) button.disabled = true;
+    for (const slider of sliders.keys()) slider.disabled = true;
     syncSelection(state);
     resetSwipe();
     return () => {
@@ -1202,6 +1322,7 @@
       state.busy = false;
       state.form.removeAttribute('aria-busy');
       for (const [button, wasDisabled] of buttons) button.disabled = wasDisabled;
+      for (const [slider, wasDisabled] of sliders) slider.disabled = wasDisabled;
       syncSelection(state);
       if (state.refreshAfterResponse && state.live) {
         state.refreshAfterResponse = false;
@@ -1232,6 +1353,7 @@
       catch (error) { state.uncertain = true; throw error; }
     }
     if (submitted.error && !submitted.response) return { ...submitted, writeRejected: writeReply };
+    if (kind === 'action' && (!submitted.error || submitted.error.code === 'unknown')) components.remaskSecureFields(root, true);
     try { return await readCompletion(root, state, requestId); }
     catch (error) { state.uncertain = true; throw error; }
   };
@@ -1338,6 +1460,7 @@
       showFields(state, reply.editor?.fields || reply.error.fields);
       throw new Error(reply.error.message);
     }
+    components.remaskSecureFields(root, true);
     runtime?.invalidate?.('*');
     if (!root.isConnected) return;
     const result = reply.response;
@@ -1357,8 +1480,9 @@
       state.baseline = reply.editor.baseline;
       if (!reply.editor.dirty) {
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
+          if (field.type === 'hidden' || components.isSecureField(field)) continue;
           const confirmed = reply.editor.values[field.dataset.gfwField] ?? '';
-          if (field.type !== 'hidden' && !state.composing.has(field)) components.setField(field, confirmed);
+          if (!state.composing.has(field)) components.setField(field, confirmed);
         }
       }
     }
@@ -1429,6 +1553,17 @@
         state.refreshAfterResponse = true;
         pendingAnnouncement = '';
       } else navigate(root, state, state.config.route, { replace: true, force: true });
+    } else if (!result.presentation && !result.files && !result.service) {
+      if (state.hasEditor && state.config.progress) {
+        try {
+          const refreshed = await command(root, state, 'render-media');
+          if (current(state) && root.isConnected && !refreshed.error && refreshed.screen) {
+            showProgress(root, state, refreshed.screen.progress || null);
+          }
+        } catch (_) {}
+      } else if (!state.hasEditor && (state.config.progress || state.config.richText)) {
+        try { await refreshScreenInPlace(root, state); } catch (_) {}
+      }
     }
   };
 

@@ -34,10 +34,75 @@
     icon.append(svg);
     return icon;
   };
+  const isSecureField = field => field?.dataset?.gfwSecure === 'true' || field?.getAttribute?.('data-gfw-secure') === 'true';
+  const numberInputMode = range => {
+    if (!range || typeof range !== 'object') return 'decimal';
+    const min = Number(range.min), max = Number(range.max);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return 'decimal';
+    if (min === max && Number.isInteger(min) && min >= 0) return 'numeric';
+    const step = Number(range.step);
+    if (Number.isInteger(step) && step >= 1 && Number.isInteger(min) && Number.isInteger(max) && min >= 0) return 'numeric';
+    return 'decimal';
+  };
+  const snapSlider = (raw, min, max, step) => {
+    const low = Number(min), high = Number(max), increment = Number(step);
+    if (!Number.isInteger(low) || !Number.isInteger(high) || !Number.isInteger(increment) || increment < 1 || low >= high) {
+      return String(raw ?? '');
+    }
+    let numeric = Number(raw);
+    if (!Number.isFinite(numeric)) numeric = low;
+    const clamped = Math.min(high, Math.max(low, numeric));
+    let snapped = low + Math.round((clamped - low) / increment) * increment;
+    if (snapped < low) snapped = low;
+    if (snapped > high) snapped = low + Math.floor((high - low) / increment) * increment;
+    return String(snapped);
+  };
+  const syncSlider = field => {
+    if (!field || field.type !== 'range') return '';
+    const snapped = snapSlider(field.value, field.getAttribute?.('min'), field.getAttribute?.('max'), field.getAttribute?.('step'));
+    if (field.value !== snapped) field.value = snapped;
+    field.setAttribute?.('aria-valuetext', snapped);
+    const key = field.dataset?.gfwField;
+    const container = field.closest?.('.gfw-field') || field.closest?.('[data-gfw-screen]') || field.parentElement;
+    const output = key && container?.querySelector?.(`[data-gfw-slider-output="${key}"]`);
+    if (output) {
+      output.textContent = snapped;
+      if ('value' in output) output.value = snapped;
+    }
+    return snapped;
+  };
+  const setSecureVisibility = (field, toggle, visible) => {
+    if (!field) return false;
+    const reveal = !!visible && !field.disabled;
+    field.setAttribute?.('type', reveal ? 'text' : 'password');
+    if (toggle) {
+      const label = toggle.dataset?.gfwSecureLabel || 'text';
+      toggle.setAttribute?.('aria-pressed', String(reveal));
+      toggle.textContent = reveal ? 'Hide' : 'Show';
+      toggle.setAttribute?.('aria-label', (reveal ? 'Hide ' : 'Show ') + label);
+    }
+    return reveal;
+  };
+  const remaskSecureFields = (root, clear = false) => {
+    if (!root?.querySelectorAll) return;
+    for (const field of root.querySelectorAll('[data-gfw-secure="true"]')) {
+      const key = field.dataset?.gfwField;
+      const toggle = key ? Array.from(root.querySelectorAll('[data-gfw-secure-toggle]')).find(item => item.dataset?.gfwSecureToggle === key) : null;
+      setSecureVisibility(field, toggle, false);
+      if (clear) {
+        field.value = '';
+        field.setAttribute?.('value', '');
+      }
+    }
+  };
   const fieldValue = (field, defaults = false) => {
     if (field.type === 'checkbox') {
       if (defaults) return field.dataset.gfwInitial ?? String(!!field.defaultChecked);
       return field.checked ? 'true' : field.dataset.gfwOptionalEmpty === 'true' ? '' : 'false';
+    }
+    if (field.type === 'range') {
+      const raw = defaults ? field.defaultValue : field.value;
+      return snapSlider(raw, field.getAttribute?.('min'), field.getAttribute?.('max'), field.getAttribute?.('step'));
     }
     if (defaults && field.tagName === 'SELECT') {
       return Array.from(field.options).find(option => option.defaultSelected)?.value ?? field.options[0]?.value ?? '';
@@ -60,13 +125,24 @@
   };
   const setField = (field, value) => {
     if (field.disabled) return;
+    if (isSecureField(field)) {
+      if (value === '') {
+        field.value = '';
+        field.setAttribute?.('value', '');
+      }
+      return;
+    }
     if (field.type === 'checkbox') {
       field.checked = value === 'true';
       field.dataset.gfwOptionalEmpty = String(value === '');
+    } else if (field.type === 'range') {
+      const snapped = snapSlider(value, field.getAttribute?.('min'), field.getAttribute?.('max'), field.getAttribute?.('step'));
+      if (field.value !== snapped) field.value = snapped;
+      syncSlider(field);
     } else if (field.value !== value) field.value = value;
   };
-  const serialize = (fields, marker = 'gfwField', visibleOnly = false, defaults = false) => Object.fromEntries(
-    Array.from(fields).filter(field => !visibleOnly || field.type !== 'hidden')
+  const serialize = (fields, marker = 'gfwField', visibleOnly = false, defaults = false, includeSecure = false) => Object.fromEntries(
+    Array.from(fields).filter(field => (!visibleOnly || field.type !== 'hidden') && (includeSecure || !isSecureField(field)))
       .map(field => [field.dataset[marker], fieldValue(field, defaults)]));
 
   const matchRoutePath = (routePath, segments) => {
@@ -174,7 +250,9 @@
     return side.length ? { kind: 'menu', side: gesture.side } : { kind: 'cancel' };
   };
 
-  const api = { element, decodeBase64, encodeBase64, matchRoutePath, actionTarget, fileIcon, matchedParts, fieldValue, setField, serialize, localRoute,
+  const api = { element, decodeBase64, encodeBase64, matchRoutePath, actionTarget, fileIcon, matchedParts,
+    isSecureField, numberInputMode, snapSlider, syncSlider, setSecureVisibility, remaskSecureFields,
+    fieldValue, setField, serialize, localRoute,
     reconcile, queryRoute, listValues, collectionIdentity, tabSignature, emptyMetadata, restoreMetadata, metadataKey,
     gestureStart, gestureMove, gestureEnd };
   if (typeof module === 'object' && module.exports) module.exports = api;
