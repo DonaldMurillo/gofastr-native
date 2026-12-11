@@ -248,11 +248,12 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
-`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
-for what the window did not draw yet, and drew a `sheet` screen in place
-of the window's screen; step 3 removed the notices and opens sheets in
-their own window (see below).
+announcements, sheets, presentations, live lists, and `files/v1` (with the
+`stream` operation when a GTK file chooser binding is available). Alerts and
+the leave prompt use `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice
+above the screen for what the window did not draw yet, and drew a `sheet`
+screen in place of the window's screen; step 3 removed the notices and opens
+sheets in their own window (see below).
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
@@ -681,6 +682,44 @@ drop-down's included) still draws as a black square, and the next open
 draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
+
+### Streamed files (`files/v1`)
+
+`render/linux` implements bounded (`Pick`, `Export`) and streamed (`StreamPick`,
+`StreamExport`) file operations through `render/internal/hostfiles` and
+`internal/filebridge`, using `purego` without cgo:
+
+- Native dialogs bind `GtkFileDialog` (GTK 4.10+, with XDG Desktop Portal
+  support) and fall back to `GtkFileChooserNative` when `GtkFileDialog`
+  symbols are absent. If neither binding is available, `files/v1` and its
+  `stream` operation are omitted from `hello`.
+- Dialogs and the modal cancellable copy dialog attach to the active owning
+  `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
+  lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
+  the suggested filename and writes atomically through a sibling temporary
+  file before rename.
+- Open checks `os.Lstat` and `O_NOFOLLOW | O_NONBLOCK` on Unix, refusing
+  symlinks, non-regular files and oversized inputs before streaming; raw OS
+  paths never cross command JSON or errors.
+- Closing the window, dismissing the owning sheet, navigating away or
+  cancelling the progress dialog cancels in-flight dialogs/transfers, cleans
+  up scratch files, discards late callbacks and joins background workers on
+  teardown.
+- `render/nativeframe` downgrades `hello` cleanly without `operations` if an
+  older Go runtime rejects the `operations` field.
+
+Portable unit tests in `render/linux`, `render/nativeframe`,
+`render/internal/hostfiles` and `nativeui` cover these paths on every OS,
+`cmd/gofastr-native` checks the `gtk` synthetic profile against the renderer
+declaration, and `GOOS=linux CGO_ENABLED=0` `go vet` and `go test -c` compile
+cleanly.
+
+NOT RUN for Linux GTK 4 streamed files:
+
+- Live Linux GTK 4 desktop runs (Wayland and X11, including XDG Desktop Portal
+  Open and Save dialogs).
+- GTK 4.0–4.8 fallback dialogs (`GtkFileChooserNative`).
+- Orca screen-reader checks on the file dialogs and copy progress dialog.
 
 ### Sectioned lists
 

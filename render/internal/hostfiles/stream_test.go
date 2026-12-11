@@ -116,7 +116,7 @@ func TestStreamImportRejectsDirectoryAndOversizeBeforeOpening(t *testing.T) {
 	if err := os.WriteFile(large, []byte("oversized"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{dir, large} {
+	for _, path := range []string{dir, large, ""} {
 		if err := importStream(t.Name(), path, dir, 4, func(string) (*os.File, error) {
 			t.Fatal("an unsuitable input was opened")
 			return nil, nil
@@ -124,6 +124,22 @@ func TestStreamImportRejectsDirectoryAndOversizeBeforeOpening(t *testing.T) {
 			t.Fatal("accepted an unsuitable input")
 		}
 	}
+	t.Run("symlink", func(t *testing.T) {
+		target := filepath.Join(dir, "real.txt")
+		if err := os.WriteFile(target, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link.txt")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("cannot create symlink fixture: %v", err)
+		}
+		if err := importStream(t.Name(), link, dir, 4, func(string) (*os.File, error) {
+			t.Fatal("symlink was opened")
+			return nil, nil
+		}); err == nil {
+			t.Fatal("accepted a symlink input")
+		}
+	})
 }
 
 func TestStreamImportRejectsGrowthBeforeWritingTheChunk(t *testing.T) {

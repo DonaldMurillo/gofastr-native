@@ -49,23 +49,29 @@ type window struct {
 	// main is the window's screen; its box moves between the stack's
 	// pages. sheet is the sheet window, or nil; present is the
 	// presentation dialog, or nil.
-	main    *pane
-	sheet   *sheetWindow
-	present *presentDialog
-	shown   view
-	drawn   bool
-	closing bool
-	timers  map[uintptr]uint32
+	main         *pane
+	sheet        *sheetWindow
+	nextSheetID  uint64
+	present      *presentDialog
+	files        *fileManager
+	fileProgress *gtkFileProgress
+	shown        view
+	drawn        bool
+	closing      bool
+	timers       map[uintptr]uint32
 	// nextTimer numbers After's timers; afterRuns are their functions.
 	nextTimer uintptr
 	afterRuns map[uintptr]func()
 	// painted runs once the next frame is painted; paintClock and
 	// paintHandler are the frame clock and the after-paint handler then.
-	painted      []func()
-	paintClock   uintptr
-	paintHandler uint64
-	dialogs      map[uintptr]func(int)
-	nextDialog   uintptr
+	painted        []func()
+	paintClock     uintptr
+	paintHandler   uint64
+	dialogs        map[uintptr]func(int)
+	nextDialog     uintptr
+	fileDialogs    map[uintptr]*gtkFileDialogPending
+	nativeDialogs  map[uintptr]*gtkNativeDialogPending
+	nextFileDialog uintptr
 	// reconciling is set while the window writes values into widgets,
 	// so their signals report no edits.
 	reconciling bool
@@ -111,6 +117,8 @@ func (w *window) pane(index uintptr) *pane {
 // or the main window.
 func (w *window) top() uintptr {
 	switch {
+	case w.fileProgress != nil:
+		return w.fileProgress.win
 	case w.present != nil:
 		return w.present.win
 	case w.sheet != nil:
@@ -161,6 +169,11 @@ var (
 	onDialogClose uintptr
 	// onPainted handles GdkFrameClock::after-paint for afterPaint.
 	onPainted uintptr
+	// onFileChosen handles GAsyncReadyCallback of gtk_file_dialog_open and
+	// gtk_file_dialog_save; onFileResponse handles GtkNativeDialog::response
+	// for the GtkFileChooserNative fallback.
+	onFileChosen   uintptr
+	onFileResponse uintptr
 )
 
 // Handler user data.
@@ -179,12 +192,15 @@ const (
 	shortcutSheetBack     = 3
 	shortcutSheetEscape   = 4
 	shortcutPresentEscape = 5
+	shortcutFileCancel    = 6
 
-	clickDismiss = 1
-	clickPresent = 16 // + the button's index
+	clickDismiss    = 1
+	clickFileCancel = 2
+	clickPresent    = 16 // + the button's index
 
-	closeSheet   = 1
-	closePresent = 2
+	closeSheet        = 1
+	closePresent      = 2
+	closeFileProgress = 3
 )
 
 func makeHandlers() {
@@ -197,6 +213,9 @@ func makeHandlers() {
 		if w := current; w != nil && !w.closing {
 			w.controller.Close(func() {
 				w.closing = true
+				if w.files != nil {
+					w.files.closeAll()
+				}
 				post(func() { gtkWindowDestroy(w.win) })
 			})
 			return 1
@@ -292,6 +311,10 @@ func makeHandlers() {
 		case w == nil:
 		case data == clickDismiss:
 			w.controller.CloseSheet()
+		case data == clickFileCancel:
+			if w.fileProgress != nil && w.fileProgress.onCancel != nil {
+				w.fileProgress.onCancel()
+			}
 		case data >= clickPresent:
 			w.answerPresent(int(data - clickPresent))
 		}
@@ -305,6 +328,10 @@ func makeHandlers() {
 			w.controller.CloseSheet()
 		case data == closePresent && w.present != nil && w.present.win == win:
 			w.answerPresent(-1)
+		case data == closeFileProgress && w.fileProgress != nil && w.fileProgress.win == win:
+			if w.fileProgress.onCancel != nil {
+				w.fileProgress.onCancel()
+			}
 		default:
 			return 0
 		}
@@ -343,6 +370,20 @@ func makeHandlers() {
 				delete(w.dialogs, data)
 				answer(int(index))
 			}
+		}
+	})
+	onFileChosen = purego.NewCallback(func(dialog, result, data uintptr) {
+		if w := current; w != nil {
+			w.finishGTKFileDialog(dialog, result, data)
+		} else if dialog != 0 {
+			gObjectUnref(dialog)
+		}
+	})
+	onFileResponse = purego.NewCallback(func(native, response, data uintptr) {
+		if w := current; w != nil {
+			w.finishGTKFileChooserNative(native, int32(response), data)
+		} else if native != 0 {
+			gObjectUnref(native)
 		}
 	})
 }
@@ -516,6 +557,13 @@ func (w *window) Changed() {
 func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
 	newScreen := !p.drawn || c.Key != p.shown.Key
 	requery := newScreen && p.drawn && c.requeries(p.shown)
+	if newScreen && p.drawn && !requery && w.files != nil {
+		if p.index == paneSheet && w.sheet != nil {
+			w.files.ownerLost(fileOwner{sheet: true, id: w.sheet.id})
+		} else if p.index == paneMain {
+			w.files.ownerLost(fileOwner{sheet: false, id: 1})
+		}
+	}
 	if (newScreen && !requery) || !sameShape(c, p.shown) {
 		w.rebuild(p, c, owner, back, newScreen && !requery)
 		return
@@ -759,6 +807,11 @@ func (w *window) shortcut(kind uintptr) bool {
 	case shortcutPresentEscape:
 		if w.present != nil {
 			w.answerPresent(-1)
+			return true
+		}
+	case shortcutFileCancel:
+		if w.fileProgress != nil && w.fileProgress.onCancel != nil {
+			w.fileProgress.onCancel()
 			return true
 		}
 	}

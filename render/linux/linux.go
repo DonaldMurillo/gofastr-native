@@ -13,6 +13,7 @@ package linux
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
@@ -41,8 +42,20 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabiliti
 	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
+	nativeui.CapabilityFiles:        nativeui.SupportAvailable,
 	nativeui.CapabilityLive:         nativeui.SupportAvailable,
 }}
+
+// rendererFor returns the renderer declaration with files/v1 included only
+// when a native file chooser binding is available.
+func rendererFor(filesAvailable bool) nativeframe.Renderer {
+	r := renderer
+	r.Capabilities = maps.Clone(renderer.Capabilities)
+	if !filesAvailable {
+		delete(r.Capabilities, nativeui.CapabilityFiles)
+	}
+	return r
+}
 
 // Icons map nativeui icons to symbolic icon names from the freedesktop
 // naming specification, as the Adwaita icon theme draws them.

@@ -2,6 +2,7 @@ package nativeframe
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -72,5 +73,35 @@ func TestHelloAdvertisesStreamsOnlyWithAChooser(t *testing.T) {
 				t.Fatalf("advertised file operations %v, want %v", advertised, test.want)
 			}
 		})
+	}
+}
+
+func TestHelloDowngradesLegacyRuntimeRejectingOperations(t *testing.T) {
+	f := framefixture.New(t)
+	var hellos []*nativeui.Hello
+	app := appOf(f)
+	app.Command = func(payload string) (string, error) {
+		var command nativeui.Command
+		if err := json.Unmarshal([]byte(payload), &command); err != nil {
+			t.Fatal(err)
+		}
+		if command.Kind == "hello" {
+			hellos = append(hellos, command.Hello)
+			if len(command.Hello.Operations) > 0 {
+				return "", errors.New("nativeui: invalid command")
+			}
+		}
+		return f.Command(payload)
+	}
+	renderer := testRenderer
+	renderer.Capabilities = maps.Clone(renderer.Capabilities)
+	renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+	c := NewController(renderer, app, &streamRecorder{}, inline)
+	c.Start(t.TempDir())
+	if !c.Started() {
+		t.Fatal("controller did not start after legacy hello downgrade")
+	}
+	if len(hellos) != 2 || !slices.Equal(hellos[0].Operations[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation}) || len(hellos[1].Operations) != 0 {
+		t.Fatalf("hello sequence = %+v", hellos)
 	}
 }
