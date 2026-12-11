@@ -49,6 +49,30 @@ row context, or undo tokens. Refreshed `Screen.Values` replaces action metadata
 so the next action receives the latest undo token (or none); retained local
 controls and stable-ID selection are not recreated or reset.
 
+Sectioned lists (`sectioned-list/v1`) render non-empty sections in slice order
+using native `.insetGrouped` section headers with plain-text casing, Dynamic
+Type, and the `.header` VoiceOver trait. Empty sections are omitted; if every
+section is empty, the table renders the single `native.list-empty` cell with no
+section headers. Flat lists without `sections` keep their existing single-section
+behavior. Selection, row actions, disabled rows, pull-to-refresh, load-more,
+and scroll-anchor restoration resolve rows by stable ID across sections.
+
+Ordinary flat lists declaring `reorderAction` (`list-reorder/v1`) support
+adjacent single-step moves through three accessible paths: edit-mode drag
+reordering via the `Reorder` / `Done` toolbar button (clamped to adjacent
+enabled neighbors), VoiceOver `UIAccessibilityCustomAction` entries (`Move up`
+and `Move down`), and labelled non-drag `Move up` / `Move down` rows in the
+row Actions menu. Move up submits `row` and `moveBefore`; Move down submits
+`row` and `moveAfter`. Reordering is disabled when the list is empty or has a
+single movable row, when the row or adjacent neighbor is disabled, while busy,
+loading, or a modal/alert/presentation is active, when incompatible list
+features (sections, selection, paging, search, filters) are present, or when
+an older Go runtime downgrades `list-reorder/v1`. Go remains authoritative:
+successful moves refresh and return VoiceOver focus to the moved row, and
+rejected or failed moves reload the table back to the last authoritative order.
+During `hello`, `MobileHelloNegotiation` selectively omits `sectioned-list/v1`,
+`list-reorder/v1`, or `lifecycle/v1` when an older Go runtime rejects them.
+
 ## Tabs, restoration, and pending policy
 
 `GofastrNavigation.swift` uses a real `UITabBarController` and one retained
@@ -143,9 +167,13 @@ contract, and limits in [native reliability](reliability.md).
 - `native.field.<key>.set` / `.clear`: explicit date/time value controls.
 - `native.tab.<id>`: tab bar item.
 - `native.row.<row>`: stable record cell; `native.select.<row>`: selection checkbox.
+- `native.section.<id>`: plain-text section header view for a visible list section.
+- `native.list-header`: optional list-level header above sectioned groups.
 - `native.selection-mode`: Select/Done toolbar button.
+- `native.reorder-mode`: Reorder/Done toolbar button for edit-mode drag reordering.
 - `native.row-actions.<row>`: labelled non-gesture Actions menu opener.
 - `native.row-action.<row>.<action>`: individual action cell in that menu.
+- `native.reorder.up.<row>` / `native.reorder.down.<row>`: labelled non-drag Move up / Move down items in that menu.
 - `native.load-more`: explicit paging button.
 - `native.list-empty`: accessible non-action cell for an empty collection.
 - Existing `native.search`, `native.status`, `native.action.<id>`, and attachment/
@@ -173,8 +201,11 @@ switch/save, retained tabs and dirty editor text. Empty filters remain in the AX
 tree because the empty message is a real cell; background/zero-row footer labels
 did not suffice. Public compose/share tab symbols now map to actual SF Symbols.
 See [measured acceptance and limits](../../../docs/design/mobile-components.md#verification).
-Actual native swipes, cold/warm URL delivery past the OS confirmation, VoiceOver,
-physical devices, IME, and rotation remain unverified. Native Android is deferred.
+Actual native swipes, cold/warm URL delivery past the OS confirmation,
+interactive iOS Simulator runs for sectioned lists and list reordering,
+physical iOS devices, VoiceOver drag and Move Up / Move Down on hardware,
+Dynamic Type visual checks, IME, and rotation are **NOT RUN**. Native Android
+is deferred.
 
 ### 2026-11-05 — component and restoration maintenance
 - Scope: UIKit components/navigation.

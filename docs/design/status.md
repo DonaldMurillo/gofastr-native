@@ -684,13 +684,19 @@ master-detail in a wide window.
 
 ### Sectioned lists
 
-Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
-list-view groups. Windows GPU exposes read-only heading nodes and scrolls
-the keyed row controls with their headers. Both keep selection and focus on
-the same row when sections reorder. Win32 offers row actions in a context
-menu. Windows GPU offers them next to the row. See the
-[sectioned list contract](component-contracts.md#sectioned-lists) and the
-Gallery's **Sectioned list**.
+UIKit, Win32, and Windows GPU advertise `sectioned-list/v1`. UIKit renders
+non-empty sections in its inset-grouped table with plain-text Dynamic Type
+headers (`.header` VoiceOver trait, omitting empty section headers), preserves
+flat lists when no sections are declared, and keeps selection, row actions,
+and scroll anchors across sections and refreshes. UIKit `hello` selectively
+downgrades `sectioned-list/v1` when an older Go runtime rejects it. Win32 uses
+native list-view groups. Windows GPU exposes read-only heading nodes and
+scrolls the keyed row controls with their headers. Both desktop renderers keep
+selection and focus on the same row when sections reorder. Win32 offers row
+actions in a context menu. Windows GPU offers them next to the row. See the
+[sectioned list contract](component-contracts.md#sectioned-lists),
+[UIKit components](../../render/ios/docs/components.md), and the Gallery's
+**Sectioned list**.
 
 The hidden Win32 fixture read the native group names and tested keyboard
 navigation and row menus. Portable GPU tests check heading roles, row actions,
@@ -699,12 +705,17 @@ reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
 Controller tests cover pending opens, duplicate destinations, modal guards,
 and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opened the Gallery demo under Win32 and Windows
-GPU and refused it under the other seven profiles. The WebView Gallery
+Executable Swift fixtures cover UIKit wire decoding (including `"rows": null`
+for sectioned lists and empty sections), empty-section omission, cross-section
+selection and scroll-anchor lookup, and selective legacy `hello` downgrade; the
+optimized UIKit library compiled and linked against the iOS simulator SDK.
+The all-profile inspection opened the Gallery demo under UIKit, Win32, and
+Windows GPU and refused it under the other six profiles. The WebView Gallery
 confirmed the refusal in both phone shapes.
 
-Interactive Gallery runs, end-to-end UI Automation, and screen readers are
-**NOT RUN** for sectioned lists.
+Interactive Gallery runs, interactive iOS Simulator runs, physical iOS device
+checks, Dynamic Type visual checks, end-to-end UI Automation, and screen
+readers (including VoiceOver on hardware) are **NOT RUN** for sectioned lists.
 
 ### Live updates
 
@@ -1301,12 +1312,19 @@ and screen-reader speech are **NOT RUN**.
 
 ### List reordering
 
-Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
-list sends adjacent moves through a registered Go action. It keeps the
-moved row selected by ID and restores focus to that row. An open detail
-keeps its draft. While an action or presentation runs, a leave question
-is open, a sheet covers the list or the screen is blocked, the list offers
-no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+UIKit, Win32, and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
+list sends adjacent moves (`row` with `moveBefore` or `moveAfter`) through a
+registered Go action. UIKit provides edit-mode drag reordering (`Reorder` /
+`Done` with adjacent-step clamping), VoiceOver `Move up` / `Move down` custom
+actions, and labelled non-drag `Move up` / `Move down` entries in the row
+actions menu, while keeping row order authoritative with Go on refresh or
+rollback after failure and selectively downgrading `list-reorder/v1` for older
+Go runtimes. Win32 and Windows GPU keep the moved row selected by ID and
+restore focus to that row, and an open detail keeps its draft. While an action
+or presentation runs, a leave question or modal/alert is open, a sheet covers
+the list, or the screen is blocked, the list offers no moves and refuses them.
+See the Gallery's **Lists → Reorder a list** and
+[UIKit components](../../render/ios/docs/components.md).
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
@@ -1314,9 +1332,16 @@ and the move announcement, and verified that the original detail session
 kept its edits. Win32 tests checked button text, disabled state, Enter
 activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
 checked the button and row semantics, and verified stable row identity
-and focus return after a move. Manual keyboard and pointer
-checks, external UI Automation clients and screen-reader speech are
-**NOT RUN**.
+and focus return after a move. Executable Swift fixtures covered UIKit wire
+decoding, Move up / Move down payload generation, drag clamping, boundary and
+disabled-row guards, busy/loading/modal/unnegotiated gating, selective legacy
+`hello` downgrade, and authoritative rollback/reconcile; the optimized UIKit
+library compiled and linked against the iOS simulator SDK, and all-profile
+inspection opened `/lists/reorder` under UIKit, Win32, and Windows GPU. Manual
+keyboard and pointer checks, external UI Automation clients, interactive iOS
+Simulator runs, physical iOS device checks, Dynamic Type visual checks, and
+screen-reader speech (including VoiceOver drag and Move Up / Move Down on
+hardware) are **NOT RUN**.
 
 ### Live updates
 

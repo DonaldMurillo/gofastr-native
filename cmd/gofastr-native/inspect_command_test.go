@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var slider, reorder inspectScreen
+		var slider, sections, reorder inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -773,6 +773,9 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/gallery/slider" {
 				slider = screen
 			}
+			if screen.Pattern == "/lists/sections" {
+				sections = screen
+			}
 			if screen.Pattern == "/lists/reorder" {
 				reorder = screen
 			}
@@ -781,11 +784,23 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
 				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
 			}
+		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
+			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+		}
+		if result.Profile == "uikit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if sections.Status != "ok" || sections.Outline == nil {
+				t.Errorf("%s did not open the Gallery sectioned list: %+v", result.Profile, sections)
+			}
 			if reorder.Status != "ok" || reorder.Outline == nil {
 				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
-		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
-			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+		} else {
+			if sections.Status != "refused" || sections.Capability != "sectioned-list/v1" {
+				t.Errorf("%s did not refuse the Gallery sectioned list: %+v", result.Profile, sections)
+			}
+			if reorder.Status != "refused" || reorder.Capability != "list-reorder/v1" {
+				t.Errorf("%s did not refuse the Gallery reorder list: %+v", result.Profile, reorder)
+			}
 		}
 	}
 	for pattern, capability := range map[string]string{
