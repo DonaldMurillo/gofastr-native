@@ -249,7 +249,7 @@ The window, following the GNOME HIG:
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
 announcements, sheets, presentations, live updates, `clipboard/v1`
-(`read`, `write`), and `open-url/v1` (`open`). Alerts and the leave prompt use
+(`write`, plus `read` on Wayland), and `open-url/v1` (`open`). Alerts and the leave prompt use
 `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
@@ -258,8 +258,9 @@ their own window (see below).
 ### Clipboard and external URLs
 
 `render/linux` implements `nativeframe.ServiceSurface` to advertise
-`clipboard/v1` (`read`, `write`) and `open-url/v1` (`open`) on the main
-window and modal sheets:
+`clipboard/v1` and `open-url/v1` (`open`) on the main window and modal
+sheets. The synthetic `inspect --profile gtk` profile models the Wayland
+operation set. X11 offers clipboard writes and URL handoffs:
 
 - `clipboard/v1` `write` validates text (valid UTF-8, no NUL bytes, at
   most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
