@@ -176,7 +176,8 @@ func (cfg Config) clone() Config {
 // AmountMinor uses integer minor units and must be non-zero within
 // [-MaxAmountMinor, MaxAmountMinor] (negative values permit discounts).
 // When LineItems are present on a Pay request, their AmountMinor values must
-// sum to the request's AmountMinor.
+// sum to the request's AmountMinor. Each price must fit Google Pay's format
+// without rounding.
 type LineItem struct {
 	Label       string `json:"label"`
 	AmountMinor int64  `json:"amountMinor"`
@@ -309,11 +310,16 @@ func (req Request) Validate() error {
 		if !ValidCountryCode(req.CountryCode) {
 			return errors.New("wallet: invalid country code")
 		}
-		if _, ok := CurrencyMinorUnits(req.CurrencyCode); !ok {
+		exponent, ok := CurrencyMinorUnits(req.CurrencyCode)
+		if !ok {
 			return errors.New("wallet: invalid currency code")
 		}
 		if req.AmountMinor <= 0 || req.AmountMinor > MaxAmountMinor {
 			return errors.New("wallet: amountMinor must be positive and within bounds")
+		}
+		// Google Pay allows whole numbers or two fractional digits.
+		if exponent == 3 && req.AmountMinor%10 != 0 {
+			return errors.New("wallet: amountMinor cannot be represented as a Google Pay price")
 		}
 		if len(req.LineItems) > MaxLineItems {
 			return errors.New("wallet: too many line items")
@@ -326,6 +332,9 @@ func (req Request) Validate() error {
 				}
 				if item.AmountMinor == 0 || item.AmountMinor < -MaxAmountMinor || item.AmountMinor > MaxAmountMinor {
 					return errors.New("wallet: invalid line item amount")
+				}
+				if exponent == 3 && item.AmountMinor%10 != 0 {
+					return errors.New("wallet: line item amount cannot be represented as a Google Pay price")
 				}
 				sum += item.AmountMinor
 			}

@@ -381,6 +381,39 @@ func TestRequestValidation(t *testing.T) {
 	}
 }
 
+func TestGooglePayRequestPrices(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		currency  string
+		amount    int64
+		lineItems []wallet.LineItem
+		valid     bool
+	}{
+		{name: "retired ANG", currency: "ANG", amount: 1500},
+		{name: "retired BGN", currency: "BGN", amount: 1500},
+		{name: "whole yen", currency: "JPY", amount: 501, valid: true},
+		{name: "dollars and cents", currency: "USD", amount: 1501, valid: true},
+		{name: "exact three-decimal currency", currency: "KWD", amount: 1510, valid: true},
+		{name: "inexact total", currency: "KWD", amount: 1501},
+		{
+			name: "exact line items", currency: "KWD", amount: 1500, valid: true,
+			lineItems: []wallet.LineItem{{Label: "Item", AmountMinor: 1510}, {Label: "Discount", AmountMinor: -10}},
+		},
+		{
+			name: "inexact line items", currency: "KWD", amount: 1500,
+			lineItems: []wallet.LineItem{{Label: "Item", AmountMinor: 1501}, {Label: "Discount", AmountMinor: -1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := validPay()
+			req.CurrencyCode, req.AmountMinor, req.LineItems = tc.currency, tc.amount, tc.lineItems
+			if _, err := wallet.Service(req); (err == nil) != tc.valid {
+				t.Fatalf("Service(%s %d) returned %v, want valid=%t", tc.currency, tc.amount, err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestRawPayloadRejectsFloatConfigSmugglingAndUnknownFields(t *testing.T) {
 	reg, err := extension.New(mustDefinition(t, validConfig()))
 	if err != nil {
